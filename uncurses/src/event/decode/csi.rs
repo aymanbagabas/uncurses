@@ -34,8 +34,8 @@ use super::kitty;
 use super::result::ParseResult;
 use super::util::{
     ControlSequence, Params, csi_kitty_phase, csi_modifiers, intro_prefix_len, key_event_for_phase,
-    key_with_mods, lookup_legacy_key, remap_tilde, sequence_fallback, tilde_code_to_keycode,
-    xterm_modifiers,
+    key_modifiers, key_with_mods, lookup_legacy_key, remap_tilde, sequence_fallback,
+    tilde_code_to_keycode,
 };
 use crate::event::mouse::{
     decode_sgr_mouse, decode_urxvt_mouse, decode_utf8_mouse, decode_x10_mouse,
@@ -152,29 +152,55 @@ impl Decoder {
             return self.dispatch_win32_input(view.params(), consumed);
         }
 
-        // The builtin recogniser, then `Event::UnknownCsi`. The lazy
-        // [`Params`] walker is stateless and cheap to re-create.
+        // The builtin recogniser, which falls back to `Event::UnknownCsi`.
+        // The lazy [`Params`] walker is stateless and cheap to re-create.
         let raw_with_intro = &buf[..consumed];
-        let evt = recognize(&view, raw_with_intro, self.flags)
-            .unwrap_or_else(|| Event::UnknownCsi(raw_with_intro.to_vec()));
-        ParseResult::Event(evt, consumed)
+        recognize(&view, raw_with_intro, self.flags)
     }
 }
 
-/// Builtin CSI recogniser. Pure: produces an [`Event`] from a fully-parsed
-/// CSI view, or `None` when the sequence isn't one this library knows
-/// about. `raw_with_intro` is the original byte slice including the
-/// `ESC [` introducer, used by the legacy-key lookup table.
+/// Builtin CSI recogniser. Pure: produces the parse result for a
+/// fully-parsed CSI view, with [`Event::UnknownCsi`] for a sequence this
+/// library does not know. `raw_with_intro` is the original byte slice
+/// including the `ESC [` introducer, used by the legacy-key lookup table.
+///
+/// Most sequences have one reading. A standard cursor position report on
+/// row 1, column 1 to 16, has the same bytes as legacy modified F3
+/// (`CSI 1 ; m R`). The decoder has no request state, so it returns
+/// [`ParseResult::Pair`] with the key first and the report second. The code
+/// that owns an open cursor request drops that key while it waits.
 fn recognize(
     view: &ControlSequence<'_>,
     raw_with_intro: &[u8],
     flags: DecoderFlags,
-) -> Option<Event> {
+) -> ParseResult {
+    let consumed = raw_with_intro.len();
+    let emit = |event| ParseResult::Event(event, consumed);
+    let unknown = || emit(Event::UnknownCsi(raw_with_intro.to_vec()));
     let final_byte = view.final_byte();
     let params = view.params();
     let intermediate = view.intermediate();
     let no_private = view.private().is_none();
     let no_intermediate = intermediate.is_none();
+
+    // CPR: CSI row ; col R. DECXCPR adds `?` and an optional page.
+    if final_byte == b'R' && no_intermediate && params.len() >= 2 {
+        let private = view.private();
+        let standard = no_private && params.len() == 2;
+        if private == Some(b'?') || standard {
+            let row = params.get_or(0, 1).max(1);
+            let col = params.get_or(1, 1).max(1);
+            let report = Event::CursorPosition {
+                position: crate::layout::Position::new((col - 1) as u16, (row - 1) as u16),
+                page: params.get_or(2, 0),
+            };
+            if standard && row == 1 && col <= 16 {
+                let f3 = Key::new(KeyCode::F(3), key_modifiers(col)).normalized();
+                return ParseResult::Pair(Event::KeyPress(f3), report, consumed);
+            }
+            return emit(report);
+        }
+    }
 
     // URxvt mouse: CSI Cb;Cx;Cy M  (no `<` prefix, semicolon params,
     // no intermediate, exactly 3 params)
@@ -184,7 +210,7 @@ fn recognize(
         && params.len() == 3
         && let Some(event) = decode_urxvt_mouse(params)
     {
-        return Some(event);
+        return emit(event);
     }
 
     // SGR mouse: CSI < Cb ; Cx ; Cy M/m. Coordinates are always reported
@@ -198,7 +224,7 @@ fn recognize(
     {
         let is_release = final_byte == b'm';
         if let Some(event) = decode_sgr_mouse(params, is_release) {
-            return Some(event);
+            return emit(event);
         }
     }
 
@@ -209,38 +235,15 @@ fn recognize(
         && no_intermediate
         && let Some(ev) = kitty::decode_kitty_key(view.params(), &[])
     {
-        return Some(ev);
+        return emit(ev);
     }
 
     // Focus events: CSI I / CSI O. No private, no intermediate, no params.
     if final_byte == b'I' && no_private && no_intermediate && params.is_empty() {
-        return Some(Event::FocusIn);
+        return emit(Event::FocusIn);
     }
     if final_byte == b'O' && no_private && no_intermediate && params.is_empty() {
-        return Some(Event::FocusOut);
-    }
-
-    // CPR: CSI row ; col R. DECXCPR adds `?` and an optional page.
-    // Only standard CPR can also mean modified F3. Emit both events
-    // when column - 1 fits in the 4-bit modifier mask on row 1.
-    if final_byte == b'R' && no_intermediate && params.len() >= 2 {
-        let row = params.get_or(0, 1).max(1);
-        let col = params.get_or(1, 1).max(1);
-        let cpr = Event::CursorPosition {
-            position: crate::layout::Position::new((col - 1) as u16, (row - 1) as u16),
-            page: params.get_or(2, 0),
-        };
-        if view.private() == Some(b'?') {
-            return Some(cpr);
-        }
-        if no_private && params.len() == 2 {
-            if row == 1 && col >= 1 && col - 1 <= 15 {
-                let mods = xterm_modifiers(col as u16);
-                let f3 = Event::KeyPress(Key::new(KeyCode::F(3), mods).normalized());
-                return Some(Event::Multi(vec![f3, cpr]));
-            }
-            return Some(cpr);
-        }
+        return emit(Event::FocusOut);
     }
 
     // Light/dark color scheme report: CSI ? 997 ; {1|2} n.
@@ -253,9 +256,9 @@ fn recognize(
         && params.get_or(0, 0) == 997
     {
         return match params.get_or(1, 0) {
-            1 => Some(Event::ColorScheme(ColorScheme::Dark)),
-            2 => Some(Event::ColorScheme(ColorScheme::Light)),
-            _ => None,
+            1 => emit(Event::ColorScheme(ColorScheme::Dark)),
+            2 => emit(Event::ColorScheme(ColorScheme::Light)),
+            _ => unknown(),
         };
     }
 
@@ -269,22 +272,22 @@ fn recognize(
         && params.get_or(0, 0) == 999
     {
         return match params.get_or(1, 0) {
-            1 => Some(Event::Visibility(Visibility::Visible)),
-            2 => Some(Event::Visibility(Visibility::Hidden)),
-            _ => None,
+            1 => emit(Event::Visibility(Visibility::Visible)),
+            2 => emit(Event::Visibility(Visibility::Hidden)),
+            _ => unknown(),
         };
     }
 
     // DA1 response: CSI ? ... c. No intermediate.
     if final_byte == b'c' && view.private() == Some(b'?') && no_intermediate {
-        return Some(Event::PrimaryDeviceAttributes(
+        return emit(Event::PrimaryDeviceAttributes(
             params.iter().map(|g| g.first()).collect(),
         ));
     }
 
     // DA2 response: CSI > ... c. No intermediate.
     if final_byte == b'c' && view.private() == Some(b'>') && no_intermediate {
-        return Some(Event::SecondaryDeviceAttributes(
+        return emit(Event::SecondaryDeviceAttributes(
             params.iter().map(|g| g.first()).collect(),
         ));
     }
@@ -300,14 +303,14 @@ fn recognize(
             crate::ansi::mode::Mode::Dec(mode_n)
         };
         let setting = crate::ansi::mode::ModeSetting::from_value(setting_n);
-        return Some(Event::ModeReport { mode, setting });
+        return emit(Event::ModeReport { mode, setting });
     }
 
     // Kitty keyboard protocol active-enhancements report: CSI ? flags u.
     // No intermediate, exactly 1 param.
     if final_byte == b'u' && view.private() == Some(b'?') && no_intermediate && params.len() == 1 {
         let bits = params.get_or(0, 0) as u8;
-        return Some(Event::KittyKeyboardEnhancements(
+        return emit(Event::KittyKeyboardEnhancements(
             crate::ansi::kitty::KittyKeyboardFlags::from_bits_truncate(bits),
         ));
     }
@@ -320,7 +323,7 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 4
     {
-        return Some(Event::WindowPixelSize {
+        return emit(Event::WindowPixelSize {
             width: params.get_or(2, 0) as u16,
             height: params.get_or(1, 0) as u16,
         });
@@ -334,7 +337,7 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 6
     {
-        return Some(Event::CellPixelSize {
+        return emit(Event::CellPixelSize {
             width: params.get_or(2, 0) as u16,
             height: params.get_or(1, 0) as u16,
         });
@@ -350,7 +353,7 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 8
     {
-        return Some(Event::WindowCellSize {
+        return emit(Event::WindowCellSize {
             width: params.get_or(2, 0) as u16,
             height: params.get_or(1, 0) as u16,
         });
@@ -368,7 +371,7 @@ fn recognize(
         && params.len() >= 3
         && params.get_or(0, 0) == 48
     {
-        return Some(Event::Resize(crate::terminal::Winsize {
+        return emit(Event::Resize(crate::terminal::Winsize {
             row: params.get_or(1, 0) as u16,
             col: params.get_or(2, 0) as u16,
             ypixel: params.get_or(3, 0) as u16,
@@ -379,7 +382,7 @@ fn recognize(
     // Generic window-op fallback for other CSI t variants. No private,
     // no intermediate.
     if final_byte == b't' && no_private && no_intermediate && !params.is_empty() {
-        return Some(Event::WindowOp {
+        return emit(Event::WindowOp {
             op: params.get_or(0, 0),
             args: params.slice_from(1).iter().map(|g| g.first()).collect(),
         });
@@ -393,7 +396,7 @@ fn recognize(
         && params.len() == 2
         && params.get_or(0, 0) == 4
     {
-        return Some(Event::ModifyOtherKeys(
+        return emit(Event::ModifyOtherKeys(
             crate::event::ModifyOtherKeysMode::from_value(params.get_or(1, 0) as u8),
         ));
     }
@@ -418,18 +421,18 @@ fn recognize(
         };
         if let Some(kc) = key_code {
             let key = key_with_mods(kc, csi_modifiers(params));
-            return Some(key_event_for_phase(key, csi_kitty_phase(params)));
+            return emit(key_event_for_phase(key, csi_kitty_phase(params)));
         }
         match final_byte {
             b'Z' => {
                 // Legacy single-byte spelling for Shift+Tab. Emit the
                 // uniform `Tab + SHIFT` identity directly.
                 let key = Key::new(KeyCode::Tab, KeyModifiers::SHIFT).normalized();
-                return Some(key_event_for_phase(key, csi_kitty_phase(params)));
+                return emit(key_event_for_phase(key, csi_kitty_phase(params)));
             }
             b'~' => {
                 if let Some(ev) = recognize_tilde(params, flags) {
-                    return Some(ev);
+                    return emit(ev);
                 }
             }
             _ => {}
@@ -439,7 +442,7 @@ fn recognize(
     // Last resort before falling back to `Event::UnknownCsi`: the legacy
     // key table for terminals (like URxvt) that use the bare sequence as
     // the identifier.
-    lookup_legacy_key(raw_with_intro, flags).map(Event::KeyPress)
+    lookup_legacy_key(raw_with_intro, flags).map_or_else(unknown, |key| emit(Event::KeyPress(key)))
 }
 
 /// Builtin handler for the `CSI Pn ~` family (PgUp, F-keys 5+,
@@ -453,7 +456,7 @@ fn recognize_tilde(params: Params<'_>, flags: DecoderFlags) -> Option<Event> {
 
     // XTerm modifyOtherKeys-2: CSI 27 ; <modifier> ; <code> ~
     if code == 27 && count == 3 {
-        let mods = xterm_modifiers(params.get_or(1, 1) as u16);
+        let mods = csi_modifiers(params);
         let r = params.get_or(2, 0);
         let key_code = match r {
             0x08 => KeyCode::Backspace,
@@ -477,7 +480,7 @@ fn recognize_tilde(params: Params<'_>, flags: DecoderFlags) -> Option<Event> {
         return Some(Event::PasteStart);
     }
     if code == 201 && count == 1 {
-        return Some(Event::PasteEnd);
+        return Some(Event::PasteEnd { complete: true });
     }
     let key_code = u16::try_from(code)
         .ok()

@@ -19,11 +19,13 @@ use crate::text::WidthMode;
 /// trustworthy reflection of where the terminal cursor actually sits.
 #[derive(Debug, Clone)]
 pub(super) struct Cursor {
-    /// Active style applied to subsequent glyph output, including any
-    /// open hyperlink. Kept in sync with the terminal's SGR + OSC 8
+    /// Active visual style applied to subsequent glyph output.
+    /// Kept in sync with the terminal's SGR
     /// state by [`Renderer::update_pen`]. Mutate via
     /// [`Cursor::set_style`] so the pen-cache invariant holds.
     style: Style,
+    /// Owned handle for the terminal's independent OSC 8 state.
+    pub(super) link: Option<std::sync::Arc<crate::style::Link>>,
     /// Tracked cursor column, or `None` when the column is unknown.
     ///
     /// `None` means the value is untrustworthy and the position must be
@@ -95,8 +97,7 @@ impl Cursor {
         self.x.is_some() && self.y.is_some()
     }
 
-    /// Active style applied to subsequent glyph output (including any
-    /// open hyperlink).
+    /// Active visual style applied to subsequent glyph output.
     #[inline]
     pub(super) fn style(&self) -> &Style {
         &self.style
@@ -123,7 +124,10 @@ impl Cursor {
     /// lazily on first access after a pen change.
     pub(super) fn current_blank(&mut self) -> &Cell {
         if self.blank_dirty {
-            self.blank = Cell::BLANK.style(self.style.clone());
+            self.blank.set_style(self.style);
+            if self.blank.link != self.link {
+                self.blank.link.clone_from(&self.link);
+            }
             self.blank_dirty = false;
         }
         &self.blank
@@ -138,11 +142,12 @@ impl Cursor {
         if self.bce_blank_key != Some((bce, want_bg)) {
             self.bce_blank = match want_bg {
                 Some(bg) => {
-                    let s = Style {
+                    let mut blank = Cell::BLANK;
+                    blank.set_style(Style {
                         bg: Some(bg),
                         ..Style::default()
-                    };
-                    Cell::BLANK.style(s)
+                    });
+                    blank
                 }
                 None => Cell::BLANK,
             };
@@ -156,6 +161,7 @@ impl Default for Cursor {
     fn default() -> Self {
         Self {
             style: Style::default(),
+            link: None,
             // Until proven otherwise the cursor is wherever the previous
             // program left it; both axes are untrusted (unknown).
             x: None,

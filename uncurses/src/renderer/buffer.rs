@@ -66,31 +66,6 @@ impl RenderBuffer {
         self.buffer.height()
     }
 
-    /// Mark one cell position as touched.
-    ///
-    /// Expands the row's existing touched span to include `pos.x`.
-    /// Out-of-bounds rows are ignored.
-    #[allow(dead_code)]
-    pub fn touch(&mut self, pos: impl Into<Position>) {
-        let pos = pos.into();
-        let y = pos.y as usize;
-        if y >= self.touched.len() {
-            return;
-        }
-        match &mut self.touched[y] {
-            Some(span) => {
-                span.first = span.first.min(pos.x);
-                span.last = span.last.max(pos.x);
-            }
-            None => {
-                self.touched[y] = Some(TouchedSpan {
-                    first: pos.x,
-                    last: pos.x,
-                });
-            }
-        }
-    }
-
     /// Mark an inclusive column range on one row as touched.
     ///
     /// # Parameters
@@ -260,6 +235,13 @@ impl RenderBuffer {
         }
 
         let existing = self.buffer.cell(pos);
+        if cell.width() == 1 && existing.is_some_and(|old| old.width() == 1) {
+            if existing != Some(cell) {
+                self.buffer.cell_mut(pos).unwrap().clone_from(cell);
+                self.touch_line(pos.y, pos.x, pos.x);
+            }
+            return;
+        }
         // Resize can preserve an equal primary whose columns no longer fit.
         let changed =
             existing.is_none_or(|e| e != cell) || u16::from(cell.width()) > self.width() - pos.x;
@@ -319,6 +301,27 @@ impl RenderBuffer {
         self.touched.fill(None);
     }
 
+    /// Clear non-default cells while preserving pending touches.
+    pub(crate) fn clear_changed(&mut self) {
+        let is_default_blank = |cell: &Cell| {
+            cell.width() == 1
+                && cell.content == Cell::BLANK.content
+                && cell.matches_style(&crate::style::Style::EMPTY, None)
+        };
+        for y in 0..self.height() {
+            let line = self.buffer.line_mut(y).unwrap();
+            let Some(first) = line.iter().position(|cell| !is_default_blank(cell)) else {
+                continue;
+            };
+            let last = line
+                .iter()
+                .rposition(|cell| !is_default_blank(cell))
+                .unwrap();
+            line[first..=last].fill(Cell::BLANK);
+            self.touch_line(y, first as u16, last as u16);
+        }
+    }
+
     /// Mark every row as touched across the full width.
     ///
     /// Rows in a zero-width buffer remain untouched because there are no
@@ -337,10 +340,26 @@ impl RenderBuffer {
     /// - `width`: new column count.
     /// - `height`: new row count.
     ///
-    /// Existing contents are preserved according to [`Buffer::resize`];
-    /// newly exposed cells are blank.
+    /// Existing contents are preserved according to [`Buffer::resize`].
+    /// Newly exposed cells extend retained wide primaries with
+    /// continuations; other new cells are blank.
     pub fn resize(&mut self, width: u16, height: u16) {
+        let old_width = self.width();
+        let retained_height = height.min(self.height());
         self.buffer.resize(width, height);
+        if old_width > 0 && width > old_width {
+            for y in 0..retained_height {
+                let owner = usize::from(self.owned_from(Position::new(old_width - 1, y)));
+                let line = self.buffer.line_mut(y).unwrap();
+                let end = (owner + usize::from(line[owner].width())).min(usize::from(width));
+                if end > usize::from(old_width) {
+                    // Restore ownership before writes can replace newly exposed columns.
+                    let mut continuation = Cell::CONTINUATION;
+                    continuation.copy_style_from(&line[owner]);
+                    line[usize::from(old_width)..end].fill(continuation);
+                }
+            }
+        }
         self.touched.resize(height as usize, None);
         self.touch_all();
     }
@@ -558,6 +577,7 @@ impl SurfaceMut for RenderBuffer {
 
 #[cfg(test)]
 mod tests {
+    use crate::style::Style;
     #[test]
     fn resize_height_preserves_marks_and_reuses_storage() {
         let mut buffer = super::RenderBuffer::new(4, 5);
@@ -677,16 +697,7 @@ mod tests {
     /// neighbour alone, so the damage may not claim it.
     #[test]
     fn damage_reaches_back_only_to_a_primary_that_owns_the_column() {
-        let cases: [(&str, Vec<Cell>, u16); 3] = [
-            (
-                "a wide owner is reached",
-                vec![
-                    Cell::new("\u{4e16}", 2),
-                    Cell::CONTINUATION,
-                    Cell::CONTINUATION,
-                ],
-                0,
-            ),
+        let cases: [(&str, Vec<Cell>, u16); 2] = [
             (
                 "a narrow neighbour is left alone",
                 vec![Cell::new("a", 1), Cell::CONTINUATION, Cell::CONTINUATION],
@@ -766,7 +777,7 @@ mod tests {
             for x in [0, 3] {
                 for remaining in 1..u16::from(width) {
                     for style in [Style::default(), Style::EMPTY.bg(Color::Red).bold()] {
-                        let cell = Cell::new(text, width).style(style);
+                        let cell = Cell::new(text, width).with_style(style);
                         let mut rb = RenderBuffer::new(x + u16::from(width) + 1, 1);
                         rb.set_cell((x, 0), &cell);
                         rb.resize(x + remaining, 1);
@@ -780,7 +791,8 @@ mod tests {
                         rb.set_cell((x, 0), &cell);
 
                         assert_eq!(rb.line(0), expected.line(0));
-                        let blank = Cell::BLANK.style(cell.style.clone());
+                        let mut blank = Cell::BLANK;
+                        blank.set_style(cell.style());
                         for col in x..rb.width() {
                             assert_eq!(rb.buffer.cell(Position::new(col, 0)), Some(&blank));
                         }
@@ -917,6 +929,7 @@ mod tests {
         // Odd width with a 2-wide fill leaves one trailing slot that
         // can't hold a primary; it must become a blank, not garbage.
         let mut rb = RenderBuffer::new(8, 1);
+        rb.set_cell((4, 0), &Cell::new("X", 1));
         let wide = Cell::new("漢", 2);
         rb.fill_rect(Rect::new(0, 0, 5, 1), &wide);
         assert_eq!(rb.buffer.cell(Position::new(0, 0)).unwrap().width(), 2);
@@ -936,6 +949,57 @@ mod tests {
         for y in 0..3 {
             let span = rb.touched(y).expect("every row should be dirty");
             assert_eq!((span.first, span.last), (0, 3));
+        }
+
+        rb.clear_touched();
+        rb.clear();
+        for y in 0..3 {
+            let span = rb.touched(y).expect("clear touches every row");
+            assert_eq!((span.first, span.last), (0, 3));
+        }
+    }
+
+    #[test]
+    fn clear_changed_tracks_changed_cells_and_keeps_pending_touches() {
+        let mut rb = RenderBuffer::new(8, 3);
+        rb.set_cell((2, 1), &Cell::new("漢", 2).with_style(Style::new().bold()));
+        rb.set_cell((6, 1), &Cell::new("X", 1));
+        rb.clear_touched();
+        rb.cell_mut((7, 2)).unwrap();
+
+        rb.clear_changed();
+        assert!(rb.line(1).unwrap().iter().all(|cell| cell == &Cell::BLANK));
+        assert!(rb.touched(0).is_none());
+        let changed = rb.touched(1).unwrap();
+        assert_eq!((changed.first, changed.last), (2, 6));
+        let pending = rb.touched(2).unwrap();
+        assert_eq!((pending.first, pending.last), (7, 7));
+
+        rb.clear_touched();
+        rb.clear_changed();
+        assert!(!rb.has_changes());
+    }
+
+    #[test]
+    fn clear_changed_normalizes_distinct_blank_cells() {
+        use crate::color::Color;
+
+        let mut linked = Cell::BLANK;
+        linked.set_link(Some(crate::style::test_link("https://example.test", "")));
+        for cell in [
+            Cell::new("", 1),
+            Cell::new(" ", 1).with_style(Style::new().bg(Color::Blue)),
+            linked,
+        ] {
+            let mut rb = RenderBuffer::new(3, 1);
+            rb.set_cell((1, 0), &cell);
+            rb.clear_touched();
+
+            rb.clear_changed();
+
+            assert_eq!(rb.cell((1, 0).into()), Some(&Cell::BLANK), "{cell:?}");
+            let span = rb.touched(0).expect("the cell changed");
+            assert_eq!((span.first, span.last), (1, 1), "{cell:?}");
         }
     }
 

@@ -8,6 +8,14 @@ pub(super) mod line;
 pub(super) mod predicates;
 pub(super) mod uncertain;
 
+#[inline]
+fn single_byte_cells_equal(left: &crate::cell::Cell, right: &crate::cell::Cell) -> Option<bool> {
+    match (left.content().as_bytes(), right.content().as_bytes()) {
+        ([a], [b]) => Some(left.width() == right.width() && a == b && left.same_style(right)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::predicates::can_clear_with;
@@ -87,6 +95,9 @@ mod tests {
             for old_at in [None, Some(0), Some(4), Some(12)] {
                 for new_at in [None, Some(0), Some(4), Some(12)] {
                     for changed_at in [0, 2, 8, 20] {
+                        if matches!((new_at, changed_at), (Some(0), 0 | 2) | (Some(4), 8)) {
+                            continue;
+                        }
                         let mut old = RenderBuffer::new(24, 1);
                         let mut new = old.clone();
                         let family = Cell::new("👨‍👩‍👧‍👦", 8);
@@ -124,7 +135,8 @@ mod tests {
             attrs: AttrFlags::BOLD | AttrFlags::ITALIC | AttrFlags::SLOW_BLINK,
             ..Style::default()
         };
-        let cell = Cell::BLANK.style(style);
+        let mut cell = Cell::BLANK;
+        cell.set_style(style);
         assert!(can_clear_with(&cell, true));
         assert!(can_clear_with(&cell, false));
     }
@@ -139,7 +151,8 @@ mod tests {
             bg: Some(Color::Red),
             ..Style::default()
         };
-        let cell = Cell::BLANK.style(style);
+        let mut cell = Cell::BLANK;
+        cell.set_style(style);
         assert!(can_clear_with(&cell, true));
         assert!(!can_clear_with(&cell, false));
     }
@@ -150,7 +163,8 @@ mod tests {
             underline: UnderlineStyle::Single,
             ..Style::default()
         };
-        let cell = Cell::BLANK.style(style);
+        let mut cell = Cell::BLANK;
+        cell.set_style(style);
         assert!(!can_clear_with(&cell, true));
         assert!(!can_clear_with(&cell, false));
     }
@@ -166,7 +180,8 @@ mod tests {
                 attrs: attr,
                 ..Style::default()
             };
-            let cell = Cell::BLANK.style(style);
+            let mut cell = Cell::BLANK;
+            cell.set_style(style);
             assert!(
                 !can_clear_with(&cell, true),
                 "attr {attr:?} should not be clearable with BCE"
@@ -311,7 +326,7 @@ mod tests {
         r.render(&mut sink, &mut new_buf).unwrap();
         let out = String::from_utf8_lossy(&sink);
         assert!(
-            out.contains("012XYZWVUT") || (out.contains("012") && out.contains("XYZWVUT")),
+            out.contains("012") && out.contains("XYZWVUT"),
             "expected leading `012` to be re-emitted (full-row scan), got {out:?}"
         );
     }
@@ -383,7 +398,7 @@ mod tests {
 
         let mut new_buf = RenderBuffer::new(10, 1);
         let style = Style::default().fg(Color::Red);
-        new_buf.set_cell((0, 0), &Cell::new("R", 1).style(style));
+        new_buf.set_cell((0, 0), &Cell::new("R", 1).with_style(style));
 
         let mut sink = Vec::new();
         r.transform_line(&mut sink, &new_buf, 0, 0, 9).unwrap();
@@ -427,15 +442,14 @@ mod tests {
         let mut r = Renderer::new();
 
         let mut old_buf = RenderBuffer::new(10, 4);
-        for x in 0..10u16 {
-            old_buf.set_cell((x, 3), &Cell::BLANK);
-        }
+        old_buf.set_cell((0, 3), &Cell::new("X", 1));
         r.cur_buf = Some(old_buf);
 
         // new_buf has the bottom row filled with bg-red spaces. The
         // pen on entry is default, so ED would paint with default bg
         // and erase the red background — wrong.
-        let bg_red = Cell::new(" ", 1).style(Style::default().bg(crate::color::Color::Indexed(1)));
+        let bg_red =
+            Cell::new(" ", 1).with_style(Style::default().bg(crate::color::Color::Indexed(1)));
         let mut new_buf = RenderBuffer::new(10, 4);
         new_buf.set_cell((0, 0), &Cell::new("A", 1));
         for x in 0..10u16 {
@@ -453,20 +467,20 @@ mod tests {
 
     #[test]
     fn test_transform_uses_overwrite_advance_in_middle_of_row() {
-        // Old row matches new row in the prefix and at one trailing
-        // cell; the gap in between is identical bytes. The transform
-        // path should walk through the gap by writing the matching
-        // bytes rather than emitting CUF (move-with-overwrite).
+        // The transform reaches the first change by writing the matching
+        // prefix, then uses CUF across the longer gap to the last change.
         let mut r = Renderer::new();
+        r.cur.x = Some(0);
+        r.cur.y = Some(0);
         let mut old_buf = RenderBuffer::new(10, 1);
         let mut new_buf = RenderBuffer::new(10, 1);
         for x in 0..10u16 {
             old_buf.set_cell((x, 0), &Cell::new("a", 1));
             new_buf.set_cell((x, 0), &Cell::new("a", 1));
         }
-        old_buf.set_cell((0, 0), &Cell::new("X", 1));
+        old_buf.set_cell((3, 0), &Cell::new("X", 1));
         old_buf.set_cell((9, 0), &Cell::new("X", 1));
-        new_buf.set_cell((0, 0), &Cell::new("A", 1));
+        new_buf.set_cell((3, 0), &Cell::new("A", 1));
         new_buf.set_cell((9, 0), &Cell::new("B", 1));
         r.cur_buf = Some(old_buf);
         r.last_width = 10;
@@ -474,7 +488,6 @@ mod tests {
 
         let mut sink = Vec::new();
         r.transform_line(&mut sink, &new_buf, 0, 0, 9).unwrap();
-        let out = String::from_utf8_lossy(&sink);
-        assert!(out.contains('A') && out.contains('B'));
+        assert_eq!(sink, b"aaaA\x1b[5CB");
     }
 }

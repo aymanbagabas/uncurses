@@ -3,7 +3,7 @@
 //! Run with `cargo run -p examples --example program_status`.
 //! The example writes reports without a support query, so it also works
 //! with redirected output. Supporting terminals choose how to show them.
-//! Add `-- --query` to detect support through Program options first.
+//! Add `-- --query` to detect support with a `Probe` first.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::program_status::{
     ProgramStatus, ProgramStatusKind, ProgramStatusState, write_program_status,
 };
-use uncurses::event::{Event, ProgramStatusCapabilities};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::event::ProgramStatusCapabilities;
+use uncurses::program::{Probe, Program};
 
 fn main() -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--query") {
@@ -69,11 +69,12 @@ fn main() -> io::Result<()> {
 fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
     let mut program = Program::stdio()?;
     let result: io::Result<Option<ProgramStatusCapabilities>> = (|| {
-        program.init_with(ProgramOptions {
-            query_program_status: true,
-            ..ProgramOptions::default()
-        })?;
-        program.query_capabilities(&[])?;
+        program.init()?;
+        let probe = Probe {
+            program_status: true,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &[])?;
 
         let deadline = Instant::now() + Duration::from_millis(300);
         'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -81,12 +82,12 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
                 break;
             }
             while let Some(event) = program.try_read_event()? {
-                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
+                if caps.record(&event) {
                     break 'wait;
                 }
             }
         }
-        Ok(program.capabilities().program_status().cloned())
+        Ok(caps.program_status().cloned())
     })();
     let finish = program.finish();
     let caps = result?;

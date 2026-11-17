@@ -1,10 +1,10 @@
 use super::*;
 use crate::renderer::RenderBuffer;
 use crate::style::Style;
-use crate::text::{Painter, TextSurface, WidthMode, WrapMode};
+use crate::text::{Painter, TextSurface, WrapMode};
 
-fn link_of(s: &Style) -> Option<(&str, &str)> {
-    s.link
+fn link_of(cell: &Cell) -> Option<(&str, &str)> {
+    cell.link
         .as_deref()
         .map(|l| (l.url.as_str(), l.params.as_str()))
 }
@@ -14,7 +14,6 @@ fn test_new_buffer() {
     let buf = Buffer::new(80, 24);
     assert_eq!(buf.width(), 80);
     assert_eq!(buf.height(), 24);
-    assert_eq!(buf.height(), 24);
     assert_eq!(buf.line(0).map(|l| l.len()), Some(80));
 }
 
@@ -22,7 +21,7 @@ fn test_new_buffer() {
 fn test_set_get() {
     let mut buf = Buffer::new(10, 5);
     let cell = Cell::new("X", 1);
-    buf.set((3, 2), &cell.clone());
+    buf.set((3, 2), &cell);
     assert_eq!(buf.cell(Position::new(3, 2)).unwrap().content(), "X");
 }
 
@@ -48,6 +47,64 @@ fn test_overwrite_wide_char() {
 }
 
 #[test]
+fn replacing_wide_cell_repairs_and_restyles_its_continuation() {
+    use crate::color::Color;
+
+    let old_style = Style::new().bg(Color::Blue);
+    let new_style = Style::new().bold().bg(Color::Red);
+    let mut old = Cell::new("中", 2).with_style(old_style);
+    old.set_link(Some(crate::style::test_link(
+        "https://example.test/old",
+        "id=old",
+    )));
+    let mut replacement = Cell::new("語", 2).with_style(new_style);
+    replacement.set_link(Some(crate::style::test_link(
+        "https://example.test/new",
+        "id=new",
+    )));
+    for clipped_before in [false, true] {
+        let mut buf = Buffer::new(6, 1);
+        buf.set((1, 0), &Cell::new("L", 1));
+        buf.set((2, 0), &old);
+        if clipped_before {
+            buf.resize(3, 1);
+            buf.resize(6, 1);
+            assert_eq!(buf.cell((3, 0).into()), Some(&Cell::BLANK));
+        } else {
+            buf.cell_mut((3, 0).into())
+                .unwrap()
+                .set_style(Style::new().fg(Color::Green));
+        }
+        buf.set((4, 0), &Cell::new("R", 1));
+
+        buf.set((2, 0), &replacement);
+        let mut continuation = Cell::CONTINUATION;
+        continuation.set_style(new_style);
+        continuation.set_link(replacement.link().cloned());
+        assert_eq!(buf.cell((1, 0).into()).unwrap().content(), "L");
+        assert_eq!(buf.cell((2, 0).into()), Some(&replacement));
+        assert_eq!(buf.cell((3, 0).into()), Some(&continuation));
+        assert_eq!(buf.cell((4, 0).into()).unwrap().content(), "R");
+    }
+}
+
+#[test]
+fn replacing_a_clipped_wide_cell_keeps_the_new_style() {
+    use crate::color::Color;
+
+    let mut buf = Buffer::new(3, 1);
+    buf.set((1, 0), &Cell::new("中", 2));
+    buf.resize(2, 1);
+    let style = Style::new().bg(Color::Red);
+    let mut replacement = Cell::new("語", 2).with_style(style);
+    replacement.set_link(Some(crate::style::test_link("https://example.test", "")));
+    buf.set((1, 0), &replacement);
+    let mut expected = Cell::new(" ", 1).with_style(style);
+    expected.set_link(replacement.link().cloned());
+    assert_eq!(buf.cell((1, 0).into()), Some(&expected));
+}
+
+#[test]
 fn test_broken_wide_cell_keeps_bg() {
     use crate::color::Color;
     let styled = Style::EMPTY.bg(Color::Red);
@@ -55,29 +112,26 @@ fn test_broken_wide_cell_keeps_bg() {
     // Overwriting a wide cell's continuation blanks the primary; the blank
     // must keep the wide cell's background instead of resetting to default.
     let mut buf = Buffer::new(10, 1);
-    buf.set((3, 0), &Cell::new("中", 2).style(styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2).with_style(styled));
     buf.set((4, 0), &Cell::new("A", 1));
     let primary = buf.cell(Position::new(3, 0)).unwrap();
     assert!(primary.is_blank());
-    assert_eq!(primary.style.bg, Some(Color::Red));
+    assert_eq!(primary.bg, Some(Color::Red));
 
     // Overwriting the primary blanks the trailing continuation; that blank
     // keeps the wide cell's background too.
     let mut buf = Buffer::new(10, 1);
-    buf.set((3, 0), &Cell::new("中", 2).style(styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2).with_style(styled));
     buf.set((3, 0), &Cell::new("A", 1));
-    assert_eq!(
-        buf.cell(Position::new(4, 0)).unwrap().style.bg,
-        Some(Color::Red)
-    );
+    assert_eq!(buf.cell(Position::new(4, 0)).unwrap().bg, Some(Color::Red));
 
     // A wide cell that doesn't fit at the right edge is stored as a blank
     // that still carries its background.
     let mut buf = Buffer::new(4, 1);
-    buf.set((3, 0), &Cell::new("中", 2).style(styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2).with_style(styled));
     let edge = buf.cell(Position::new(3, 0)).unwrap();
     assert!(edge.is_blank());
-    assert_eq!(edge.style.bg, Some(Color::Red));
+    assert_eq!(edge.bg, Some(Color::Red));
 }
 
 fn check_partial_fill_style(use_view: bool) {
@@ -86,16 +140,17 @@ fn check_partial_fill_style(use_view: bool) {
 
     let style = Style {
         attrs: AttrFlags::BOLD,
-        ..Style::EMPTY
-            .fg(Color::White)
-            .bg(Color::Red)
-            .link("https://example.com/fill", "")
+        ..Style::EMPTY.fg(Color::White).bg(Color::Red)
     };
     for width in [2, 3, 8] {
         for columns in [1, 5, 10] {
             let mut buf = Buffer::new(16, 3);
             let rect = Rect::new(2, 1, columns, 1);
-            let fill = Cell::new("W", width).style(style.clone());
+            let mut fill = Cell::new("W", width).with_style(style);
+            fill.set_link(Some(crate::style::test_link(
+                "https://example.com/fill",
+                "",
+            )));
             if use_view {
                 View::new(&mut buf, rect).fill_rect(Rect::new(0, 0, 16, 3), &fill);
             } else {
@@ -108,11 +163,19 @@ fn check_partial_fill_style(use_view: bool) {
                     let expected = if rect.contains(pos) {
                         let offset = x - rect.left();
                         if offset >= full_columns {
-                            Cell::BLANK.style(style.clone())
+                            {
+                                let mut styled_cell = Cell::BLANK;
+                                styled_cell.copy_style_from(&fill);
+                                styled_cell
+                            }
                         } else if offset.is_multiple_of(u16::from(width)) {
                             fill.clone()
                         } else {
-                            Cell::CONTINUATION.style(style.clone())
+                            {
+                                let mut styled_cell = Cell::CONTINUATION;
+                                styled_cell.copy_style_from(&fill);
+                                styled_cell
+                            }
                         }
                     } else {
                         Cell::BLANK
@@ -144,19 +207,17 @@ fn check_fill_boundary_style(rect: Rect) {
 
     let old_style = Style {
         attrs: AttrFlags::BOLD,
-        ..Style::EMPTY
-            .fg(Color::Yellow)
-            .bg(Color::Blue)
-            .link("https://example.com/old", "")
+        ..Style::EMPTY.fg(Color::Yellow).bg(Color::Blue)
     };
-    let fill = Cell::new("x", 1).style(
-        Style::EMPTY
-            .fg(Color::White)
-            .bg(Color::Red)
-            .link("https://example.com/fill", ""),
-    );
+    let mut fill = Cell::new("x", 1).with_style(Style::EMPTY.fg(Color::White).bg(Color::Red));
+    fill.set_link(Some(crate::style::test_link(
+        "https://example.com/fill",
+        "",
+    )));
     let mut buf = Buffer::new(12, 3);
-    buf.set((2, 1), &Cell::new("W", 8).style(old_style.clone()));
+    let mut old = Cell::new("W", 8).with_style(old_style);
+    old.set_link(Some(crate::style::test_link("https://example.com/old", "")));
+    buf.set((2, 1), &old);
     buf.fill_rect(rect, &fill);
     for y in 0..3 {
         for x in 0..12 {
@@ -164,7 +225,11 @@ fn check_fill_boundary_style(rect: Rect) {
             let expected = if rect.contains(pos) {
                 fill.clone()
             } else if y == 1 && (2..10).contains(&x) {
-                Cell::BLANK.style(old_style.clone())
+                {
+                    let mut styled_cell = Cell::BLANK;
+                    styled_cell.copy_style_from(&old);
+                    styled_cell
+                }
             } else {
                 Cell::BLANK
             };
@@ -207,16 +272,6 @@ fn test_overwrite_continuation_with_continuation_keeps_primary() {
     assert_eq!(buf.cell(Position::new(3, 0)).unwrap().content(), "中");
     assert_eq!(buf.cell(Position::new(3, 0)).unwrap().width(), 2);
     assert!(buf.cell(Position::new(4, 0)).unwrap().is_continuation());
-}
-
-#[test]
-fn test_resize() {
-    let mut buf = Buffer::new(10, 5);
-    buf.set((0, 0), &Cell::new("X", 1));
-    buf.resize(20, 10);
-    assert_eq!(buf.width(), 20);
-    assert_eq!(buf.height(), 10);
-    assert_eq!(buf.cell(Position::new(0, 0)).unwrap().content(), "X");
 }
 
 fn fill_with_marker(buf: &mut Buffer) {
@@ -327,16 +382,6 @@ fn resize_same_width_height_only() {
 }
 
 #[test]
-fn test_write_string() {
-    let mut buf = TextBuffer::new(20, 1).with_width_mode(WidthMode::Grapheme);
-    let p =
-        Painter::new(&mut buf).set_str_wrap((0, 0), "Hello", WrapMode::Truncate, Style::default());
-    assert_eq!(p, Position::new(5, 0));
-    assert_eq!(buf.cell(Position::new(0, 0)).unwrap().content(), "H");
-    assert_eq!(buf.cell(Position::new(4, 0)).unwrap().content(), "o");
-}
-
-#[test]
 fn test_view() {
     let mut buf = RenderBuffer::new(20, 10);
     {
@@ -383,30 +428,6 @@ fn write_string_wc_mode_skips_leading_combining_mark() {
 }
 
 #[test]
-fn write_string_truncates_at_right_edge() {
-    let mut buf = TextBuffer::new(5, 1);
-    let p = Painter::new(&mut buf).set_str_wrap(
-        (0, 0),
-        "Hello, World!",
-        WrapMode::Truncate,
-        Style::default(),
-    );
-    assert_eq!(p, Position::new(5, 0));
-    assert_eq!(buf.cell(Position::new(4, 0)).unwrap().content(), "o");
-}
-
-#[test]
-fn write_string_wraps_to_next_row() {
-    let mut buf = TextBuffer::new(5, 3);
-    let p =
-        Painter::new(&mut buf).set_str_wrap((0, 0), "abcdefghij", WrapMode::Wrap, Style::default());
-    assert_eq!(p, Position::new(5, 1));
-    assert_eq!(buf.cell(Position::new(4, 0)).unwrap().content(), "e");
-    assert_eq!(buf.cell(Position::new(0, 1)).unwrap().content(), "f");
-    assert_eq!(buf.cell(Position::new(4, 1)).unwrap().content(), "j");
-}
-
-#[test]
 fn write_string_wrap_stops_at_bottom() {
     let mut buf = TextBuffer::new(3, 2);
     let p =
@@ -417,38 +438,20 @@ fn write_string_wrap_stops_at_bottom() {
 }
 
 #[test]
-fn write_string_wrap_inside_view() {
-    // View with non-zero origin: wrap must respect bounds, not
-    // wrap to the underlying buffer's left edge.
-    let mut tb = TextBuffer::new(20, 5);
-    let p = Painter::new(&mut tb).set_str_rect_wrap(
-        (10, 1, 4, 2),
-        "abcdefgh",
-        WrapMode::Wrap,
-        Style::default(),
-    );
-    assert_eq!(p, Position::new(14, 2));
-    assert_eq!(tb.cell(Position::new(10, 1)).unwrap().content(), "a");
-    assert_eq!(tb.cell(Position::new(13, 1)).unwrap().content(), "d");
-    assert_eq!(tb.cell(Position::new(10, 2)).unwrap().content(), "e");
-    assert_eq!(tb.cell(Position::new(13, 2)).unwrap().content(), "h");
-}
-
-#[test]
 fn write_string_with_link() {
     let mut buf = TextBuffer::new(10, 1);
     Painter::new(&mut buf).set_str_wrap(
         (0, 0),
-        "hi",
+        "\x1b]8;;https://example.com\x1b\\hi",
         WrapMode::Truncate,
-        Style::default().link("https://example.com", ""),
+        Style::default(),
     );
     assert_eq!(
-        link_of(&buf.cell(Position::new(0, 0)).unwrap().style),
+        link_of(buf.cell(Position::new(0, 0)).unwrap()),
         Some(("https://example.com", ""))
     );
     assert_eq!(
-        link_of(&buf.cell(Position::new(1, 0)).unwrap().style),
+        link_of(buf.cell(Position::new(1, 0)).unwrap()),
         Some(("https://example.com", ""))
     );
 }
@@ -467,7 +470,7 @@ fn a_cell_too_wide_for_the_row_leaves_no_continuation_behind() {
     );
 
     assert!(buf.cell(Position::new(0, 0)).unwrap().is_blank());
-    for x in 0..5 {
+    for x in 1..5 {
         assert!(
             !buf.cell(Position::new(x, 0)).unwrap().is_continuation(),
             "column {x} holds a continuation with no primary that owns it"

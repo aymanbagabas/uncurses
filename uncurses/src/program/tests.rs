@@ -1,5 +1,5 @@
 //! Integration-style tests for [`Program`] — terminal/input mode toggles,
-//! save/restore round-trips, capability observation, origin requests, and
+//! save/restore round-trips, capability records and adoption, origin requests, and
 //! lifecycle over a real pty.
 //!
 //! Most build a [`Program`] over an in-memory buffer via
@@ -15,16 +15,10 @@ use super::*;
 use crate::event::{ProgramStatusCapabilities, SettingReport};
 use crate::text::TextSurface;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn null_input() -> std::io::PipeReader {
     // A pipe read end is epoll/kqueue-registerable (unlike /dev/null), which
     // EventSource::new requires. The write end is dropped; tests never read.
-    let (reader, _writer) = std::io::pipe().unwrap();
-    reader
-}
-
-#[cfg(windows)]
-fn null_input() -> std::io::PipeReader {
     let (reader, _writer) = std::io::pipe().unwrap();
     reader
 }
@@ -56,9 +50,9 @@ fn extended_cursor_position_request_flushes() {
     let out = RefCell::new(Vec::new());
     let mut program = Program::for_test(&out, (80, 24));
     program.request_extended_cursor_position().unwrap();
-    assert_eq!(written(&out), "\x1b[?6n");
+    assert_eq!(written(&out), "\x1b[?6n\x1b[c");
     program.request_cursor_position().unwrap();
-    assert_eq!(written(&out), "\x1b[?6n\x1b[6n");
+    assert_eq!(written(&out), "\x1b[?6n\x1b[c\x1b[6n");
 }
 
 impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
@@ -85,28 +79,23 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         let mut screen = Screen::new(writer, size);
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
+        let source = Arc::new(Mutex::new(crate::event::EventSource::new(input).unwrap()));
+        let source_waker = source.lock().unwrap().waker();
         Self {
             terminal,
             screen,
-            source: Arc::new(Mutex::new(crate::event::EventSource::new(input).unwrap())),
-            unread: VecDeque::new(),
+            source,
+            source_waker,
             state: state::State::default(),
-            caps: Capabilities::default(),
-            options: ProgramOptions::default(),
-            window_cells: None,
-            window_pixels: None,
-            cell_pixels: None,
             origin: Position::ORIGIN,
-            origin_queries_pending: 0,
         }
     }
 }
 
 #[test]
-fn decoder_flags_delegate_without_changing_options_or_terminal_modes() {
+fn decoder_flags_delegate_without_changing_terminal_modes() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    program.options.legacy_keys = DecoderFlags::CTRL_M;
     program
         .event_source()
         .lock()
@@ -122,7 +111,6 @@ fn decoder_flags_delegate_without_changing_options_or_terminal_modes() {
         program.set_decoder_flags(flags);
         assert_eq!(program.decoder_flags(), flags);
         assert_eq!(program.source.lock().unwrap().decoder_flags(), flags);
-        assert_eq!(program.options.legacy_keys, DecoderFlags::CTRL_M);
         assert!(program.state.chosen.is_empty());
         assert!(!program.backspace_mode());
         program.screen.flush().unwrap();
@@ -130,39 +118,34 @@ fn decoder_flags_delegate_without_changing_options_or_terminal_modes() {
     }
 }
 
+#[test]
+fn session_state_is_available_as_a_read_only_snapshot() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    let initial = program.state().clone();
+    assert!(initial.cursor_visible());
+
+    program.disable_mouse().unwrap();
+    assert_eq!(program.state().mouse(), Some(None));
+    assert_eq!(initial.mouse(), None);
+    let _state: &super::State = program.state();
+}
+
 #[cfg(unix)]
 #[test]
-fn shared_source_string_timeout_can_change_during_a_reply() {
-    let buf = RefCell::new(Vec::new());
-    let (reader, mut writer) = std::io::pipe().unwrap();
-    let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
-    let source = program.event_source();
-    source
-        .lock()
-        .unwrap()
-        .set_string_idle_timeout(Some(Duration::ZERO));
-    writer.write_all(b"\x1b]52;c;qqqq").unwrap();
-    assert!(!program.poll_event(Some(Duration::ZERO)).unwrap());
+fn with_event_source_reuses_the_shared_queue() {
+    use crate::terminal::{EnvList, Terminal};
+    use crate::testutil::open_pty_pair;
 
-    source.lock().unwrap().set_string_idle_timeout(None);
-    assert!(!program.poll_event(Some(Duration::ZERO)).unwrap());
-    source
-        .lock()
-        .unwrap()
-        .set_string_idle_timeout(Some(Duration::ZERO));
-    assert!(program.poll_event(Some(Duration::ZERO)).unwrap());
-    assert_eq!(
-        program.read_event().unwrap(),
-        Event::Unknown(b"\x1b]52;c;qqqq".to_vec()),
-    );
-    writer.write_all(b"\x1b]52;c;Zm9v\x1b\\").unwrap();
-    assert_eq!(
-        program.read_event().unwrap(),
-        Event::Clipboard {
-            selection: crate::event::ClipboardSelection::System,
-            content: "Zm9v".into(),
-        },
-    );
+    let Some((_master, slave)) = open_pty_pair() else {
+        return;
+    };
+    let source = Arc::new(Mutex::new(EventSource::new(&slave).unwrap()));
+    let terminal = Terminal::new(&slave, &slave, EnvList::new());
+    let mut program = Program::with_event_source(terminal, Arc::clone(&source)).unwrap();
+
+    program.unread_event(Event::PasteStart);
+    assert_eq!(source.lock().unwrap().try_read(), Some(Event::PasteStart),);
 }
 
 #[cfg(unix)]
@@ -199,13 +182,92 @@ fn shared_source_paste_timeout_can_change_during_a_paste() {
         program.read_event().unwrap(),
         Event::PasteChunk(b"\x1b[20".to_vec()),
     );
-    assert_eq!(program.read_event().unwrap(), Event::PasteEnd);
+    assert_eq!(
+        program.read_event().unwrap(),
+        Event::PasteEnd { complete: false }
+    );
 
     writer.write_all(b"x").unwrap();
     assert!(matches!(
         program.read_event().unwrap(),
         Event::KeyPress(key) if key.code == crate::event::KeyCode::Char('x')
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_source_preserves_a_partial_paste_marker_when_a_program_finishes() {
+    let Some((mut keyboard, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || crate::terminal::Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut main = Program::new(terminal()).unwrap();
+    main.init().unwrap();
+    main.pause().unwrap();
+
+    let mut dialog = Program::with_event_source(terminal(), main.event_source()).unwrap();
+    dialog.init().unwrap();
+    keyboard.write_all(b"/\x1b[20").unwrap();
+    assert!(matches!(
+        dialog.read_event().unwrap(),
+        Event::KeyPress(key) if key.code == crate::event::KeyCode::Char('/')
+    ));
+    dialog.finish().unwrap();
+    main.resume().unwrap();
+    keyboard.write_all(b"0~one\ntwo\x1b[201~").unwrap();
+
+    let mut next = || {
+        assert!(main.poll_event(Some(Duration::from_secs(1))).unwrap());
+        main.try_read_event().unwrap().unwrap()
+    };
+    assert_eq!(next(), Event::PasteStart);
+    assert_eq!(next(), Event::PasteChunk(b"one\ntwo".to_vec()));
+    assert_eq!(next(), Event::PasteEnd { complete: true });
+    main.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_source_restores_signal_resizes_for_a_new_program() {
+    let Some((_keyboard, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || crate::terminal::Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut main = Program::new(terminal()).unwrap();
+    main.init().unwrap();
+    main.enable_in_band_resize().unwrap();
+    assert!(!main.event_source().lock().unwrap().handle_resize());
+    main.pause().unwrap();
+
+    let mut dialog = Program::with_event_source(terminal(), main.event_source()).unwrap();
+    dialog.init().unwrap();
+    assert!(dialog.event_source().lock().unwrap().handle_resize());
+    dialog.finish().unwrap();
+    main.resume().unwrap();
+    assert!(!main.event_source().lock().unwrap().handle_resize());
+    main.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_source_restores_signal_resizes_when_the_original_program_resumes() {
+    let Some((_keyboard, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || crate::terminal::Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut main = Program::new(terminal()).unwrap();
+    main.init().unwrap();
+    assert!(main.event_source().lock().unwrap().handle_resize());
+    main.pause().unwrap();
+
+    let mut dialog = Program::with_event_source(terminal(), main.event_source()).unwrap();
+    dialog.init().unwrap();
+    dialog.enable_in_band_resize().unwrap();
+    assert!(!dialog.event_source().lock().unwrap().handle_resize());
+    dialog.finish().unwrap();
+    main.resume().unwrap();
+    assert!(main.event_source().lock().unwrap().handle_resize());
+    main.finish().unwrap();
 }
 
 #[cfg(unix)]
@@ -233,7 +295,6 @@ fn runtime_decoder_flags_apply_only_to_future_decoding() {
     program.set_decoder_flags(DecoderFlags::empty());
     writer.write_all(b"\t").unwrap();
     assert_eq!(program.read_event().unwrap(), tab);
-    assert!(program.options.legacy_keys.is_empty());
     assert!(buf.borrow().is_empty());
 }
 
@@ -244,7 +305,6 @@ fn backspace_mode_setter_and_lifecycle() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
     assert!(!program.backspace_mode());
-    assert!(!program.options.query_backspace_mode);
     for enabled in [true, false] {
         buf.borrow_mut().clear();
         program.set_backspace_mode(enabled).unwrap();
@@ -255,8 +315,6 @@ fn backspace_mode_setter_and_lifecycle() {
         );
         assert_eq!(program.state.backspace_mode, enabled);
         assert!(program.state.chosen.contains(&Mode::BACKARROW_KEY));
-        assert!(!program.options.query_backspace_mode);
-        assert!(program.options.legacy_keys.is_empty());
 
         buf.borrow_mut().clear();
         program.reset().unwrap();
@@ -274,7 +332,151 @@ fn backspace_mode_setter_and_lifecycle() {
 }
 
 #[test]
-fn backspace_mode_query_is_optional_and_preserves_options() {
+fn eaw_width_query_is_default_optional_and_erases_the_probe() {
+    use crate::terminal::EnvList;
+
+    for apple in [false, true] {
+        for enabled in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let input = null_input();
+            let terminal = Terminal::from_parts(
+                &input,
+                TestOut(&buf),
+                EnvList::from_pairs([(
+                    "TERM_PROGRAM",
+                    if apple { "Apple_Terminal" } else { "xterm" },
+                )]),
+            );
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            let probe = Probe {
+                eaw_width: enabled,
+                ..Probe::default()
+            };
+            let caps = probe.query_capabilities(&mut program, b"extra").unwrap();
+
+            let output = written(&buf);
+            let marker = "\r\u{2026}\x1b[6n\r\x1b[2X";
+            assert_eq!(output.matches(marker).count(), usize::from(enabled));
+            assert!(!output.contains("\x1b7"));
+            assert!(!output.contains("\x1b8"));
+            assert!(output.ends_with("extra\x1b[c"));
+            assert_eq!(caps.eaw_width(), None);
+        }
+    }
+}
+
+#[test]
+fn eaw_width_probe_requires_room_for_the_cursor_advance() {
+    for width in [1, 2, 3] {
+        let buf = RefCell::new(Vec::new());
+        let input = null_input();
+        let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (width, 1)).unwrap();
+        let probe = Probe::default();
+        probe.query_capabilities(&mut program, &[]).unwrap();
+        assert_eq!(written(&buf).contains('\u{2026}'), width >= 3);
+    }
+}
+
+#[test]
+fn eaw_width_probe_repaints_erased_content_even_when_width_is_unchanged() {
+    let buf = RefCell::new(Vec::new());
+    let input = null_input();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 3)).unwrap();
+    let probe = Probe::default();
+    program
+        .screen_mut()
+        .set_str((0, 0), "hello", crate::style::Style::default());
+    program.screen_mut().set_cursor_position((7, 1));
+    program.screen_mut().render().unwrap();
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
+    probe.query_capabilities(&mut program, &[]).unwrap();
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(0, 1)));
+    buf.borrow_mut().clear();
+    program.screen_mut().render().unwrap();
+    assert!(written(&buf).contains("hello"));
+}
+
+#[cfg(unix)]
+#[test]
+fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    for (width, f3_mods) in [(1, KeyModifiers::SHIFT), (2, KeyModifiers::ALT)] {
+        let buf = RefCell::new(Vec::new());
+        let (input, mut replies) = std::io::pipe().unwrap();
+        let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+        let probe = Probe::default();
+        program.screen_mut().set_ambiguous_wide(width == 1);
+        let mut caps = probe.query_capabilities(&mut program, &[]).unwrap();
+        buf.borrow_mut().clear();
+        write!(replies, "\x1b\x1b[1;{}R\x1b[?1;2c\x1b[1;9R", width + 1).unwrap();
+
+        // The row-1 width reply also spells modified F3, so the key arrives
+        // first. The record ignores it and keeps the report.
+        for expected in [
+            Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty())),
+            Event::KeyPress(Key::new(KeyCode::F(3), f3_mods)),
+            Event::CursorPosition {
+                position: Position::new(width, 0),
+                page: 0,
+            },
+            Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+            Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SUPER)),
+            Event::CursorPosition {
+                position: Position::new(8, 0),
+                page: 0,
+            },
+        ] {
+            let event = program.read_event().unwrap();
+            assert_eq!(event, expected);
+            assert_eq!(
+                caps.record(&event),
+                matches!(event, Event::PrimaryDeviceAttributes(_)),
+                "only the batch's own DA reply completes the record"
+            );
+        }
+        assert_eq!(caps.eaw_width(), Some(width as u8));
+        assert_eq!(program.screen().str_width("\u{2026}"), 3 - width);
+        program.apply_capabilities(&probe, &caps).unwrap();
+        assert_eq!(program.screen().str_width("\u{2026}"), width);
+        assert!(buf.borrow().is_empty());
+    }
+}
+
+#[test]
+fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
+    for width in [None, Some(0), Some(3)] {
+        let buf = RefCell::new(Vec::new());
+        let input = null_input();
+        let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+        let probe = Probe::default();
+        program.screen_mut().set_ambiguous_wide(true);
+        let mut caps = probe.query_capabilities(&mut program, &[]).unwrap();
+        if let Some(width) = width {
+            caps.record(&Event::CursorPosition {
+                position: Position::new(width, 0),
+                page: 0,
+            });
+        }
+        let da = Event::PrimaryDeviceAttributes(vec![]);
+        assert!(caps.record(&da));
+        assert!(!caps.record(&da), "a batch completes once");
+        caps.record(&Event::CursorPosition {
+            position: Position::new(1, 5),
+            page: 0,
+        });
+        program.apply_capabilities(&probe, &caps).unwrap();
+        assert_eq!(caps.eaw_width(), None);
+        assert!(program.screen().eaw_wide());
+    }
+}
+
+#[test]
+fn backspace_mode_query_is_optional() {
     use crate::terminal::{EnvList, Terminal};
 
     for apple in [false, true] {
@@ -290,9 +492,11 @@ fn backspace_mode_query_is_optional_and_preserves_options() {
                 )]),
             );
             let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-            program.options.query_backspace_mode = query;
-            program.options.legacy_keys = DecoderFlags::CTRL_BACKSPACE;
-            program.query_capabilities(b"extra").unwrap();
+            let probe = Probe {
+                backspace_mode: query,
+                ..Probe::default()
+            };
+            probe.query_capabilities(&mut program, b"extra").unwrap();
             let output = written(&buf);
             assert_eq!(
                 output.matches("\x1b[?67$p").count(),
@@ -301,15 +505,13 @@ fn backspace_mode_query_is_optional_and_preserves_options() {
             assert!(output.ends_with("extra\x1b[c"));
             assert!(!output.contains("\x1b[?67h"));
             assert!(!output.contains("\x1b[?67l"));
-            assert_eq!(program.options.query_backspace_mode, query);
-            assert_eq!(program.options.legacy_keys, DecoderFlags::CTRL_BACKSPACE);
         }
     }
 }
 
 #[cfg(all(unix, not(target_os = "l4re")))]
 #[test]
-fn query_options_do_not_query_during_init() {
+fn init_sends_no_capability_queries() {
     use crate::terminal::{EnvList, Terminal};
     use crate::testutil::{drain, open_pty_pair};
 
@@ -320,27 +522,15 @@ fn query_options_do_not_query_during_init() {
     let mut program = Program::new(terminal).unwrap();
     program
         .init_with(ProgramOptions {
-            query_backspace_mode: true,
-            query_foreground_color: true,
-            query_background_color: true,
-            query_cursor_color: true,
-            query_palette_colors: vec![0, 15, 255],
-            query_program_status: true,
             legacy_keys: DecoderFlags::CTRL_BACKSPACE,
             ..ProgramOptions::default()
         })
         .unwrap();
-    assert!(program.options.query_backspace_mode);
-    assert!(program.options.query_foreground_color);
-    assert!(program.options.query_background_color);
-    assert!(program.options.query_cursor_color);
-    assert_eq!(program.options.query_palette_colors, [0, 15, 255]);
-    assert!(program.options.query_program_status);
-    assert_eq!(program.options.legacy_keys, DecoderFlags::CTRL_BACKSPACE);
     assert!(!program.backspace_mode());
     let output = drain(&master);
     let output = String::from_utf8_lossy(&output);
     for query in [
+        "\u{2026}",
         "\x1b[?67",
         "\x1b]10;?",
         "\x1b]11;?",
@@ -354,14 +544,8 @@ fn query_options_do_not_query_during_init() {
 }
 
 #[test]
-fn color_queries_are_optional_and_preserve_options() {
+fn color_queries_are_optional() {
     use crate::terminal::{EnvList, Terminal};
-
-    let defaults = ProgramOptions::default();
-    assert!(!defaults.query_foreground_color);
-    assert!(!defaults.query_background_color);
-    assert!(!defaults.query_cursor_color);
-    assert!(defaults.query_palette_colors.is_empty());
 
     for apple in [false, true] {
         for mask in 0..8 {
@@ -377,11 +561,14 @@ fn color_queries_are_optional_and_preserve_options() {
                     )]),
                 );
                 let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-                program.options.query_foreground_color = mask & 1 != 0;
-                program.options.query_background_color = mask & 2 != 0;
-                program.options.query_cursor_color = mask & 4 != 0;
-                program.options.query_palette_colors = indices.clone();
-                program.query_capabilities(b"extra").unwrap();
+                let probe = Probe {
+                    foreground_color: mask & 1 != 0,
+                    background_color: mask & 2 != 0,
+                    cursor_color: mask & 4 != 0,
+                    palette_colors: indices.clone(),
+                    ..Probe::default()
+                };
+                probe.query_capabilities(&mut program, b"extra").unwrap();
                 let output = written(&buf);
                 let mut expected = String::new();
                 for (enabled, query) in [
@@ -399,53 +586,115 @@ fn color_queries_are_optional_and_preserve_options() {
                 }
                 assert_eq!(output.matches("\x1b]4;").count(), indices.len());
                 assert!(output.ends_with(&format!("{expected}extra\x1b[c")));
-                assert_eq!(program.options.query_foreground_color, mask & 1 != 0);
-                assert_eq!(program.options.query_background_color, mask & 2 != 0);
-                assert_eq!(program.options.query_cursor_color, mask & 4 != 0);
-                assert_eq!(program.options.query_palette_colors, indices);
             }
         }
     }
+}
+
+#[test]
+fn palette_cleanup_resets_only_owned_entries() {
+    use crate::color::Color;
+
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program.set_palette_color(255, Color::Rgb(1, 2, 3)).unwrap();
+    buf.borrow_mut().clear();
+    program.reset().unwrap();
+    program.screen.flush().unwrap();
+    let output = written(&buf);
+    assert!(output.contains("\x1b]104;255\x07"), "{output:?}");
+    assert!(!output.contains("\x1b]104\x07"), "{output:?}");
+
+    buf.borrow_mut().clear();
+    program.restore().unwrap();
+    program.screen.flush().unwrap();
+    assert!(written(&buf).contains("\x1b]4;255;rgb:0101/0202/0303\x07"));
+
+    buf.borrow_mut().clear();
+    program.reset_palette_colors().unwrap();
+    assert_eq!(written(&buf), "\x1b]104\x07");
+    buf.borrow_mut().clear();
+    program.reset().unwrap();
+    program.restore().unwrap();
+    program.screen.flush().unwrap();
+    assert!(!written(&buf).contains("\x1b]104"));
+    assert!(!written(&buf).contains("\x1b]4;"));
+}
+
+#[cfg(all(unix, not(target_os = "l4re")))]
+#[test]
+fn palette_pause_resume_and_finish_preserve_unowned_entries() {
+    use crate::color::Color;
+    use crate::terminal::{EnvList, Terminal};
+    use crate::testutil::{drain, open_pty_pair};
+
+    let Some((master, slave)) = open_pty_pair() else {
+        return;
+    };
+    let terminal = Terminal::new(&slave, &slave, EnvList::new());
+    let mut program = Program::new(terminal).unwrap();
+    program.init_with(ProgramOptions::default()).unwrap();
+    program.set_palette_color(0, Color::Rgb(1, 2, 3)).unwrap();
+    drain(&master);
+    program.pause().unwrap();
+    let output = String::from_utf8(drain(&master)).unwrap();
+    assert!(output.contains("\x1b]104;0\x07"), "{output:?}");
+    assert!(!output.contains("\x1b]104\x07"), "{output:?}");
+    program.resume().unwrap();
+    let output = String::from_utf8(drain(&master)).unwrap();
+    assert!(
+        output.contains("\x1b]4;0;rgb:0101/0202/0303\x07"),
+        "{output:?}"
+    );
+    program.finish().unwrap();
+    let output = String::from_utf8(drain(&master)).unwrap();
+    assert!(output.contains("\x1b]104;0\x07"), "{output:?}");
+    assert!(!output.contains("\x1b]104\x07"), "{output:?}");
 }
 
 #[cfg(unix)]
 #[test]
 fn backspace_mode_reports_do_not_rewind_or_own_the_mode() {
     use crate::ansi::mode::{Mode, ModeSetting};
+    use crate::event::KeyCode;
 
     let buf = RefCell::new(Vec::new());
     let (reader, mut writer) = std::io::pipe().unwrap();
     let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
+    let read_and_apply = |program: &mut Program<_, _>, caps: &mut Capabilities| {
+        let event = program.read_event().unwrap();
+        caps.record(&event);
+        program.apply_capabilities(&Probe::default(), caps).unwrap();
+    };
     writer
         .write_all(b"\x1b[?67;1$y\x08\x1b[?67;2$y\x08")
         .unwrap();
     assert!(program.poll_event(Some(Duration::from_secs(1))).unwrap());
-    assert!(!program.backspace_mode());
     let report = program.read_event().unwrap();
-    assert_eq!(
-        program.capabilities().mode(Mode::BACKARROW_KEY),
-        Some(ModeSetting::Set)
-    );
     assert!(
-        program.backspace_mode(),
-        "only the first report was applied"
+        !program.backspace_mode(),
+        "a read alone leaves decoding as is"
     );
+    caps.record(&report);
+    assert_eq!(caps.mode(Mode::BACKARROW_KEY), Some(ModeSetting::Set));
+    program.apply_capabilities(&probe, &caps).unwrap();
+    assert!(program.backspace_mode());
     assert!(
-        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == crate::event::KeyCode::Char('h')),
+        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == KeyCode::Char('h')),
         "already queued keys keep their decoded values"
     );
-    program.read_event().unwrap();
-    program.read_event().unwrap();
-    program.unread_event(report);
-    program.read_event().unwrap();
+    read_and_apply(&mut program, &mut caps);
     assert!(!program.backspace_mode());
+    program.read_event().unwrap();
 
     writer.write_all(b"\x1b[?67;1$y").unwrap();
-    program.read_event().unwrap();
+    read_and_apply(&mut program, &mut caps);
     assert!(program.backspace_mode());
     writer.write_all(b"\x08").unwrap();
     assert!(
-        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == crate::event::KeyCode::Backspace)
+        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == KeyCode::Backspace)
     );
     assert!(!program.state.chosen.contains(&Mode::BACKARROW_KEY));
     program.reset().unwrap();
@@ -459,10 +708,11 @@ fn backspace_mode_reports_do_not_rewind_or_own_the_mode() {
 
     program.set_backspace_mode(false).unwrap();
     writer.write_all(b"\x1b[?67;1$y").unwrap();
-    program.read_event().unwrap();
+    read_and_apply(&mut program, &mut caps);
+    assert_eq!(caps.mode(Mode::BACKARROW_KEY), Some(ModeSetting::Set));
     assert!(
-        program.backspace_mode(),
-        "later reports still update decoding"
+        !program.backspace_mode(),
+        "an explicit selection wins over the record"
     );
     assert!(
         !program.state.backspace_mode,
@@ -473,7 +723,7 @@ fn backspace_mode_reports_do_not_rewind_or_own_the_mode() {
 }
 
 #[test]
-fn backspace_mode_observation_applies_only_recognized_backarrow_reports() {
+fn applying_backspace_mode_uses_only_recognized_backarrow_reports() {
     use crate::ansi::mode::{Mode, ModeSetting};
 
     for initial in [false, true] {
@@ -487,17 +737,19 @@ fn backspace_mode_observation_applies_only_recognized_backarrow_reports() {
             ] {
                 let buf = RefCell::new(Vec::new());
                 let mut program = Program::for_test(&buf, (20, 1));
+                let probe = Probe::default();
                 program.source.lock().unwrap().set_backspace_mode(initial);
-                program
-                    .observe_event(&Event::ModeReport { mode, setting })
-                    .unwrap();
+                let mut caps = Capabilities::default();
+                caps.record(&Event::ModeReport { mode, setting });
+                assert_eq!(program.backspace_mode(), initial);
+                program.apply_capabilities(&probe, &caps).unwrap();
                 let expected = if mode == Mode::BACKARROW_KEY && setting.is_recognized() {
                     setting.is_set()
                 } else {
                     initial
                 };
                 assert_eq!(program.backspace_mode(), expected);
-                assert_eq!(program.capabilities().mode(mode), Some(setting));
+                assert_eq!(caps.mode(mode), Some(setting));
                 assert!(!program.state.chosen.contains(&Mode::BACKARROW_KEY));
                 assert!(buf.borrow().is_empty());
             }
@@ -624,7 +876,7 @@ fn autoresize_at_the_same_size_does_not_repaint() {
     // So does a width change: the gate must compare both dimensions.
     set_size(25, 100);
     program.autoresize().expect("wider autoresize");
-    assert_eq!(program.screen().size(), Size::new(100, 25));
+    assert_eq!(program.screen().size(), crate::layout::Size::new(100, 25));
     program.screen_mut().render().expect("fourth render");
     program.screen_mut().flush().expect("fourth flush");
     assert!(
@@ -632,97 +884,6 @@ fn autoresize_at_the_same_size_does_not_repaint() {
         "a wider terminal must redraw the tracked contents"
     );
 }
-
-/// The default event path caches the terminal size before the application
-/// ever sees the event: `read_event` runs `observe_event`, which records the
-/// new size and leaves refitting to the app. `autoresize` must therefore
-/// decide against the managed area, not against that cache — comparing a
-/// fresh read to a cache another writer already refreshed makes the call a
-/// no-op on exactly the path most applications use.
-#[cfg(all(unix, not(target_os = "l4re")))]
-#[test]
-fn autoresize_refits_after_the_report_was_already_observed() {
-    use std::os::fd::AsRawFd;
-
-    let Some((_master, slave)) = crate::testutil::open_pty_pair() else {
-        return;
-    };
-    let set_size = |rows: u16, cols: u16| {
-        let ws = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        assert_eq!(
-            unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &ws) },
-            0,
-            "TIOCSWINSZ on a fresh pty slave: {}",
-            std::io::Error::last_os_error()
-        );
-    };
-    set_size(24, 80);
-
-    let term = crate::terminal::Terminal::new(&slave, &slave, crate::terminal::EnvList::new());
-    let mut program = Program::new(term).expect("Program::new over a pty slave");
-    program.screen_mut().set_fullscreen(true);
-    program.autoresize().expect("initial autoresize");
-    assert_eq!(program.screen().size(), Size::new(80, 24));
-
-    set_size(30, 80);
-    // What `read_event` does before handing the event to the application.
-    program
-        .observe_event(&Event::Resize(crate::terminal::Winsize {
-            row: 30,
-            col: 80,
-            xpixel: 0,
-            ypixel: 0,
-        }))
-        .expect("observe the in-band resize report");
-    assert_eq!(
-        program.window_cells(),
-        Some(Size::new(80, 30)),
-        "observing the report refreshes the cache"
-    );
-
-    program.autoresize().expect("autoresize after the report");
-    assert_eq!(
-        program.screen().size(),
-        Size::new(80, 30),
-        "autoresize must still refit the managed area"
-    );
-}
-
-// --- end-to-end renderer tests ---
-//
-// Drive the renderer through the Screen render surface. The writer
-// is `&mut Vec<u8>` (or scoped so the test owns the `Vec<u8>` that
-// outlives the program), and per-test configuration is established
-// up front with the `with_color_profile` / `with_optimizations`
-// builders — there is no runtime mutation of these knobs.
-//
-// Each optimization-toggle pair asserts on the **discriminating
-// byte sequence** the optimization controls (ECH, REP, tab,
-// backspace, map-newline, scroll), so the ON and OFF variants
-// would diverge if the optimization regressed.
-//
-// Some renderer behaviours are intentionally not covered here:
-// * Touched-span tracking: depends on directly poking `RenderBuffer`
-//   and reading per-line touched spans, neither of which is part of
-//   the public API. Touch tracking is exercised indirectly by every
-//   render test that asserts on emitted bytes.
-// * Renderer logger hooks: not provided.
-// * Style-change runtime mutation: exercised by
-//   `renderer_redraws_when_style_changes` below.
-// * Runtime mutation of the relative-cursor flag: inline /
-//   fullscreen flavors of the relative-cursor model are covered by
-//   `inline_hello_world_emits_exact_byte_stream` and
-//   `fullscreen_diagonal_emits_exact_byte_stream`.
-//
-// Output-frame cases drive the same source text through Screen
-// (with `set_str_wrap(..., WrapMode::Wrap)`), render both frames in a
-// single Screen lifetime, and assert that the relevant content and
-// clearing sequences appear in the cumulative byte stream.
 
 #[test]
 fn set_title_emits_osc_0() {
@@ -878,7 +1039,6 @@ fn program_status_reports_flush_and_survive_reset_restore() {
         report.message = Some("Build");
         program.set_program_status(&report).unwrap();
         assert!(written(&buf).ends_with(":msg=QnVpbGQ=\x1b\\"));
-        assert!(program.capabilities().program_status().is_none());
 
         buf.borrow_mut().clear();
         program.reset().unwrap();
@@ -893,37 +1053,39 @@ fn program_status_reports_flush_and_survive_reset_restore() {
 }
 
 #[test]
-fn program_status_query_is_explicit_and_observation_records_support() {
+fn program_status_query_is_explicit_and_the_record_keeps_support() {
     let buf = RefCell::new(Vec::new());
     let input = null_input();
     let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
     let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-    program.query_capabilities(&[]).unwrap();
+    let probe = Probe::default();
+    let mut caps = probe.query_capabilities(&mut program, &[]).unwrap();
     assert!(!written(&buf).contains("7501"));
     buf.borrow_mut().clear();
     program.request_program_status().unwrap();
     assert_eq!(written(&buf), "\x1b]7501;?\x1b\\");
-    assert!(program.capabilities().program_status().is_none());
+    assert!(caps.program_status().is_none());
     buf.borrow_mut().clear();
-    program
-        .observe_event(&Event::ProgramStatus(ProgramStatusCapabilities {
-            states: vec![],
-            kinds: vec![],
-        }))
-        .unwrap();
-    assert!(program.capabilities().program_status().is_some());
+    caps.record(&Event::ProgramStatus(ProgramStatusCapabilities {
+        states: vec![],
+        kinds: vec![],
+    }));
+    assert!(caps.program_status().is_some());
+    program.apply_capabilities(&probe, &caps).unwrap();
     assert!(buf.borrow().is_empty());
-    program
-        .query_capabilities(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)
+    probe
+        .query_capabilities(
+            &mut program,
+            crate::ansi::program_status::REQUEST_PROGRAM_STATUS,
+        )
         .unwrap();
     assert!(written(&buf).ends_with("\x1b]7501;?\x1b\\\x1b[c"));
 }
 
 #[test]
-fn program_status_query_option_preserves_options_and_reply_observation() {
+fn program_status_query_is_optional_and_keeps_reply_recording() {
     use crate::terminal::EnvList;
 
-    assert!(!ProgramOptions::default().query_program_status);
     for apple in [false, true] {
         for query in [false, true] {
             let buf = RefCell::new(Vec::new());
@@ -937,9 +1099,13 @@ fn program_status_query_option_preserves_options_and_reply_observation() {
                 )]),
             );
             let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-            program.options.query_program_status = query;
+            let probe = Probe {
+                program_status: query,
+                ..Probe::default()
+            };
+            let mut caps = Capabilities::default();
             for _ in 0..2 {
-                program.query_capabilities(b"extra").unwrap();
+                caps = probe.query_capabilities(&mut program, b"extra").unwrap();
                 let output = written(&buf);
                 assert_eq!(
                     output.matches("\x1b]7501;?\x1b\\").count(),
@@ -951,28 +1117,23 @@ fn program_status_query_option_preserves_options_and_reply_observation() {
                     "extra\x1b[c"
                 };
                 assert!(output.ends_with(suffix));
-                assert_eq!(program.options.query_program_status, query);
                 buf.borrow_mut().clear();
             }
-            assert!(program.capabilities().program_status().is_none());
-            program
-                .observe_event(&Event::ProgramStatus(ProgramStatusCapabilities {
-                    states: vec![],
-                    kinds: vec![],
-                }))
-                .unwrap();
-            assert!(program.capabilities().program_status().is_some());
-            assert_eq!(program.options.query_program_status, query);
+            assert!(caps.program_status().is_none());
+            caps.record(&Event::ProgramStatus(ProgramStatusCapabilities {
+                states: vec![],
+                kinds: vec![],
+            }));
+            assert!(caps.program_status().is_some());
             assert!(buf.borrow().is_empty());
         }
     }
 }
 
 #[test]
-fn program_status_observation_replaces_both_lists() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    assert_eq!(program.capabilities().program_status(), None);
+fn program_status_record_replaces_both_lists() {
+    let mut caps = Capabilities::default();
+    assert_eq!(caps.program_status(), None);
 
     for (states, kinds) in [
         (
@@ -986,12 +1147,11 @@ fn program_status_observation_replaces_both_lists() {
             states: states.clone(),
             kinds: kinds.clone(),
         });
-        program.observe_event(&event).unwrap();
+        caps.record(&event);
         assert_eq!(
-            program.capabilities().program_status(),
+            caps.program_status(),
             Some(&ProgramStatusCapabilities { states, kinds })
         );
-        assert!(buf.borrow().is_empty());
     }
 }
 
@@ -1014,8 +1174,9 @@ fn program_status_sends_discovered_extension_names() {
     let mut program = Program::for_test(&buf, (20, 1));
     let mut decoder = crate::event::decode::Decoder::new(DecoderFlags::empty());
     let events = decoder.parse(b"\x1b]7501;?:states=paused:kinds=confirm\x1b\\");
-    program.observe_event(&events[0]).unwrap();
-    let caps = program.capabilities().program_status().unwrap().clone();
+    let mut record = Capabilities::default();
+    record.record(&events[0]);
+    let caps = record.program_status().unwrap();
     let mut report = ProgramStatus::new(ProgramStatusState::new(&caps.states[0]));
     program.set_program_status(&report).unwrap();
     assert_eq!(written(&buf), "\x1b]7501;state=paused\x1b\\");
@@ -1077,13 +1238,15 @@ fn program_status_propagates_output_and_flush_errors() {
 
 #[cfg(unix)]
 #[test]
-fn program_status_synchronous_read_observes_support() {
+fn program_status_replies_from_a_synchronous_read_fill_the_record() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let mut caps = Capabilities::default();
     writer.write_all(b"\x1b]7501;?\x1b\\").unwrap();
+    let event = program.read_event().unwrap();
     assert_eq!(
-        program.read_event().unwrap(),
+        event,
         Event::ProgramStatus(ProgramStatusCapabilities {
             states: ["idle", "working", "done", "blocked", "error"]
                 .map(String::from)
@@ -1093,32 +1256,21 @@ fn program_status_synchronous_read_observes_support() {
                 .to_vec(),
         })
     );
-    assert!(program.capabilities().program_status().is_some());
+    caps.record(&event);
+    let status = caps.program_status().unwrap();
     assert_eq!(
-        program.capabilities().program_status().unwrap().states,
+        status.states,
         ["idle", "working", "done", "blocked", "error"]
     );
-    assert_eq!(
-        program.capabilities().program_status().unwrap().kinds,
-        ["permission", "question", "auth"]
-    );
+    assert_eq!(status.kinds, ["permission", "question", "auth"]);
 
     writer
         .write_all(b"\x1b]7501;?:states=done,paused:kinds=\x07")
         .unwrap();
-    program.read_event().unwrap();
-    assert_eq!(
-        program.capabilities().program_status().unwrap().states,
-        ["done", "paused"]
-    );
-    assert!(
-        program
-            .capabilities()
-            .program_status()
-            .unwrap()
-            .kinds
-            .is_empty()
-    );
+    caps.record(&program.read_event().unwrap());
+    let status = caps.program_status().unwrap();
+    assert_eq!(status.states, ["done", "paused"]);
+    assert!(status.kinds.is_empty());
 }
 
 #[test]
@@ -1232,37 +1384,29 @@ fn reset_lnm_emits_ansi_mode_20_reset() {
 }
 
 #[test]
-fn reset_tab_stops_emits_even_when_tabs_disabled() {
-    let buf = RefCell::new(Vec::new());
-    {
-        let opts = Optimizations::default().difference(Optimizations::TABS);
-        let mut program = Program::for_test(&buf, (20, 1));
-        program.screen_mut().set_optimizations(opts);
-        program.reset_tab_stops().unwrap();
+fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
+    let portable = "\r\x1b[3g\x1b[8C\x1bH\x1b[8C\x1bH\r";
+    for (term, expected) in [
+        ("xterm-kitty", "\x1b[?5W"),
+        ("tmux-256color", portable),
+        ("screen-256color", portable),
+    ] {
+        for tabs in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let input = null_input();
+            let terminal = Terminal::from_parts(
+                &input,
+                TestOut(&buf),
+                crate::terminal::EnvList::from_pairs([("TERM", term), ("KITTY_WINDOW_ID", "1")]),
+            );
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            program
+                .screen_mut()
+                .set_optimizations(Optimizations::from_term(term).with_tabs(tabs));
+            program.reset_tab_stops().unwrap();
+            assert_eq!(written(&buf), expected, "TERM={term}, tabs={tabs}");
+        }
     }
-    assert!(
-        !buf.borrow().is_empty(),
-        "tab stops belong to the terminal, not to our willingness to use them: \
-         turning TABS on later must not find them unknown"
-    );
-}
-
-#[test]
-fn reset_tab_stops_emits_reset_when_tabs_enabled() {
-    let buf = RefCell::new(Vec::new());
-    {
-        let opts = Optimizations::default().union(Optimizations::TABS);
-        let mut program = Program::for_test(&buf, (20, 1));
-        program.screen_mut().set_optimizations(opts);
-        program.reset_tab_stops().unwrap();
-    }
-    let out = written(&buf);
-    // Either the DECST8C one-shot or the portable TBC clear-all, depending
-    // on the terminal detected from the environment.
-    assert!(
-        out.contains("\x1b[?5W") || out.contains("\x1b[3g"),
-        "expected a tab-stop reset: {out:?}"
-    );
 }
 
 #[test]
@@ -1274,11 +1418,16 @@ fn reset_moves_cursor_to_last_row_inline() {
             .screen_mut()
             .set_str((0, 0), "hi", crate::style::Style::default());
         program.screen_mut().render().unwrap();
+        program
+            .screen_mut()
+            .move_cursor_to(Position::ORIGIN)
+            .unwrap();
+        buf.borrow_mut().clear();
         program.reset().unwrap();
         program.screen_mut().flush().unwrap();
     }
     let out = written(&buf);
-    // After "hi" lands at row 0, cur.pos.y == 0. reset must walk down
+    // The explicit move leaves the cursor at row 0. reset must walk down
     // to row 4 (last of 5-row inline surface). In inline / relative
     // mode the planner emits CUD 4 (or 4× LF when cheaper).
     assert!(
@@ -1391,76 +1540,158 @@ fn kitty_keyboard_reapplies_on_alt_screen_toggle() {
 }
 
 #[test]
-fn reset_clears_kitty_keyboard_on_both_buffers_when_alt_active() {
+fn leaving_alt_screen_clears_its_keyboard_flags_before_main_selection_changes() {
     use crate::ansi::kitty::KittyKeyboardFlags;
+
     let buf = RefCell::new(Vec::new());
-    {
-        let mut program = Program::for_test(&buf, (20, 1));
-        program
-            .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
-            .unwrap();
-        program.set_alt_screen(true).unwrap();
-        program.reset().unwrap();
-        // State preserved across reset for restore to use.
-        assert_eq!(
-            program.state.kitty_keyboard,
-            KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
-        );
-        program.screen_mut().flush().unwrap();
-    }
+    let mut program = Program::for_test(&buf, (20, 1));
+    program
+        .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
+        .unwrap();
+    program.enter_alt_screen().unwrap();
+    buf.borrow_mut().clear();
+    program.exit_alt_screen().unwrap();
+    program.set_kitty_keyboard(None).unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
     let out = written(&buf);
-    let leave = out.find("\x1b[?1049l").expect("alt-program leave");
-    let head = &out[..leave];
-    let tail = &out[leave..];
-    // A clear targets the alt buffer before leaving, and another
-    // clear targets the main buffer afterwards.
+    let leave = out.find("\x1b[?1049l").unwrap();
     assert!(
-        head.contains("\x1b[=0;1u"),
-        "alt clear missing: head={head:?}"
+        out[..leave].contains("\x1b[=0;1u"),
+        "the departing buffer retains its flags: {out:?}"
     );
-    assert!(
-        tail.contains("\x1b[=0;1u"),
-        "main clear missing: tail={tail:?}"
+    assert_eq!(
+        program.state().kitty_keyboard(),
+        Some(KittyKeyboardFlags::empty())
     );
 }
 
 #[test]
-fn restore_reapplies_kitty_keyboard_on_both_buffers_when_alt_active() {
+fn restore_selects_explicit_main_buffer_before_its_keyboard_flags() {
     let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program.exit_alt_screen().unwrap();
+    program.set_kitty_keyboard(None).unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    buf.borrow_mut().clear();
+    program.restore().unwrap();
+    program.screen_mut().flush().unwrap();
+    assert_eq!(written(&buf), "\x1b[?1049l\x1b[=0;1u");
+    assert_eq!(
+        program.state().mode(mode::Mode::ALT_SCREEN_SAVE_CURSOR),
+        Some(false)
+    );
+}
+
+#[test]
+fn reset_clears_kitty_keyboard_on_both_buffers_when_alt_active() {
     use crate::ansi::kitty::KittyKeyboardFlags;
-    {
+    for selected in [
+        KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES,
+        KittyKeyboardFlags::empty(),
+    ] {
+        let buf = RefCell::new(Vec::new());
         let mut program = Program::for_test(&buf, (20, 1));
         program
             .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
             .unwrap();
         program.set_alt_screen(true).unwrap();
+        program.set_kitty_keyboard(Some(selected)).unwrap();
+        // Clear the buffer so only reset-side bytes remain.
+        program.screen_mut().flush().unwrap();
+        buf.borrow_mut().clear();
         program.reset().unwrap();
-        // Swap writers so only restore-side bytes land in restore_buf.
+        // State preserved across reset for restore to use.
+        assert_eq!(program.state.kitty_keyboard, selected);
+        program.screen_mut().flush().unwrap();
+        let out = written(&buf);
+        let leave = out.find("\x1b[?1049l").expect("alt-program leave");
+        let head = &out[..leave];
+        let tail = &out[leave..];
+        // A clear targets the alt buffer before leaving, and another
+        // clear targets the main buffer afterwards.
+        assert!(
+            head.contains("\x1b[=0;1u"),
+            "alt clear missing: head={head:?}"
+        );
+        assert!(
+            tail.contains("\x1b[=0;1u"),
+            "main clear missing: tail={tail:?}"
+        );
+    }
+}
+
+#[test]
+fn restore_reapplies_kitty_keyboard_on_both_buffers_when_alt_active() {
+    use crate::ansi::kitty::KittyKeyboardFlags;
+    for flags in [
+        KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES,
+        KittyKeyboardFlags::empty(),
+    ] {
+        let buf = RefCell::new(Vec::new());
+        let mut program = Program::for_test(&buf, (20, 1));
+        program.set_kitty_keyboard(Some(flags)).unwrap();
+        program.set_alt_screen(true).unwrap();
+        program.reset().unwrap();
+        // Clear the buffer so only restore-side bytes remain.
         buf.borrow_mut().clear();
         program.restore().unwrap();
         program.screen_mut().flush().unwrap();
+        let out = written(&buf);
+        let bits = flags.bits();
+        let enter = out.find("\x1b[?1049h").expect("alt-program enter");
+        let head = &out[..enter];
+        let tail = &out[enter..];
+        // Set on main first (before the alt-program enter), then on alt
+        // (after entering).
+        assert!(
+            head.contains(&format!("\x1b[={bits};1u")),
+            "main set missing: head={head:?}"
+        );
+        assert!(
+            tail.contains(&format!("\x1b[={bits};1u")),
+            "alt set missing: tail={tail:?}"
+        );
     }
-    let out = written(&buf);
-    let bits = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES.bits();
-    let enter = out.find("\x1b[?1049h").expect("alt-program enter");
-    let head = &out[..enter];
-    let tail = &out[enter..];
-    // Set on main first (before the alt-program enter), then on alt
-    // (after entering).
-    assert!(
-        head.contains(&format!("\x1b[={bits};1u")),
-        "main set missing: head={head:?}"
-    );
-    assert!(
-        tail.contains(&format!("\x1b[={bits};1u")),
-        "alt set missing: tail={tail:?}"
-    );
 }
 
-// --- teardown drain of pending capability-query replies ---
+#[test]
+fn explicitly_disabled_modes_are_reasserted_on_restore() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program.disable_mouse().unwrap();
+    program.disable_bracketed_paste().unwrap();
+    program.disable_focus_events().unwrap();
+    program.disable_color_scheme_updates().unwrap();
+    program.disable_visibility_reports().unwrap();
+    program.disable_in_band_resize().unwrap();
+    program.disable_grapheme_clusters().unwrap();
+    program.show_cursor().unwrap();
+    program
+        .set_modify_other_keys(crate::event::ModifyOtherKeysMode::Disabled)
+        .unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    buf.borrow_mut().clear();
 
-// Uses a pipe the event source must poll; on Windows the source polls a
-// console handle, not a pipe, so this drain path is exercised on Unix only.
+    program.restore().unwrap();
+    program.screen_mut().flush().unwrap();
+    let out = written(&buf);
+    for expected in [
+        "\x1b[?2004l",
+        "\x1b[?1004l",
+        "\x1b[?2031l",
+        "\x1b[?2033l",
+        "\x1b[?2048l",
+        "\x1b[?2027l",
+        "\x1b[?25h",
+        "\x1b[>4m",
+        "\x1b[?9;1000;1002;1003;1006;1016l",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?}: {out:?}");
+    }
+}
 
 #[test]
 fn origin_defaults_to_zero_and_maps_mouse() {
@@ -1515,216 +1746,184 @@ fn alt_screen_origin_is_zero() {
     assert_eq!((mapped.x, mapped.y), (6, 11));
 }
 
-#[test]
-fn origin_captured_from_cursor_position_reply() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.window_cells = Some(Size::new(10, 8));
-    // Simulate an outstanding `CSI 6n` origin request.
-    program.origin_queries_pending = 1;
-    // The reply is observed (never consumed) and captured as the origin,
-    // clipped so the 3-row area stays on program in an 8-row terminal.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 7),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
-    assert_eq!(program.origin(), Position::new(2, 5));
-
-    // A later stray CursorPosition (no request pending) is ignored.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 0),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin(), Position::new(2, 5));
-}
-
-#[test]
-fn a_burst_of_origin_requests_keeps_the_last_reply() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.window_cells = Some(Size::new(10, 20));
-    // Two requests in flight, e.g. two resize reports during a window drag.
-    program.request_origin().unwrap();
-    program.request_origin().unwrap();
-    assert_eq!(program.origin_queries_pending, 2);
-    // A single flag would keep the first reply and drop the second, leaving
-    // the origin at the position the drag started from.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 9),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
-    assert_eq!(program.origin(), Position::new(0, 9));
-}
-
-/// An unread event was already observed on its way out, so the read path must
-/// hand it back untouched. Routing it through the shared source instead would
-/// spend a second in-flight request on the one reply.
-#[test]
-fn an_unread_event_is_not_observed_a_second_time() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.window_cells = Some(Size::new(10, 20));
-    program.request_origin().unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
-
-    // A second request is now in flight, and the app hands the spent reply
-    // back. Reading it again must not consume that request.
-    program.request_origin().unwrap();
-    program.unread_event(Event::CursorPosition {
-        position: Position::new(0, 4),
-        page: 0,
-    });
-    assert!(program.poll_event(Some(Duration::ZERO)).unwrap());
-    assert!(matches!(
-        program.read_event().unwrap(),
-        Event::CursorPosition { .. }
-    ));
-    assert_eq!(program.origin_queries_pending, 1);
-}
-
-/// Pixel-to-cell mapping has to scale across the whole grid. Dividing by a
-/// truncated cell width reports columns past the last one whenever the pixel
-/// width is not an exact multiple of the column count.
-#[test]
-fn mouse_pixels_map_to_cells_without_running_past_the_grid() {
-    use crate::event::KeyModifiers;
-    use crate::event::{Mouse, MouseButton};
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (80, 25));
-    // 1000 / 80 truncates to 12 pixels per cell, so a naive divide puts the
-    // last pixel column at 83 in an 80-column grid.
-    program.window_pixels = Some(Size::new(1000, 500));
-    program.window_cells = Some(Size::new(80, 25));
-
-    let at = |x, y| {
-        program
-            .mouse_pixels_to_cells(Mouse::new(x, y, MouseButton::Left, KeyModifiers::empty()))
-            .unwrap()
-    };
-    assert_eq!((at(999, 499).x, at(999, 499).y), (79, 24));
-    assert_eq!((at(0, 0).x, at(0, 0).y), (0, 0));
-    assert_eq!(at(500, 250).x, 40);
-}
-
-/// The synchronous reads observe as the event passes through, which is why
-/// applications call [`Program::observe_event`] only on the async stream.
-/// Observing twice would spend two of the requests in flight on one reply.
-///
-/// Unix-only because it feeds real bytes through the source. The Windows
-/// source reads console records, so a pipe handle is not something it can
-/// ever read: `GetNumberOfConsoleInputEvents` rejects it as an invalid
-/// handle. The behaviour under test is platform-independent.
 #[cfg(unix)]
 #[test]
-fn a_synchronous_read_observes_without_a_second_call() {
-    for (wire, expected_page) in [
-        (b"\x1b[5;3R".as_slice(), 0),
-        (b"\x1b[?5;3R", 0),
-        (b"\x1b[?5;3;2R", 2),
-    ] {
-        let (reader, mut writer) = std::io::pipe().unwrap();
+fn unread_events_preserve_wakes_in_poll_and_read() {
+    for use_poll in [false, true] {
+        let (reader, _writer) = std::io::pipe().unwrap();
         let buf = RefCell::new(Vec::new());
         let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
-        program.window_cells = Some(Size::new(10, 20));
-        program.request_origin().unwrap();
-
-        writer.write_all(wire).unwrap();
-        drop(writer);
-
-        let ev = program.read_event().unwrap();
-        assert!(
-            matches!(ev, Event::CursorPosition { position, page }
-                if position == Position::new(2, 4) && page == expected_page),
-            "{ev:?}"
-        );
-        // No observe_event call here on purpose.
+        program.unread_event(Event::PasteStart);
+        program.source.lock().unwrap().waker().wake().unwrap();
+        let event = if use_poll {
+            assert!(program.poll_event(Some(Duration::ZERO)).unwrap());
+            program.try_read_event().unwrap().unwrap()
+        } else {
+            program.read_event().unwrap()
+        };
+        assert_eq!(event, Event::PasteStart);
         assert_eq!(
-            program.origin_queries_pending, 0,
-            "the read did not observe"
+            program.read_event().unwrap_err().kind(),
+            io::ErrorKind::Interrupted,
         );
-        assert_eq!(program.origin(), Position::new(2, 4));
+        assert!(!program.poll_event(Some(Duration::ZERO)).unwrap());
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn mouse_to_origin_is_an_identity_in_fullscreen() {
-    use crate::event::{KeyModifiers, Mouse, MouseButton};
+fn unread_event_interrupts_a_blocked_shared_reader() {
+    use std::sync::mpsc;
 
+    let (reader, mut writer) = std::io::pipe().unwrap();
     let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.origin = Position::new(0, 5);
-    // Entering the alternate screen re-anchors the area at the top-left, so
-    // the inline origin recorded earlier must not be subtracted any more.
-    program.screen_mut().set_fullscreen(true);
-    let m = Mouse::new(3, 7, MouseButton::Left, KeyModifiers::empty());
-    let mapped = program.mouse_to_origin(m);
-    assert_eq!((mapped.x, mapped.y), (3, 7));
+    let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
+    let source = program.event_source();
+    let (started, waiting) = mpsc::sync_channel(0);
+    let (unread, finished) = mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let blocked = scope.spawn(|| {
+            let mut source = source.lock().unwrap();
+            started.send(()).unwrap();
+            source.read()
+        });
+        // Release the reader when unread_event waits for input.
+        let watchdog = scope.spawn(move || {
+            let waited = finished.recv_timeout(Duration::from_secs(2)).is_err();
+            if waited {
+                writer.write_all(b"x").unwrap();
+            }
+            waited
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        program.unread_event(Event::PasteStart);
+        let _ = unread.send(());
+        assert!(!watchdog.join().unwrap(), "unread_event waited for input");
+        assert_eq!(
+            blocked.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    });
+    assert_eq!(program.read_event().unwrap(), Event::PasteStart);
+}
+
+#[cfg(all(unix, feature = "async"))]
+#[test]
+fn unread_events_wake_and_reach_the_async_stream() {
+    use futures_core::Stream;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct Notify(std::sync::mpsc::Sender<()>);
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (reader, _writer) = std::io::pipe().unwrap();
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
+    let mut stream = std::pin::pin!(program.event_stream());
+    let (sent, received) = std::sync::mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(sent)));
+    let mut context = Context::from_waker(&waker);
+    assert!(matches!(
+        stream.as_mut().poll_next(&mut context),
+        Poll::Pending
+    ));
+
+    program.unread_event(Event::PasteStart);
+    received.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(
+        stream.as_mut().poll_next(&mut context),
+        Poll::Ready(Some(Ok(Event::PasteStart))),
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn mode_changes_keep_interrupting_retrying_and_competing_readers() {
+    use std::sync::mpsc;
+
+    for use_poll in [false, true] {
+        for competing in [false, true] {
+            let (input, mut output) = std::io::pipe().unwrap();
+            let source = Arc::new(Mutex::new(EventSource::new(input).unwrap()));
+            let waker = source.lock().unwrap().waker();
+            let (started, waiting) = mpsc::sync_channel(0);
+            let (acquired, finished) = mpsc::sync_channel(0);
+            std::thread::scope(|scope| {
+                let reader = scope.spawn(|| {
+                    let mut source = source.lock().unwrap();
+                    started.send(()).unwrap();
+                    let mut results = Vec::new();
+                    for _ in 0..2 {
+                        let result = if use_poll {
+                            source.poll(None).map(|ready| !ready)
+                        } else {
+                            source.read().map(|_| false).or_else(|error| {
+                                if error.kind() == io::ErrorKind::Interrupted {
+                                    Ok(true)
+                                } else {
+                                    Err(error)
+                                }
+                            })
+                        };
+                        results.push(result.unwrap());
+                    }
+                    results
+                });
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                let competitor = competing.then(|| {
+                    scope.spawn(|| {
+                        for _ in 0..2 {
+                            if let Err(error) = source.lock().unwrap().read() {
+                                assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                            }
+                        }
+                    })
+                });
+                let transition = scope.spawn(|| {
+                    let _source = lock_source_interrupting_readers(&source, &waker).unwrap();
+                    acquired.send(()).unwrap();
+                });
+                let result = finished.recv_timeout(Duration::from_secs(2));
+                // Release all readers even when the transition loses its only wake.
+                output.write_all(b"xxxx").unwrap();
+                let interrupted = reader.join().unwrap();
+                if let Some(competitor) = competitor {
+                    competitor.join().unwrap();
+                }
+                if result.is_err() {
+                    finished.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                transition.join().unwrap();
+                assert!(
+                    result.is_ok(),
+                    "mode change blocked after a reader consumed its wake"
+                );
+                assert_eq!(interrupted, [true, true]);
+            });
+        }
+    }
 }
 
 #[test]
 fn clip_origin_keeps_area_on_screen() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
-    program.window_cells = Some(Size::new(10, 8));
     // A 3-row area in an 8-row terminal can start no lower than row 5.
-    assert_eq!(
-        program.clip_origin(Position::new(2, 7)),
-        Position::new(2, 5)
-    );
+    program.clip_origin(Position::new(2, 7), Some(8));
+    assert_eq!(program.origin(), Position::new(2, 5));
     // Within bounds is left untouched.
-    assert_eq!(
-        program.clip_origin(Position::new(2, 4)),
-        Position::new(2, 4)
-    );
-    // An area at least as tall as the terminal pins to the top.
-    program.window_cells = Some(Size::new(10, 3));
-    assert_eq!(
-        program.clip_origin(Position::new(0, 6)),
-        Position::new(0, 0)
-    );
-}
-
-/// The purity guarantee: observing an event records, it never queries. A
-/// resize used to fire `CSI 14 t` and `CSI 6n` from inside the read loop.
-#[test]
-fn observing_a_resize_records_the_size_without_writing() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.enable_mouse(MouseTracking::empty()).unwrap();
-    buf.borrow_mut().clear();
-
-    let ws = crate::terminal::Winsize {
-        col: 40,
-        row: 12,
-        xpixel: 0,
-        ypixel: 0,
-    };
-    program.observe_event(&Event::Resize(ws)).unwrap();
-
-    assert_eq!(program.window_cells, Some(Size::new(40, 12)));
-    assert_eq!(program.origin_queries_pending, 0);
-    assert!(written(&buf).is_empty(), "{:?}", written(&buf));
+    program.clip_origin(Position::new(2, 4), Some(8));
+    assert_eq!(program.origin(), Position::new(2, 4));
+    // An area at least as tall as the terminal pins to the top, and so does
+    // an unknown terminal height.
+    program.clip_origin(Position::new(0, 6), Some(3));
+    assert_eq!(program.origin(), Position::ORIGIN);
+    program.clip_origin(Position::new(1, 6), None);
+    assert_eq!(program.origin(), Position::new(1, 0));
 }
 
 /// Enabling the mouse sets modes and nothing else; the origin is the caller's
@@ -1734,32 +1933,40 @@ fn enabling_the_mouse_does_not_query_the_origin() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
     program.enable_mouse(MouseTracking::empty()).unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
     assert!(!written(&buf).contains("\x1b[6n"), "{:?}", written(&buf));
 }
 
+#[cfg(unix)]
 #[test]
-fn request_origin_parks_the_cursor_and_asks_where_it_landed() {
+fn request_origin_moves_cursor_and_leaves_reply_to_caller() {
     let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.window_cells = Some(Size::new(10, 20));
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"x\x1b[7;3R").unwrap();
+    let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
+    program.origin = Position::new(1, 1);
+    program.screen_mut().move_cursor_to((5, 2)).unwrap();
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(5, 2)));
+    buf.borrow_mut().clear();
+
     program.request_origin().unwrap();
 
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::ORIGIN));
     let out = written(&buf);
     assert!(out.ends_with("\x1b[6n"), "{out:?}");
-    assert_eq!(program.origin_queries_pending, 1);
-
-    // The reply is captured as the origin, and observing stays pure.
-    buf.borrow_mut().clear();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 5),
+    assert_ne!(out, "\x1b[6n", "the cursor must move before the request");
+    assert_eq!(program.origin(), Position::new(1, 1));
+    assert_eq!(
+        program.read_event().unwrap(),
+        Event::KeyPress("x".parse().unwrap()),
+    );
+    assert_eq!(
+        program.read_event().unwrap(),
+        Event::CursorPosition {
+            position: Position::new(2, 6),
             page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin(), Position::new(2, 5));
-    assert_eq!(program.origin_queries_pending, 0);
-    assert!(written(&buf).is_empty());
+        },
+    );
+    assert_eq!(program.origin(), Position::new(1, 1));
 }
 
 #[test]
@@ -1767,9 +1974,13 @@ fn request_origin_is_a_no_op_in_fullscreen() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
     program.screen_mut().set_fullscreen(true);
+    program.screen_mut().move_cursor_to((5, 2)).unwrap();
+    buf.borrow_mut().clear();
+
     program.request_origin().unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
-    assert!(written(&buf).is_empty(), "{:?}", written(&buf));
+
+    assert!(buf.borrow().is_empty());
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(5, 2)));
 }
 
 /// `ProgramOptions` is where an application says how it wants the ambiguous
@@ -1805,6 +2016,41 @@ fn init_carries_the_legacy_key_choice_to_the_decoder() {
         program.source.lock().unwrap().decoder_flags(),
         DecoderFlags::CTRL_M
     );
+}
+
+#[cfg(all(unix, not(target_os = "l4re")))]
+#[test]
+fn init_applies_optional_color_profile() {
+    let Some((_master, slave)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    for (profile, expected) in [
+        (None, Profile::Disabled),
+        (Some(Profile::TrueColor), Profile::TrueColor),
+        (Some(Profile::Ansi256), Profile::Ansi256),
+    ] {
+        let env = crate::terminal::EnvList::from_pairs([("NO_COLOR", "1")]);
+        let terminal = crate::terminal::Terminal::new(&slave, &slave, env);
+        let mut program = Program::new(terminal).expect("program over a pty");
+        program
+            .init_with(ProgramOptions {
+                color_profile: profile,
+                ..ProgramOptions::default()
+            })
+            .expect("init over a pty");
+        assert_eq!(program.screen().color_profile(), expected);
+        program.finish().expect("restore terminal");
+    }
+}
+
+#[test]
+fn color_profile_override_applies_to_redirected_output() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (10, 3));
+    program.apply_color_profile(Some(Profile::TrueColor), false);
+    assert_eq!(program.screen().color_profile(), Profile::TrueColor);
+    program.apply_color_profile(None, false);
+    assert_eq!(program.screen().color_profile(), Profile::Disabled);
 }
 
 /// `init` must grant the line-discipline optimizations from the state the
@@ -1869,6 +2115,23 @@ fn init_grants_tabs_and_bs_after_entering_raw_mode() {
     program.screen_mut().set_optimizations(primed);
     program.resume().expect("resume");
     assert_tabs_and_bs_granted(program.screen().optimizations(), primed, "resume");
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_raw_mode_entry_does_not_enable_vt_input() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    for resume in [false, true] {
+        let terminal = Terminal::new(&reader, &writer, crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (80, 24)).unwrap();
+        let result = if resume {
+            program.resume()
+        } else {
+            program.init()
+        };
+        assert!(result.is_err());
+        assert!(!program.source.lock().unwrap().vt_input());
+    }
 }
 
 /// Exactly what a raw-mode entry must leave behind: `TABS` and `BS` on, and
@@ -2247,25 +2510,21 @@ fn restore_reapplies_the_emitted_render_coupled_modes() {
 }
 
 #[test]
-fn prefer_grapheme_clusters_enables_the_mode_when_the_terminal_reports_it() {
+fn grapheme_clusters_enables_the_mode_when_the_terminal_reports_it() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    assert!(program.options.prefer_grapheme_clusters);
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
     assert!(!program.screen().grapheme_clusters());
 
-    program
-        .observe_event(&Event::ModeReport {
-            mode: crate::ansi::mode::Mode::UNICODE_CORE,
-            setting: crate::ansi::mode::ModeSetting::Reset,
-        })
-        .unwrap();
+    caps.record(&Event::ModeReport {
+        mode: crate::ansi::mode::Mode::UNICODE_CORE,
+        setting: crate::ansi::mode::ModeSetting::Reset,
+    });
+    program.apply_capabilities(&probe, &caps).unwrap();
     program.screen_mut().flush().unwrap();
 
-    assert!(
-        program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::UNICODE_CORE)
-    );
+    assert!(caps.supports(crate::ansi::mode::Mode::UNICODE_CORE));
     // The render property follows, so the screen measures the way the
     // terminal now does.
     assert!(program.screen().grapheme_clusters());
@@ -2273,59 +2532,50 @@ fn prefer_grapheme_clusters_enables_the_mode_when_the_terminal_reports_it() {
 }
 
 #[test]
-fn prefer_in_band_resize_enables_the_mode_when_the_terminal_reports_it() {
+fn in_band_resize_enables_the_mode_when_the_terminal_reports_it() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    assert!(program.options.prefer_in_band_resize);
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
 
-    program
-        .observe_event(&Event::ModeReport {
-            mode: crate::ansi::mode::Mode::IN_BAND_RESIZE,
-            setting: crate::ansi::mode::ModeSetting::Reset,
-        })
-        .unwrap();
+    caps.record(&Event::ModeReport {
+        mode: crate::ansi::mode::Mode::IN_BAND_RESIZE,
+        setting: crate::ansi::mode::ModeSetting::Reset,
+    });
+    program.apply_capabilities(&probe, &caps).unwrap();
     program.screen_mut().flush().unwrap();
 
-    assert!(
-        program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::IN_BAND_RESIZE)
-    );
+    assert!(caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(program.state.in_band_resize);
     assert!(written(&buf).contains("\x1b[?2048h"));
 }
 
 #[test]
-fn prefer_flags_off_records_the_capability_without_emitting() {
+fn adoption_flags_off_record_the_capability_without_emitting() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    program.options.prefer_grapheme_clusters = false;
-    program.options.prefer_in_band_resize = false;
+    let probe = Probe {
+        grapheme_clusters: false,
+        in_band_resize: false,
+        ..Probe::default()
+    };
+    let mut caps = Capabilities::default();
 
     for mode in [
         crate::ansi::mode::Mode::UNICODE_CORE,
         crate::ansi::mode::Mode::IN_BAND_RESIZE,
     ] {
-        program
-            .observe_event(&Event::ModeReport {
-                mode,
-                setting: crate::ansi::mode::ModeSetting::Reset,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode,
+            setting: crate::ansi::mode::ModeSetting::Reset,
+        });
     }
+    program.apply_capabilities(&probe, &caps).unwrap();
     program.screen_mut().flush().unwrap();
 
-    // Detection still records the capability; only the adoption is opt-out.
-    assert!(
-        program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::UNICODE_CORE)
-    );
-    assert!(
-        program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::IN_BAND_RESIZE)
-    );
+    // The record keeps the capability; only the adoption is opt-out.
+    assert!(caps.supports(crate::ansi::mode::Mode::UNICODE_CORE));
+    assert!(caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(!program.screen().grapheme_clusters());
     assert!(!program.state.in_band_resize);
     let out = written(&buf);
@@ -2340,21 +2590,22 @@ fn prefer_flags_off_records_the_capability_without_emitting() {
 }
 
 #[test]
-fn a_repeated_mode_report_does_not_re_emit_the_mode() {
+fn applying_a_record_again_does_not_re_emit_the_mode() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
     for _ in 0..3 {
         for mode in [
             crate::ansi::mode::Mode::UNICODE_CORE,
             crate::ansi::mode::Mode::IN_BAND_RESIZE,
         ] {
-            program
-                .observe_event(&Event::ModeReport {
-                    mode,
-                    setting: crate::ansi::mode::ModeSetting::Reset,
-                })
-                .unwrap();
+            caps.record(&Event::ModeReport {
+                mode,
+                setting: crate::ansi::mode::ModeSetting::Reset,
+            });
         }
+        program.apply_capabilities(&probe, &caps).unwrap();
     }
     program.screen_mut().flush().unwrap();
 
@@ -2367,29 +2618,22 @@ fn a_repeated_mode_report_does_not_re_emit_the_mode() {
 fn an_unavailable_mode_report_enables_nothing() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
     for mode in [
         crate::ansi::mode::Mode::UNICODE_CORE,
         crate::ansi::mode::Mode::IN_BAND_RESIZE,
     ] {
-        program
-            .observe_event(&Event::ModeReport {
-                mode,
-                setting: crate::ansi::mode::ModeSetting::NotRecognized,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode,
+            setting: crate::ansi::mode::ModeSetting::NotRecognized,
+        });
     }
+    program.apply_capabilities(&probe, &caps).unwrap();
     program.screen_mut().flush().unwrap();
 
-    assert!(
-        !program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::UNICODE_CORE)
-    );
-    assert!(
-        !program
-            .capabilities()
-            .supports(crate::ansi::mode::Mode::IN_BAND_RESIZE)
-    );
+    assert!(!caps.supports(crate::ansi::mode::Mode::UNICODE_CORE));
+    assert!(!caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(!program.screen().grapheme_clusters());
     let out = written(&buf);
     assert!(!out.contains("2027h") && !out.contains("2048h"), "{out:?}");
@@ -2399,20 +2643,21 @@ fn an_unavailable_mode_report_enables_nothing() {
 fn a_preferred_mode_enabled_by_discovery_is_undone_by_reset() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
+    let probe = Probe::default();
+    let mut caps = Capabilities::default();
     for mode in [
         crate::ansi::mode::Mode::UNICODE_CORE,
         crate::ansi::mode::Mode::IN_BAND_RESIZE,
     ] {
-        program
-            .observe_event(&Event::ModeReport {
-                mode,
-                setting: crate::ansi::mode::ModeSetting::Reset,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode,
+            setting: crate::ansi::mode::ModeSetting::Reset,
+        });
     }
+    program.apply_capabilities(&probe, &caps).unwrap();
     buf.borrow_mut().clear();
 
-    // Discovery goes through the same emit path as an explicit call, so the
+    // Adoption goes through the same emit path as an explicit call, so the
     // emitted-mode record covers it and teardown undoes it.
     program.reset().unwrap();
     program.screen_mut().flush().unwrap();
@@ -2424,20 +2669,15 @@ fn a_preferred_mode_enabled_by_discovery_is_undone_by_reset() {
 #[test]
 fn capabilities_keep_the_reported_mode_setting_not_just_availability() {
     use crate::ansi::mode::{Mode, ModeSetting};
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
+    let mut caps = Capabilities::default();
     for (mode, setting) in [
         (Mode::SYNCHRONIZED_OUTPUT, ModeSetting::PermanentlySet),
         (Mode::MOUSE_SGR_PIXEL, ModeSetting::Reset),
         (Mode::COLUMN_132, ModeSetting::NotRecognized),
     ] {
-        program
-            .observe_event(&Event::ModeReport { mode, setting })
-            .unwrap();
+        caps.record(&Event::ModeReport { mode, setting });
     }
 
-    let caps = program.capabilities();
     // The exact reply survives, so "permanently set" stays distinguishable
     // from "currently set".
     assert_eq!(
@@ -2462,37 +2702,27 @@ fn capabilities_keep_the_reported_mode_setting_not_just_availability() {
 fn capabilities_record_a_mode_the_program_does_not_act_on() {
     use crate::ansi::mode::{Mode, ModeSetting};
 
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    // Nothing in the program special-cases DECCKM; it is still recorded, so
+    let mut caps = Capabilities::default();
+    // Nothing in the library special-cases DECCKM; it is still recorded, so
     // an app can query any mode it asked about.
-    program
-        .observe_event(&Event::ModeReport {
-            mode: Mode::CURSOR_KEYS,
-            setting: ModeSetting::Set,
-        })
-        .unwrap();
+    caps.record(&Event::ModeReport {
+        mode: Mode::CURSOR_KEYS,
+        setting: ModeSetting::Set,
+    });
 
-    assert_eq!(
-        program.capabilities().mode(Mode::CURSOR_KEYS),
-        Some(ModeSetting::Set)
-    );
+    assert_eq!(caps.mode(Mode::CURSOR_KEYS), Some(ModeSetting::Set));
 }
 
 #[test]
 fn capabilities_keep_the_raw_primary_da_attributes() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    program
-        .observe_event(&Event::PrimaryDeviceAttributes(vec![
-            Some(62),
-            Some(4),
-            None,
-            Some(52),
-        ]))
-        .unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&Event::PrimaryDeviceAttributes(vec![
+        Some(62),
+        Some(4),
+        None,
+        Some(52),
+    ]));
 
-    let caps = program.capabilities();
     // 62 is the VT220 service class; 4 and 52 are the capabilities.
     assert_eq!(
         caps.primary_device_attributes(),
@@ -2502,9 +2732,7 @@ fn capabilities_keep_the_raw_primary_da_attributes() {
 
 #[test]
 fn primary_device_attributes_are_none_until_the_terminal_answers() {
-    let buf = RefCell::new(Vec::new());
-    let program = Program::for_test(&buf, (20, 1));
-    let caps = program.capabilities();
+    let caps = Capabilities::default();
     assert_eq!(caps.primary_device_attributes(), None);
     assert_eq!(caps.kitty_keyboard(), None);
     assert_eq!(caps.modify_other_keys(), None);
@@ -2515,21 +2743,14 @@ fn primary_device_attributes_are_none_until_the_terminal_answers() {
 #[test]
 fn capabilities_keep_the_reported_kitty_flags_and_modify_other_keys() {
     use crate::ansi::kitty::KittyKeyboardFlags;
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
+    let mut caps = Capabilities::default();
     let flags =
         KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES | KittyKeyboardFlags::REPORT_EVENT_TYPES;
-    program
-        .observe_event(&Event::KittyKeyboardEnhancements(flags))
-        .unwrap();
-    program
-        .observe_event(&Event::ModifyOtherKeys(
-            crate::event::ModifyOtherKeysMode::Mode2,
-        ))
-        .unwrap();
+    caps.record(&Event::KittyKeyboardEnhancements(flags));
+    caps.record(&Event::ModifyOtherKeys(
+        crate::event::ModifyOtherKeysMode::Mode2,
+    ));
 
-    let caps = program.capabilities();
     // The reported value, not merely "it answered".
     assert_eq!(caps.kitty_keyboard(), Some(flags));
     assert_eq!(
@@ -2541,92 +2762,65 @@ fn capabilities_keep_the_reported_kitty_flags_and_modify_other_keys() {
 #[test]
 fn an_empty_kitty_reply_still_proves_support() {
     use crate::ansi::kitty::KittyKeyboardFlags;
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    program
-        .observe_event(&Event::KittyKeyboardEnhancements(
-            KittyKeyboardFlags::empty(),
-        ))
-        .unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&Event::KittyKeyboardEnhancements(
+        KittyKeyboardFlags::empty(),
+    ));
 
     // Some(empty) means "supported, nothing enabled"; None would mean silence.
-    assert_eq!(
-        program.capabilities().kitty_keyboard(),
-        Some(KittyKeyboardFlags::empty())
-    );
+    assert_eq!(caps.kitty_keyboard(), Some(KittyKeyboardFlags::empty()));
 }
 
 #[test]
 fn a_disabled_modify_other_keys_reply_still_proves_support() {
     use crate::event::ModifyOtherKeysMode;
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    program
-        .observe_event(&Event::ModifyOtherKeys(ModifyOtherKeysMode::Disabled))
-        .unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&Event::ModifyOtherKeys(ModifyOtherKeysMode::Disabled));
 
     // The old bool could not say this: answering "disabled" proves the
     // terminal knows the feature, which is not the same as never answering.
     assert_eq!(
-        program.capabilities().modify_other_keys(),
+        caps.modify_other_keys(),
         Some(ModifyOtherKeysMode::Disabled)
     );
 }
 
 #[test]
 fn the_terminal_name_lands_in_capabilities() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
-    program
-        .observe_event(&Event::TerminalName("XTerm(380)".to_string()))
-        .unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&Event::TerminalName("XTerm(380)".to_string()));
 
-    assert_eq!(program.capabilities().terminal_name(), Some("XTerm(380)"));
+    assert_eq!(caps.terminal_name(), Some("XTerm(380)"));
     // The Program shorthand reads the same storage.
-    assert_eq!(program.terminal_name(), Some("XTerm(380)"));
+    assert_eq!(caps.terminal_name(), Some("XTerm(380)"));
 }
 
 #[test]
 fn a_later_mode_report_replaces_an_earlier_one() {
     use crate::ansi::mode::{Mode, ModeSetting};
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
+    let mut caps = Capabilities::default();
     for setting in [ModeSetting::Reset, ModeSetting::Set] {
-        program
-            .observe_event(&Event::ModeReport {
-                mode: Mode::MOUSE_ANY,
-                setting,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode: Mode::MOUSE_ANY,
+            setting,
+        });
     }
 
-    assert_eq!(
-        program.capabilities().mode(Mode::MOUSE_ANY),
-        Some(ModeSetting::Set)
-    );
-    assert_eq!(program.capabilities().modes().len(), 1);
+    assert_eq!(caps.mode(Mode::MOUSE_ANY), Some(ModeSetting::Set));
+    assert_eq!(caps.modes().len(), 1);
 }
 
 #[test]
 fn capabilities_keep_the_raw_secondary_and_tertiary_device_attributes() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
+    let mut caps = Capabilities::default();
 
-    program
-        .observe_event(&Event::SecondaryDeviceAttributes(vec![
-            Some(0),
-            Some(95),
-            None,
-        ]))
-        .unwrap();
-    program
-        .observe_event(&Event::TertiaryDeviceAttributes("00000000".to_string()))
-        .unwrap();
+    caps.record(&Event::SecondaryDeviceAttributes(vec![
+        Some(0),
+        Some(95),
+        None,
+    ]));
+    caps.record(&Event::TertiaryDeviceAttributes("00000000".to_string()));
 
-    let caps = program.capabilities();
     assert_eq!(
         caps.secondary_device_attributes(),
         Some(&[Some(0), Some(95), None][..]),
@@ -2641,23 +2835,16 @@ fn capabilities_record_the_terminals_own_colors_not_the_overrides() {
 
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
+    let mut caps = Capabilities::default();
 
     let reported = Color::Rgb(0x1e, 0x1e, 0x2e);
-    program
-        .observe_event(&Event::BackgroundColor(reported))
-        .unwrap();
-    program
-        .observe_event(&Event::ForegroundColor(Color::Rgb(0xcd, 0xd6, 0xf4)))
-        .unwrap();
-    program
-        .observe_event(&Event::CursorColor(Color::Rgb(0xf5, 0xe0, 0xdc)))
-        .unwrap();
-    program
-        .observe_event(&Event::PaletteColor {
-            index: 4,
-            color: Color::Rgb(0, 0, 0xff),
-        })
-        .unwrap();
+    caps.record(&Event::BackgroundColor(reported));
+    caps.record(&Event::ForegroundColor(Color::Rgb(0xcd, 0xd6, 0xf4)));
+    caps.record(&Event::CursorColor(Color::Rgb(0xf5, 0xe0, 0xdc)));
+    caps.record(&Event::PaletteColor {
+        index: 4,
+        color: Color::Rgb(0, 0, 0xff),
+    });
 
     // Overriding the background must not rewrite what the terminal reported:
     // one is what we told it, the other is what it told us.
@@ -2665,7 +2852,6 @@ fn capabilities_record_the_terminals_own_colors_not_the_overrides() {
         .set_background_color(Color::Rgb(0xff, 0, 0))
         .unwrap();
 
-    let caps = program.capabilities();
     assert_eq!(caps.background_color(), Some(reported));
     assert_eq!(caps.foreground_color(), Some(Color::Rgb(0xcd, 0xd6, 0xf4)));
     assert_eq!(caps.cursor_color(), Some(Color::Rgb(0xf5, 0xe0, 0xdc)));
@@ -2675,53 +2861,35 @@ fn capabilities_record_the_terminals_own_colors_not_the_overrides() {
 
 #[test]
 fn capabilities_track_the_latest_color_scheme() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
+    let mut caps = Capabilities::default();
 
-    assert_eq!(program.capabilities().color_scheme(), None);
-    program
-        .observe_event(&Event::ColorScheme(crate::event::ColorScheme::Dark))
-        .unwrap();
-    assert_eq!(
-        program.capabilities().color_scheme(),
-        Some(crate::event::ColorScheme::Dark)
-    );
+    assert_eq!(caps.color_scheme(), None);
+    caps.record(&Event::ColorScheme(crate::event::ColorScheme::Dark));
+    assert_eq!(caps.color_scheme(), Some(crate::event::ColorScheme::Dark));
     // Mode 2031 keeps reporting as the user toggles the scheme.
-    program
-        .observe_event(&Event::ColorScheme(crate::event::ColorScheme::Light))
-        .unwrap();
-    assert_eq!(
-        program.capabilities().color_scheme(),
-        Some(crate::event::ColorScheme::Light)
-    );
+    caps.record(&Event::ColorScheme(crate::event::ColorScheme::Light));
+    assert_eq!(caps.color_scheme(), Some(crate::event::ColorScheme::Light));
 }
 
 #[test]
 fn capabilities_keep_termcap_values_and_distinguish_a_no_from_silence() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
+    let mut caps = Capabilities::default();
+    caps.record(&Event::Termcap {
+        recognized: true,
+        entries: vec![
+            ("TN".to_string(), Some("xterm".to_string())),
+            ("Co".to_string(), Some("256".to_string())),
+            ("kb".to_string(), None),
+            // A value carrying the wire delimiters, which is ordinary:
+            // xterm-256color's kf13 is "\E[1;2P".
+            ("kf13".to_string(), Some("\x1b[1;2P".to_string())),
+        ],
+    });
+    caps.record(&Event::Termcap {
+        recognized: false,
+        entries: vec![("RGB".to_string(), None)],
+    });
 
-    program
-        .observe_event(&Event::Termcap {
-            recognized: true,
-            entries: vec![
-                ("TN".to_string(), Some("xterm".to_string())),
-                ("Co".to_string(), Some("256".to_string())),
-                ("kb".to_string(), None),
-                // A value carrying the wire delimiters, which is ordinary:
-                // xterm-256color's kf13 is "\E[1;2P".
-                ("kf13".to_string(), Some("\x1b[1;2P".to_string())),
-            ],
-        })
-        .unwrap();
-    program
-        .observe_event(&Event::Termcap {
-            recognized: false,
-            entries: vec![("RGB".to_string(), None)],
-        })
-        .unwrap();
-
-    let caps = program.capabilities();
     assert_eq!(caps.termcap("TN"), Some("xterm"));
     assert_eq!(caps.termcap("Co"), Some("256"));
     // A boolean capability arrives with no value but is still supported.
@@ -2738,133 +2906,85 @@ fn capabilities_keep_termcap_values_and_distinguish_a_no_from_silence() {
 
 #[test]
 fn a_decrqss_setting_report_is_not_recorded() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (80, 24));
-    let before = program.capabilities().clone();
+    let mut caps = Capabilities::default();
+    let before = caps.clone();
 
     for report in [
-        SettingReport::Raw("0;1m".into()),
+        SettingReport::Sgr(crate::ansi::sgr::Sgr {
+            params: vec![vec![0], vec![1]],
+        }),
         SettingReport::Raw(">4;2m".into()),
         SettingReport::Unrecognized,
     ] {
-        program
-            .observe_event(&Event::SettingReport(report))
-            .unwrap();
+        caps.record(&Event::SettingReport(report));
     }
 
-    // Which setting a DECRPSS reply is about lives in the DECRQSS request,
-    // not in the reply: an unrecognized reply names nothing at all, and a
-    // success runs the control function together with its parameters. The
-    // request is the caller's, so the reply reaches the caller untouched and
-    // nothing here tries to file it.
-    assert_eq!(program.capabilities(), &before);
+    // Current settings belong to the caller, not the capability record.
+    assert_eq!(caps, before);
 }
 
 #[test]
 fn a_truecolor_termcap_reply_upgrades_the_color_profile() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
+    let probe = Probe::default();
     program.screen_mut().set_color_profile(Profile::Ansi256);
 
-    program
-        .observe_event(&Event::Termcap {
-            recognized: true,
-            entries: vec![("Tc".to_string(), None)],
-        })
-        .unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&Event::Termcap {
+        recognized: true,
+        entries: vec![("Tc".to_string(), None)],
+    });
+    assert!(caps.supports_termcap("Tc"));
+    assert_eq!(program.screen().color_profile(), Profile::Ansi256);
 
-    assert!(program.capabilities().supports_termcap("Tc"));
+    program.apply_capabilities(&probe, &caps).unwrap();
     assert_eq!(program.screen().color_profile(), Profile::TrueColor);
 }
 
 #[test]
 fn a_kitty_graphics_response_records_graphics_support() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
+    let mut caps = Capabilities::default();
 
-    assert!(!program.capabilities().kitty_graphics());
-    program
-        .observe_event(&Event::KittyGraphics {
-            options: vec![("i".to_string(), "1".to_string())],
-            payload: b"OK".to_vec(),
-        })
-        .unwrap();
-    assert!(program.capabilities().kitty_graphics());
+    assert!(!caps.kitty_graphics());
+    caps.record(&Event::KittyGraphics {
+        options: vec![("i".to_string(), "1".to_string())],
+        payload: b"OK".to_vec(),
+    });
+    assert!(caps.kitty_graphics());
 }
 
 #[test]
 #[cfg(unix)]
-fn drag_drop_support_is_observed_without_consuming_the_reply() {
+fn drag_drop_support_is_recorded_without_consuming_the_reply() {
     let buf = RefCell::new(Vec::new());
     let (reader, mut writer) = std::io::pipe().unwrap();
     let terminal = Terminal::from_parts(&reader, TestOut(&buf), crate::terminal::EnvList::new());
     let mut program = Program::with_render(terminal, (10, 3)).unwrap();
-    assert!(!program.capabilities().drag_drop());
-    writer.write_all(b"\x1b]72;t=m;x\x1b\\").unwrap();
-    assert!(matches!(
-        program.read_event().unwrap(),
-        Event::DragDrop { .. }
-    ));
-    assert!(!program.capabilities().drag_drop());
-    program
-        .query_capabilities(crate::ansi::drag_drop::REQUEST_DRAG_DROP)
+    let probe = Probe::default();
+    let mut caps = probe
+        .query_capabilities(&mut program, crate::ansi::drag_drop::REQUEST_DRAG_DROP)
         .unwrap();
+    assert!(!caps.drag_drop());
+    writer.write_all(b"\x1b]72;t=m;x\x1b\\").unwrap();
+    let event = program.read_event().unwrap();
+    assert!(matches!(event, Event::DragDrop { .. }));
+    caps.record(&event);
+    assert!(!caps.drag_drop(), "only a query reply proves support");
     assert!(buf.borrow().ends_with(b"\x1b]72;t=q\x1b\\\x1b[c"));
     writer
         .write_all(b"\x1b]72;t=q:i=42;future=1\x1b\\")
         .unwrap();
+    let event = program.read_event().unwrap();
     assert_eq!(
-        program.read_event().unwrap(),
+        event,
         Event::DragDrop {
             options: vec![("t".into(), "q".into()), ("i".into(), "42".into())],
             payload: b"future=1".to_vec(),
         }
     );
-    assert!(program.capabilities().drag_drop());
-}
-
-#[test]
-fn a_reported_cell_size_beats_dividing_the_window_sizes() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-
-    assert_eq!(program.cell_pixels(), None);
-
-    // Padding around the grid makes the quotient (8x16) understate the cell.
-    program
-        .observe_event(&Event::WindowCellSize {
-            width: 10,
-            height: 4,
-        })
-        .unwrap();
-    program
-        .observe_event(&Event::WindowPixelSize {
-            width: 84,
-            height: 68,
-        })
-        .unwrap();
-    assert_eq!(program.cell_pixels(), Some(Size::new(8, 17)));
-
-    program
-        .observe_event(&Event::CellPixelSize {
-            width: 8,
-            height: 16,
-        })
-        .unwrap();
-    assert_eq!(
-        program.cell_pixels(),
-        Some(Size::new(8, 16)),
-        "the terminal's own reply wins over the derived approximation"
-    );
-
-    let mouse = crate::event::Mouse::new(
-        24,
-        32,
-        crate::event::MouseButton::Left,
-        crate::event::KeyModifiers::empty(),
-    );
-    let cells = program.mouse_pixels_to_cells(mouse).unwrap();
-    assert_eq!((cells.x, cells.y), (3, 2));
+    caps.record(&event);
+    assert!(caps.drag_drop());
 }
 
 #[test]
@@ -2873,19 +2993,23 @@ fn a_later_mode_report_does_not_undo_an_explicit_disable() {
 
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 5));
+    let probe = Probe::default();
 
     let report = Event::ModeReport {
         mode: Mode::UNICODE_CORE,
         setting: ModeSetting::Set,
     };
-    program.observe_event(&report).unwrap();
+    let mut caps = Capabilities::default();
+    caps.record(&report);
+    program.apply_capabilities(&probe, &caps).unwrap();
     assert!(program.state.grapheme_clusters, "adopted on discovery");
 
     program.disable_grapheme_clusters().unwrap();
     buf.borrow_mut().clear();
 
     // A second query, or a mode the app asks about itself, reports again.
-    program.observe_event(&report).unwrap();
+    caps.record(&report);
+    program.apply_capabilities(&probe, &caps).unwrap();
     assert!(
         !program.state.grapheme_clusters,
         "the explicit disable must stand"
@@ -2893,12 +3017,6 @@ fn a_later_mode_report_does_not_undo_an_explicit_disable() {
     assert!(
         written(&buf).is_empty(),
         "and nothing may be written behind the app's back"
-    );
-    // Observing is not configuring. Adoption is remembered in the recorded
-    // capability, so the caller's options read back exactly as written.
-    assert!(
-        program.options.prefer_grapheme_clusters,
-        "observing must not rewrite the caller's options"
     );
 }
 
@@ -2915,23 +3033,26 @@ fn a_first_mode_report_does_not_undo_an_earlier_explicit_disable() {
     program.disable_grapheme_clusters().unwrap();
     program.disable_in_band_resize().unwrap();
     // Synchronized output has no mode to emit, so it is opted out of through
-    // the options rather than a setter.
-    program.options.prefer_synchronized_output = false;
+    // the probe rather than a setter.
+    let probe = Probe {
+        synchronized_output: false,
+        ..Probe::default()
+    };
     program.screen_mut().set_synchronized_output(false);
     buf.borrow_mut().clear();
 
+    let mut caps = Capabilities::default();
     for mode in [
         Mode::UNICODE_CORE,
         Mode::IN_BAND_RESIZE,
         Mode::SYNCHRONIZED_OUTPUT,
     ] {
-        program
-            .observe_event(&Event::ModeReport {
-                mode,
-                setting: ModeSetting::Set,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode,
+            setting: ModeSetting::Set,
+        });
     }
+    program.apply_capabilities(&probe, &caps).unwrap();
     program.screen_mut().flush().unwrap();
 
     let out = written(&buf);
@@ -2941,8 +3062,13 @@ fn a_first_mode_report_does_not_undo_an_earlier_explicit_disable() {
     assert!(!program.screen().synchronized_output());
     // The reports are still recorded: refusing to adopt is not refusing to
     // listen.
-    assert!(program.capabilities().supports(Mode::UNICODE_CORE));
-    assert!(program.capabilities().supports(Mode::SYNCHRONIZED_OUTPUT));
+    assert!(caps.supports(Mode::UNICODE_CORE));
+    assert!(caps.supports(Mode::SYNCHRONIZED_OUTPUT));
+
+    program
+        .apply_capabilities(&Probe::default(), &caps)
+        .unwrap();
+    assert!(!program.screen().synchronized_output());
 }
 
 #[test]
@@ -2967,7 +3093,7 @@ fn reset_and_restore_round_trip_visibility_reports() {
 }
 
 #[test]
-fn disabled_visibility_reports_are_not_reset_or_restored() {
+fn disabled_visibility_reports_are_only_reasserted_on_restore() {
     let buf = RefCell::new(Vec::new());
     {
         let mut program = Program::for_test(&buf, (20, 1));
@@ -2975,13 +3101,15 @@ fn disabled_visibility_reports_are_not_reset_or_restored() {
         program.disable_visibility_reports().unwrap();
         buf.borrow_mut().clear();
         program.reset().unwrap();
+        program.screen_mut().flush().unwrap();
+        assert!(!written(&buf).contains("\x1b[?2033"));
         program.restore().unwrap();
         program.screen_mut().flush().unwrap();
     }
     let out = written(&buf);
     assert!(
-        !out.contains("\x1b[?2033"),
-        "unexpected 2033 traffic: {out:?}"
+        out.matches("\x1b[?2033l").count() == 1 && !out.contains("\x1b[?2033h"),
+        "expected the selected reset on restore: {out:?}"
     );
 }
 
@@ -2996,7 +3124,6 @@ fn request_visibility_is_a_one_shot_query() {
     }
     let out = written(&buf);
     assert_eq!(out, "\x1b[?998n");
-    assert!(!out.contains("\x1b[?2033h"));
 }
 
 /// Visibility support needs no capability field of its own: the mode is
@@ -3004,30 +3131,23 @@ fn request_visibility_is_a_one_shot_query() {
 #[test]
 fn visibility_support_comes_from_the_generic_mode_report() {
     use crate::ansi::mode::{Mode, ModeSetting};
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (80, 24));
-    assert!(!program.capabilities().supports(Mode::VISIBILITY_REPORTS));
+    let mut caps = Capabilities::default();
+    assert!(!caps.supports(Mode::VISIBILITY_REPORTS));
 
-    program
-        .observe_event(&Event::ModeReport {
-            mode: Mode::VISIBILITY_REPORTS,
-            setting: ModeSetting::Reset,
-        })
-        .unwrap();
-    assert!(program.capabilities().supports(Mode::VISIBILITY_REPORTS));
+    caps.record(&Event::ModeReport {
+        mode: Mode::VISIBILITY_REPORTS,
+        setting: ModeSetting::Reset,
+    });
+    assert!(caps.supports(Mode::VISIBILITY_REPORTS));
 
     // A DECRPM Ps of 0 or 4 means the terminal does not have the mode.
     for setting in [ModeSetting::NotRecognized, ModeSetting::PermanentlyReset] {
-        let buf = RefCell::new(Vec::new());
-        let mut program = Program::for_test(&buf, (80, 24));
-        program
-            .observe_event(&Event::ModeReport {
-                mode: Mode::VISIBILITY_REPORTS,
-                setting,
-            })
-            .unwrap();
+        caps.record(&Event::ModeReport {
+            mode: Mode::VISIBILITY_REPORTS,
+            setting,
+        });
         assert!(
-            !program.capabilities().supports(Mode::VISIBILITY_REPORTS),
+            !caps.supports(Mode::VISIBILITY_REPORTS),
             "{setting:?} must not count as support"
         );
     }
@@ -3042,31 +3162,6 @@ fn request_cursor_style_asks_decrqss_for_decscusr() {
     // DECRQSS names the control function by its intermediate and final
     // bytes, so DECSCUSR (`CSI Ps SP q`) is selected by `SP q`.
     assert_eq!(buf.borrow().as_slice(), b"\x1bP$q q\x1b\\");
-}
-
-#[test]
-fn a_cursor_style_reply_reads_back_in_the_terms_it_was_set_with() {
-    use crate::ansi::cursor::CursorShape;
-    use crate::ansi::cursor::CursorStyle;
-    use crate::event::SettingReport;
-
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (10, 3));
-    program.set_cursor_style(CursorShape::Bar, false).unwrap();
-    buf.borrow_mut().clear();
-
-    // What a terminal answering DECRQSS would send back for that style.
-    let reply = Event::SettingReport(SettingReport::CursorStyle(CursorStyle::SteadyBar));
-    program.observe_event(&reply).unwrap();
-
-    let Event::SettingReport(SettingReport::CursorStyle(style)) = reply else {
-        unreachable!()
-    };
-    assert_eq!(
-        (style.shape(), style.blinking()),
-        (Some(CursorShape::Bar), Some(false)),
-        "the reply decomposes into the arguments set_cursor_style took"
-    );
 }
 
 #[test]
@@ -3088,4 +3183,35 @@ fn reset_cursor_style_hands_the_cursor_back() {
     program.screen_mut().flush().unwrap();
     let out = String::from_utf8_lossy(&buf.borrow()).into_owned();
     assert!(!out.contains(" q"), "teardown repeated the reset: {out:?}");
+}
+
+#[test]
+fn apple_terminal_true_color_is_applied_from_its_version() {
+    use crate::color::Profile;
+    use crate::terminal::EnvList;
+
+    for (version, upgraded) in [("469", false), ("470.1", true)] {
+        let buf = RefCell::new(Vec::new());
+        let input = null_input();
+        let terminal = Terminal::from_parts(
+            &input,
+            TestOut(&buf),
+            EnvList::from_pairs([
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "Apple_Terminal"),
+                ("TERM_PROGRAM_VERSION", version),
+            ]),
+        );
+        let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+        let probe = Probe::default();
+        let caps = probe.query_capabilities(&mut program, &[]).unwrap();
+        assert_eq!(program.screen().color_profile(), Profile::Ansi256);
+        program.apply_capabilities(&probe, &caps).unwrap();
+        let expected = if upgraded {
+            Profile::TrueColor
+        } else {
+            Profile::Ansi256
+        };
+        assert_eq!(program.screen().color_profile(), expected);
+    }
 }

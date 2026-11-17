@@ -1,7 +1,7 @@
 //! Cursor planner: byte-cost-optimal absolute move emission.
 //!
 //! Each candidate's byte cost is computed analytically from the
-//! [`crate::ansi::cost`] helpers; only the winning candidate is
+//! [`crate::renderer::cost`] helpers; only the winning candidate is
 //! materialised to bytes. Candidate enumeration order matches the
 //! historical emit order so ties resolve identically (strict `<`
 //! comparison keeps the earlier candidate).
@@ -16,11 +16,11 @@
 
 use std::io::{self, Write};
 
-use crate::ansi::{cost, cursor};
+use crate::ansi::cursor;
 use crate::cell::Cell;
 use crate::layout::Position;
-use crate::renderer::Renderer;
 use crate::renderer::caps::Optimizations;
+use crate::renderer::{Renderer, cost};
 
 use super::axis::VerticalShape;
 use super::relative::RelativePlan;

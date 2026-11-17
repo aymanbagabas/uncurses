@@ -24,6 +24,7 @@
 //! that pen inherited onto the base: the pen's own fields win, the base fills
 //! anything the pen leaves unset. An inline reset (`\x1b[0m`) clears the pen,
 //! so cells after it fall back to the base rather than to the terminal default.
+//! SGR resets preserve the active OSC 8 link. An OSC 8 close clears it.
 //! The painter keeps no style of its own between calls: every call starts with
 //! an empty pen over the base it is given, so calls are independent.
 //!
@@ -151,7 +152,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
             tail.text,
             WrapMode::Truncate,
             None,
-            tail.style.clone(),
+            *tail.style,
         );
     }
 
@@ -191,6 +192,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         // joins it instead of starting a new cell, so the cell is held until
         // the next non-zero-width token finalizes it.
         let mut pen = Style::default();
+        let mut link = None;
         let mut pending: Option<(u16, u16, String, u8)> = None;
         // Truncation is per row: once a row overflows, clusters are dropped
         // until `\n` or `\r` puts the cursor back inside the clip. Escapes
@@ -205,9 +207,9 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
                 && let Some((px, py, content, w)) = pending.take()
                 && clip.contains(Position::new(px, py))
             {
-                let cell = Cell::new(&content, w);
-                self.target
-                    .set_cell(Position::new(px, py), &cell.style(pen.inherit(&base)));
+                let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
+                cell.set_link(link.clone());
+                self.target.set_cell(Position::new(px, py), &cell);
             }
 
             match tok.kind {
@@ -266,7 +268,14 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
                     } else if let Some(body) = osc_body(seq)
                         && let Some((params, url)) = parse_hyperlink(body)
                     {
-                        pen = pen.link(url, params);
+                        link = if url.is_empty() {
+                            None
+                        } else {
+                            Some(std::sync::Arc::new(crate::style::Link {
+                                url: url.into(),
+                                params: params.into(),
+                            }))
+                        };
                     }
                 }
                 TokenKind::Control if tok.control == b'\n' => {
@@ -289,9 +298,9 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         if let Some((px, py, content, w)) = pending.take()
             && clip.contains(Position::new(px, py))
         {
-            let cell = Cell::new(&content, w);
-            self.target
-                .set_cell(Position::new(px, py), &cell.style(pen.inherit(&base)));
+            let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
+            cell.set_link(link);
+            self.target.set_cell(Position::new(px, py), &cell);
         }
         Position::new(x, y)
     }
@@ -643,20 +652,26 @@ mod tests {
         b.cell(Position::new(x, y)).cloned().unwrap()
     }
 
-    fn link_of(s: &crate::style::Style) -> Option<(&str, &str)> {
-        s.link
+    fn link_of(cell: &Cell) -> Option<(&str, &str)> {
+        cell.link
             .as_deref()
             .map(|l| (l.url.as_str(), l.params.as_str()))
     }
 
     #[test]
     fn plain_text() {
-        let mut b = buf(10, 1);
-        let end =
-            Painter::new(&mut b).set_str_wrap((0, 0), "abc", WrapMode::Truncate, Style::default());
-        assert_eq!(end, Position::new(3, 0));
-        assert_eq!(cell_at(&b, 0, 0).content(), "a");
-        assert_eq!(cell_at(&b, 2, 0).content(), "c");
+        for mode in [WidthMode::Wc, WidthMode::Grapheme] {
+            let mut b = buf(10, 1).with_width_mode(mode);
+            let end = Painter::new(&mut b).set_str_wrap(
+                (0, 0),
+                "abc",
+                WrapMode::Truncate,
+                Style::default(),
+            );
+            assert_eq!(end, Position::new(3, 0));
+            assert_eq!(cell_at(&b, 0, 0).content(), "a");
+            assert_eq!(cell_at(&b, 2, 0).content(), "c");
+        }
     }
 
     #[test]
@@ -670,9 +685,9 @@ mod tests {
                 Style::default(),
             );
             assert_eq!(end, Position::new(3, 0));
-            assert!(!cell_at(&b, 0, 0).style.attrs.contains(AttrFlags::BOLD));
-            assert!(cell_at(&b, 1, 0).style.attrs.contains(AttrFlags::BOLD));
-            assert!(!cell_at(&b, 2, 0).style.attrs.contains(AttrFlags::BOLD));
+            assert!(!cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
+            assert!(cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
+            assert!(!cell_at(&b, 2, 0).attrs.contains(AttrFlags::BOLD));
         }
     }
 
@@ -685,7 +700,7 @@ mod tests {
             WrapMode::Truncate,
             Style::default(),
         );
-        assert_eq!(cell_at(&b, 0, 0).style.fg, Some(Color::Red));
+        assert_eq!(cell_at(&b, 0, 0).fg, Some(Color::Red));
     }
 
     /// The painter's `from_utf8_unchecked` on a text token, driven by the
@@ -739,28 +754,15 @@ mod tests {
                     );
                     assert_eq!(position, Position::new(2, 0), "{input:?}");
                     assert_eq!(
-                        link_of(&cell_at(&b, 0, 0).style),
+                        link_of(&cell_at(&b, 0, 0)),
                         Some(("https://x/\u{2705}", ""))
                     );
                     assert_eq!(cell_at(&b, 0, 0).content(), "a");
-                    assert!(cell_at(&b, 1, 0).style.link.is_none());
+                    assert!(cell_at(&b, 1, 0).link.as_deref().is_none());
                     assert_eq!(cell_at(&b, 1, 0).content(), "b");
                 }
             }
         }
-    }
-
-    #[test]
-    fn osc8_toggles_link() {
-        let mut b = buf(10, 1);
-        Painter::new(&mut b).set_str_wrap(
-            (0, 0),
-            "\x1b]8;;https://x\x1b\\a\x1b]8;;\x1b\\b",
-            WrapMode::Truncate,
-            Style::default(),
-        );
-        assert_eq!(link_of(&cell_at(&b, 0, 0).style), Some(("https://x", "")));
-        assert!(cell_at(&b, 1, 0).style.link.is_none());
     }
 
     #[test]
@@ -775,8 +777,8 @@ mod tests {
             WrapMode::Truncate,
             Style::default(),
         );
-        assert_eq!(link_of(&cell_at(&b, 0, 0).style), Some(("https://x", "")));
-        assert_eq!(link_of(&cell_at(&b, 1, 0).style), Some(("https://x", "")));
+        assert_eq!(link_of(&cell_at(&b, 0, 0)), Some(("https://x", "")));
+        assert_eq!(link_of(&cell_at(&b, 1, 0)), Some(("https://x", "")));
     }
 
     #[test]
@@ -940,11 +942,11 @@ mod tests {
             WrapMode::Truncate,
             Style::default(),
         );
-        assert!(!cell_at(&b, 0, 0).style.attrs.contains(AttrFlags::BOLD));
+        assert!(!cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
         let z = cell_at(&b, 0, 1);
         assert_eq!(z.content(), "z");
-        assert!(z.style.attrs.contains(AttrFlags::BOLD));
-        assert_eq!(link_of(&z.style), Some(("https://x", "")));
+        assert!(z.attrs.contains(AttrFlags::BOLD));
+        assert_eq!(link_of(&z), Some(("https://x", "")));
     }
 
     #[test]
@@ -1044,21 +1046,71 @@ mod tests {
     }
 
     #[test]
+    fn sgr_reset_preserves_active_hyperlink() {
+        let mut b = buf(4, 1);
+        Painter::new(&mut b).set_str(
+            (0, 0),
+            "\x1b]8;;https://x\x1b\\\x1b[1ma\x1b[0mb\x1b]8;;\x1b\\c",
+            Style::EMPTY,
+        );
+        assert!(cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(link_of(&cell_at(&b, 1, 0)), Some(("https://x", "")));
+        assert!(cell_at(&b, 1, 0).style().attrs.is_empty());
+        assert_eq!(link_of(&cell_at(&b, 2, 0)), None);
+    }
+
+    #[test]
+    fn links_follow_wrapped_wide_cells_and_tail_state_is_independent() {
+        let mut b = buf(3, 2);
+        let end = Painter::new(&mut b).set_str_wrap(
+            (0, 0),
+            "\x1b]8;id=wide;https://x\x1b\\ab\x1b[m界",
+            WrapMode::Wrap,
+            Style::new().fg(crate::color::Color::Green),
+        );
+        assert_eq!(end, Position::new(2, 1));
+        let owner = cell_at(&b, 0, 1);
+        let continuation = cell_at(&b, 1, 1);
+        assert_eq!(owner.content(), "界");
+        assert!(continuation.is_continuation());
+        assert_eq!(link_of(&owner), Some(("https://x", "id=wide")));
+        assert!(std::sync::Arc::ptr_eq(
+            owner.link().unwrap(),
+            continuation.link().unwrap()
+        ));
+        assert_eq!(owner.style().fg, Some(crate::color::Color::Green));
+
+        Painter::new(&mut b).set_str_truncate(
+            (0, 0),
+            "\x1b]8;;https://main\x1b\\abcdef",
+            Style::EMPTY,
+            "\x1b]8;;https://tail\x1b\\\x1b[1m.\x1b[m.",
+            Style::EMPTY,
+        );
+        assert_eq!(link_of(&cell_at(&b, 0, 0)), Some(("https://main", "")));
+        for x in 1..3 {
+            assert_eq!(link_of(&cell_at(&b, x, 0)), Some(("https://tail", "")));
+        }
+        assert!(!cell_at(&b, 2, 0).style().attrs.contains(AttrFlags::BOLD));
+    }
+
+    #[test]
     fn with_resets_style_and_link() {
         let mut b = buf(10, 1);
+        let mut painter = Painter::new(&mut b);
         // First call: paint with bold + a link.
-        Painter::new(&mut b).set_str_wrap(
+        painter.set_str_wrap(
             (0, 0),
-            "a",
+            "\x1b]8;;https://x\x1b\\a",
             WrapMode::Truncate,
-            Style::default().bold().link("https://x", ""),
+            Style::default().bold(),
         );
-        assert!(cell_at(&b, 0, 0).style.attrs.contains(AttrFlags::BOLD));
-        assert_eq!(link_of(&cell_at(&b, 0, 0).style), Some(("https://x", "")));
         // Second call with `_with` and an empty style must reset.
-        Painter::new(&mut b).set_str_wrap((1, 0), "b", WrapMode::Truncate, Style::default());
-        assert!(!cell_at(&b, 1, 0).style.attrs.contains(AttrFlags::BOLD));
-        assert!(cell_at(&b, 1, 0).style.link.is_none());
+        painter.set_str_wrap((1, 0), "b", WrapMode::Truncate, Style::default());
+        assert!(cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(link_of(&cell_at(&b, 0, 0)), Some(("https://x", "")));
+        assert!(!cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
+        assert!(cell_at(&b, 1, 0).link.as_deref().is_none());
     }
 
     #[test]
@@ -1069,8 +1121,8 @@ mod tests {
         p.set_str_wrap((0, 0), "\x1b[1ma", WrapMode::Truncate, Style::default());
         // The next call starts fresh from its base: no bold carries over.
         p.set_str_wrap((1, 0), "b", WrapMode::Truncate, Style::default());
-        assert!(cell_at(&b, 0, 0).style.attrs.contains(AttrFlags::BOLD));
-        assert!(!cell_at(&b, 1, 0).style.attrs.contains(AttrFlags::BOLD));
+        assert!(cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
+        assert!(!cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
     }
 
     #[test]
@@ -1082,12 +1134,12 @@ mod tests {
         // rather than to a fully default style.
         Painter::new(&mut b).set_str_wrap((0, 0), "a\x1b[1mb\x1b[0mc", WrapMode::Truncate, base);
         let red = Some(Color::Red);
-        assert_eq!(cell_at(&b, 0, 0).style.fg, red);
-        assert!(!cell_at(&b, 0, 0).style.attrs.contains(AttrFlags::BOLD));
-        assert_eq!(cell_at(&b, 1, 0).style.fg, red);
-        assert!(cell_at(&b, 1, 0).style.attrs.contains(AttrFlags::BOLD));
-        assert_eq!(cell_at(&b, 2, 0).style.fg, red);
-        assert!(!cell_at(&b, 2, 0).style.attrs.contains(AttrFlags::BOLD));
+        assert_eq!(cell_at(&b, 0, 0).fg, red);
+        assert!(!cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(cell_at(&b, 1, 0).fg, red);
+        assert!(cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(cell_at(&b, 2, 0).fg, red);
+        assert!(!cell_at(&b, 2, 0).attrs.contains(AttrFlags::BOLD));
     }
 
     #[test]
@@ -1167,7 +1219,7 @@ mod tests {
             Style::default().fg(Color::Red),
         );
         // The tail cell gets the supplied base style.
-        assert_eq!(cell_at(&b, 4, 0).style.fg, Some(Color::Red));
+        assert_eq!(cell_at(&b, 4, 0).fg, Some(Color::Red));
     }
 
     #[test]
@@ -1225,8 +1277,8 @@ mod tests {
                                 let ch = expected.as_bytes()[usize::from(x - offset)] as char;
                                 match ch {
                                     ' ' => Cell::BLANK,
-                                    '.' => Cell::new(".", 1).style(&tail_style),
-                                    _ => Cell::new(ch.to_string(), 1).style(&style),
+                                    '.' => Cell::new(".", 1).with_style(tail_style),
+                                    _ => Cell::new(ch.to_string(), 1).with_style(style),
                                 }
                             } else {
                                 Cell::BLANK
@@ -1250,23 +1302,23 @@ mod tests {
                 painter.set_str_rect_truncate(
                     Rect::new(0, 0, 5, 1),
                     "\x1b[1mabcdefgh",
-                    &text_style,
+                    text_style,
                     "\x1b[3m.",
-                    &tail_style,
+                    tail_style,
                 );
             } else {
                 painter.set_str_truncate(
                     (0, 0),
                     "\x1b[1mabcdefgh",
-                    &text_style,
+                    text_style,
                     "\x1b[3m.",
-                    &tail_style,
+                    tail_style,
                 );
             }
             for x in 0..4 {
-                assert_eq!(cell_at(&b, x, 0).style, text_style.clone().bold());
+                assert_eq!(cell_at(&b, x, 0).style(), text_style.bold());
             }
-            assert_eq!(cell_at(&b, 4, 0).style, tail_style.italic());
+            assert_eq!(cell_at(&b, 4, 0).style(), tail_style.italic());
         }
     }
 
@@ -1281,7 +1333,7 @@ mod tests {
             Style::default(),
         );
         // The tail's inline SGR bolds it even though the base style is empty.
-        assert!(cell_at(&b, 4, 0).style.attrs.contains(AttrFlags::BOLD));
+        assert!(cell_at(&b, 4, 0).attrs.contains(AttrFlags::BOLD));
     }
 
     #[test]
@@ -1327,12 +1379,12 @@ mod tests {
         let mut b = buf(5, 1);
         Painter::new(&mut b).set_str_truncate(
             (0, 0),
-            "ab中def",
+            "abc中def",
             Style::default(),
             "…",
             Style::default(),
         );
-        // "ab" + wide "中" fills columns 0..4; the tail overwrites column 4,
+        // "abc" + wide "中" fills columns 0..5; the tail overwrites column 4,
         // which is the continuation of "中", so the wide primary at 3 must be
         // blanked rather than left dangling.
         assert_eq!(cell_at(&b, 4, 0).content(), "…");

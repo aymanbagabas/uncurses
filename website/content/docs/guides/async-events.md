@@ -3,30 +3,31 @@ title: "Async event loops"
 weight: 7
 ---
 
-Most apps can read input synchronously with [`Program::read_event`](/api/uncurses/program/struct.Program.html#method.read_event),
+Most apps can read input synchronously with
+[`Program::read_event`](/api/uncurses/program/struct.Program.html#method.read_event),
 [`Program::try_read_event`](/api/uncurses/program/struct.Program.html#method.try_read_event),
-or [`Program::poll_event`](/api/uncurses/program/struct.Program.html#method.poll_event). `Program`
-owns the terminal session, input source, modes, and capability tracking. Draw
-through the pure renderer it contains with `program.screen_mut()`.
+or
+[`Program::poll_event`](/api/uncurses/program/struct.Program.html#method.poll_event).
+`Program` owns the terminal session, input source, and modes. Draw through the
+pure renderer it contains with `program.screen_mut()`.
 
 {{< callout type="info" >}}
-`Program` sync readers observe events automatically, so resize tracking and
-capability replies update as events pass through. `try_read_event()` returns
+`Program` readers return each event without changes. `try_read_event()` returns
 `io::Result<Option<Event>>`, so timeout loops usually write
 `while let Some(ev) = program.try_read_event()? { ... }`.
 
-`Ok(None)` means the queue is empty. The method reads no additional input,
-but observation can enable preferred terminal modes and flush output.
-It returns observation errors to the caller. On error, the event has already
-left the queue.
+`Ok(None)` means the queue is empty. The method reads no additional input and
+writes nothing to the terminal.
 {{< /callout >}}
 
-With the `async` feature, [`Program::event_stream`](/api/uncurses/program/struct.Program.html#method.event_stream)
-gives you a `futures_core::Stream` of `io::Result<Event>` over the program's
-own decoder. The stream is owned, not borrowed, so the same async task can read
-input, observe streamed events, resize, and render in one `tokio::select!`. The
-feature is runtime-agnostic: it depends on `futures-core`, not tokio.
-If you need the shared input source directly, [`Program::event_source`](/api/uncurses/program/struct.Program.html#method.event_source)
+With the `async` feature,
+[`Program::event_stream`](/api/uncurses/program/struct.Program.html#method.event_stream)
+gives you a `futures_core::Stream` of `io::Result<Event>` over the program's own
+decoder. The stream is owned, not borrowed, so the same async task can read
+input, resize, and render in one `tokio::select!`. The feature is
+runtime-agnostic: it depends on `futures-core`, not tokio. If you need the
+shared input source directly,
+[`Program::event_source`](/api/uncurses/program/struct.Program.html#method.event_source)
 returns the `Arc<Mutex<EventSource<I>>>`.
 
 Enable the feature in `Cargo.toml`:
@@ -79,7 +80,6 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             maybe = events.next() => {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
-                program.observe_event(&ev)?;
 
                 match ev {
                     Event::KeyPress(ref key) if quit_keys.contains(key) => break,
@@ -118,13 +118,61 @@ reader. If you run a sync reader and the stream at the same time, each event
 goes to whichever consumer drains it first, not both.
 {{< /callout >}}
 
-## Observing streamed events
+## Capability queries in an async loop
 
-`program.read_event()` and `program.try_read_event()?` observe events for you.
-`program.event_stream()` reads from the shared decoder directly, so pair each
-streamed event with `program.observe_event(&ev)?` before you act on capability
-state or window geometry. That is the same shape used by `async_screen.rs` and
-`async_arcade.rs`.
+Capability replies are ordinary events, so the record works in a `select!` loop
+too. Call `probe.query_capabilities` before the loop, pass each streamed event
+to the record, and apply the record when its batch completes. The loop keeps
+drawing and handling keys while the terminal answers.
+
+```rust
+use tokio_stream::StreamExt;
+use uncurses::program::{Probe, Program};
+use uncurses::terminal::{Stdin, Stdout};
+
+async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+    let probe = Probe {
+        eaw_width: false,
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut events = program.event_stream();
+    while let Some(ev) = events.next().await {
+        let ev = ev?;
+        if caps.record(&ev) {
+            program.apply_capabilities(&probe, &caps)?;
+        }
+        // handle input
+    }
+    Ok(())
+}
+```
+
+The width probe can also produce a modified F3 key event. This sample skips it
+so the input handler does not treat a reply as a key.
+
+Send no other cursor position or Primary DA request while the batch is open.
+The record takes the first such replies after `query_capabilities` as its
+own. The `async_screen.rs` example shows the terminal name in its status line
+after the batch completes.
+
+## Worker requests and wakes
+
+For a synchronous reader, obtain a
+[`Waker`](/api/uncurses/event/struct.Waker.html) from the shared event source.
+Set your request flag before calling `wake()`.
+Check that flag after each read result, including successful input and resize events.
+
+A ready or queued event takes priority and leaves the wake pending.
+When a later read finds no event, it clears the wake and returns `Interrupted`.
+The corresponding `poll()` returns `false`.
+Concurrent wakes may coalesce. Keep the requested work in a shared flag or queue.
+See the [`wake` example](https://github.com/aymanbagabas/uncurses/blob/main/examples/examples/wake.rs)
+for a complete synchronous loop.
+
+For an async reader, use a channel or cancellation future beside `events.next()` in `select!`.
+A source wake makes the stream retry; the stream yields terminal events and errors.
+See [`Waker::wake`](/api/uncurses/event/struct.Waker.html#method.wake) for the exact contract.
 
 ## Cleaning up
 
@@ -134,13 +182,12 @@ You do not need to drop `Program::event_stream()` before
 [`Program::resume`](/api/uncurses/program/struct.Program.html#method.resume). The
 stream shares the input source by handle and can stay live across those calls.
 
-## ratatui backend async input
+## Ratatui backend async input
 
 With `uncurses-ratatui`'s `async` feature, the backend has the same shared async
-read path. Use [`UncursesBackend::event_stream`](/api/uncurses_ratatui/struct.UncursesBackend.html#method.event_stream)
-and pair streamed events with
-[`UncursesBackend::observe_event`](/api/uncurses_ratatui/struct.UncursesBackend.html#method.observe_event)
-inside the same `select!` loop that draws your ratatui frames.
+read path. Use
+[`UncursesBackend::event_stream`](/api/uncurses_ratatui/struct.UncursesBackend.html#method.event_stream)
+inside the same `select!` loop that draws your Ratatui frames.
 
 ## Low-level `EventSource::into_stream()`
 
@@ -150,25 +197,33 @@ over the input half, and turn it into an [`EventStream`](/api/uncurses/event/str
 
 ```rust
 use tokio_stream::StreamExt;
-use uncurses::event::{Event, EventSource, Key, SourceFlags};
+use uncurses::event::{Event, EventSource, Key};
 use uncurses::terminal::Terminal;
 
 async fn run() -> std::io::Result<()> {
     let mut term = Terminal::stdio();
     term.make_raw()?;
 
-    let quit: Key = "ctrl+c".parse().unwrap();
-    let mut events = EventSource::new_with_flags(term.input(), SourceFlags::VT_INPUT)?.into_stream();
+    let result = async {
+        let quit: Key = "ctrl+c".parse().unwrap();
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut source = EventSource::new(term.input())?;
+        #[cfg(windows)]
+        source.set_vt_input(true);
+        let mut events = source.into_stream();
 
-    while let Some(event) = events.next().await {
-        match event? {
-            Event::KeyPress(ref k) if *k == quit => break,
-            _ => {}
+        while let Some(event) = events.next().await {
+            match event? {
+                Event::KeyPress(ref k) if *k == quit => break,
+                _ => {}
+            }
+            // React and repaint through your own output half.
         }
-        // React and repaint through your own output half.
+        Ok(())
     }
-
-    term.restore()
+    .await;
+    let restore = term.restore();
+    result.and(restore)
 }
 ```
 

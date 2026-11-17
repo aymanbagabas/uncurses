@@ -113,7 +113,10 @@ impl Decoder {
                     };
                     ParseResult::Event(Event::KeyPress(key.normalized()), n + 1)
                 }
-                ParseResult::Event(_, _) | ParseResult::None(_) | ParseResult::IncompleteString => {
+                ParseResult::Event(..)
+                | ParseResult::Pair(..)
+                | ParseResult::None(_)
+                | ParseResult::IncompleteString => {
                     ParseResult::Event(Event::KeyPress(self.lone_escape()), 1)
                 }
                 ParseResult::Incomplete => ParseResult::Incomplete,

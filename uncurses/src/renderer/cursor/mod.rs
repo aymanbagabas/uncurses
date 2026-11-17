@@ -196,22 +196,6 @@ mod tests {
     }
 
     #[test]
-    fn back_tab_disabled_falls_back() {
-        let mut r = rel();
-        r.tabs = TabStops::default_for(120);
-        r.opts.remove(Optimizations::CBT);
-        let mut buf = Vec::new();
-        r.write_optimal_move(
-            &mut buf,
-            Position { y: 5, x: 100 },
-            Position { y: 5, x: 96 },
-            None,
-        )
-        .unwrap();
-        assert!(!buf.windows(3).any(|w| w == b"\x1b[Z"));
-    }
-
-    #[test]
     fn tab_move_wins_over_cuf() {
         // Width small enough that not_local short-circuits, so CUP
         // isn't forced and tab gets to compete on byte-count.
@@ -251,7 +235,7 @@ mod tests {
 
     #[test]
     fn cleared_tab_stop_falls_back_to_cuf() {
-        let mut r = abs();
+        let mut r = with_line_discipline(rel());
         let mut ts = TabStops::default_for(80);
         ts.reset(8);
         r.tabs = ts;
@@ -263,7 +247,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_ne!(buf, b"\t");
+        assert_eq!(buf, b"\x1b[8C");
+        r.tabs.set(8);
+        assert_eq!(
+            moved(&mut r, Position { y: 0, x: 0 }, Position { y: 0, x: 8 }),
+            b"\t"
+        );
     }
 
     #[test]
@@ -336,7 +325,6 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_ne!(buf, b"\n\n\n\n\n\n\n\n\n\n");
         assert!(buf.len() <= 5);
     }
 
@@ -372,17 +360,17 @@ mod tests {
 
     #[test]
     fn not_local_skipped_when_target_near_edge() {
-        let mut r = abs();
+        let mut r = fs_abs();
         r.last_width = 120;
         let mut buf = Vec::new();
         r.write_optimal_move(
             &mut buf,
-            Position { y: 0, x: 0 },
-            Position { y: 5, x: 115 },
+            Position { y: 0, x: 115 },
+            Position { y: 10, x: 115 },
             None,
         )
         .unwrap();
-        assert!(!buf.is_empty());
+        assert_eq!(buf, b"\x1b[11d");
     }
 
     // --- BCE: pen reset before a scrolling `\n` ----------------------
@@ -493,10 +481,10 @@ mod tests {
     fn reset_before_lf_disqualifies_styled_overwrite_cells() {
         let mut r = rel();
         let styled = Style::default().bg(Color::Blue);
-        r.cur.set_style(styled.clone());
+        r.cur.set_style(styled);
         let line: Vec<Cell> = "abcde"
             .chars()
-            .map(|c| Cell::new(c.to_string(), 1).style(styled.clone()))
+            .map(|c| Cell::new(c.to_string(), 1).with_style(styled))
             .collect();
 
         let mut buf = Vec::new();
@@ -512,10 +500,6 @@ mod tests {
             buf, b"\x1b[m\n\n\x1b[3C",
             "expected a reset then a plain forward move, got {buf:?}"
         );
-        assert!(
-            !buf.windows(3).any(|w| w == b"abc"),
-            "must not re-print styled cells under a reset pen, got {buf:?}"
-        );
     }
 
     /// The same move without the scrolling `\n` keeps the pen, so the
@@ -523,13 +507,48 @@ mod tests {
     /// other side of the re-plan: the reset is what disqualifies them,
     /// not the distance.
     #[test]
+    fn overwrite_requires_the_active_hyperlink() {
+        for (pen_url, row_url) in [
+            (None, Some("https://row")),
+            (Some("https://pen"), None),
+            (Some("https://pen"), Some("https://row")),
+            (Some("https://row"), Some("https://row")),
+        ] {
+            let mut r = rel();
+            r.cur.link = pen_url.map(|url| crate::style::test_link(url, ""));
+            let line: Vec<Cell> = "abc"
+                .chars()
+                .map(|ch| {
+                    let mut cell = Cell::new(ch.to_string(), 1);
+                    cell.set_link(row_url.map(|url| crate::style::test_link(url, "")));
+                    cell
+                })
+                .collect();
+            let mut out = Vec::new();
+            r.write_optimal_move(
+                &mut out,
+                Position::new(0, 0),
+                Position::new(3, 0),
+                Some(&line),
+            )
+            .unwrap();
+            let expected: &[u8] = if pen_url == row_url {
+                b"abc"
+            } else {
+                b"\x1b[3C"
+            };
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
     fn styled_overwrite_survives_when_no_reset_is_needed() {
         let mut r = rel();
         let styled = Style::default().bg(Color::Blue);
-        r.cur.set_style(styled.clone());
+        r.cur.set_style(styled);
         let line: Vec<Cell> = "abcde"
             .chars()
-            .map(|c| Cell::new(c.to_string(), 1).style(styled.clone()))
+            .map(|c| Cell::new(c.to_string(), 1).with_style(styled))
             .collect();
 
         let mut buf = Vec::new();

@@ -15,8 +15,14 @@ the program and app state, a setup step, a loop, and a teardown step.
 
 ```mermaid
 flowchart TB
-  begin["start: open the program, init state"]
-  begin --> eventloop["run: read event, update state, redraw"]
+  accTitle: The application lifecycle
+  accDescr {
+    The application opens its Program, initializes state, and configures the terminal.
+    It repeats the read, update, and redraw cycle, then finishes the Program.
+  }
+  begin["new: open the program, initialize state"]
+  begin --> setup["start: configure the terminal"]
+  setup --> eventloop["run: read event, update state, redraw"]
   eventloop --> eventloop
   eventloop --> teardown["stop: finish the program"]
 ```
@@ -26,8 +32,8 @@ fragments from one complete file.
 
 ## Setting up
 
-`start` opens the program, takes over the full terminal, and seeds the counter
-at zero.
+`new` opens the program and seeds the counter at zero. `start` configures the
+terminal after the caller owns the app and can restore it on an error.
 
 ```rust
 use uncurses::buffer::SurfaceMut;
@@ -44,12 +50,17 @@ struct App {
 }
 
 impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
-        program.enter_alt_screen()?;
-        program.hide_cursor()?;
-        Ok(Self { program, count: 0 })
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            program: Program::stdio()?,
+            count: 0,
+        })
+    }
+
+    fn start(&mut self) -> std::io::Result<()> {
+        self.program.init()?;
+        self.program.enter_alt_screen()?;
+        self.program.hide_cursor()
     }
 }
 ```
@@ -114,10 +125,9 @@ impl App {
 ```
 
 {{< callout type="info" >}}
-`Program` reads observe events automatically. `read_event` and `try_read_event`
-update capability state and cached window sizes before returning the event. If
-you bypass the program by reading from an `EventSource` or async stream directly,
-feed events back with `program.observe_event(&ev)?`.
+`Program` reads return each event without changes. `read_event`,
+`try_read_event`, and the async `event_stream` yield the same events, so a loop
+handles them the same way whichever one it uses.
 {{< /callout >}}
 
 The `continue` on the catch-all arm skips the redraw for events we ignore, so the
@@ -126,9 +136,9 @@ terminal only repaints when the frame would actually differ.
 ## Putting the terminal back
 
 `stop` consumes the app and finishes the program, restoring the terminal exactly
-as it was. `main` wires the three lifecycle steps together and still runs `stop`
-when `run` returns an error, so an error mid-loop never leaves the terminal in an
-altered state.
+as it was. `main` calls `new`, `start`, `run`, and `stop` in order.
+It still calls `stop` if `start` or `run` returns an error.
+This gives terminal restoration a chance to run after setup or application errors.
 
 ```rust
 impl App {
@@ -138,10 +148,10 @@ impl App {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    let mut app = App::new()?;
+    let result = app.start().and_then(|()| app.run());
+    let stop = app.stop();
+    result.and(stop)
 }
 ```
 

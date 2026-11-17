@@ -8,8 +8,13 @@
 //! - the terminal and input modes (mouse, bracketed paste, focus reporting,
 //!   in-band resize, titles, colors, cursor style, keyboard enhancements),
 //!   tracked so they can be torn down on a shell handoff and re-applied after,
-//! - the [`Capabilities`] the terminal has reported, recorded from replies as
-//!   they pass through the read path.
+//! - the inline origin that maps mouse coordinates into the managed area.
+//!
+//! Reads hand each event to you without changes. Replies to terminal
+//! queries are ordinary events: your read loop matches them to its requests.
+//! Capability discovery belongs to the application:
+//! [`Probe::query_capabilities`] returns a [`Capabilities`] record that your read loop
+//! fills, and [`Program::apply_capabilities`] acts on it with the same probe.
 //!
 //! Draw through [`screen_mut`](Program::screen_mut). Call
 //! [`render`](Screen::render) on the screen to emit the frame.
@@ -17,10 +22,10 @@
 //! Construction is inert: [`Program::new`] (and the [`stdio`](Program::stdio)
 //! / [`open`](Program::open) shortcuts) only build the program. Begin a
 //! session with [`Program::init`], which enters raw mode. Nothing is probed
-//! unless you ask: call [`Program::query_capabilities`] for that. Teardown is
+//! unless you ask: call [`Probe::query_capabilities`] for that. Teardown is
 //! explicit: there is **no** `Drop`.
 //! Hand the terminal back to the shell with [`Program::finish`] (consume),
-//! [`Program::pause`] (keep, e.g. to shell out), or [`Program::suspend`]
+//! [`Program::pause`] (keep, e.g. to shell out), or Unix `Program::suspend`
 //! (pause, then stop the process with `SIGTSTP`); resume a
 //! paused/suspended program with [`Program::resume`].
 //!
@@ -38,7 +43,7 @@
 //! screen.set_str((0, 0), "hello", Style::default());
 //! screen.render()?;
 //!
-//! let event = program.read_event()?; // reply tracking is automatic
+//! let event = program.read_event()?; // handle input and replies in your loop
 //! program.finish()?; // restore the terminal
 //! # Ok(())
 //! # }
@@ -48,28 +53,28 @@
 //!
 //! [`init`](Program::init) uses [`ProgramOptions::default`];
 //! [`init_with`](Program::init_with) takes an explicit [`ProgramOptions`] to
-//! choose whether to enable bracketed paste and mouse tracking at startup.
-//! Those take effect immediately at init.
+//! choose whether to enable bracketed paste and mouse tracking at startup,
+//! and which initial color profile to use. Those take effect immediately.
 //!
-//! The three `prefer_*` fields are discovery-driven instead: they enable
-//! grapheme-cluster mode, in-band resize, and synchronized output only once
-//! the terminal reports the mode as available. Since a program never probes
-//! on its own, that means calling
-//! [`query_capabilities`](Program::query_capabilities) and
-//! reading the replies (see [`capabilities`](Program::capabilities)).
+//! A [`Probe`] selects the capability queries and the modes to adopt from
+//! the replies: grapheme-cluster mode, in-band resize, and synchronized
+//! output. Send it with [`Probe::query_capabilities`], record the replies with
+//! [`Capabilities::record`], and pass the probe and the record to
+//! [`apply_capabilities`](Program::apply_capabilities).
 //!
 //! [`Terminal`]: crate::terminal::Terminal
 //! [`EventSource`]: crate::event::EventSource
 
 mod modes;
+mod probe;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
-pub use state::Capabilities;
+pub use probe::Probe;
+pub use state::{Capabilities, State};
 
-use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -79,13 +84,11 @@ use bitflags::bitflags;
 use crate::ansi::{mode, progress};
 use crate::color::Profile;
 use crate::event::Input;
-#[cfg(windows)]
-use crate::event::SourceFlags;
 use crate::event::{DecoderFlags, Event, EventSource};
-use crate::layout::{Position, Size};
+use crate::layout::Position;
 use crate::renderer::Optimizations;
 use crate::screen::Screen;
-use crate::terminal::Terminal;
+use crate::terminal::{AsTerminalHandle, Terminal};
 
 /// An interactive terminal session composing a [`Terminal`], an
 /// [`EventSource`], and a [`Screen`] to render with. See
@@ -114,54 +117,20 @@ where
     /// Held in an `Arc<Mutex<_>>`; the lock is uncontended in the common
     /// single-reader case.
     source: Arc<Mutex<EventSource<I>>>,
-    /// Events handed back by [`Self::unread_event`], which the read path
-    /// drains before the source. Kept here rather than in `source` because
-    /// these were already observed: routing them back through the source
-    /// would observe them a second time, and a reply counts once.
-    unread: VecDeque<Event>,
+    /// Interrupts a shared reader without acquiring its source lock.
+    source_waker: crate::event::Waker,
     state: state::State,
-    /// Terminal capabilities, recorded by intercepting replies as they pass
-    /// through the read path. Empty until [`Self::query_capabilities`] is
-    /// called and the replies are read.
-    caps: Capabilities,
-    /// Desired default behaviors, set by [`Self::init_with`].
-    options: ProgramOptions,
-    /// Last observed full terminal size in cells, from resize and
-    /// `WindowCellSize` reports. `None` until first observed.
-    window_cells: Option<Size>,
-    /// Last observed full terminal size in pixels, from resize (when it
-    /// carries pixel dimensions) and `WindowPixelSize` reports. `None`
-    /// until first observed.
-    window_pixels: Option<Size>,
-    /// Cell size in pixels as reported by the last `CSI 16 t` reply, kept
-    /// until another reply replaces it. `None` until the terminal answers
-    /// one; [`cell_pixels`](Self::cell_pixels) falls back to dividing the
-    /// window sizes.
-    cell_pixels: Option<Size>,
     /// Physical screen coordinate (0-based, from the terminal's top-left) of
-    /// the managed area's top-left cell, tracked for inline sessions. Only
-    /// meaningful inline; fullscreen [`origin`](Self::origin) is always
-    /// `(0, 0)`. Refreshed by [`request_origin`](Self::request_origin), whose
-    /// reply is captured in [`observe_event`](Self::observe_event).
+    /// the managed area's top-left cell, set by
+    /// [`set_origin`](Self::set_origin). Only meaningful inline; fullscreen
+    /// [`origin`](Self::origin) is always `(0, 0)`.
     origin: Position,
-    /// How many origin `CSI 6n` requests are outstanding, so
-    /// [`observe_event`](Self::observe_event) knows which
-    /// [`CursorPosition`](Event::CursorPosition) replies are ours to capture.
-    /// A count rather than a flag so a burst of requests keeps the last
-    /// reply instead of the first.
-    origin_queries_pending: u16,
 }
 
-/// Options for session setup, capability queries, and mode preferences.
+/// Options for session setup.
 ///
-/// [`Program::init_with`] applies `bracketed_paste`, `mouse`, and `legacy_keys`.
-/// It stores the other options for later use.
-///
-/// The `query_*` fields select optional requests for
-/// [`Program::query_capabilities`]. Call that method to send the queries.
-///
-/// The `prefer_*` fields control mode adoption when [`Program::observe_event`]
-/// receives a report that confirms support for the corresponding mode.
+/// [`Program::init_with`] applies them once. Capability queries and mode
+/// preferences live in [`Probe`].
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -171,68 +140,13 @@ pub struct ProgramOptions {
     /// terminals ignore modes they do not support and degrade gracefully.
     /// Defaults to `None` (mouse tracking off).
     pub mouse: Option<MouseTracking>,
-    /// Enable grapheme-cluster mode (DEC mode 2027) once the terminal reports
-    /// it as available, so the terminal and the [`Screen`] measure text the
-    /// same way. Defaults to `true`.
+    /// Select the initial renderer color profile.
     ///
-    /// Nothing is emitted until that report arrives, which requires
-    /// [`query_capabilities`](Program::query_capabilities) and a read loop.
-    /// Set to `false` to keep per-code-point measurement, or call
-    /// [`enable_grapheme_clusters`](Program::enable_grapheme_clusters)
-    /// yourself to opt in without waiting for a report.
-    pub prefer_grapheme_clusters: bool,
-    /// Enable in-band resize notifications (DEC mode 2048) once the terminal
-    /// reports them as available, so resizes arrive on the event stream with
-    /// pixel dimensions instead of through `SIGWINCH`. Defaults to `true`.
-    ///
-    /// Nothing is emitted until that report arrives, which requires
-    /// [`query_capabilities`](Program::query_capabilities) and a read loop.
-    /// Set to `false` to stay on the signal path, or call
-    /// [`enable_in_band_resize`](Program::enable_in_band_resize) yourself to
-    /// opt in without waiting for a report.
-    pub prefer_in_band_resize: bool,
-    /// Wrap each frame in synchronized-output markers (DEC mode 2026) once the
-    /// terminal reports them as available, so a frame is presented in one
-    /// piece instead of tearing. Defaults to `true`.
-    ///
-    /// Unlike the two above this emits nothing of its own: synchronized output
-    /// is a render property, so adopting it only tells the [`Screen`] to start
-    /// bracketing frames. Set to `false` to keep frames unwrapped for the whole
-    /// session. [`Screen::set_synchronized_output`] drives the same property
-    /// directly, but the program cannot see a choice made there, so a call made
-    /// before the terminal's first report is still overridden by adoption; use
-    /// this field when the decision has to hold from the start.
-    ///
-    /// [`Screen::set_synchronized_output`]: crate::screen::Screen::set_synchronized_output
-    pub prefer_synchronized_output: bool,
-    /// Include Backarrow mode (DECBKM) in [`Program::query_capabilities`].
-    ///
-    /// Defaults to `false`. Initialization sends no queries.
-    /// [`Program::observe_event`] applies recognized replies independently of
-    /// this option, including replies to [`Program::request_mode`].
-    pub query_backspace_mode: bool,
-    /// Include the default foreground color in [`Program::query_capabilities`].
-    ///
-    /// Defaults to `false`.
-    pub query_foreground_color: bool,
-    /// Include the default background color in [`Program::query_capabilities`].
-    ///
-    /// Defaults to `false`.
-    pub query_background_color: bool,
-    /// Include the cursor color in [`Program::query_capabilities`].
-    ///
-    /// Defaults to `false`.
-    pub query_cursor_color: bool,
-    /// Include these palette indices in [`Program::query_capabilities`].
-    ///
-    /// Defaults to an empty list. Queries follow the supplied order.
-    pub query_palette_colors: Vec<u8>,
-    /// Include OSC 7501 support in [`Program::query_capabilities`].
-    ///
-    /// Defaults to `false`. Initialization sends no queries.
-    /// [`Program::observe_event`] records support replies regardless of this
-    /// option. Reports and record lifetime are independent of query selection.
-    pub query_program_status: bool,
+    /// `None` detects the profile from the environment and output terminal.
+    /// `Some(profile)` uses the supplied profile, including for redirected output.
+    /// [`apply_capabilities`](Program::apply_capabilities) can later upgrade it
+    /// to truecolor when the terminal reports direct-color support.
+    pub color_profile: Option<Profile>,
     /// How to read the ambiguous legacy keys.
     ///
     /// Defaults to [`empty`](DecoderFlags::empty). LF reads as Ctrl+J;
@@ -300,15 +214,7 @@ impl Default for ProgramOptions {
         Self {
             bracketed_paste: true,
             mouse: None,
-            prefer_grapheme_clusters: true,
-            prefer_in_band_resize: true,
-            prefer_synchronized_output: true,
-            query_backspace_mode: false,
-            query_foreground_color: false,
-            query_background_color: false,
-            query_cursor_color: false,
-            query_palette_colors: Vec::new(),
-            query_program_status: false,
+            color_profile: None,
             legacy_keys: DecoderFlags::empty(),
         }
     }
@@ -338,8 +244,8 @@ where
     /// This is where the answers the terminal never sends live: `TERM`,
     /// `COLORTERM`, `TERM_PROGRAM`, and the rest. Shorthand for
     /// [`terminal().env()`](crate::terminal::Terminal::env), and the
-    /// counterpart to [`capabilities`](Self::capabilities), which holds only
-    /// what the terminal answered.
+    /// counterpart to [`Capabilities`], which holds only what the terminal
+    /// answered.
     pub fn env(&self) -> &dyn crate::terminal::Env {
         self.terminal.env()
     }
@@ -402,9 +308,6 @@ where
     /// Drive the input source for up to `timeout`, returning whether any
     /// event became available. See [`EventSource::poll`].
     pub fn poll_event(&self, timeout: Option<Duration>) -> io::Result<bool> {
-        if !self.unread.is_empty() {
-            return Ok(true);
-        }
         let ready = self.source.lock().unwrap().poll(timeout)?;
         Ok(ready)
     }
@@ -412,35 +315,16 @@ where
     /// Take the next queued event without reading more input.
     /// Returns `Ok(None)` when the queue is empty. See [`EventSource::try_read`].
     ///
-    /// Calls [`observe_event`](Self::observe_event) for events from the source.
-    /// Observation can enable preferred terminal modes and flush output.
-    /// Events returned through [`unread_event`](Self::unread_event) are already
-    /// observed.
-    ///
-    /// # Errors
-    ///
-    /// Returns any error from [`observe_event`](Self::observe_event), including
-    /// output errors. The event has already been removed from the queue.
+    /// Events returned through [`unread_event`](Self::unread_event) come
+    /// first. Reads never write to the terminal and never change program
+    /// state.
     pub fn try_read_event(&mut self) -> io::Result<Option<Event>> {
-        if let Some(event) = self.unread.pop_front() {
-            return Ok(Some(event));
-        }
-        let Some(event) = self.source.lock().unwrap().try_read() else {
-            return Ok(None);
-        };
-        self.observe_event(&event)?;
-        Ok(Some(event))
+        Ok(self.source.lock().unwrap().try_read())
     }
 
-    /// Block until the next event, tracking capabilities as it passes
-    /// through. See [`EventSource::read`].
+    /// Block until the next event. See [`EventSource::read`].
     pub fn read_event(&mut self) -> io::Result<Event> {
-        if let Some(event) = self.unread.pop_front() {
-            return Ok(event);
-        }
-        let event = self.source.lock().unwrap().read()?;
-        self.observe_event(&event)?;
-        Ok(event)
+        self.source.lock().unwrap().read()
     }
 
     /// Return an event to the front of the input queue, so the next
@@ -448,14 +332,15 @@ where
     /// yields it before anything already queued. Restore a batch in original
     /// order by unreading in reverse.
     ///
-    /// The event was observed on its way out and is deliberately not observed
-    /// again on the way back in: a reply counts once, and observing it twice
-    /// would match it against two of the requests still in flight. These
-    /// events are therefore held by the program, not returned to the shared
-    /// [`EventSource`] — use [`EventSource::unread`] through
-    /// [`event_source`](Self::event_source) for events the program never saw.
+    /// The shared [`event_source`](Self::event_source) holds these events,
+    /// so synchronous readers and async streams can receive them.
+    ///
+    /// A synchronous reader blocked on the shared source is interrupted, so
+    /// this call does not wait for input.
     pub fn unread_event(&mut self, event: Event) {
-        self.unread.push_front(event);
+        lock_source_interrupting_readers(&self.source, &self.source_waker)
+            .unwrap_or_else(|_| self.source.lock().unwrap())
+            .unread(event);
     }
 
     /// A shared handle to the input source behind
@@ -467,10 +352,6 @@ where
     /// [`EventStream`](crate::event::EventStream) with
     /// [`EventStream::from_shared`](crate::event::EventStream::from_shared) from
     /// this handle and poll it on your executor.
-    ///
-    /// Events taken this way bypass the program, so capability tracking does
-    /// not run on them — feed each one to
-    /// [`observe_event`](Self::observe_event) yourself.
     ///
     /// Sharing one source between a live reader and the program's own
     /// [`read_event`](Self::read_event) is best-effort: an event goes to
@@ -484,10 +365,9 @@ where
     /// `select!` on any executor. The stream shares the program's decoder, so
     /// it does not race a second reader on the same file descriptor.
     ///
-    /// The stream hands back events directly, so — unlike
-    /// [`read_event`](Self::read_event) — capability tracking does not run.
-    /// Pass each event to [`observe_event`](Self::observe_event) to keep it
-    /// alive. Read through the stream *or* through `read_event` in steady
+    /// The stream yields the same events as [`read_event`](Self::read_event).
+    /// Pass each event to [`Capabilities::record`] while a capability batch
+    /// is pending. Read through the stream *or* through `read_event` in steady
     /// state, not both at once: a shared source hands each event to whichever
     /// consumer drains it first.
     #[cfg(feature = "async")]
@@ -498,103 +378,17 @@ where
         crate::event::EventStream::from_shared(Arc::clone(&self.source))
     }
 
-    // --- Capabilities and geometry ---------------------------------------
+    // --- Inline origin ----------------------------------------------------
 
-    /// What the terminal has told us about itself so far, as the replies
-    /// themselves rather than a summary. Empty until the terminal has answered
-    /// something, whichever way the question was put:
-    /// [`query_capabilities`](Self::query_capabilities), an individual
-    /// `request_*` method, or a report the terminal sends unprompted, such as a
-    /// color-scheme change under DEC mode 2031.
-    pub fn capabilities(&self) -> &Capabilities {
-        &self.caps
+    /// Read-only record of the modes and settings selected through this
+    /// program.
+    pub fn state(&self) -> &State {
+        &self.state
     }
 
-    /// Last observed full terminal size in cells, or `None` before the first
-    /// observation. This is the whole terminal, which inline differs from the
-    /// managed area returned by [`Screen::size`].
-    pub fn window_cells(&self) -> Option<Size> {
-        self.window_cells
-    }
-
-    /// Last observed full terminal size in pixels, or `None` when the
-    /// terminal has not reported one.
-    pub fn window_pixels(&self) -> Option<Size> {
-        self.window_pixels
-    }
-
-    /// Size of one character cell in pixels, or `None` when the terminal has
-    /// reported nothing to derive it from.
-    ///
-    /// Prefers the terminal's own `CSI 16 t` reply (see
-    /// [`request_cell_pixel_size`](Self::request_cell_pixel_size)) and
-    /// otherwise divides [`window_pixels`](Self::window_pixels) by
-    /// [`window_cells`](Self::window_cells), which only approximates it: the
-    /// window pixel size includes any padding the terminal draws around the
-    /// grid, so the quotient can be a pixel or two short.
-    ///
-    /// The `CSI 16 t` value is the last one the terminal reported, and it is
-    /// kept until another reply replaces it. A font-size change resizes the
-    /// cell without any reply, so call
-    /// [`request_cell_pixel_size`](Self::request_cell_pixel_size) again after
-    /// a resize to refresh it.
-    pub fn cell_pixels(&self) -> Option<Size> {
-        if let Some(cell) = self.cell_pixels.filter(|c| c.width > 0 && c.height > 0) {
-            return Some(cell);
-        }
-        let pixels = self.window_pixels?;
-        let cells = self.window_cells?;
-        if cells.width == 0 || cells.height == 0 {
-            return None;
-        }
-        let cell = Size::new(pixels.width / cells.width, pixels.height / cells.height);
-        (cell.width > 0 && cell.height > 0).then_some(cell)
-    }
-
-    /// The terminal's self-reported name from its XTVERSION reply (e.g.
-    /// `"XTerm(380)"`), or `None` when it has not answered. Shorthand for
-    /// [`Capabilities::terminal_name`].
-    pub fn terminal_name(&self) -> Option<&str> {
-        self.caps.terminal_name()
-    }
-
-    /// Convert a mouse event carrying pixel coordinates into cell
-    /// coordinates, using [`cell_pixels`](Self::cell_pixels). Returns `None`
-    /// when the cell size is unknown. It is not refreshed on its own: call
-    /// [`request_cell_pixel_size`](Self::request_cell_pixel_size) at startup,
-    /// and again after a resize or a font-size change.
-    pub fn mouse_pixels_to_cells(&self, mouse: crate::event::Mouse) -> Option<crate::event::Mouse> {
-        // A cell size the terminal reported is exact, so dividing by it lands
-        // in the right cell. The derived one is a truncated quotient and is
-        // narrower than the real cell whenever the pixel size is not an exact
-        // multiple of the grid, so dividing by that drifts right across the
-        // row and runs off the end. Scale across the grid in that case.
-        if let Some(cell) = self.cell_pixels.filter(|c| c.width > 0 && c.height > 0) {
-            return Some(crate::event::Mouse::new(
-                mouse.x / cell.width,
-                mouse.y / cell.height,
-                mouse.button,
-                mouse.modifiers,
-            ));
-        }
-        let pixels = self.window_pixels?;
-        let cells = self.window_cells?;
-        if pixels.width == 0 || pixels.height == 0 || cells.width == 0 || cells.height == 0 {
-            return None;
-        }
-        Some(crate::event::mouse_pixel_to_cell(
-            mouse,
-            pixels.width,
-            pixels.height,
-            cells.width,
-            cells.height,
-        ))
-    }
-
-    /// The tracked physical screen coordinate of the managed area's top-left
-    /// cell. Always `(0, 0)` in fullscreen. Inline it holds whatever the last
-    /// [`request_origin`](Self::request_origin) reply reported, and stays at
-    /// `(0, 0)` until you make that call.
+    /// The physical screen coordinate of the managed area's top-left cell.
+    /// Always `(0, 0)` in fullscreen. Inline it holds the last value given to
+    /// [`set_origin`](Self::set_origin), and `(0, 0)` before that.
     pub fn origin(&self) -> Position {
         if self.screen.fullscreen() {
             Position::ORIGIN
@@ -603,10 +397,17 @@ where
         }
     }
 
+    /// Store `position` as the origin, with its row clipped so that the
+    /// managed area stays on a terminal `terminal_height` rows tall.
+    fn clip_origin(&mut self, position: Position, terminal_height: Option<u16>) {
+        let height = self.screen.size().height;
+        let max_y = terminal_height.unwrap_or(height).saturating_sub(height);
+        self.origin = Position::new(position.x, position.y.min(max_y));
+    }
+
     /// Translate a mouse event's screen coordinates into coordinates relative
-    /// to the managed area, by subtracting the tracked [`origin`](Self::origin).
-    /// A no-op in fullscreen, where the origin is `(0, 0)`, and inline until
-    /// [`request_origin`](Self::request_origin) has answered.
+    /// to the managed area, by subtracting the [`origin`](Self::origin).
+    /// In fullscreen, the coordinates do not change.
     pub fn mouse_to_origin(&self, mouse: crate::event::Mouse) -> crate::event::Mouse {
         let origin = self.origin();
         crate::event::Mouse::new(
@@ -617,216 +418,87 @@ where
         )
     }
 
-    /// Cache a fresh terminal size. Pure bookkeeping: nothing is written, and
-    /// the pixel dimensions are only updated when the size carried them. Some
-    /// platforms (the Windows console) report cell sizes only, leaving
-    /// [`window_pixels`](Self::window_pixels) at its last known value; call
-    /// [`request_window_pixel_size`](Self::request_window_pixel_size) to
-    /// refresh it.
-    fn cache_window_size(&mut self, ws: crate::terminal::Winsize) {
-        self.window_cells = Some(Size::new(ws.col, ws.row));
-        if ws.xpixel > 0 && ws.ypixel > 0 {
-            self.window_pixels = Some(Size::new(ws.xpixel, ws.ypixel));
-        }
-    }
+    // --- Capabilities -----------------------------------------------------
 
-    /// Clip a queried origin so the whole managed area stays on screen: when
-    /// the area is shorter than the terminal, its top row sits no lower than
-    /// `terminal_height - area_height`.
-    fn clip_origin(&self, pos: Position) -> Position {
-        let height = self.screen.size().height;
-        let terminal_height = self.window_cells.map_or(height, |s| s.height);
-        let max_y = terminal_height.saturating_sub(height);
-        Position::new(pos.x, pos.y.min(max_y))
-    }
-
-    /// Apply an event to the program's capability tracking. The event is
-    /// inspected, never consumed.
+    /// Act on a capability record from [`Probe::query_capabilities`], with the probe that
+    /// selects the modes to adopt. Call it when
+    /// [`Capabilities::record`] reports a complete batch, or at any later
+    /// time.
     ///
-    /// [`read_event`](Self::read_event) and
-    /// [`try_read_event`](Self::try_read_event) call this for you — you only
-    /// need it when you take events from somewhere else, namely the async
-    /// [`event_stream`](Self::event_stream) or a shared
-    /// [`event_source`](Self::event_source).
+    /// - Synchronized output, grapheme clusters, and in-band resize are
+    ///   adopted when the terminal reports them and the matching
+    ///   [`Probe`] field is set. Grapheme clusters and
+    ///   in-band resize are terminal modes, so adoption writes them.
+    /// - A Backarrow mode report sets how the decoder reads Backspace, until
+    ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
+    /// - A measured East Asian Ambiguous width updates
+    ///   [`Screen::set_ambiguous_wide`]. Rewrite existing text after a change.
+    /// - An `RGB` or `Tc` termcap reply upgrades the color profile to true
+    ///   color. So does Apple's `Terminal.app` from version 470, which
+    ///   answers no capability queries.
     ///
-    /// Observe each event exactly once. A second call on an event a read
-    /// already observed is not harmless: replies are matched against the
-    /// requests still in flight, so observing one reply twice consumes two
-    /// requests and the answer to the second goes unrecorded.
+    /// Each call sets the ambiguous width and the color profile from the
+    /// record again. Call [`Screen::set_ambiguous_wide`] or
+    /// [`Screen::set_color_profile`] after it to choose your own values.
     ///
-    /// Capability-report replies to the queries you fire with
-    /// [`query_capabilities`](Self::query_capabilities) and the individual
-    /// `request_*` methods are recorded into
-    /// [`capabilities`](Self::capabilities), window-size reports update
-    /// [`window_cells`](Self::window_cells) /
-    /// [`window_pixels`](Self::window_pixels), and the render-affecting
-    /// reports are applied to the [`Screen`].
-    ///
-    /// A reply is recorded when it says what it is about: a mode report
-    /// carries its mode, an XTGETTCAP reply its capability names, a palette
-    /// reply its index. A DECRPSS setting report
-    /// ([`Event::SettingReport`]) is identified by the DECRQSS request that
-    /// provoked it, and that request is yours, so the report is delivered to
-    /// you to match against what you asked.
-    ///
-    /// Observing is otherwise passive, with one class of exception: a mode
-    /// report proving support for grapheme clusters or in-band resize enables
-    /// that mode when the matching
-    /// [`ProgramOptions`] `prefer_*` field is set, which writes to the
-    /// terminal. That adoption happens only while the application has taken no
-    /// position of its own: calling the mode's `enable_*` or `disable_*`
-    /// method, in either direction and at any point, settles it for good, and
-    /// adoption itself counts as settling it. So each mode is adopted at most
-    /// once, and never against an explicit choice.
-    ///
-    /// Observing never queries. Nothing here asks the terminal a question, so
-    /// no reply appears on the event stream that the application did not ask
-    /// for. Values the terminal only reports on request, such as the pixel
-    /// sizes and the inline [`origin`](Self::origin), go stale until you call
-    /// the matching `request_*` method.
-    ///
-    /// ```ignore
-    /// // Async loop: the stream bypasses the program, so observe explicitly.
-    /// use tokio_stream::StreamExt;
-    ///
-    /// let mut events = program.event_stream();
-    /// while let Some(ev) = events.next().await {
-    ///     let ev = ev?;
-    ///     program.observe_event(&ev)?;
-    ///     // ... handle ev ...
-    ///     program.screen_mut().render()?;
-    /// }
-    /// ```
-    pub fn observe_event(&mut self, event: &Event) -> io::Result<()> {
+    /// Adoption happens only while the application has taken no position of
+    /// its own. Calling a mode's `enable_*` or `disable_*` method, in either
+    /// direction and at any point, settles it, and adoption settles it too. So
+    /// each mode is adopted at most once, and never against an explicit
+    /// choice. A synchronized-output opt-out also settles that preference.
+    /// The probe and the record are only read.
+    pub fn apply_capabilities(&mut self, probe: &Probe, caps: &Capabilities) -> io::Result<()> {
         use crate::ansi::mode::Mode;
-        match *event {
-            Event::ModeReport { mode, setting } => {
-                // Record every report, including "not recognized": a definite
-                // no is information an app may want, and is not the same as
-                // the terminal staying silent.
-                self.caps.modes.insert(mode, setting);
-                if mode == Mode::BACKARROW_KEY && setting.is_recognized() {
-                    self.source
-                        .lock()
-                        .unwrap()
-                        .set_backspace_mode(setting.is_set());
-                }
-                // Adopt a preferred mode only while the application has taken
-                // no position on it. Calling enable_* or disable_* records the
-                // position, and adopting records it too, so a mode is adopted
-                // at most once and an explicit choice is never overridden --
-                // including one made before the terminal ever reported, when
-                // the mode field alone still reads as its default. The
-                // caller's options are only read, never rewritten.
-                if setting.is_available() && !self.state.chosen.contains(&mode) {
-                    match mode {
-                        // Render-affecting and free to adopt: the screen emits
-                        // the 2026 markers per frame, so knowing the terminal
-                        // understands them is all it takes. Turn it off for the
-                        // session with `prefer_synchronized_output`, or per
-                        // frame with [`Screen::set_synchronized_output`].
-                        Mode::SYNCHRONIZED_OUTPUT => {
-                            if self.options.prefer_synchronized_output {
-                                self.screen.set_synchronized_output(true);
-                            }
-                            self.state.chosen.insert(mode);
-                        }
-                        Mode::UNICODE_CORE if self.options.prefer_grapheme_clusters => {
-                            self.enable_grapheme_clusters()?;
-                        }
-                        Mode::IN_BAND_RESIZE if self.options.prefer_in_band_resize => {
-                            self.enable_in_band_resize()?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Event::KittyKeyboardEnhancements(flags) => self.caps.kitty_keyboard = Some(flags),
-            // Any modifyOtherKeys report (`CSI > 4 ; n m`) answers our
-            // query, so a reply means the terminal recognizes the feature.
-            Event::ModifyOtherKeys(mode) => self.caps.modify_other_keys = Some(mode),
-            Event::PrimaryDeviceAttributes(ref attrs) => {
-                // Stored unparsed: the attribute numbers are a terminal-author
-                // extension point, so callers test the ones they care about.
-                self.caps.primary_device_attributes = Some(attrs.clone());
-            }
-            Event::SecondaryDeviceAttributes(ref attrs) => {
-                self.caps.secondary_device_attributes = Some(attrs.clone());
-            }
-            Event::TertiaryDeviceAttributes(ref id) => {
-                self.caps.tertiary_device_attributes = Some(id.clone());
-            }
-            Event::TerminalName(ref report) => {
-                self.caps.terminal_name = Some(report.clone());
-            }
-            // A graphics response is the Kitty protocol's own support test:
-            // terminals that do not implement it stay silent.
-            Event::KittyGraphics { .. } => self.caps.kitty_graphics = true,
-            Event::DragDrop { ref options, .. }
-                if options
-                    .iter()
-                    .any(|(key, value)| key == "t" && value == "q") =>
+        for (&mode, &setting) in &caps.modes {
+            if mode == Mode::BACKARROW_KEY
+                && setting.is_recognized()
+                && !self.state.chosen.contains(&mode)
             {
-                self.caps.drag_drop = true;
+                self.source
+                    .lock()
+                    .unwrap()
+                    .set_backspace_mode(setting.is_set());
             }
-            Event::ProgramStatus(ref report) => {
-                self.caps.program_status = Some(report.clone());
+            if !setting.is_available() || self.state.chosen.contains(&mode) {
+                continue;
             }
-            // The terminal's own colors, as distinct from the overrides the
-            // facade installs (tracked in `state`).
-            Event::ForegroundColor(color) => self.caps.foreground_color = Some(color),
-            Event::BackgroundColor(color) => self.caps.background_color = Some(color),
-            Event::CursorColor(color) => self.caps.cursor_color = Some(color),
-            Event::PaletteColor { index, color } => {
-                self.caps.palette.insert(index, color);
-            }
-            // Mode 2031 keeps sending these as the scheme changes, so the
-            // record is the current scheme rather than a one-time answer.
-            Event::ColorScheme(scheme) => self.caps.color_scheme = Some(scheme),
-            // Cache the full terminal size as it changes. Refitting the
-            // managed area is left to the app (call autoresize() as desired).
-            Event::Resize(ws) => {
-                self.cache_window_size(ws);
-            }
-            Event::WindowCellSize { width, height } => {
-                self.window_cells = Some(Size::new(width, height));
-            }
-            Event::WindowPixelSize { width, height } => {
-                self.window_pixels = Some(Size::new(width, height));
-            }
-            Event::CellPixelSize { width, height } => {
-                self.cell_pixels = Some(Size::new(width, height));
-            }
-            // Capture the reply to our own `request_origin`. Observing never
-            // consumes, so an application that also queries the cursor still
-            // sees this event.
-            Event::CursorPosition { position, .. } if self.origin_queries_pending > 0 => {
-                self.origin_queries_pending -= 1;
-                self.origin = self.clip_origin(position);
-            }
-            Event::Termcap {
-                recognized,
-                ref entries,
-            } => {
-                // A failure reply echoes the requested names, so it is
-                // recorded as an explicit "not supported" rather than
-                // dropped.
-                for (name, value) in entries {
-                    self.caps.termcap.insert(
-                        name.clone(),
-                        recognized.then(|| value.clone().unwrap_or_default()),
-                    );
+            match mode {
+                // Render-affecting and free to adopt: the screen emits the
+                // 2026 markers per frame, so knowing the terminal understands
+                // them is all it takes. Turn it off for the session with
+                // `synchronized_output`, or per frame with
+                // [`Screen::set_synchronized_output`].
+                Mode::SYNCHRONIZED_OUTPUT => {
+                    if probe.synchronized_output {
+                        self.screen.set_synchronized_output(true);
+                    }
+                    self.state.chosen.insert(mode);
                 }
-                // A truecolor capability upgrades the renderer's profile.
-                // The profile, not this record, is the answer to "can I send
-                // 24-bit color": the environment can establish it just as
-                // well, without any terminal reply to record here.
-                if self.caps.supports_termcap("RGB") || self.caps.supports_termcap("Tc") {
-                    self.screen
-                        .set_color_profile(crate::color::Profile::TrueColor);
+                Mode::UNICODE_CORE if probe.grapheme_clusters => {
+                    self.enable_grapheme_clusters()?;
                 }
+                Mode::IN_BAND_RESIZE if probe.in_band_resize => {
+                    self.enable_in_band_resize()?;
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if let Some(width) = caps.eaw_width {
+            self.screen.set_ambiguous_wide(width == 2);
+        }
+        // The profile, not the record, answers "can I send 24-bit color":
+        // the environment can establish it just as well.
+        if caps.supports_termcap("RGB") || caps.supports_termcap("Tc") {
+            self.screen
+                .set_color_profile(crate::color::Profile::TrueColor);
+        }
+        // Terminal.app gained direct-color support in the build shipped with
+        // macOS Tahoe. It does not answer capability queries, so the profile
+        // is upgraded from the version alone; the record keeps only what the
+        // terminal actually said.
+        if self.is_apple_terminal() && self.apple_terminal_version().is_some_and(|v| v >= 470) {
+            self.screen
+                .set_color_profile(crate::color::Profile::TrueColor);
         }
         Ok(())
     }
@@ -871,13 +543,9 @@ where
         raw.split('.').next()?.trim().parse().ok()
     }
 
-    /// Detect the environment-derived color profile and apply it to the
-    /// screen, clamping to no color when the output half is not a terminal
-    /// (e.g. redirected to a file or pipe). `is_tty` is the output's
-    /// terminal status; the caller supplies it since the platform handle
-    /// bounds live on `init_with`.
-    fn apply_env_color_profile(&mut self, is_tty: bool) {
-        let profile = Profile::detect_from(self.terminal.env(), is_tty);
+    /// Apply the explicit profile or detect one from the environment.
+    fn apply_color_profile(&mut self, profile: Option<Profile>, is_tty: bool) {
+        let profile = profile.unwrap_or_else(|| Profile::detect_from(self.terminal.env(), is_tty));
         self.screen.set_color_profile(profile);
     }
 
@@ -946,171 +614,39 @@ where
     /// detected from the terminal's environment. The terminal is
     /// left as-is.
     fn with_render(terminal: Terminal<I, O>, size: (u16, u16)) -> io::Result<Self> {
+        let source = Arc::new(Mutex::new(EventSource::new(terminal.input())?));
+        Ok(Self::render_with_source(terminal, size, source))
+    }
+
+    fn render_with_source(
+        terminal: Terminal<I, O>,
+        size: (u16, u16),
+        source: Arc<Mutex<EventSource<I>>>,
+    ) -> Self {
         let env = terminal.env();
         // Provisional profile; init_with reapplies it with the real
-        // output-is-tty signal via apply_env_color_profile.
+        // output-is-tty signal via apply_color_profile.
         let color_profile = Profile::detect_from(env, true);
         let optimizations = Optimizations::from_env(env);
         let mut screen = Screen::new(terminal.output(), size);
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
-
-        let source = Arc::new(Mutex::new(EventSource::new(terminal.input())?));
-        Ok(Self {
+        let source_waker = source.lock().unwrap().waker();
+        Self {
             terminal,
             screen,
             source,
-            unread: VecDeque::new(),
+            source_waker,
             state: state::State::default(),
-            caps: Capabilities::default(),
-            options: ProgramOptions::default(),
-            window_cells: None,
-            window_pixels: None,
-            cell_pixels: None,
             origin: Position::ORIGIN,
-            origin_queries_pending: 0,
-        })
-    }
-
-    /// Probe the terminal for its capabilities, then flush.
-    ///
-    /// A [`Program`] never queries the terminal on its own — call this when
-    /// you want [`capabilities`](Self::capabilities) populated. It writes the
-    /// default query set (Kitty keyboard, the DECRQM modes behind
-    /// [`Capabilities`], XTVERSION, xterm modifyOtherKeys, and — when the
-    /// environment did not already imply true color — XTGETTCAP `RGB`/`Tc`),
-    /// then the optional queries selected in [`ProgramOptions`], then `extra`,
-    /// then a Primary DA request.
-    ///
-    /// `extra` is written verbatim, so it can carry any additional query
-    /// escapes you want answered under the same Primary DA terminator. Pass
-    /// `&[]` for none.
-    ///
-    /// The DECRQM, XTVERSION, and XTGETTCAP queries are skipped on Apple's
-    /// `Terminal.app`, which mishandles them. Nothing is recorded in their
-    /// place: [`capabilities`](Self::capabilities) keeps reporting only what
-    /// the terminal actually said. Its known direct-color support is applied
-    /// to the renderer's color profile alone.
-    ///
-    /// # Draining the replies is yours
-    ///
-    /// This method only *writes*. The replies arrive asynchronously as
-    /// ordinary events, and reading them is the caller's job — nothing here
-    /// waits. Primary DA is sent last precisely so its reply terminates the
-    /// stream: read events until [`Event::PrimaryDeviceAttributes`] lands and
-    /// every earlier reply has necessarily arrived, at which point
-    /// [`capabilities`](Self::capabilities) is complete.
-    ///
-    /// If you never read that far, the unread replies are still sitting in the
-    /// input buffer when you restore the terminal, and the shell will see them
-    /// as typed input. A terminal that answers nothing never sends the Primary
-    /// DA reply either, so bound the wait yourself with
-    /// [`poll_event`](Self::poll_event).
-    ///
-    /// ```no_run
-    /// # use uncurses::{program::Program, event::Event};
-    /// # use std::time::{Duration, Instant};
-    /// # fn main() -> std::io::Result<()> {
-    /// let mut program = Program::stdio()?;
-    /// program.init()?;
-    /// program.query_capabilities(&[])?;
-    ///
-    /// let deadline = Instant::now() + Duration::from_millis(300);
-    /// while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-    ///     if !program.poll_event(Some(timeout))? {
-    ///         break;
-    ///     }
-    ///     if matches!(program.try_read_event()?, Some(Event::PrimaryDeviceAttributes(_))) {
-    ///         break;
-    ///     }
-    /// }
-    /// let caps = program.capabilities();
-    /// # program.finish()
-    /// # }
-    /// ```
-    ///
-    /// [`Event::PrimaryDeviceAttributes`]: crate::event::Event::PrimaryDeviceAttributes
-    pub fn query_capabilities(&mut self, extra: &[u8]) -> io::Result<()> {
-        use crate::ansi::color;
-        use crate::ansi::ctrl::{REQUEST_PRIMARY_DA, REQUEST_XTVERSION};
-        use crate::ansi::kitty::REQUEST_KITTY_KEYBOARD;
-        use crate::ansi::mode::Mode;
-        use crate::ansi::termcap::write_xtgettcap;
-
-        // The env-derived profile is already applied by init_with via
-        // apply_env_color_profile; read it back to decide whether there is
-        // headroom to upgrade via XTGETTCAP.
-        let profile = self.screen.color_profile();
-
-        // Always-safe queries.
-        self.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
-
-        if !self.is_apple_terminal() {
-            for mode in [
-                Mode::SYNCHRONIZED_OUTPUT,
-                Mode::UNICODE_CORE,
-                Mode::IN_BAND_RESIZE,
-                Mode::VISIBILITY_REPORTS,
-                Mode::MOUSE_NORMAL,
-                Mode::MOUSE_BUTTON,
-                Mode::MOUSE_ANY,
-                Mode::MOUSE_SGR,
-                Mode::MOUSE_SGR_PIXEL,
-            ] {
-                mode.request(&mut self.screen)?;
-            }
-            if self.options.query_backspace_mode {
-                Mode::BACKARROW_KEY.request(&mut self.screen)?;
-            }
-            self.screen.write_all(REQUEST_XTVERSION)?;
-            self.screen
-                .write_all(crate::ansi::xterm::QUERY_MODIFY_OTHER_KEYS)?;
-            if profile < Profile::TrueColor {
-                // One key per query: some terminals only answer the first
-                // capability when several are batched in a single request.
-                write_xtgettcap(&mut self.screen, &["RGB"])?;
-                write_xtgettcap(&mut self.screen, &["Tc"])?;
-            }
-        } else {
-            // Terminal.app gained direct-color support in the build shipped
-            // with macOS Tahoe. It does not answer capability queries, so the
-            // renderer is upgraded from the version alone; `capabilities()`
-            // keeps reporting only what the terminal actually said.
-            if profile < Profile::TrueColor
-                && self.apple_terminal_version().is_some_and(|v| v >= 470)
-            {
-                self.screen.set_color_profile(Profile::TrueColor);
-            }
         }
-
-        if self.options.query_foreground_color {
-            self.screen.write_all(color::REQUEST_FOREGROUND_COLOR)?;
-        }
-        if self.options.query_background_color {
-            self.screen.write_all(color::REQUEST_BACKGROUND_COLOR)?;
-        }
-        if self.options.query_cursor_color {
-            self.screen.write_all(color::REQUEST_CURSOR_COLOR)?;
-        }
-        for &index in &self.options.query_palette_colors {
-            color::write_request_palette_color(&mut self.screen, index)?;
-        }
-        if self.options.query_program_status {
-            self.screen
-                .write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
-        }
-
-        self.screen.write_all(extra)?;
-        self.screen.write_all(REQUEST_PRIMARY_DA)?;
-        self.screen.flush()
     }
 }
 
-#[cfg(unix)]
 impl<I, O> Program<I, O>
 where
-    I: Input + Copy + std::os::fd::AsFd,
-    O: Write + Copy + std::os::fd::AsFd,
+    I: Input + Copy,
+    O: Write + Copy + AsTerminalHandle,
 {
     /// Construct a program over `terminal` without touching the terminal:
     /// size the screen to it and create an [`EventSource`] on its input
@@ -1121,62 +657,122 @@ where
         Self::with_render(terminal, (ws.col, ws.row))
     }
 
+    /// Build a program with an existing shared input source.
+    ///
+    /// Use the previous program's [`event_source`](Self::event_source) to
+    /// preserve queued events and incomplete input sequences across a handoff.
+    /// Pause the previous program first, then resume it after this program
+    /// finishes. Read from the shared source through one program at a time.
+    ///
+    /// Like [`Self::new`], this leaves terminal modes unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the terminal size cannot be read.
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// use uncurses::{program::Program, terminal::Terminal};
+    ///
+    /// let mut main = Program::open()?;
+    /// main.init()?;
+    /// main.pause()?;
+    /// let mut dialog = Program::with_event_source(Terminal::open()?, main.event_source())?;
+    /// dialog.init()?;
+    /// dialog.finish()?;
+    /// main.resume()?;
+    /// main.finish()
+    /// # }
+    /// ```
+    pub fn with_event_source(
+        terminal: Terminal<I, O>,
+        source: Arc<Mutex<EventSource<I>>>,
+    ) -> io::Result<Self> {
+        let ws = terminal.get_window_size()?;
+        Ok(Self::render_with_source(terminal, (ws.col, ws.row), source))
+    }
+
     /// Begin a session with the default [`ProgramOptions`]. See
     /// [`Self::init_with`].
     pub fn init(&mut self) -> io::Result<()> {
         self.init_with(ProgramOptions::default())
     }
 
-    /// Begin a session: enter raw mode and apply the initialization settings
-    /// from `options`. Store query choices and mode preferences for later use.
-    ///
-    /// The `query_*` options take effect when you call
-    /// [`query_capabilities`](Self::query_capabilities).
-    /// The `prefer_*` options apply when reported capabilities confirm mode support.
+    /// Begin a session: enter raw mode and apply `options`.
     ///
     /// Call once after [`Self::new`], before rendering.
     pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
-        self.options = options;
         // The decoder is the only thing that can act on this, and it is
         // behind the source, so the option is carried there as it is taken.
-        self.set_decoder_flags(self.options.legacy_keys);
-        self.terminal.make_raw()?;
+        #[cfg(windows)]
+        lock_source_interrupting_readers(&self.source, &self.source_waker)?
+            .set_decoder_flags(options.legacy_keys);
+        #[cfg(not(windows))]
+        self.set_decoder_flags(options.legacy_keys);
+        self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
         self.autoresize()?;
         // Apply the env color profile on every path so output downsamples
         // correctly even when capability queries are skipped. Disable color
-        // when the output is not a terminal (redirected to a file or pipe).
+        // when the output is not a terminal unless an explicit profile is set.
         let is_tty = self.terminal.is_terminal().1;
-        self.apply_env_color_profile(is_tty);
+        self.apply_color_profile(options.color_profile, is_tty);
         self.reset_tab_stops()?;
-        if self.options.bracketed_paste {
+        if options.bracketed_paste {
             self.enable_bracketed_paste()?;
         }
-        if let Some(tracking) = self.options.mouse {
+        if let Some(tracking) = options.mouse {
             self.enable_mouse(tracking)?;
         }
         Ok(())
     }
 
-    /// Query the current terminal window size (output half first, input as
-    /// fallback). This is a live query; the cached
-    /// [`window_cells`](Self::window_cells) /
-    /// [`window_pixels`](Self::window_pixels) accessors return the
-    /// last-observed values without I/O.
+    /// Query the current terminal window size through
+    /// [`Terminal::get_window_size`]. The operating system answers, so
+    /// nothing is written to the terminal. Some platforms (the Windows
+    /// console) report no pixel dimensions. Use
+    /// [`request_window_pixel_size`](Self::request_window_pixel_size) there.
     pub fn get_window_size(&self) -> io::Result<crate::terminal::Winsize> {
         self.terminal.get_window_size()
     }
 
+    /// Set the inline [`origin`](Self::origin).
+    ///
+    /// To measure the origin, call [`request_origin`](Self::request_origin).
+    /// It moves the cursor to the managed area's top-left cell and requests
+    /// the cursor position:
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// # let mut program = uncurses::program::Program::stdio()?;
+    /// program.request_origin()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Pass the position of the matching
+    /// [`CursorPosition`](crate::event::Event::CursorPosition) reply here.
+    /// Cursor reports carry no request ID and arrive in request order, so
+    /// count the origin requests that wait for a reply. Measure again after a
+    /// resize and after [`resume`](Self::resume), because both can move the
+    /// managed area.
+    ///
+    /// The row is clipped so that the managed area stays on screen: its top
+    /// row is at most `terminal_height - area_height`. This covers a reply to
+    /// a request sent before the first render, which can report a row that
+    /// the render then scrolls. The terminal height comes from
+    /// [`get_window_size`](Self::get_window_size). When that query fails, the
+    /// row becomes 0.
+    pub fn set_origin(&mut self, position: Position) {
+        let terminal_height = self.terminal.get_window_size().ok().map(|ws| ws.row);
+        self.clip_origin(position, terminal_height);
+    }
+
     /// Re-query the terminal size and resize the managed area to fit: the full
     /// terminal size when fullscreen, or the terminal width with the current
-    /// managed height preserved when inline. Refreshes the cached
-    /// [`window_cells`](Self::window_cells), and
-    /// [`window_pixels`](Self::window_pixels) when the platform reports pixel
-    /// dimensions. Nothing is asked of the terminal: this reads the size the
-    /// operating system already knows. On platforms whose size query carries
-    /// no pixel dimensions (the Windows console), refresh those with
-    /// [`request_window_pixel_size`](Self::request_window_pixel_size).
+    /// managed height preserved when inline. Nothing is asked of the
+    /// terminal: this reads the size the operating system already knows.
     ///
     /// When the managed area already fits the queried size, this returns
     /// without resizing and without repainting, so it is safe to call on every
@@ -1190,7 +786,6 @@ where
             // collapsing the managed area to zero.
             return Ok(());
         };
-        self.cache_window_size(ws);
         let height = match self.screen.fullscreen() {
             true => ws.row,
             false => self.screen.size().height,
@@ -1216,13 +811,7 @@ where
     /// broken pipe cannot leave the terminal in raw mode. The teardown error is
     /// still returned.
     pub fn finish(mut self) -> io::Result<()> {
-        // Restore even when teardown fails. Teardown writes to the output
-        // half, so a broken pipe or a closed terminal fails it routinely, and
-        // returning early there would leave the terminal raw. `finish` consumes
-        // the program, so there would be nothing left to retry with.
-        let teardown = self.teardown();
-        let restore = self.terminal.restore();
-        teardown.and(restore)
+        self.pause()
     }
 
     /// Hand the terminal back to the shell without consuming the program,
@@ -1230,15 +819,27 @@ where
     /// [`Self::finish`] but keeps the program so the session can continue, and
     /// likewise restores the terminal even when the teardown writes fail.
     pub fn pause(&mut self) -> io::Result<()> {
-        // Restore even when teardown fails, for the same reason as `finish`:
-        // the caller asked for the terminal back, and a failed write to it is
-        // not a reason to keep it raw.
+        // Restore even when teardown fails: the caller asked for the terminal
+        // back, and a failed write to it is not a reason to keep it raw.
         let teardown = self.teardown();
+        #[cfg(not(windows))]
         let restore = self.terminal.restore();
+        #[cfg(windows)]
+        let restore = {
+            use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
+            let source = Arc::clone(&self.source);
+            let mut source = lock_source_interrupting_readers(&source, &self.source_waker);
+            let restore = self.terminal.restore_with_input(|mode| {
+                if let Ok(source) = source.as_mut() {
+                    source.set_vt_input(mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0);
+                }
+            });
+            source.map(|_| ()).and(restore)
+        };
         teardown.and(restore)
     }
 
-    /// Re-acquire the terminal after a [`Self::pause`] or [`Self::suspend`]:
+    /// Re-acquire the terminal after a [`Self::pause`] or Unix `suspend`:
     /// re-enter raw mode, refit the managed area to the current viewport, re-apply
     /// the saved render state and modes, and force a full repaint.
     ///
@@ -1246,7 +847,7 @@ where
     /// [`BS`](Optimizations::BS) and resets the hardware tab stops, since
     /// whatever ran while paused may have disturbed both.
     pub fn resume(&mut self) -> io::Result<()> {
-        self.terminal.make_raw()?;
+        self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
         self.autoresize()?;
@@ -1256,9 +857,26 @@ where
         self.screen.flush()
     }
 
+    fn enter_raw_mode(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        let source = Arc::clone(&self.source);
+        #[cfg(windows)]
+        let mut source = lock_source_interrupting_readers(&source, &self.source_waker)?;
+        self.terminal.make_raw()?;
+        #[cfg(windows)]
+        source.set_vt_input(true);
+        #[cfg(unix)]
+        self.source
+            .lock()
+            .unwrap()
+            .set_handle_resize(!self.state.in_band_resize);
+        Ok(())
+    }
+
     /// Suspend the process: [`pause`](Self::pause) the program, then stop
     /// the process with `SIGTSTP`. Returns once the process is
     /// foregrounded again; the caller should then call [`Self::resume`].
+    #[cfg(unix)]
     pub fn suspend(&mut self) -> io::Result<()> {
         self.pause()?;
         // SAFETY: raise is async-signal-safe.
@@ -1267,155 +885,19 @@ where
     }
 }
 
-#[cfg(windows)]
-impl<I, O> Program<I, O>
-where
-    I: Input + Copy + std::os::windows::io::AsHandle,
-    O: Write + Copy + std::os::windows::io::AsHandle,
-{
-    /// Construct a program over `terminal` without touching the terminal:
-    /// size the screen to it and create an [`EventSource`] on its input
-    /// half. The terminal is left as-is; call [`Self::init`] to enter raw
-    /// mode and begin a session.
-    pub fn new(terminal: Terminal<I, O>) -> io::Result<Self> {
-        let ws = terminal.get_window_size()?;
-        Self::with_render(terminal, (ws.col, ws.row))
-    }
-
-    /// Begin a session with the default [`ProgramOptions`]. See
-    /// [`Self::init_with`].
-    pub fn init(&mut self) -> io::Result<()> {
-        self.init_with(ProgramOptions::default())
-    }
-
-    /// Begin a session: enter raw mode and apply the initialization settings
-    /// from `options`. Store query choices and mode preferences for later use.
-    ///
-    /// The `query_*` options take effect when you call
-    /// [`query_capabilities`](Self::query_capabilities).
-    /// The `prefer_*` options apply when reported capabilities confirm mode support.
-    ///
-    /// Call once after [`Self::new`], before rendering.
-    pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
-        self.options = options;
-        // The decoder is the only thing that can act on this, and it is
-        // behind the source, so the option is carried there as it is taken.
-        self.set_decoder_flags(self.options.legacy_keys);
-        self.terminal.make_raw()?;
-        {
-            let mut source = self.source.lock().unwrap();
-            let flags = source.flags() | SourceFlags::VT_INPUT;
-            source.set_flags(flags);
+fn lock_source_interrupting_readers<'a, I: Input>(
+    source: &'a Mutex<EventSource<I>>,
+    waker: &crate::event::Waker,
+) -> io::Result<std::sync::MutexGuard<'a, EventSource<I>>> {
+    // A retrying reader can consume a wake and keep or reacquire the lock.
+    loop {
+        match source.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => {
+                waker.wake()?;
+                std::thread::yield_now();
+            }
+            result => return Ok(result.unwrap()),
         }
-        self.enable_tabs_and_bs();
-        self.reset_lnm()?;
-        self.autoresize()?;
-        // Apply the env color profile on every path so output downsamples
-        // correctly even when capability queries are skipped. Disable color
-        // when the output is not a terminal (redirected to a file or pipe).
-        let is_tty = self.terminal.is_terminal().1;
-        self.apply_env_color_profile(is_tty);
-        self.reset_tab_stops()?;
-        if self.options.bracketed_paste {
-            self.enable_bracketed_paste()?;
-        }
-        if let Some(tracking) = self.options.mouse {
-            self.enable_mouse(tracking)?;
-        }
-        Ok(())
-    }
-
-    /// Query the current terminal window size (output half first, input as
-    /// fallback). This is a live query; the cached
-    /// [`window_cells`](Self::window_cells) /
-    /// [`window_pixels`](Self::window_pixels) accessors return the
-    /// last-observed values without I/O.
-    pub fn get_window_size(&self) -> io::Result<crate::terminal::Winsize> {
-        self.terminal.get_window_size()
-    }
-
-    /// Re-query the terminal size and resize the managed area to fit: the full
-    /// terminal size when fullscreen, or the terminal width with the current
-    /// managed height preserved when inline. Refreshes the cached
-    /// [`window_cells`](Self::window_cells), and
-    /// [`window_pixels`](Self::window_pixels) when the platform reports pixel
-    /// dimensions. Nothing is asked of the terminal: this reads the size the
-    /// operating system already knows. On platforms whose size query carries
-    /// no pixel dimensions (the Windows console), refresh those with
-    /// [`request_window_pixel_size`](Self::request_window_pixel_size).
-    ///
-    /// When the managed area already fits the queried size, this returns
-    /// without resizing and without repainting, so it is safe to call on every
-    /// resize report. Terminals send a report per pixel of a window drag while
-    /// the cell grid only changes at cell boundaries, so most reports ask for a
-    /// size the area already has. To re-establish the area whatever the size,
-    /// call [`Screen::resize`](crate::screen::Screen::resize) instead.
-    pub fn autoresize(&mut self) -> io::Result<()> {
-        let Ok(ws) = self.terminal.get_window_size() else {
-            // Keep the current size when the query fails rather than
-            // collapsing the managed area to zero.
-            return Ok(());
-        };
-        self.cache_window_size(ws);
-        let height = match self.screen.fullscreen() {
-            true => ws.row,
-            false => self.screen.size().height,
-        };
-        // Terminals report resizes for changes that leave the cell grid alone
-        // (a font change that keeps rows and columns, a window move on some
-        // terminals). This runs on every one of them, and `Screen::resize`
-        // repaints unconditionally, so skip the ones that change nothing
-        // rather than flickering on each. A caller that wants the repaint
-        // anyway calls `Screen::resize` directly.
-        if self.screen.size() == crate::layout::Size::new(ws.col, height) {
-            return Ok(());
-        }
-        self.screen.resize((ws.col, height));
-        Ok(())
-    }
-
-    /// Consume the program and hand the terminal back to the shell: tear down
-    /// every staged mode, reset the managed area, flush, and restore the
-    /// terminal's prior state.
-    ///
-    /// The terminal state is restored even when the teardown writes fail, so a
-    /// broken pipe cannot leave the terminal in raw mode. The teardown error is
-    /// still returned.
-    pub fn finish(mut self) -> io::Result<()> {
-        let teardown = self.teardown();
-        let restore = self.terminal.restore();
-        teardown.and(restore)
-    }
-
-    /// Hand the terminal back to the shell without consuming the program,
-    /// e.g. to run a child process. Re-enter with [`Self::resume`].
-    pub fn pause(&mut self) -> io::Result<()> {
-        let teardown = self.teardown();
-        let restore = self.terminal.restore();
-        teardown.and(restore)
-    }
-
-    /// Re-acquire the terminal after a [`Self::pause`]: re-enter raw mode,
-    /// refit the managed area to the current viewport, re-apply the saved
-    /// render state and modes, and force a full repaint.
-    ///
-    /// Re-enables [`TABS`](Optimizations::TABS) and
-    /// [`BS`](Optimizations::BS) and resets the hardware tab stops, since
-    /// whatever ran while paused may have disturbed both.
-    pub fn resume(&mut self) -> io::Result<()> {
-        self.terminal.make_raw()?;
-        {
-            let mut source = self.source.lock().unwrap();
-            let flags = source.flags() | SourceFlags::VT_INPUT;
-            source.set_flags(flags);
-        }
-        self.enable_tabs_and_bs();
-        self.reset_lnm()?;
-        self.autoresize()?;
-        self.reset_tab_stops()?;
-        self.restore()?;
-        self.screen.invalidate();
-        self.screen.flush()
     }
 }
 

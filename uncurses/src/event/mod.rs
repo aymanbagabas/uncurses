@@ -28,13 +28,15 @@
 //! chord, so matching a shortcut is plain equality.
 //!
 //! ```no_run
-//! use uncurses::event::{Event, EventSource, Key, SourceFlags};
+//! use uncurses::event::{Event, EventSource, Key};
 //! use uncurses::terminal::Terminal;
 //!
 //! # fn main() -> std::io::Result<()> {
 //! let mut term = Terminal::stdio();
 //! term.make_raw()?;
-//! let mut events = EventSource::new_with_flags(term.input(), SourceFlags::VT_INPUT)?;
+//! let mut events = EventSource::new(term.input())?;
+//! #[cfg(windows)]
+//! events.set_vt_input(true);
 //!
 //! let quit: Key = "ctrl+c".parse().unwrap();
 //! loop {
@@ -87,8 +89,8 @@ pub use decode::DecoderFlags;
 pub use key::{Key, KeyCode, KeyModifiers, ParseKeyError};
 pub use mouse::{Mouse, MouseButton, mouse_pixel_to_cell};
 pub use source::{
-    DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT, DEFAULT_STRING_IDLE_TIMEOUT, EventSource,
-    Input, SourceFlags, Waker,
+    DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT, EventSource,
+    Input, Waker,
 };
 #[cfg(feature = "async")]
 pub use stream::EventStream;
@@ -261,7 +263,13 @@ pub enum Event {
     /// Bracketed paste started.
     PasteStart,
     /// Bracketed paste ended.
-    PasteEnd,
+    ///
+    /// Idle recovery, explicit recovery, and input read failures produce an
+    /// incomplete end after any retained payload bytes.
+    PasteEnd {
+        /// Whether the terminal sent the paste terminator.
+        complete: bool,
+    },
     /// Streaming chunk of pasted bytes emitted between [`Event::PasteStart`]
     /// and [`Event::PasteEnd`]. Pastes that exceed the source's read
     /// buffer are split across multiple chunks; reassembly and any
@@ -273,11 +281,15 @@ pub enum Event {
     /// Cursor position report (CPR or DECXCPR). Coordinates are zero-based (the
     /// 1-based wire form is normalized when parsed).
     ///
+    /// A standard report on row 1, column 1 to 16, has the same bytes as
+    /// legacy modified F3 (`CSI 1 ; m R`). For that report, the decoder emits
+    /// a [`KeyPress`](Event::KeyPress) for F3 first and this event second.
+    /// The code that owns the cursor request drops that key.
+    ///
     /// DECXCPR replies use `CSI ? row ; column R` or
     /// `CSI ? row ; column ; page R`. The decoder retains the page number
     /// and ignores additional parameters after it. These private replies
-    /// always produce a single cursor event, even at positions that make
-    /// standard CPR ambiguous with modified F3.
+    /// always produce a single cursor event.
     CursorPosition {
         /// Zero-based cell coordinates.
         position: crate::layout::Position,
@@ -388,12 +400,30 @@ pub enum Event {
     ProgramStatus(ProgramStatusCapabilities),
 
     // -- Clipboard / graphics ------------------------------------------------
-    /// OSC 52 clipboard content reply.
-    Clipboard {
+    /// Start of an OSC 52 clipboard reply, after its header.
+    ///
+    /// Every recognized reply starts with this event, including empty replies.
+    /// Zero or more chunks follow with the wire payload, normally base64.
+    ClipboardStart {
         /// Clipboard selection that was reported.
         selection: ClipboardSelection,
-        /// Clipboard content.
-        content: String,
+    },
+    /// Raw OSC 52 payload bytes, excluding the header and terminator.
+    ///
+    /// Chunk boundaries follow input availability, not base64 groups or text
+    /// boundaries. Callers can consume chunks incrementally or assemble them.
+    ClipboardChunk(Vec<u8>),
+    /// End of an OSC 52 clipboard reply.
+    ///
+    /// Caller timeouts and wakes preserve an active reply, subject to the
+    /// source's independent clipboard idle timeout. Idle or explicit recovery
+    /// flushes retained bytes and ends the reply with `complete: false`.
+    /// An interrupting escape sequence ends it before that sequence is decoded.
+    /// An input read failure flushes retained bytes and ends it before the error.
+    /// Readiness errors propagate directly and can leave a reply unfinished.
+    ClipboardEnd {
+        /// Whether BEL or ST terminated the reply normally.
+        complete: bool,
     },
     /// Kitty graphics response (APC `G ...` payload).
     KittyGraphics {
@@ -415,8 +445,6 @@ pub enum Event {
     },
 
     // -- Group / unknown -----------------------------------------------------
-    /// Multiple events emitted by a single sequence.
-    Multi(Vec<Event>),
     /// Unknown CSI sequence (parameters + intermediates + final byte).
     UnknownCsi(Vec<u8>),
     /// Unknown SS3 sequence.
@@ -432,8 +460,8 @@ pub enum Event {
     /// Unknown APC sequence (payload).
     UnknownApc(Vec<u8>),
     /// Catch-all for unrecognized byte sequences, including incomplete control
-    /// strings whose idle deadline expired or which another Escape sequence
-    /// interrupted. These incomplete strings include their introducer bytes.
+    /// strings interrupted by another Escape sequence. These incomplete strings
+    /// include their introducer bytes.
     Unknown(Vec<u8>),
 }
 
@@ -449,9 +477,16 @@ pub enum SettingReport {
     /// reporting its `DECSCUSR` setting. Ask for it with
     /// [`Program::request_cursor_style`](crate::program::Program::request_cursor_style).
     CursorStyle(crate::ansi::cursor::CursorStyle),
+    /// SGR parameters for the terminal's current text attributes.
+    ///
+    /// Request them with [`write_decrqss`](crate::ansi::status::write_decrqss)
+    /// and selector `"m"`. Use [`Sgr::style`](crate::ansi::sgr::Sgr::style)
+    /// to obtain a [`Style`](crate::style::Style).
+    Sgr(crate::ansi::sgr::Sgr),
     /// The setting as the terminal spelled it, for a control function this
     /// library does not decode: the whole CSI sequence without its
-    /// introducer, so `0;1m` for SGR or `>4;2m` for xterm's `XTQMODKEYS`.
+    /// introducer, such as `>4;2m` for xterm's `XTQMODKEYS`.
+    /// SGR replies with values above `u16::MAX` also use this variant.
     Raw(String),
 }
 

@@ -14,6 +14,11 @@ look, and how many columns it occupies.
 
 ```mermaid
 flowchart TB
+  accTitle: Cell content, style, and width
+  accDescr {
+    A cell stores a grapheme or empty content, colors and attributes,
+    and the number of columns it occupies.
+  }
   cell["A cell"] --> txt["content: grapheme or empty"]
   cell --> look["style: colors and attributes"]
   cell --> cols["width: columns occupied"]
@@ -59,28 +64,44 @@ back.
 
 ## Building a cell
 
-Construct every cell with `Cell::new`, passing the content and the number of
-columns it occupies. Attach a style fluently (colors, attributes, even an OSC 8
-hyperlink), and ask how many columns the grid will reserve:
+Construct a cell with `Cell::new` and specify its content and width.
+Use `with_style` and `with_link` to set its presentation in either order.
+Use `style()` to read or copy its style.
+Use `set_style()` to change an existing cell.
+This sample targets the current source checkout:
 
 ```rust
+use std::sync::Arc;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::style::Style;
+use uncurses::style::{Link, Style};
 
 fn main() {
-    let cell = Cell::new("a", 1).style(
-        Style::default()
-            .bold()
-            .fg(Color::Green)
-            .link("https://example.com", ""),
-    );
+    let mut cell = Cell::new("a", 1)
+        .with_style(Style::new().bold().fg(Color::Green))
+        .with_link(Arc::new(Link {
+            url: "https://example.com".into(),
+            params: String::new(),
+        }));
     assert_eq!(cell.width(), 1);
+    assert_eq!(cell.style().fg, Some(Color::Green));
+
+    let mut style = cell.style();
+    style.bg = Some(Color::Blue);
+    cell.set_style(style);
+    assert_eq!(cell.style().bg, Some(Color::Blue));
+    assert_eq!(cell.link().unwrap().url, "https://example.com");
+    cell.set_link(None);
+    assert!(cell.link().is_none());
 
     let wide = Cell::new("世", 2);
     assert_eq!(wide.width(), 2);
 }
 ```
+
+`Style` is a small, copyable visual value. A cell stores its shared hyperlink
+separately. `set_style()` preserves that link. `link()` borrows the shared
+handle, and `set_link(None)` clears it.
 
 Measure the width rather than guessing it: `WidthMode::grapheme_width` gives
 the number the terminal will advance, and passing that keeps the grid and the

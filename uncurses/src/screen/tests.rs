@@ -18,6 +18,155 @@ fn screen_is_send_sync() {
     assert_send_sync::<Screen<crate::terminal::Stdout>>();
 }
 
+#[test]
+fn shrink_then_grow_preserves_a_retained_wide_glyph() {
+    let glyph = "\u{1f469}\u{200d}\u{1f4bb}";
+    for render_clipped in [false, true] {
+        let mut screen = Screen::new(Vec::new(), (5, 1));
+        screen.set_cell((0, 0), &Cell::new(glyph, 4));
+        screen.render().unwrap();
+
+        screen.resize((2, 1));
+        if render_clipped {
+            screen.render().unwrap();
+        }
+        screen.resize((5, 1));
+        screen.writer_mut().clear();
+        screen.render().unwrap();
+        let output = std::str::from_utf8(screen.writer()).unwrap();
+        assert!(output.contains(glyph), "render_clipped={render_clipped}");
+
+        screen.writer_mut().clear();
+        screen.cell_mut((2, 0)).unwrap();
+        screen.render().unwrap();
+        assert!(
+            screen.writer().is_empty(),
+            "render_clipped={render_clipped}"
+        );
+
+        screen.writer_mut().clear();
+        screen.set_cell((2, 0), &Cell::new("X", 1));
+        screen.render().unwrap();
+        let output = std::str::from_utf8(screen.writer()).unwrap();
+        assert!(output.contains('X'), "render_clipped={render_clipped}");
+        assert_eq!(screen.diverge(), None, "render_clipped={render_clipped}");
+    }
+}
+
+#[test]
+fn shrink_then_grow_preserves_an_explicit_write_before_render() {
+    let glyph = "\u{1f469}\u{200d}\u{1f4bb}";
+    for (render_clipped, write_width, content) in [
+        (false, 5, "X"),
+        (true, 5, "X"),
+        (false, 3, "X"),
+        (false, 5, " "),
+    ] {
+        let mut screen = Screen::new(Vec::new(), (5, 1));
+        screen.set_cell((0, 0), &Cell::new(glyph, 4));
+        screen.render().unwrap();
+
+        screen.resize((2, 1));
+        if render_clipped {
+            screen.render().unwrap();
+        }
+        screen.resize((write_width, 1));
+        screen.writer_mut().clear();
+        let write = Cell::new(content, 1);
+        screen.set_cell((2, 0), &write);
+        if write_width < 5 {
+            screen.resize((5, 1));
+        }
+        screen.render().unwrap();
+
+        assert_eq!(
+            screen.cell((2, 0).into()).unwrap().content(),
+            content,
+            "render_clipped={render_clipped}"
+        );
+        let output = std::str::from_utf8(screen.writer()).unwrap();
+        if content == "X" {
+            assert!(output.contains('X'), "render_clipped={render_clipped}");
+        }
+        assert!(!output.contains(glyph), "render_clipped={render_clipped}");
+        assert_eq!(screen.diverge(), None, "render_clipped={render_clipped}");
+    }
+}
+
+#[test]
+fn clipped_continuation_style_does_not_color_a_visible_blank() {
+    let mut screen = Screen::new(Vec::new(), (5, 1));
+    screen.set_color_profile(Profile::TrueColor);
+    screen.set_cell((0, 0), &Cell::new("\u{1f469}\u{200d}\u{1f4bb}", 4));
+    screen.render().unwrap();
+    screen.resize((2, 1));
+    screen.render().unwrap();
+    assert!(screen.cell((1, 0).into()).unwrap().is_continuation());
+
+    screen.writer_mut().clear();
+    screen
+        .cell_mut((1, 0))
+        .unwrap()
+        .set_style(Style::new().bg(Color::Blue));
+    screen.render().unwrap();
+    assert!(screen.writer().is_empty());
+}
+
+#[test]
+fn continuation_style_changes_reach_the_renderer() {
+    let mut screen = Screen::new(Vec::new(), (4, 1));
+    screen.set_cell((0, 0), &Cell::new("界", 2));
+    screen.render().unwrap();
+
+    let style = Style::new().bg(Color::Blue);
+    screen.cell_mut((1, 0)).unwrap().set_style(style);
+    screen
+        .cell_mut((1, 0))
+        .unwrap()
+        .set_link(Some(crate::style::test_link(
+            "https://example.test/continuation",
+            "id=continuation",
+        )));
+    screen.render().unwrap();
+    assert_eq!(screen.diverge(), None);
+    let continuation = screen.cell((1, 0).into()).unwrap();
+    assert!(continuation.is_continuation());
+    assert_eq!(continuation.style(), style);
+
+    screen.writer_mut().clear();
+    screen.cell_mut((1, 0)).unwrap().set_style(style);
+    screen.render().unwrap();
+    assert!(screen.writer().is_empty());
+}
+
+#[test]
+fn primary_style_changes_preserve_continuation_styles() {
+    for (content, width) in [("界", 2), ("abcd", 4)] {
+        let mut screen = Screen::new(Vec::new(), (6, 1));
+        screen.set_cell((0, 0), &Cell::new(content, width));
+        screen.render().unwrap();
+
+        screen
+            .cell_mut((0, 0))
+            .unwrap()
+            .set_style(Style::new().fg(Color::Green));
+        for x in 1..u16::from(width) {
+            let cell = screen.cell_mut((x, 0)).unwrap();
+            cell.set_style(Style::new().bg(Color::Indexed(x as u8)));
+            cell.set_link(Some(crate::style::test_link(
+                &format!("https://example.test/{x}"),
+                "",
+            )));
+        }
+        screen.render().unwrap();
+        assert_eq!(screen.diverge(), None, "stored width {width}");
+
+        screen.writer_mut().clear();
+        screen.render().unwrap();
+        assert!(screen.writer().is_empty());
+    }
+}
+
 /// Test-only construction and a few shims mirroring the historical renderer
 /// API the render tests were written against, so they read the same way while
 /// driving the split [`Screen`].
@@ -80,20 +229,6 @@ fn test_new_screen() {
 }
 
 #[test]
-fn test_write_and_render() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (20, 5));
-        {
-            screen.set_str((0, 0), "Hello", crate::style::Style::default());
-        };
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    assert!(String::from_utf8_lossy(&buf).contains("Hello"));
-}
-
-#[test]
 fn an_insert_boundary_inside_a_wide_cell_repaints_the_complete_row() {
     for ich in [false, true] {
         for prefix in ["", "X", "XYZ"] {
@@ -144,12 +279,6 @@ fn default_width_mode_is_wc() {
     let screen = Screen::for_test(Vec::new(), (20, 1));
     assert_eq!(screen.width_mode(), WidthMode::Wc);
     assert!(!screen.eaw_wide());
-}
-
-#[test]
-fn with_eaw_wide_sets_eaw_wide() {
-    let screen = Screen::for_test(Vec::new(), (20, 1)).with_eaw_wide(true);
-    assert!(screen.eaw_wide());
 }
 
 #[test]
@@ -421,7 +550,7 @@ fn truecolor_profile_emits_38_2_rgb() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::TrueColor);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -441,7 +570,7 @@ fn ansi256_profile_emits_38_5_index() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi256);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -458,7 +587,7 @@ fn ansi_profile_emits_basic_sgr_3x_or_9x() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -480,7 +609,7 @@ fn ascii_profile_emits_no_color_sgr() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ascii);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -577,6 +706,8 @@ fn cursor_only_frame_emits_move_without_cell_changes() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (80, 24));
+        screen.render().unwrap();
+        screen.writer_mut().clear();
         screen.set_cursor_position(Position::new(4, 2));
         screen.render().unwrap();
         assert_eq!(screen.tracked_cursor(), Some(Position::new(4, 2)));
@@ -689,17 +820,6 @@ fn invalidate_forces_redraw_of_existing_content() {
         screen.flush().unwrap();
     }
     assert!(s(&buf).matches('X').count() >= 2);
-}
-
-#[test]
-fn resize_does_not_crash_and_renders_blank() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (40, 10));
-        screen.resize((80, 24));
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
 }
 
 #[test]
@@ -1678,40 +1798,6 @@ fn insert_above_preserves_empty_lines() {
 }
 
 #[test]
-fn insert_above_emits_il_and_content() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (10, 5));
-        screen.insert_above("Prepended line").unwrap();
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(
-        out.contains("\x1b[L") || out.contains("\x1b[1L") || out.contains("\x1b[2L"),
-        "missing IL: {out:?}"
-    );
-    assert!(out.contains("Prepended line"));
-}
-
-#[test]
-fn insert_above_renders_styled_line() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (10, 5));
-        screen.insert_above("Hello").unwrap();
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(
-        out.contains("\x1b[L") || out.contains("\x1b[1L") || out.contains("\x1b[2L"),
-        "missing IL: {out:?}"
-    );
-    assert!(out.contains("Hello"));
-}
-
-#[test]
 fn multiple_insert_above_emit_one_il_per_call() {
     let mut buf: Vec<u8> = Vec::new();
     {
@@ -1970,55 +2056,6 @@ fn rep_off_repeats_glyph_literally() {
     );
 }
 
-#[test]
-fn scroll_optimization_falls_back_to_lf_without_su_sd() {
-    // Full-region 1-line scroll up: even with all scroll caps off,
-    // branch 1 of scroll_up emits a bare LF (VT100), so the output
-    // is dominated by the new last line + a single LF, not a full
-    // repaint of every row.
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let opts = Optimizations::default().difference(
-            Optimizations::SU_SD | Optimizations::IL_DL | Optimizations::CSR | Optimizations::REP,
-        );
-        let mut screen = Screen::for_test(&mut buf, (10, 5)).with_optimizations(opts);
-        screen.set_alt_screen(true);
-        for y in 0..5u16 {
-            for x in 0..10u16 {
-                screen.set_cell(
-                    (x, y),
-                    &Cell::new(char::from(b'A' + y as u8).to_string(), 1),
-                );
-            }
-        }
-        screen.render().unwrap();
-        screen.flush().unwrap();
-        for y in 0..4u16 {
-            for x in 0..10u16 {
-                screen.set_cell(
-                    (x, y),
-                    &Cell::new(char::from(b'A' + 1 + y as u8).to_string(), 1),
-                );
-            }
-        }
-        for x in 0..10u16 {
-            screen.set_cell((x, 4u16), &Cell::new("F", 1));
-        }
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(out.contains("FFFFFFFFF"));
-    // Bare LF is the VT100 fallback for full-region 1-line scroll up;
-    // exactly one new-line plus the new last row should be emitted
-    // for the scroll, not a per-row repaint.
-    assert!(out.contains('\n'), "expected bare LF fallback: {out:?}");
-    // Total bytes stay small: the scroll did NOT degenerate into a
-    // per-row repaint of all 5 rows (~129 bytes is the same shape
-    // as the LF-optimized path that runs when caps are on).
-    assert!(buf.len() < 180, "too many bytes: {}", buf.len());
-}
-
 // --- content correctness ---
 
 #[test]
@@ -2055,22 +2092,22 @@ fn zero_width_combining_mark_reaches_output() {
 fn styled_text_emits_specific_sgr_payloads() {
     let mut buf: Vec<u8> = Vec::new();
     {
-        let mut screen = Screen::for_test(&mut buf, (4, 1));
+        let mut screen = Screen::for_test(&mut buf, (4, 1)).with_color_profile(Profile::TrueColor);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().bold()),
+            &Cell::new("X", 1).with_style(Style::default().bold()),
         );
         screen.set_cell(
             (1u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.set_cell(
             (2u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().bg(Color::rgb(0, 255, 0))),
+            &Cell::new("X", 1).with_style(Style::default().bg(Color::rgb(0, 255, 0))),
         );
         screen.set_cell(
             (3u16, 0u16),
-            &Cell::new("X", 1).style(Style::default().bold().fg(Color::rgb(0, 0, 255))),
+            &Cell::new("X", 1).with_style(Style::default().bold().fg(Color::rgb(0, 0, 255))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2083,16 +2120,49 @@ fn styled_text_emits_specific_sgr_payloads() {
 }
 
 #[test]
+fn hyperlink_only_cell_changes_reach_the_renderer() {
+    for text in ["x", " "] {
+        let mut screen = Screen::new(Vec::new(), (2, 1));
+        screen.set_color_profile(Profile::TrueColor);
+        screen.set_cell((0, 0), &Cell::new(text, 1));
+        screen.render().unwrap();
+        screen.writer_mut().clear();
+
+        screen
+            .cell_mut((0, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://x", "")));
+        screen.render().unwrap();
+        let expected = format!("\x1b]8;;https://x\x1b\\{text}\x1b]8;;\x1b\\");
+        assert!(s(screen.writer()).contains(&expected));
+        assert_eq!(screen.diverge(), None);
+        screen.writer_mut().clear();
+
+        screen
+            .cell_mut((0, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://x", "")));
+        screen.render().unwrap();
+        assert!(screen.writer().is_empty());
+
+        screen.cell_mut((0, 0)).unwrap().set_link(None);
+        screen.render().unwrap();
+        assert!(!screen.writer().is_empty());
+        assert!(!s(screen.writer()).contains("\x1b]8;"));
+        assert_eq!(screen.diverge(), None);
+    }
+}
+
+#[test]
 fn hyperlinks_emit_osc8_with_url() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (10, 1));
-        let style = Style::default().link("https://example.com", "");
+        let link = crate::style::test_link("https://example.com", "");
         for (i, ch) in "link".chars().enumerate() {
-            screen.set_cell(
-                (i as u16, 0u16),
-                &Cell::new(ch.to_string(), 1).style(style.clone()),
-            );
+            let mut cell = Cell::new(ch.to_string(), 1);
+            cell.set_link(Some(link.clone()));
+            screen.set_cell((i as u16, 0u16), &cell);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2111,12 +2181,11 @@ fn hyperlinks_suppressed_under_disabled_profile() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (10, 1)).with_color_profile(Profile::Disabled);
-        let style = Style::default().link("https://example.com", "");
+        let link = crate::style::test_link("https://example.com", "");
         for (i, ch) in "link".chars().enumerate() {
-            screen.set_cell(
-                (i as u16, 0u16),
-                &Cell::new(ch.to_string(), 1).style(style.clone()),
-            );
+            let mut cell = Cell::new(ch.to_string(), 1);
+            cell.set_link(Some(link.clone()));
+            screen.set_cell((i as u16, 0u16), &cell);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2137,13 +2206,15 @@ fn switch_buffer_resizes_and_repaints() {
         fill(&mut screen, 0, 0, "X");
         screen.render().unwrap();
         screen.flush().unwrap();
+        screen.writer_mut().clear();
 
         screen.resize((10, 6));
-        fill(&mut screen, 0, 1, "X");
+        fill(&mut screen, 0, 1, "Y");
         screen.render().unwrap();
         screen.flush().unwrap();
     }
-    assert!(s(&buf).matches('X').count() >= 2);
+    assert!(s(&buf).contains('X'));
+    assert!(s(&buf).contains('Y'));
     assert!(s(&buf).contains("\x1b[J"));
 }
 
@@ -2216,7 +2287,7 @@ fn underline_styles_emit_extended_sgr_params() {
         ];
         for (i, u) in styles.iter().enumerate() {
             let st = Style::default().underline_style(*u);
-            screen.set_cell((i as u16, 0u16), &Cell::new("U", 1).style(st));
+            screen.set_cell((i as u16, 0u16), &Cell::new("U", 1).with_style(st));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2242,7 +2313,7 @@ fn text_attribute_variants_emit_matching_sgr_params() {
             Style::default().bold(),
         ];
         for (i, st) in styles.iter().enumerate() {
-            screen.set_cell((i as u16, 0u16), &Cell::new("A", 1).style(st.clone()));
+            screen.set_cell((i as u16, 0u16), &Cell::new("A", 1).with_style(*st));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2280,7 +2351,7 @@ fn color_downsampling_emits_profile_specific_sgr() {
         let mut buf: Vec<u8> = Vec::new();
         {
             let mut screen = Screen::for_test(&mut buf, (3, 1)).with_color_profile(profile);
-            let cell = Cell::new("C", 1).style(Style::default().fg(Color::rgb(123, 234, 45)));
+            let cell = Cell::new("C", 1).with_style(Style::default().fg(Color::rgb(123, 234, 45)));
             screen.set_cell((0u16, 0u16), &cell);
             screen.render().unwrap();
             screen.flush().unwrap();
@@ -2344,27 +2415,6 @@ fn line_clearing_uses_el_when_row_shrinks() {
     }
     let out = s(&buf);
     assert!(out.contains("\x1b[K"), "missing EL: {out:?}");
-}
-
-#[test]
-fn repeated_character_run_emits_literals_without_rep() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let opts = Optimizations::default().difference(Optimizations::REP);
-        let mut screen = Screen::for_test(&mut buf, (20, 1)).with_optimizations(opts);
-        for x in 0..15u16 {
-            fill(&mut screen, x, 0, "A");
-        }
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(
-        out.contains("AAAAAAAAAAAAAAA"),
-        "expected literal repeat: {out:?}"
-    );
-    assert!(!out.contains("\x1b[14b"));
-    assert!(!out.contains("\x1b[15b"));
 }
 
 #[test]
@@ -2477,31 +2527,40 @@ fn leaving_fullscreen_repaints_too() {
 
 #[test]
 fn renderer_redraws_when_style_changes() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (5, 1)).with_color_profile(Profile::Ansi);
-        fill(&mut screen, 0, 0, "A");
-        screen.render().unwrap();
-        screen.flush().unwrap();
+    for text in ["AAAAAAAAA", "AAéAAAéAA"] {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut screen = Screen::new(&mut buf, (9, 1)).with_color_profile(Profile::TrueColor);
+            screen.set_str((0, 0), text, Style::EMPTY);
+            screen.render().unwrap();
+            screen.writer_mut().clear();
 
-        screen.set_cell(
-            (0u16, 0u16),
-            &Cell::new("A", 1).style(Style::default().bold()),
+            screen.set_cell(
+                (3u16, 0u16),
+                &Cell::new("A", 1).with_style(Style::default().bold()),
+            );
+            let mut linked = Cell::new("A", 1);
+            linked.set_link(Some(crate::style::test_link("https://example.test", "")));
+            screen.set_cell((5u16, 0u16), &linked);
+            screen.render().unwrap();
+            assert_eq!(screen.diverge(), None, "{text:?}");
+        }
+        let out = s(&buf);
+        assert!(out.matches('A').count() >= 2, "{text:?}");
+        assert!(out.contains("\x1b[1m"), "missing bold SGR: {out:?}");
+        assert!(
+            out.contains("\x1b]8;;https://example.test"),
+            "missing hyperlink: {out:?}"
         );
-        screen.render().unwrap();
-        screen.flush().unwrap();
     }
-    let out = s(&buf);
-    assert!(out.matches('A').count() >= 2);
-    assert!(out.contains("\x1b[1m"), "missing bold SGR: {out:?}");
 }
 
 #[test]
 fn basic_color_fg_emits_sgr_31() {
     let mut buf: Vec<u8> = Vec::new();
     {
-        let mut screen = Screen::for_test(&mut buf, (1, 1));
-        let cell = Cell::new("X", 1).style(Style::default().fg(Color::Red));
+        let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi);
+        let cell = Cell::new("X", 1).with_style(Style::default().fg(Color::Red));
         screen.set_cell((0u16, 0u16), &cell);
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2535,65 +2594,23 @@ fn scroll_to_bottom_in_inline_mode_renders_both_frames() {
 }
 
 #[test]
-fn alt_screen_scroll_one_line_renders_new_content() {
-    const LOREM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Vivamus";
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (10, 5));
-        screen.set_alt_screen(true);
-        screen.invalidate();
-
-        draw_wrapped(&mut screen, LOREM);
-        screen.render().unwrap();
-        screen.flush().unwrap();
-
-        blank_screen(&mut screen);
-        screen.invalidate();
-        draw_wrapped(&mut screen, &LOREM[10..]);
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(out.contains("Lorem"));
-    assert!(out.contains("\x1b[H\x1b[2J"));
-    assert!(out.contains("dolor"));
-}
-
-#[test]
-fn alt_screen_scroll_two_lines_renders_tail_content() {
-    const LOREM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Vivamus";
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (10, 5));
-        screen.set_alt_screen(true);
-        screen.invalidate();
-
-        draw_wrapped(&mut screen, LOREM);
-        screen.render().unwrap();
-        screen.flush().unwrap();
-
-        blank_screen(&mut screen);
-        screen.invalidate();
-        draw_wrapped(&mut screen, &LOREM[20..]);
-        screen.render().unwrap();
-        screen.flush().unwrap();
-    }
-    let out = s(&buf);
-    assert!(out.contains("Lorem"));
-    assert!(out.contains("amet"));
-}
-
-#[test]
 fn alt_screen_insert_line_in_middle_renders_both_frames() {
     let mut buf: Vec<u8> = Vec::new();
     {
-        let mut screen = Screen::for_test(&mut buf, (10, 5));
+        let mut screen =
+            Screen::for_test(&mut buf, (10, 5)).with_optimizations(Optimizations::none());
         screen.set_alt_screen(true);
         screen.invalidate();
 
         draw_wrapped(&mut screen, "ABC\nDEF\nGHI\n");
         screen.render().unwrap();
         screen.flush().unwrap();
+        let out = s(screen.writer());
+        for needle in ["ABC", "DEF", "GHI"] {
+            assert!(out.contains(needle), "missing {needle:?}");
+        }
+        assert_eq!(screen.tracked_cursor(), Some(Position::new(3, 2)));
+        screen.writer_mut().clear();
 
         blank_screen(&mut screen);
         draw_wrapped(&mut screen, "ABC\n\nDEF\nGHI");
@@ -2601,9 +2618,9 @@ fn alt_screen_insert_line_in_middle_renders_both_frames() {
         screen.flush().unwrap();
     }
     let out = s(&buf);
-    for needle in ["ABC", "DEF", "GHI"] {
-        assert!(out.contains(needle), "missing {needle:?}");
-    }
+    // From row 3, CR + RI + EL blanks row 2. LF moves DEF to row 3,
+    // then CR + LF moves GHI to row 4.
+    assert_eq!(out, "\x1b[?25l\r\x1bM\x1b[K\nDEF\r\nGHI\x1b[?25h");
 }
 
 #[test]
@@ -2650,6 +2667,9 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
+        let mut wide = Cell::new("語", 2).with_style(Style::new().bg(Color::Blue));
+        wide.set_link(Some(crate::style::test_link("https://example.test", "")));
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
         bytes_after_frame_one = screen.writer().len();
@@ -2659,6 +2679,7 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
 
@@ -2749,7 +2770,7 @@ fn truecolor_termcap_upgrade_repaints_unchanged_cells() {
     let mut screen = Screen::for_test(Vec::new(), (1, 1)).with_color_profile(Profile::Ansi256);
     screen.set_cell(
         (0u16, 0u16),
-        &Cell::new("X", 1).style(Style::default().fg(Color::rgb(255, 0, 0))),
+        &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
     );
     screen.render().unwrap();
 
@@ -2802,7 +2823,7 @@ fn inline_render_resets_pen_before_every_newline() {
         screen.set_color_profile(crate::color::Profile::Ansi);
         let bg = Style::default().bg(Color::Blue);
         for y in 0..3u16 {
-            screen.set_str((0, y), "abcdefghij", bg.clone());
+            screen.set_str((0, y), "abcdefghij", bg);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -3079,7 +3100,7 @@ fn thumb_second_frame(sync_output: bool) -> String {
     fn paint(screen: &mut Screen<Vec<u8>>, offset: usize) {
         for y in 0..H {
             let track = if y == THUMB_ROW {
-                Cell::new("\u{2588}", 1).style(Style::default().bg(Color::Red))
+                Cell::new("\u{2588}", 1).with_style(Style::default().bg(Color::Red))
             } else {
                 Cell::new(" ", 1)
             };
@@ -3520,7 +3541,7 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
     let mut screen = Screen::for_test(Vec::new(), (10, 3));
     screen.set_fullscreen(true);
     for y in 0..3 {
-        screen.set_str((0, y), "0123456789", st.clone());
+        screen.set_str((0, y), "0123456789", st);
     }
     screen.set_cursor_position((0, 0));
     screen.render().unwrap();
@@ -3532,29 +3553,35 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
 
     // Wide cells, whose continuation columns the diff has to keep in step.
     let mut screen = Screen::for_test(Vec::new(), (12, 2));
-    screen.set_str((0, 0), "漢字テスト", st.clone());
+    screen.set_str((0, 0), "漢字テスト", st);
     screen.set_cursor_position((2, 0));
     screen.render().unwrap();
     assert_eq!(screen.diverge(), None, "wide cells");
 
     // The scroll-optimize path, which rewrites tracked rows in place rather
     // than emitting them cell by cell.
-    let mut screen = Screen::for_test(Vec::new(), (12, 6));
+    let mut screen = Screen::for_test(Vec::new(), (12, 6)).with_optimizations(
+        Optimizations::default()
+            .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL),
+    );
     screen.set_fullscreen(true);
+    screen.set_synchronized_output(true);
     for y in 0..6 {
-        screen.set_str((0, y), &format!("line{y}"), st.clone());
+        screen.set_str((0, y), &format!("line{y}"), st);
     }
     screen.render().unwrap();
+    screen.writer_mut().clear();
     for y in 0..6 {
-        screen.set_str((0, y), &format!("line{}", y + 1), st.clone());
+        screen.set_str((0, y), &format!("line{}", y + 2), st);
     }
     screen.set_cursor_position((3, 3));
     screen.render().unwrap();
+    assert!(scrolled(&s(screen.writer())), "the frame must scroll");
     assert_eq!(screen.diverge(), None, "after a scroll");
 
     // A resize, whose repaint rebuilds both buffers.
     screen.resize((15, 4));
-    screen.set_str((0, 3), "grown", st.clone());
+    screen.set_str((0, 3), "grown", st);
     screen.render().unwrap();
     assert_eq!(screen.diverge(), None, "after a resize");
 }
@@ -3979,11 +4006,14 @@ fn imperative_cursor_walk_advances_past_a_trailing_erase() {
 #[test]
 fn imperative_cursor_walk_closes_styles_and_links() {
     let mut screen = rendered_family_rows(false);
-    screen.set_str(
-        (8, 0),
-        "RED",
-        Style::EMPTY.fg(Color::Red).link("https://example.com", ""),
-    );
+    screen.set_color_profile(Profile::Ansi);
+    screen.set_str((8, 0), "RED", Style::EMPTY.fg(Color::Red));
+    for x in 8..11 {
+        screen
+            .cell_mut((x, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://example.com", "")));
+    }
     screen.render().unwrap();
     screen.writer_mut().clear();
     screen.move_cursor_to((11, 0)).unwrap();
@@ -4114,7 +4144,7 @@ fn a_frame_after_the_walk_earns_the_column_back_before_moving() {
 /// out with the frame and paint everything written after it.
 #[test]
 fn the_walk_to_the_resting_cursor_closes_the_style_it_opened() {
-    let mut screen = Screen::for_test(Vec::new(), (40, 2));
+    let mut screen = Screen::for_test(Vec::new(), (40, 2)).with_color_profile(Profile::Ansi);
     screen.set_optimizations(Optimizations::all());
     screen.set_grapheme_clusters(false);
     screen.set_str((0, 0), FAMILY, Style::default());

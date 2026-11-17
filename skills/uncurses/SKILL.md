@@ -1,6 +1,6 @@
 ---
 name: uncurses
-description: Use for Rust terminal UIs with the uncurses crate or code that imports uncurses::. Covers terminal sessions, drawing, keyboard and mouse input, resize, async events, and the uncurses-ratatui backend. Includes the ownership model, examples, and API pitfalls.
+description: Use for Rust terminal applications with uncurses or uncurses-ratatui, including code that imports uncurses::. Covers basic terminal behavior, terminal standards, and optional protocol extensions supported by uncurses. Includes sessions, drawing, input, capability queries, async events, the ownership model, examples, and API pitfalls.
 version: 0.1.0
 ---
 
@@ -9,20 +9,28 @@ version: 0.1.0
 uncurses provides terminal UI components for Rust. It communicates directly
 with modern terminals and discovers capabilities through queries instead of
 terminfo. This skill covers the ownership model and common mistakes. Use
-**https://uncurses.org**, rustdoc, and the source for detailed API information.
+[the website](https://uncurses.org), rustdoc, and the source for detailed API information.
 
-Check the dependency revision before you copy an example. This skill follows
-the source in this checkout.
+Use this skill in applications that depend on uncurses. For changes to the
+uncurses repository, read its `AGENTS.md` and `CONTRIBUTING.md`.
+
+The examples below target the repository source, which can differ from a
+published release. Check the application's dependency version and Git revision
+in `Cargo.lock` before copying a sample. Use the source at that revision, or the
+version-matched [docs.rs reference](https://docs.rs/uncurses), to confirm APIs.
+An installed copy of this skill can be separate from the uncurses checkout.
 
 ## Mental model
 
-- `Program` owns the terminal session, input source, capabilities, and a
+- `Program` owns the terminal session, input source, mode state, and a
   `Screen`. Use `Program::stdio()` for a session over standard input and output.
 - `Screen<W>` owns a cell grid, renderer, and writer. Draw through
   `program.screen_mut()`, then call `render()` to diff and flush the frame.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
-  Capability discovery starts when you call `program.query_capabilities(&[])?`.
+  Capability discovery starts when you call
+  `probe.query_capabilities(&mut program, &[])?` on a `Probe`, which returns a
+  `Capabilities` record that the application owns.
 - `program.finish()` consumes the program and restores the terminal. Call it
   after both success and failure, including a failed initialization.
 - The default session draws **inline**, with a visible cursor. Use
@@ -82,35 +90,44 @@ mode adoption, as described below.
 
 ## Events and capability discovery
 
-Observe each event once. Choose the rule that matches its source:
-
-| Input path | Observation |
-|---|---|
-| `program.read_event()` / `try_read_event()` | Automatic; handle the returned event directly |
-| `program.event_stream()` | Call `program.observe_event(&ev)?` before application handling |
-| Reads through `program.event_source()` | Call `program.observe_event(&ev)?` yourself |
-| `program.unread_event(ev)` | Returns an already-observed event to the program's queue |
-
-An extra observation can consume a second pending request for the same reply.
+Reads return events without changes and never change program state.
+`program.read_event()`, `try_read_event()`, `program.event_stream()`, and
+reads through `program.event_source()` yield the same events. Replies to
+terminal queries are ordinary events. The application matches each reply to
+its request and keeps the values it needs, such as sizes and the origin.
 Use one input consumer in steady state; shared readers compete for events.
+
+Cursor and Primary DA replies carry no request ID. Keep at most one such
+request in flight, or match replies in request order yourself. A standard
+cursor report on row 1, column 1 to 16, also spells modified F3: the decoder
+emits an F3 `KeyPress`, then the `CursorPosition`. The code that owns the open
+request drops that F3. `caps.record` ignores it during a capability batch.
 
 - `read_event(&mut self)` blocks until an event arrives.
 - `try_read_event(&mut self)` returns `io::Result<Option<Event>>`.
-  `Ok(None)` means the queue is empty. It takes queued input, but observation
-  can write and flush output. An observation error consumes that event.
+  `Ok(None)` means the queue is empty. Reads never write to the terminal.
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
-  `Ok(true)` with a read to remove and observe the event.
-- `query_capabilities(&[])` writes requests without waiting for replies.
-  Process replies through the event loop. Drain pending replies before
-  teardown, or the shell can receive them as input. Use the final
-  `Event::PrimaryDeviceAttributes` reply to end a dedicated discovery wait.
-  Bound that wait with `poll_event`; a terminal can ignore a query.
-- `ProgramOptions` holds initialization settings, query choices, and mode
-  preferences. The `query_*` fields apply when `query_capabilities` runs.
-  The `prefer_*` fields control adoption when reports confirm support.
-- Observation records resize reports. Call `program.autoresize()?` on
-  `Event::Resize` to refit the managed area. Inline, it preserves the managed
-  height; on the alt screen, it uses the full terminal size.
+  `Ok(true)` with a read to remove the event.
+- `probe.query_capabilities(&mut program, &[])` writes requests without waiting
+  for replies and returns an empty `Capabilities` record. Pass every event from
+  the loop, sync or async, to `caps.record(&ev)`; the event stays with the
+  application. `record` returns `true` at the batch's final Primary DA reply.
+  Bound a dedicated wait with `poll_event`; a terminal can ignore a query. Drain
+  pending replies before teardown, or the shell can receive them as input. Read
+  all replies to earlier cursor and Primary DA requests before the call, and
+  send no such request until the batch completes.
+- `program.apply_capabilities(&probe, &caps)?` acts on a record: it adopts
+  preferred modes, sets Backspace decoding, applies the ambiguous width, and
+  upgrades to true color. Explicit mode and Backspace choices win over the
+  record.
+- `ProgramOptions` holds initialization settings. `Probe` holds query choices
+  and mode preferences: its query fields select what `query_capabilities`
+  sends, and its mode fields (`grapheme_clusters`, `in_band_resize`,
+  `synchronized_output`) control adoption in `apply_capabilities`.
+- Call `program.autoresize()?` on `Event::Resize` to refit the managed area.
+  `program.get_window_size()?` asks the operating system for the full size.
+  Inline, it preserves the managed height; on the alt screen, it uses the full
+  terminal size.
 
 ## Drawing and cursor pitfalls
 
@@ -118,13 +135,22 @@ Use one input consumer in steady state; shared readers compete for events.
   for dimensions and `SurfaceMut` for cell writes and `clear`.
 - `set_str` paints literal text with the supplied style. Use `text::Painter`
   when the input contains ANSI styling or hyperlink escapes.
+- `Style` is a copyable visual value. Cells store hyperlinks separately.
+  `Cell::set_link(Some(Arc::new(Link { url, params })))` attaches a link.
+  Import `std::sync::Arc` and `uncurses::style::Link`.
+  `Cell::link()` borrows the handle. `set_style` preserves the link.
+  `set_link(None)` clears it. An SGR reset preserves an active OSC 8 link.
 - `set_str_truncate(pos, s, s_style, tail, tail_style)` uses separate text
   and indicator styles. `set_str_rect_truncate` takes a rectangle instead of
   a position. Both `TextSurface` and `Painter` use this argument order.
 - Measure text with the destination's width policy, such as `screen.str_width`.
   Byte length and character count can differ from terminal column width.
-- `Cell::new(content, width)` takes an explicit column width. Use
-  `cell.content()` and `cell.width()` to read those values. Surface writes
+- `Cell::new(content, width)` starts with the default style and no link.
+  Use `.with_style(style)` and `.with_link(shared_link)` in either order.
+  The builders preserve the other presentation fields.
+  Use `cell.style()` to read a style and `cell.set_style(style)` to change it.
+  Use `cell.content()` and
+  `cell.width()` to read the content and width. Surface writes
   create continuation cells automatically. Prefer `set_str` for ordinary text.
 - `screen.set_cursor_position((x, y))` stages a position that persists across
   frames. `render()` applies it after the cell diff.
@@ -155,13 +181,16 @@ Use one input consumer in steady state; shared readers compete for events.
   drag reports. `MOTION` adds hover; `PIXELS` requests pixel coordinates.
   Requests are unconditional; unsupported terminals ignore them.
   Use `program.disable_mouse()?` to disable tracking.
-- For inline mouse input, request the origin with `program.request_origin()?`.
-  Process its reply before you use `mouse_to_origin` for local coordinates.
-  Refresh the origin after resize or resume. Check physical bounds first:
-  `mouse_to_origin` clamps positions above or left of the origin to zero.
-- Convert pixel reports with `mouse_pixels_to_cells` before the origin offset.
-  It returns `None` when geometry is unknown. Request cell dimensions with
-  `request_cell_pixel_size()` and refresh them after resize or font changes.
+- For inline mouse input, call `program.request_origin()?`.
+  Count these requests. Pass the position
+  of each matching `Event::CursorPosition` reply to
+  `program.set_origin(position)`. Then `mouse_to_origin` gives local
+  coordinates. Refresh the origin after resize or resume. Check physical bounds
+  first: `mouse_to_origin` clamps positions above or left of the origin to zero.
+- Convert pixel reports to cells before the origin offset. Keep the
+  `Event::WindowPixelSize` reply to `request_window_pixel_size()`, and call
+  `uncurses::event::mouse_pixel_to_cell` with it and the grid size. Request
+  the size again after a resize or a font change.
 - Use `::empty()` for empty `KeyModifiers`, `AttrFlags`, `MouseTracking`, and
   kitty keyboard flags.
 
@@ -170,17 +199,24 @@ Use one input consumer in steady state; shared readers compete for events.
 With the `async` feature, `program.event_stream()` returns an owned
 `EventStream` over the shared decoder. It implements
 `futures_core::Stream<Item = io::Result<Event>>` and works with
-futures-compatible executors. Handle each item error, then call
-`program.observe_event(&ev)?` before application handling.
+futures-compatible executors. Handle each item error, then handle the event
+as in a sync loop. Pass the same event to a capability record when a batch is
+open.
 
 See `examples/examples/async_screen.rs` for an event loop with a frame timer.
 
 ## ratatui
 
 `uncurses-ratatui::UncursesBackend` wraps a `Program`. Access it through
-`program()` / `program_mut()`. Synchronous backend reads observe events
-automatically. Async backend streams require `backend.observe_event(&ev)?`.
-Start explicit discovery with `backend.program_mut().query_capabilities(&[])?`.
+`program()` / `program_mut()`. Sync backend reads and the async backend stream
+yield the same events. Start explicit discovery with
+`probe.query_capabilities(backend.program_mut(), &[])?` after you build the
+terminal. Ratatui asks for the cursor position during inline setup and on a
+resized draw. The backend sends the request, waits up to 100 ms for the first
+cursor report, drops the F3 key that a row-1 report also spells, and puts the
+other events back for your loop. A capability batch sends a cursor request, so
+complete the batch before the next `draw`. Read the replies to your own cursor
+requests before the next `draw` too.
 
 See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.
 
@@ -194,13 +230,29 @@ See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.
 
 Enable at least one Unicode backend. The feature name is `unicode-rs`.
 
+## Protocol-specific tasks
+
+For raw Kitty drag and drop, start with the
+[drag and drop API](https://uncurses.org/api/uncurses/ansi/drag_drop/) and
+`examples/examples/drag_drop.rs`. Applications handle registration, MIME
+selection, payload encoding, and transfer completion through the raw interface.
+See the [Kitty protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/) for
+terminal requirements.
+
+For task state, progress, and child records, use the
+[program-status guide](https://uncurses.org/docs/guides/program-status/) and
+`examples/examples/program_status.rs`. Supporting terminals choose how to
+display reports. Check the guide before assuming that a terminal supports them.
+
 ## Where to look next
 
-Read the closest example under `examples/examples/` in the uncurses repository
-before you implement a feature. From that checkout, run
+Example paths in this skill refer to the
+[uncurses repository](https://github.com/aymanbagabas/uncurses/tree/main/examples/examples),
+not the application or the installed skill directory. Select the matching
+revision before reading an example. From an uncurses checkout, run
 `cargo run -p examples --example <name>`.
 
-- **Minimal / interactive:** `counter.rs`, `interactive.rs`, `tour.rs`
+- **Minimal / interactive:** `hello_world.rs`, `counter.rs`, `interactive.rs`, `tour.rs`
 - **Inline & modal:** `inline_input.rs`, `modal_inline.rs`, `marquee_hello.rs`
 - **Input:** `keylog.rs`, `legacy_keys.rs`, `input_only.rs`, `paste.rs`, `mouse.rs`,
   `cursor_pad.rs`
@@ -210,6 +262,8 @@ before you implement a feature. From that checkout, run
 - **Output / low level:** `draw_only.rs`, `low_level.rs`, `terminal.rs`, `offscreen.rs`
 - **ratatui:** `ratatui_hello_world.rs`, `ratatui_user_input.rs`, `ratatui_popup.rs`
 - **Styling:** `styles.rs`, `gradient.rs`
+- **Raw drag and drop:** `drag_drop.rs`
+- **Program status:** `program_status.rs`
 
 Use public `program`, `screen`, and `event` APIs. The `renderer`,
 `event::decode`, and `event::poll` modules are internal. Check the source or

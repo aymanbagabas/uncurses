@@ -1,31 +1,34 @@
-//! Query terminal colors through Program options and print the replies.
+//! Query terminal colors with a Probe and print the replies.
 //!
-//! Run with `cargo run --example query_colors`. Initialization configures the
-//! options; `query_capabilities` sends the requests. The example waits up to
-//! 300 milliseconds. Colors without a reply remain unknown.
+//! Run with `cargo run --example query_colors`. The probe selects the color
+//! queries; `Probe::query_capabilities` sends the requests and returns a record
+//! that the read loop fills. The example waits up to 300 milliseconds. Colors
+//! without a reply remain unknown. Add `--truecolor` to select the initial
+//! renderer profile.
 
 use std::io;
 use std::time::{Duration, Instant};
 
-use uncurses::event::Event;
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::color::Profile;
+use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::terminal::{Stdin, Stdout};
 
 fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
     program.init_with(ProgramOptions {
-        query_foreground_color: true,
-        query_background_color: true,
-        query_cursor_color: true,
-        query_palette_colors: (0..16).collect(),
+        color_profile: std::env::args()
+            .skip(1)
+            .any(|arg| arg == "--truecolor")
+            .then_some(Profile::TrueColor),
         ..ProgramOptions::default()
     })?;
 
+    let initial_profile = program.screen().color_profile();
     let result = query_colors(&mut program);
-    let caps = program.capabilities().clone();
     program.finish()?;
-    result?;
+    let caps = result?;
 
+    println!("initial color profile: {initial_profile:?}");
     println!("foreground color: {:?}", caps.foreground_color());
     println!("background color: {:?}", caps.background_color());
     println!("cursor color: {:?}", caps.cursor_color());
@@ -35,18 +38,25 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
-    program.query_capabilities(&[])?;
+fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<Capabilities> {
+    let probe = Probe {
+        foreground_color: true,
+        background_color: true,
+        cursor_color: true,
+        palette_colors: (0..16).collect(),
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(program, &[])?;
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
             break;
         }
         while let Some(event) = program.try_read_event()? {
-            if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-                return Ok(());
+            if caps.record(&event) {
+                return Ok(caps);
             }
         }
     }
-    Ok(())
+    Ok(caps)
 }

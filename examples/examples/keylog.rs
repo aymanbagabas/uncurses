@@ -9,13 +9,16 @@
 //! Demonstrates the full breadth of events the source can produce: keys
 //! (with modifiers, repeat, release), mouse move / clicks / wheel,
 //! bracketed paste, focus changes, and window resizes.
+//! Kitty keyboard preferences enable distinct modified keys, repeats, and
+//! releases after the terminal answers the capability query.
 //!
 //! Press `q` or Ctrl-C to exit. On Unix, Ctrl-Z suspends the process and
 //! it resumes cleanly with `fg`.
 
+use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
@@ -146,9 +149,24 @@ impl App {
     }
 
     fn run(&mut self) -> std::io::Result<()> {
+        let probe = Probe::default();
+        let mut reports = probe.query_capabilities(&mut self.program, &[])?;
+        let mut keyboard_preference_applied = false;
         self.render()?;
 
-        while let Ok(ev) = self.program.read_event() {
+        loop {
+            let ev = self.program.read_event()?;
+            let batch_complete = reports.record(&ev);
+            if !keyboard_preference_applied && reports.kitty_keyboard().is_some() {
+                self.program.set_kitty_keyboard(Some(
+                    KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KittyKeyboardFlags::REPORT_EVENT_TYPES,
+                ))?;
+                keyboard_preference_applied = true;
+            }
+            if batch_complete {
+                self.program.apply_capabilities(&probe, &reports)?;
+            }
             match &ev {
                 Event::KeyPress(Key {
                     code: KeyCode::Char('q'),

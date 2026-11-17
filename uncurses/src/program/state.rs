@@ -25,39 +25,50 @@ use crate::ansi::cursor::CursorStyle;
 use crate::ansi::kitty::KittyKeyboardFlags;
 use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
-use crate::event::{ColorScheme, ModifyOtherKeysMode, ProgramStatusCapabilities};
+use crate::event::{ColorScheme, Event, ModifyOtherKeysMode, ProgramStatusCapabilities};
 
 use super::MouseTracking;
 use super::ProgressState;
 
-/// Tracked non-render mode state for save/restore.
-#[derive(Debug, Clone)]
-pub(super) struct State {
+/// Session choices tracked by [`Program`](super::Program) for save and restore.
+///
+/// The values record requests staged through `Program`, including preferences
+/// adopted after discovery. They describe the state restored after a shell
+/// handoff, even while the program is paused. They do not confirm terminal
+/// acceptance or successful output after an I/O error. Direct writes and
+/// changes through `screen_mut` are outside this record.
+///
+/// [`Capabilities`] holds terminal replies separately. Startup configuration
+/// stays in [`ProgramOptions`](super::ProgramOptions). Read the current choices
+/// through [`Program::state`](super::Program::state), or clone them for an owned
+/// snapshot. Neither operation sends queries or waits for replies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
     /// Cursor style.
-    pub cursor_style: CursorStyle,
+    pub(super) cursor_style: CursorStyle,
     /// Requested mouse tracking, or `None` when mouse tracking is disabled.
-    pub mouse: Option<MouseTracking>,
+    pub(super) mouse: Option<MouseTracking>,
     /// Bracketed paste mode.
-    pub bracketed_paste: bool,
+    pub(super) bracketed_paste: bool,
     /// Focus in/out reporting (DECSET 1004).
-    pub focus_events: bool,
+    pub(super) focus_events: bool,
     /// Color-scheme update notifications (DEC 2031). When `true`, the
     /// terminal sends unsolicited reports as the user/OS toggles the
     /// dark/light scheme. Reports the dark/light preference only, not the
     /// actual colors.
-    pub color_scheme_updates: bool,
+    pub(super) color_scheme_updates: bool,
     /// Terminal visibility reports (DEC 2033). When `true`, the terminal
     /// sends an unsolicited report whenever the view becomes observable or
     /// stops being observable, surfaced as [`Event::Visibility`].
     ///
     /// [`Event::Visibility`]: crate::event::Event::Visibility
-    pub visibility_reports: bool,
+    pub(super) visibility_reports: bool,
     /// In-band resize notifications (DEC 2048). When `true`, the
     /// terminal sends a `CSI 48 ; … t` report whenever the surface
     /// changes size, surfaced as [`Event::Resize`].
     ///
     /// [`Event::Resize`]: crate::event::Event::Resize
-    pub in_band_resize: bool,
+    pub(super) in_band_resize: bool,
     /// Window title set via [`OSC 2`] (or [`OSC 0`], which sets both this and
     /// [`icon_name`](Self::icon_name)). `None` when no
     /// [`set_window_title`](super::Program::set_window_title) or
@@ -65,7 +76,7 @@ pub(super) struct State {
     ///
     /// [`OSC 2`]: crate::ansi::title::write_window_title
     /// [`OSC 0`]: crate::ansi::title::write_window_title_and_icon
-    pub window_title: Option<String>,
+    pub(super) window_title: Option<String>,
     /// Icon name set via [`OSC 1`] (or [`OSC 0`], which sets both this and
     /// [`window_title`](Self::window_title)). `None` when no
     /// [`set_icon_title`](super::Program::set_icon_title) or
@@ -73,50 +84,55 @@ pub(super) struct State {
     ///
     /// [`OSC 1`]: crate::ansi::title::write_icon_name
     /// [`OSC 0`]: crate::ansi::title::write_window_title_and_icon
-    pub icon_name: Option<String>,
+    pub(super) icon_name: Option<String>,
     /// Default foreground color override. `Some(c)` when the facade has
     /// emitted `OSC 10` to install `c`; `None` when the terminal is
     /// using its built-in default. Drives `OSC 110` on reset and
     /// re-emission on restore.
-    pub foreground_color: Option<Color>,
+    pub(super) foreground_color: Option<Color>,
     /// Default background color override. See [`State::foreground_color`].
-    pub background_color: Option<Color>,
+    pub(super) background_color: Option<Color>,
     /// Cursor color override. See [`State::foreground_color`].
-    pub cursor_color: Option<Color>,
+    pub(super) cursor_color: Option<Color>,
     /// Indexed palette overrides set via `OSC 4`, keyed by palette index.
     /// Drives `OSC 104 ; index` on reset and re-emission on restore.
-    pub palette: BTreeMap<u8, Color>,
+    pub(super) palette: BTreeMap<u8, Color>,
     /// Active xterm modifyOtherKeys mode (`CSI > 4 ; n m`). Drives
     /// `CSI > 4 m` on reset and re-emission on restore.
-    pub modify_other_keys: ModifyOtherKeysMode,
+    pub(super) modify_other_keys: ModifyOtherKeysMode,
+    /// Whether the application selected modifyOtherKeys, including disabled.
+    pub(super) modify_other_keys_chosen: bool,
     /// Pointer (mouse cursor) shape override set via `OSC 22`. `None` when
     /// using the terminal default. Drives the `OSC 22` reset on reset and
     /// re-emission on restore.
-    pub pointer_shape: Option<String>,
+    pub(super) pointer_shape: Option<String>,
     /// Progress reported via `OSC 9;4`. `None` when no progress is being
     /// reported. Drives the `OSC 9;4;0` removal on reset and re-emission on
     /// restore.
-    pub progress: Option<ProgressState>,
+    pub(super) progress: Option<ProgressState>,
     /// Active Kitty keyboard enhancement flag set. The stack is
     /// per-screen-buffer, so the program re-emits this onto whichever buffer
-    /// becomes active. `NONE` means no frame is set.
-    pub kitty_keyboard: KittyKeyboardFlags,
+    /// becomes active. An empty set explicitly disables enhancements when
+    /// `kitty_keyboard_chosen` is true.
+    pub(super) kitty_keyboard: KittyKeyboardFlags,
+    /// An explicit choice or discovery has settled the keyboard flags.
+    pub(super) kitty_keyboard_chosen: bool,
     /// Whether the facade has put the terminal on the alternate screen buffer
     /// (DECSET 1049). Mirrors [`Screen::fullscreen`](crate::screen::Screen::fullscreen)
     /// while the app drives the buffer through
     /// [`enter_alt_screen`](super::Program::enter_alt_screen) /
     /// [`exit_alt_screen`](super::Program::exit_alt_screen).
-    pub alt_screen: bool,
+    pub(super) alt_screen: bool,
     /// Whether the terminal cursor is visible (DECTCEM). Mirrors
     /// [`Screen::cursor_visible`](crate::screen::Screen::cursor_visible).
     /// Starts `true`: a terminal shows its cursor until told otherwise.
-    pub cursor_visible: bool,
+    pub(super) cursor_visible: bool,
     /// Whether grapheme-cluster mode is on (DEC 2027). Mirrors
     /// [`Screen::grapheme_clusters`](crate::screen::Screen::grapheme_clusters).
-    pub grapheme_clusters: bool,
+    pub(super) grapheme_clusters: bool,
     /// Application-selected Backarrow mode, restored after a pause.
     /// The decoder separately tracks the current mode from incoming reports.
-    pub backspace_mode: bool,
+    pub(super) backspace_mode: bool,
     /// Modes selected through the program's mode methods or adopted on the
     /// application's behalf.
     ///
@@ -125,7 +141,7 @@ pub(super) struct State {
     /// preferred mode only for a mode absent from this set, so an explicit
     /// `disable_*` issued before the terminal ever reports is not quietly
     /// undone by the report when it arrives.
-    pub chosen: BTreeSet<Mode>,
+    pub(super) chosen: BTreeSet<Mode>,
 }
 
 impl Default for State {
@@ -145,15 +161,123 @@ impl Default for State {
             cursor_color: None,
             palette: BTreeMap::new(),
             modify_other_keys: ModifyOtherKeysMode::Disabled,
+            modify_other_keys_chosen: false,
             pointer_shape: None,
             progress: None,
             kitty_keyboard: KittyKeyboardFlags::empty(),
+            kitty_keyboard_chosen: false,
             alt_screen: false,
             cursor_visible: true,
             grapheme_clusters: false,
             backspace_mode: false,
             chosen: BTreeSet::new(),
         }
+    }
+}
+
+impl State {
+    /// Cursor appearance selected through `Program`, or the terminal default.
+    pub fn cursor_style(&self) -> CursorStyle {
+        self.cursor_style
+    }
+
+    /// Requested cursor color override, or the terminal default.
+    pub fn cursor_color(&self) -> Option<Color> {
+        self.cursor_color
+    }
+
+    /// Requested hardware cursor visibility. Initially `true`.
+    pub fn cursor_visible(&self) -> bool {
+        self.cursor_visible
+    }
+
+    /// Whether the alternate screen buffer is selected.
+    pub fn alt_screen(&self) -> bool {
+        self.alt_screen
+    }
+
+    /// Selected mouse policy. `None` means no choice; `Some(None)` disables
+    /// tracking. `Some(Some(empty()))` requests basic button tracking.
+    pub fn mouse(&self) -> Option<Option<MouseTracking>> {
+        self.chosen
+            .contains(&Mode::MOUSE_NORMAL)
+            .then_some(self.mouse)
+    }
+
+    /// Selected Kitty flags. `None` means no choice; `Some(empty())` explicitly
+    /// disables all enhancements. The selection follows buffer transitions.
+    pub fn kitty_keyboard(&self) -> Option<KittyKeyboardFlags> {
+        self.kitty_keyboard_chosen.then_some(self.kitty_keyboard)
+    }
+
+    /// Selected modifyOtherKeys mode, including an explicit disabled choice.
+    /// `None` means the application has made no choice.
+    pub fn modify_other_keys(&self) -> Option<ModifyOtherKeysMode> {
+        self.modify_other_keys_chosen
+            .then_some(self.modify_other_keys)
+    }
+
+    /// Selected value of a tracked boolean mode.
+    ///
+    /// `None` means no choice was made through `Program`, or the mode is
+    /// outside this record. `Some(false)` is an explicit reset. Supported modes
+    /// are alternate screen (1049), cursor visibility (25), bracketed paste
+    /// (2004), focus (1004), color scheme (2031), visibility reports (2033),
+    /// in-band resize (2048), Unicode core (2027), and Backarrow (67).
+    ///
+    /// This records application choices and adopted preferences, independently
+    /// of the last report in [`Capabilities::mode`].
+    pub fn mode(&self, mode: Mode) -> Option<bool> {
+        if !self.chosen.contains(&mode) {
+            return None;
+        }
+        Some(match mode {
+            Mode::ALT_SCREEN_SAVE_CURSOR => self.alt_screen,
+            Mode::CURSOR_VISIBLE => self.cursor_visible,
+            Mode::BRACKETED_PASTE => self.bracketed_paste,
+            Mode::FOCUS => self.focus_events,
+            Mode::LIGHT_DARK => self.color_scheme_updates,
+            Mode::VISIBILITY_REPORTS => self.visibility_reports,
+            Mode::IN_BAND_RESIZE => self.in_band_resize,
+            Mode::UNICODE_CORE => self.grapheme_clusters,
+            Mode::BACKARROW_KEY => self.backspace_mode,
+            _ => return None,
+        })
+    }
+
+    /// Requested default foreground override.
+    pub fn foreground_color(&self) -> Option<Color> {
+        self.foreground_color
+    }
+
+    /// Requested default background override.
+    pub fn background_color(&self) -> Option<Color> {
+        self.background_color
+    }
+
+    /// Requested indexed palette overrides.
+    pub fn palette(&self) -> &BTreeMap<u8, Color> {
+        &self.palette
+    }
+
+    /// Requested window title override.
+    pub fn window_title(&self) -> Option<&str> {
+        self.window_title.as_deref()
+    }
+
+    /// Requested icon name override.
+    pub fn icon_name(&self) -> Option<&str> {
+        self.icon_name.as_deref()
+    }
+
+    /// Requested pointer shape override.
+    pub fn pointer_shape(&self) -> Option<&str> {
+        self.pointer_shape.as_deref()
+    }
+
+    /// Requested progress indicator.
+    pub fn progress(&self) -> Option<ProgressState> {
+        self.progress
     }
 }
 
@@ -182,18 +306,26 @@ impl Default for State {
 /// folds in both, and what remains here is the reply itself via
 /// [`supports_termcap`](Self::supports_termcap).
 ///
-/// The facade records these as reply events flow through
-/// [`read_event`](super::Program::read_event) /
-/// [`try_read_event`](super::Program::try_read_event), whichever way the
-/// question was put: see
-/// [`query_capabilities`](super::Program::query_capabilities), which asks for
-/// only some of this, and takes extra bytes so you can ask for the rest. An
-/// individual `request_*` method fills a single entry, and a few reports
-/// arrive unprompted once their mode is on, such as a color-scheme change
-/// under DEC mode 2031. Read it back with
-/// [`Program::capabilities`](super::Program::capabilities).
+/// The application owns this record.
+/// [`Probe::query_capabilities`](super::Probe::query_capabilities) sends the
+/// queries and returns an empty record for that batch. Pass events from your
+/// own read loop, sync or async, to [`record`](Self::record). The record keeps
+/// each reply about the terminal and returns `true` when the batch is
+/// complete. Then call
+/// [`apply_capabilities`](super::Program::apply_capabilities) to act on it.
+///
+/// The record accepts every reply that describes the terminal, whichever way
+/// the question was put. An individual `request_*` method fills a single
+/// entry, and a few reports arrive unprompted once their mode is on, such as
+/// a color-scheme change under DEC mode 2031. A [`Default`] record has no
+/// batch, so it only collects replies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    /// The batch's Primary DA reply has not arrived yet.
+    pub(super) batch_pending: bool,
+    /// The batch's width probe report has not arrived yet.
+    pub(super) eaw_probe: bool,
+    pub(super) eaw_width: Option<u8>,
     pub(super) modes: BTreeMap<Mode, ModeSetting>,
     pub(super) primary_device_attributes: Option<Vec<Option<u32>>>,
     pub(super) secondary_device_attributes: Option<Vec<Option<u32>>>,
@@ -213,6 +345,110 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Record `event` if it describes the terminal. Return `true` when it is
+    /// the Primary DA reply that ends this record's batch.
+    ///
+    /// The event is only read, so your loop still handles it as usual. Pass
+    /// each event once, in the order it arrives. Primary DA is sent last, so
+    /// when this returns `true`, every earlier reply in the batch has been
+    /// recorded. A terminal that answers nothing never completes the batch,
+    /// so bound the wait yourself.
+    ///
+    /// Cursor and Primary DA replies carry no request ID. The record takes
+    /// the first cursor report as the width probe and the first Primary DA
+    /// reply as the end of the batch. See
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities) for the
+    /// request order that this needs.
+    ///
+    /// Keep calling this after the batch is complete to record late replies,
+    /// mid-session `request_*` replies, and unprompted reports. A DECRPSS
+    /// [`Event::SettingReport`] is not recorded: it does not say which
+    /// setting it answers, so match it against your own DECRQSS request.
+    pub fn record(&mut self, event: &Event) -> bool {
+        match *event {
+            Event::ModeReport { mode, setting } => {
+                // A "not recognized" report is a definite no, which is not
+                // the same as silence, so it is recorded too.
+                self.modes.insert(mode, setting);
+            }
+            Event::KittyKeyboardEnhancements(flags) => self.kitty_keyboard = Some(flags),
+            // Any modifyOtherKeys report (`CSI > 4 ; n m`) answers the
+            // query, so a reply means the terminal recognizes the feature.
+            Event::ModifyOtherKeys(mode) => self.modify_other_keys = Some(mode),
+            Event::PrimaryDeviceAttributes(ref attrs) => {
+                // Stored unparsed: the attribute numbers are a terminal-author
+                // extension point, so callers test the ones they care about.
+                self.primary_device_attributes = Some(attrs.clone());
+                // Every batch reply comes before Primary DA, so an
+                // unanswered width probe will not be answered.
+                self.eaw_probe = false;
+                return std::mem::take(&mut self.batch_pending);
+            }
+            Event::SecondaryDeviceAttributes(ref attrs) => {
+                self.secondary_device_attributes = Some(attrs.clone());
+            }
+            Event::TertiaryDeviceAttributes(ref id) => {
+                self.tertiary_device_attributes = Some(id.clone());
+            }
+            Event::TerminalName(ref report) => self.terminal_name = Some(report.clone()),
+            // A graphics response is the Kitty protocol's own support test:
+            // terminals that do not implement it stay silent.
+            Event::KittyGraphics { .. } => self.kitty_graphics = true,
+            Event::DragDrop { ref options, .. }
+                if options
+                    .iter()
+                    .any(|(key, value)| key == "t" && value == "q") =>
+            {
+                self.drag_drop = true;
+            }
+            Event::ProgramStatus(ref report) => self.program_status = Some(report.clone()),
+            Event::ForegroundColor(color) => self.foreground_color = Some(color),
+            Event::BackgroundColor(color) => self.background_color = Some(color),
+            Event::CursorColor(color) => self.cursor_color = Some(color),
+            Event::PaletteColor { index, color } => {
+                self.palette.insert(index, color);
+            }
+            // Mode 2031 keeps sending these as the scheme changes, so the
+            // record is the current scheme rather than a one-time answer.
+            Event::ColorScheme(scheme) => self.color_scheme = Some(scheme),
+            Event::CursorPosition { position, .. } if self.eaw_probe => {
+                self.eaw_probe = false;
+                // CPR coordinates are zero-based, so x is the measured
+                // advance from the carriage return.
+                if matches!(position.x, 1 | 2) {
+                    self.eaw_width = Some(position.x as u8);
+                }
+            }
+            Event::Termcap {
+                recognized,
+                ref entries,
+            } => {
+                // A failure reply echoes the requested names, so it is
+                // recorded as an explicit "not supported" rather than
+                // dropped.
+                for (name, value) in entries {
+                    self.termcap.insert(
+                        name.clone(),
+                        recognized.then(|| value.clone().unwrap_or_default()),
+                    );
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Measured East Asian Ambiguous width: one or two terminal columns.
+    ///
+    /// `None` means the probe has not returned a valid width.
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities)
+    /// measures U+2026 (HORIZONTAL ELLIPSIS) by default.
+    /// [`Program::apply_capabilities`](super::Program::apply_capabilities)
+    /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
+    pub fn eaw_width(&self) -> Option<u8> {
+        self.eaw_width
+    }
+
     /// The [`ModeSetting`] the terminal reported for `mode`, or `None` if it
     /// never reported on that mode.
     ///
@@ -229,7 +465,7 @@ impl Capabilities {
     /// ```ignore
     /// use uncurses::ansi::mode::Mode;
     ///
-    /// if program.capabilities().supports(Mode::MOUSE_SGR_PIXEL) {
+    /// if caps.supports(Mode::MOUSE_SGR_PIXEL) {
     ///     // pixel-accurate mouse reporting is available
     /// }
     /// ```
@@ -287,7 +523,7 @@ impl Capabilities {
     ///
     /// `false` means support remains unconfirmed. Pass
     /// [`REQUEST_DRAG_DROP`](crate::ansi::drag_drop::REQUEST_DRAG_DROP) to
-    /// [`Program::query_capabilities`](super::Program::query_capabilities).
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities) as `extra`.
     pub fn drag_drop(&self) -> bool {
         self.drag_drop
     }

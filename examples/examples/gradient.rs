@@ -30,8 +30,8 @@ use uncurses::ansi::mode::Mode;
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, Mouse};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::event::{Event, Key, Mouse, mouse_pixel_to_cell};
+use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -46,6 +46,8 @@ const BOX_H: u16 = 5;
 struct State {
     pointer: Option<Mouse>,
     show_box: bool,
+    /// Window size in pixels, from a resize event or size reply.
+    window_pixels: Option<(u16, u16)>,
 }
 
 fn main() -> std::io::Result<()> {
@@ -60,29 +62,38 @@ fn main() -> std::io::Result<()> {
     program.enter_alt_screen()?;
     program.hide_cursor()?;
     // `init` probes nothing, so ask for the capabilities this example needs.
-    // The replies arrive as ordinary events; the run loop's `read_event`
-    // records each one on the way past, and `resolve` reads `mouse_sgr_pixel`
-    // live once the terminal has answered.
-    program.query_capabilities(&[])?;
+    // The replies arrive as ordinary events; the run loop records each one in
+    // `caps`, and `resolve` reads `MOUSE_SGR_PIXEL` from it once the terminal
+    // has answered.
+    let probe = Probe::default();
+    let caps = probe.query_capabilities(&mut program, &[])?;
     // Seed the pixel size now, and refresh it on resize.
     program.request_window_pixel_size()?;
 
-    let result = run(&mut program);
+    let result = run(&mut program, &probe, caps);
     program.finish()?;
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(
+    program: &mut Program<Stdin, Stdout>,
+    probe: &Probe,
+    mut caps: Capabilities,
+) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let space: Key = "space".parse().unwrap();
     let mut state = State {
         pointer: None,
         show_box: false,
+        window_pixels: None,
     };
-    render(program, &state);
+    render(program, &caps, &state);
 
     loop {
         let ev = program.read_event()?;
+        if caps.record(&ev) {
+            program.apply_capabilities(probe, &caps)?;
+        }
         match ev {
             Event::KeyPress(ref k) if quit.contains(k) => break,
             Event::KeyPress(ref k) if *k == space => state.show_box = !state.show_box,
@@ -92,20 +103,26 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
                 state.pointer = Some(m);
                 state.show_box = true;
             }
-            Event::Resize(_) => {
+            Event::WindowPixelSize { width, height } => {
+                state.window_pixels = Some((width, height));
+            }
+            Event::Resize(size) => {
                 program.autoresize()?;
-                // The cell↔pixel ratio changed; refresh the pixel size so the
-                // converter stays accurate.
-                program.request_window_pixel_size()?;
+                state.window_pixels = if size.xpixel > 0 && size.ypixel > 0 {
+                    Some((size.xpixel, size.ypixel))
+                } else {
+                    program.request_window_pixel_size()?;
+                    None
+                };
             }
             _ => continue,
         }
-        render(program, &state);
+        render(program, &caps, &state);
     }
     Ok(())
 }
 
-fn render(program: &mut Program<Stdin, Stdout>, state: &State) {
+fn render(program: &mut Program<Stdin, Stdout>, caps: &Capabilities, state: &State) {
     let w = program.screen().width();
     let h = program.screen().height();
     if w == 0 || h == 0 {
@@ -118,7 +135,7 @@ fn render(program: &mut Program<Stdin, Stdout>, state: &State) {
     // it stands in for the hint.
     let mut panel_shown = false;
     if state.show_box
-        && let Some((cx, cy, sub)) = resolve(program, state)
+        && let Some((cx, cy, sub)) = resolve(program, caps, state)
         && cx < w
         && cy < h
         && let Some((bx, by)) = place_box(cx, cy, w, h)
@@ -131,7 +148,7 @@ fn render(program: &mut Program<Stdin, Stdout>, state: &State) {
         // While the inspector is off, the hint bar reports the live pointer
         // cell (resolved from pixels when available, raw otherwise).
         let coords = state.pointer.map(|m| {
-            resolve(program, state)
+            resolve(program, caps, state)
                 .map(|(cx, cy, _)| (cx, cy))
                 .unwrap_or((m.x, m.y))
         });
@@ -162,7 +179,7 @@ fn draw_gradient(screen: &mut Screen<Stdout>, w: u16, h: u16) {
         for x in 0..w {
             let left = color_at(x * 2, y, w, h);
             let right = color_at(x * 2 + 1, y, w, h);
-            let cell = Cell::new("▌", 1).style(Style::default().fg(left).bg(right));
+            let cell = Cell::new("▌", 1).with_style(Style::default().fg(left).bg(right));
             screen.set_cell((x, y), &cell);
         }
     }
@@ -178,27 +195,28 @@ fn color_at(sub: u16, y: u16, w: u16, h: u16) -> Color {
 
 /// Resolve the pointer to a `(cell_x, cell_y, sub_pixel_column)`.
 ///
-/// With pixel-accurate mouse the raw event is in pixels. The screen's converter
-/// floors it to a cell; the cell's *pixel* width from `cell_pixels` then tells
-/// which half of that cell the pointer sits in, selecting the left or right
-/// sub-pixel column. Without pixel mouse the event is already a cell, so the
-/// inspector falls back to the cell's left sub-pixel. Returns `None` while
-/// pixel mouse is on but the pixel size is not known yet.
-fn resolve(program: &Program<Stdin, Stdout>, state: &State) -> Option<(u16, u16, u16)> {
+/// With pixel-accurate mouse the raw event is in pixels. Scaling it across the
+/// window's `2 * w` sub-pixel columns selects the left or right half of a
+/// cell. Without pixel mouse the event is already a cell, so the inspector
+/// falls back to the cell's left sub-pixel. Returns `None` while pixel mouse
+/// is on but the window pixel size is not known yet.
+fn resolve(
+    program: &Program<Stdin, Stdout>,
+    caps: &Capabilities,
+    state: &State,
+) -> Option<(u16, u16, u16)> {
     let m = state.pointer?;
-    // Read the capability live: it is detected asynchronously after init, so a
-    // value cached at startup would be wrong. Mouse events only arrive once
-    // tracking is enabled (which happens after detection), so by the time we
-    // get here the capability reflects the encoding actually in use.
-    if !program.capabilities().supports(Mode::MOUSE_SGR_PIXEL) {
+    // Read the record live: the replies arrive after init, so a value cached
+    // at startup would be wrong.
+    if !caps.supports(Mode::MOUSE_SGR_PIXEL) {
         return Some((m.x, m.y, m.x.saturating_mul(2)));
     }
-    let cell = program.mouse_pixels_to_cells(m)?;
-    // Cell width in pixels, then the pointer's offset within its cell.
-    let cell_w = program.cell_pixels()?.width;
-    let within = m.x.saturating_sub(cell.x * cell_w);
-    let right = within >= cell_w / 2;
-    let sub = cell.x * 2 + u16::from(right);
+    let (pw, ph) = state.window_pixels?;
+    let (w, h) = (program.screen().width(), program.screen().height());
+    // Scale across the grid rather than dividing by a cell width: the window
+    // pixel size can include padding, so a truncated cell width drifts.
+    let cell = mouse_pixel_to_cell(m, pw, ph, w, h);
+    let sub = (u32::from(m.x) * u32::from(w) * 2 / u32::from(pw.max(1))) as u16;
     Some((cell.x, cell.y, sub))
 }
 
@@ -237,27 +255,23 @@ fn draw_info_box(screen: &mut Screen<Stdout>, bx: u16, by: u16, color: Color) {
     let dim = Style::default().fg(Color::BrightBlack).bg(bg);
 
     let span = usize::from(BOX_W - 2);
-    screen.set_str((bx, by), &format!("╭{}╮", "─".repeat(span)), border.clone());
+    screen.set_str((bx, by), &format!("╭{}╮", "─".repeat(span)), border);
     screen.set_str(
         (bx, by + BOX_H - 1),
         &format!("╰{}╯", "─".repeat(span)),
-        border.clone(),
+        border,
     );
     for row in 1..BOX_H - 1 {
-        screen.set_str((bx, by + row), "│", border.clone());
-        screen.set_str((bx + 1, by + row), &" ".repeat(span), panel.clone());
-        screen.set_str((bx + BOX_W - 1, by + row), "│", border.clone());
+        screen.set_str((bx, by + row), "│", border);
+        screen.set_str((bx + 1, by + row), &" ".repeat(span), panel);
+        screen.set_str((bx + BOX_W - 1, by + row), "│", border);
     }
 
     let cx = bx + 2;
     // Solid color swatch from the background color.
     screen.set_str((cx, by + 1), "    ", Style::default().bg(color));
-    screen.set_str((cx + 5, by + 1), &color.to_hex(), panel.clone());
-    screen.set_str(
-        (cx, by + 2),
-        &format!("rgb {r:>3} {g:>3} {b:>3}"),
-        dim.clone(),
-    );
+    screen.set_str((cx + 5, by + 1), &color.to_hex(), panel);
+    screen.set_str((cx, by + 2), &format!("rgb {r:>3} {g:>3} {b:>3}"), dim);
     screen.set_str(
         (cx, by + 3),
         &format!(

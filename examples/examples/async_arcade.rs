@@ -16,9 +16,8 @@
 //! The render task owns the orb physics (bouncing orbs that detonate when they
 //! collide), the starfield, and the glow/pulse selection effects.
 //!
-//! The stream is pure: reading an event does not touch capability tracking.
-//! Feed each event back through [`Program::observe_event`] so capability
-//! tracking and resize handling still apply. That one line is the whole contract.
+//! The stream yields the same events as [`Program::read_event`], so the loop
+//! handles them the same way.
 //!
 //! Controls: up/down (or k/j) move the selector, Enter fires a burst on the
 //! current item, Space drops an orb, q / Esc / Ctrl-C quit.
@@ -142,19 +141,16 @@ async fn render_loop(
     );
 
     // The async input stream over the screen's own decoder. Owned, so it does
-    // not borrow the screen: render and observe freely while it is live.
+    // not borrow the screen: render freely while it is live.
     let mut events = program.event_stream();
     let mut ticker = tokio::time::interval(FRAME);
 
     loop {
         tokio::select! {
-            // Source A: terminal input, genuinely async. Reads are pure, so
-            // `observe_event` runs on each so resize/capability side effects
-            // still land on Screen.
+            // Source A: terminal input, genuinely async.
             maybe = events.next() => {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
-                program.observe_event(&ev)?;
                 match ev {
                     Event::KeyPress(ref k) if world.quit_key(k) => break,
                     Event::KeyPress(key) => world.on_key(&key),
@@ -741,14 +737,15 @@ impl World {
 fn put(screen: &mut Screen<Stdout>, x: u16, y: u16, glyph: &str, style: Style) {
     let pos = Position { x, y };
     let style = if style.bg.is_none() {
-        match screen.cell_mut(pos).and_then(|c| c.style.bg) {
+        match screen.cell_mut(pos).and_then(|c| c.style().bg) {
             Some(bg) => style.bg(bg),
             None => style,
         }
     } else {
         style
     };
-    screen.set_cell(pos, &Cell::new(glyph, 1).style(style));
+    let cell = Cell::new(glyph, 1).with_style(style);
+    screen.set_cell(pos, &cell);
 }
 
 /// A rainbow color wheel over a u8 so hue animations are one add away.

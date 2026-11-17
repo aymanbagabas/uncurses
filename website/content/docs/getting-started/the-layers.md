@@ -9,6 +9,13 @@ it. This page maps those roles and shows when to reach for each one.
 
 ```mermaid
 flowchart TB
+  accTitle: How the library layers connect
+  accDescr {
+    Program manages Screen for rendering, Terminal for the terminal connection,
+    and EventSource for input.
+    Screen and TextBuffer use the surface primitives.
+    Encode turns surfaces into output bytes.
+  }
   Program["Program<br/>session, modes, input facade"]
   Screen["Screen<br/>pure renderer + diffed drawing"]
   Surface["Surface primitives<br/>cells, buffers, TextSurface"]
@@ -36,7 +43,7 @@ that is the right fit.
 
 ## Program
 
-The interactive facade. `Program` owns a `Terminal`, an `EventSource`, capability
+The interactive facade. `Program` owns a `Terminal`, an `EventSource`, mode
 state, and a `Screen` renderer. It is where raw mode, alternate screen, mouse,
 bracketed paste, focus events, cursor visibility, queries, pause, resume, and
 teardown live. Drawing is reached through `program.screen_mut()`, and `render()`
@@ -50,18 +57,21 @@ use uncurses::text::TextSurface;
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
+    let result = (|| {
+        program.init()?;
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
 
-    program
-        .screen_mut()
-        .set_str((0, 0), "managed session, pure renderer", Style::new());
-    program.screen_mut().render()?;
+        program
+            .screen_mut()
+            .set_str((0, 0), "managed session, pure renderer", Style::new());
+        program.screen_mut().render()?;
 
-    while !matches!(program.read_event()?, Event::KeyPress(_)) {}
-
-    program.finish()
+        while !matches!(program.read_event()?, Event::KeyPress(_)) {}
+        Ok(())
+    })();
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 
@@ -70,11 +80,11 @@ changing display, and a terminal it should leave spotless on exit. If you are
 not sure which layer you want, it is this one.
 
 `init()` enters raw mode and applies the selected `ProgramOptions`, but it does
-not probe the terminal. Capability discovery is opt-in: call
-`program.query_capabilities(&[])?`, then read events until
-`Event::PrimaryDeviceAttributes` arrives or your timeout expires. `read_event()`
-and `try_read_event()` observe replies automatically, so a normal event loop can
-collect them without a separate drain path.
+not probe the terminal. Capability discovery is opt-in: a `Probe` selects the
+queries, and `probe.query_capabilities(&mut program, &[])?` sends them and
+returns a record. Pass each event from your normal loop to
+`caps.record(&event)`. It returns `true` when the batch is complete, and
+`program.apply_capabilities(&probe, &caps)?` acts on the answers.
 
 ## Screen
 
@@ -156,19 +166,23 @@ terminal input into types you can match on. It is exactly what `Program` uses
 under the hood to read events.
 
 ```rust
-use uncurses::event::{Event, EventSource, SourceFlags};
+use uncurses::event::{Event, EventSource};
 use uncurses::terminal::Terminal;
 
 fn main() -> std::io::Result<()> {
     let mut term = Terminal::stdio();
-    term.make_raw()?;
-    let mut events = EventSource::new_with_flags(term.input(), SourceFlags::VT_INPUT)?;
-
-    if let Event::KeyPress(key) = events.read()? {
-        let _ = key;
-    }
-
-    term.restore()
+    let result = (|| {
+        term.make_raw()?;
+        let mut events = EventSource::new(term.input())?;
+        #[cfg(windows)]
+        events.set_vt_input(true);
+        if let Event::KeyPress(key) = events.read()? {
+            let _ = key;
+        }
+        Ok(())
+    })();
+    let restore = term.restore();
+    result.and(restore)
 }
 ```
 
@@ -176,9 +190,9 @@ Three ways to pull events: `read()` blocks until one arrives, `poll(timeout)`
 waits until one is queued or the timeout expires, and `try_read()` returns the
 next queued event without blocking. With the `async` feature, `into_stream()`
 turns the source into an `EventStream`. On `Program`, these are spelled
-`read_event`, `poll_event`, and `try_read_event`, with `event_stream()` for async
-loops over the program's own decoder. Program event reads observe automatically;
-reach for a bare `EventSource` when you need decoded terminal input on its own,
+`read_event`, `poll_event`, and `try_read_event`, with `event_stream()` for
+async loops over the program's own decoder. All of them yield the same events.
+Reach for a bare `EventSource` when you need decoded terminal input on its own,
 separate from the drawing and session that `Program` bundles around it.
 
 ## Terminal
