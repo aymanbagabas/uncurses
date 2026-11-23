@@ -44,6 +44,14 @@ use super::ProgressState;
 /// snapshot. Neither operation sends queries or waits for replies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
+/// Requests whose replies delimit or consume the shared cursor-report queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingQuery {
+    CursorPosition,
+    Origin,
+    EawWidth,
+    PrimaryDeviceAttributes,
+}
     /// Cursor style.
     pub(super) cursor_style: CursorStyle,
     /// Requested mouse tracking, or `None` when mouse tracking is disabled.
@@ -318,6 +326,7 @@ impl State {
 /// [`Program::capabilities`](super::Program::capabilities).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    pub(super) eaw_width: Option<u8>,
     pub(super) modes: BTreeMap<Mode, ModeSetting>,
     pub(super) primary_device_attributes: Option<Vec<Option<u32>>>,
     pub(super) secondary_device_attributes: Option<Vec<Option<u32>>>,
@@ -337,6 +346,16 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Measured East Asian Ambiguous width: one or two terminal columns.
+    ///
+    /// `None` means the probe has not returned a valid width.
+    /// [`Program::query_capabilities`](super::Program::query_capabilities)
+    /// measures U+2026 (HORIZONTAL ELLIPSIS) by default. Observation also
+    /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
+    pub fn eaw_width(&self) -> Option<u8> {
+        self.eaw_width
+    }
+
     /// The [`ModeSetting`] the terminal reported for `mode`, or `None` if it
     /// never reported on that mode.
     ///
