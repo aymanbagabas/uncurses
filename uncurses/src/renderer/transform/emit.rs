@@ -8,7 +8,7 @@ use super::predicates::{can_clear_with, is_rep_ascii};
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{RenderBuffer, Renderer, cost};
 
 #[inline]
 fn same_cell(left: &Cell, right: &Cell) -> bool {
@@ -178,13 +178,13 @@ impl Renderer {
                 j += stride;
             }
 
-            let ech_b = ansi::cost::ech_cost(count);
+            let ech_b = cost::ech_cost(count);
             let move_b = if sequential {
-                ansi::cost::cuf_cost(count)
+                cost::cuf_cost(count)
             } else {
-                ansi::cost::cup_cost(self.cur.pos().y, self.cur.pos().x.saturating_add(count))
+                cost::cup_cost(self.cur.pos().y, self.cur.pos().x.saturating_add(count))
             };
-            let rep_b = ansi::cost::rep_cost(count);
+            let rep_b = cost::rep_cost(count);
 
             if has_ech
                 && (count as usize) > ech_b + move_b
@@ -331,12 +331,12 @@ impl Renderer {
         // cursor jump?" threshold.
         let inline = {
             let s = start as u16;
-            let mut c = crate::ansi::cost::cup_cost(y, s).min(crate::ansi::cost::cuf_cost(s));
+            let mut c = cost::cup_cost(y, s).min(cost::cuf_cost(s));
             if self.opts.contains(Optimizations::HPA) {
-                c = c.min(crate::ansi::cost::hpa_cost(s));
+                c = c.min(cost::hpa_cost(s));
             }
             if self.opts.contains(Optimizations::CHA) {
-                c = c.min(crate::ansi::cost::cha_cost(s));
+                c = c.min(cost::cha_cost(s));
             }
             c
         };
