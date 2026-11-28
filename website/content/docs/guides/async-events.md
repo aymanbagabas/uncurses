@@ -131,7 +131,10 @@ use uncurses::program::{Probe, Program};
 use uncurses::terminal::{Stdin, Stdout};
 
 async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
-    let probe = Probe::default();
+    let probe = Probe {
+        eaw_width: false,
+        ..Probe::default()
+    };
     let mut caps = probe.query_capabilities(program, &[])?;
     let mut events = program.event_stream();
     while let Some(ev) = events.next().await {
@@ -144,6 +147,9 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     Ok(())
 }
 ```
+
+The width probe can also produce a modified F3 key event. This sample skips it
+so the input handler does not treat a reply as a key.
 
 Send no other cursor position or Primary DA request while the batch is open.
 The record takes the first such replies after `query_capabilities` as its

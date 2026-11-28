@@ -41,6 +41,11 @@ adopt later. `query_capabilities` writes the default queries, then your extra
 bytes, then Primary Device Attributes last, and flushes. It returns an empty
 `Capabilities` record for that batch.
 
+The default width probe writes an ellipsis at column zero, then erases the first
+two cells on the current row. Run it on a blank row before drawing. It leaves
+the cursor at column zero. Set `eaw_width` to `false` to skip this probe and
+preserve the row.
+
 The replies arrive as ordinary events in your own loop. Pass each event to
 `caps.record(&event)`. The record keeps the replies that describe the terminal,
 and the event stays yours, so the loop still handles keys that arrive during the
@@ -71,25 +76,33 @@ use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    let probe = Probe::default();
-    let mut caps = probe.query_capabilities(&mut program, &[])?;
+    let result = (|| {
+        program.init()?;
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &[])?;
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(timeout))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            if caps.record(&event) {
-                break 'wait;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                if caps.record(&event) {
+                    break 'wait;
+                }
             }
         }
-    }
 
-    program.apply_capabilities(&probe, &caps)?;
-    let _name = caps.terminal_name();
-    program.finish()
+        program.apply_capabilities(&probe, &caps)?;
+        let _name = caps.terminal_name();
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 
@@ -280,23 +293,33 @@ const MY_EXTRA_QUERY: &[u8] = b"";
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    let mut caps = Probe::default().query_capabilities(&mut program, MY_EXTRA_QUERY)?;
+    let result = (|| {
+        program.init()?;
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, MY_EXTRA_QUERY)?;
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(timeout))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            // Handle your extra query's reply here.
-            if caps.record(&event) {
-                break 'wait;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                // Handle your extra query's reply here.
+                if caps.record(&event) {
+                    break 'wait;
+                }
             }
         }
-    }
 
-    program.finish()
+        program.apply_capabilities(&probe, &caps)?;
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 
@@ -308,33 +331,52 @@ different kind of question, so it sits outside the default capability set and yo
 send it as an extra query.
 
 ```rust
+use std::time::{Duration, Instant};
+
 use uncurses::ansi::status::write_decrqss;
 use uncurses::event::{Event, SettingReport};
 use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
+    let result = (|| {
+        program.init()?;
 
-    let mut query = Vec::new();
-    write_decrqss(&mut query, "m")?; // "m" is SGR, the active text attributes
-    let mut caps = Probe::default().query_capabilities(&mut program, &query)?;
+        let mut query = Vec::new();
+        write_decrqss(&mut query, "m")?; // "m" is SGR, the active text attributes
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &query)?;
 
-    let mut sgr = None;
-    loop {
-        let event = program.read_event()?;
-        if caps.record(&event) {
-            break;
+        let mut sgr = None;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                if caps.record(&event) {
+                    break 'wait;
+                }
+                match event {
+                    Event::SettingReport(SettingReport::Sgr(report)) => {
+                        sgr = Some(report.style())
+                    }
+                    Event::SettingReport(SettingReport::Unrecognized) => sgr = None,
+                    _ => {}
+                }
+            }
         }
-        match event {
-            Event::SettingReport(SettingReport::Sgr(report)) => sgr = Some(report.style()),
-            Event::SettingReport(SettingReport::Unrecognized) => sgr = None,
-            _ => {}
-        }
-    }
 
-    let _ = sgr;
-    program.finish()
+        program.apply_capabilities(&probe, &caps)?;
+        let _ = sgr;
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 

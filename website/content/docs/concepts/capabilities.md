@@ -23,32 +23,47 @@ unanswered comes back as an `Option`, and `None` always means you never heard
 back.
 
 ```rust
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uncurses::ansi::mode::{Mode, ModeSetting};
 use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    let mut caps = Probe::default().query_capabilities(&mut program, &[])?;
-    while program.poll_event(Some(Duration::from_millis(300)))? {
-        if caps.record(&program.read_event()?) {
-            break; // every answer in the batch has arrived
+    let result = (|| {
+        program.init()?;
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &[])?;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                if caps.record(&event) {
+                    break 'wait;
+                }
+            }
         }
-    }
 
-    match caps.mode(Mode::SYNCHRONIZED_OUTPUT) {
-        Some(ModeSetting::NotRecognized) => {}    // a definite no
-        Some(ModeSetting::PermanentlyReset) => {} // known, but never usable
-        Some(_) => {}                             // supported, in some form
-        None => {}                                // never answered
-    }
+        program.apply_capabilities(&probe, &caps)?;
+        match caps.mode(Mode::SYNCHRONIZED_OUTPUT) {
+            Some(ModeSetting::NotRecognized) => {}    // a definite no
+            Some(ModeSetting::PermanentlyReset) => {} // known, but never usable
+            Some(_) => {}                             // supported, in some form
+            None => {}                                // never answered
+        }
 
-    // Or just the yes-or-no question.
-    let _pixels = caps.supports(Mode::MOUSE_SGR_PIXEL);
+        // Or just the yes-or-no question.
+        let _pixels = caps.supports(Mode::MOUSE_SGR_PIXEL);
+        Ok(())
+    })();
 
-    program.finish()
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 

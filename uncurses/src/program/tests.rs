@@ -1542,6 +1542,51 @@ fn kitty_keyboard_reapplies_on_alt_screen_toggle() {
 }
 
 #[test]
+fn leaving_alt_screen_clears_its_keyboard_flags_before_main_selection_changes() {
+    use crate::ansi::kitty::KittyKeyboardFlags;
+
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program
+        .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
+        .unwrap();
+    program.enter_alt_screen().unwrap();
+    buf.borrow_mut().clear();
+    program.exit_alt_screen().unwrap();
+    program.set_kitty_keyboard(None).unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    let out = written(&buf);
+    let leave = out.find("\x1b[?1049l").unwrap();
+    assert!(
+        out[..leave].contains("\x1b[=0;1u"),
+        "the departing buffer retains its flags: {out:?}"
+    );
+    assert_eq!(
+        program.state().kitty_keyboard(),
+        Some(KittyKeyboardFlags::empty())
+    );
+}
+
+#[test]
+fn restore_selects_explicit_main_buffer_before_its_keyboard_flags() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program.exit_alt_screen().unwrap();
+    program.set_kitty_keyboard(None).unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    buf.borrow_mut().clear();
+    program.restore().unwrap();
+    program.screen_mut().flush().unwrap();
+    assert_eq!(written(&buf), "\x1b[?1049l\x1b[=0;1u");
+    assert_eq!(
+        program.state().mode(mode::Mode::ALT_SCREEN_SAVE_CURSOR),
+        Some(false)
+    );
+}
+
+#[test]
 fn reset_clears_kitty_keyboard_on_both_buffers_when_alt_active() {
     use crate::ansi::kitty::KittyKeyboardFlags;
     let buf = RefCell::new(Vec::new());
@@ -1606,6 +1651,43 @@ fn restore_reapplies_kitty_keyboard_on_both_buffers_when_alt_active() {
         tail.contains(&format!("\x1b[={bits};1u")),
         "alt set missing: tail={tail:?}"
     );
+}
+
+#[test]
+fn explicitly_disabled_modes_are_reasserted_on_restore() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program.disable_mouse().unwrap();
+    program.disable_bracketed_paste().unwrap();
+    program.disable_focus_events().unwrap();
+    program.disable_color_scheme_updates().unwrap();
+    program.disable_visibility_reports().unwrap();
+    program.disable_in_band_resize().unwrap();
+    program.disable_grapheme_clusters().unwrap();
+    program.show_cursor().unwrap();
+    program
+        .set_modify_other_keys(crate::event::ModifyOtherKeysMode::Disabled)
+        .unwrap();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    buf.borrow_mut().clear();
+
+    program.restore().unwrap();
+    program.screen_mut().flush().unwrap();
+    let out = written(&buf);
+    for expected in [
+        "\x1b[?2004l",
+        "\x1b[?1004l",
+        "\x1b[?2031l",
+        "\x1b[?2033l",
+        "\x1b[?2048l",
+        "\x1b[?2027l",
+        "\x1b[?25h",
+        "\x1b[>4m",
+        "\x1b[?9;1000;1002;1003;1006;1016l",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?}: {out:?}");
+    }
 }
 
 #[test]
@@ -1814,6 +1896,7 @@ fn enabling_the_mouse_does_not_query_the_origin() {
     assert!(!written(&buf).contains("\x1b[6n"), "{:?}", written(&buf));
 }
 
+#[cfg(unix)]
 #[test]
 fn request_origin_moves_cursor_and_leaves_reply_to_caller() {
     let buf = RefCell::new(Vec::new());
