@@ -1819,7 +1819,6 @@ fn request_origin_moves_cursor_and_leaves_reply_to_caller() {
     let buf = RefCell::new(Vec::new());
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"x\x1b[7;3R").unwrap();
-    drop(writer);
     let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
     program.origin = Position::new(1, 1);
     program.screen_mut().move_cursor_to((5, 2)).unwrap();
