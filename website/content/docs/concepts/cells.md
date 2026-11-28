@@ -64,7 +64,8 @@ back.
 
 ## Building a cell
 
-Construct a cell with `Cell::new` and specify its content, width, and style.
+Construct a cell with `Cell::new` and specify its content and width.
+Use `with_style` and `with_link` to set its presentation in either order.
 Use `style()` to read or copy its style.
 Use `set_style()` to change an existing cell.
 This sample targets the current source checkout:
@@ -76,17 +77,12 @@ use uncurses::color::Color;
 use uncurses::style::{Link, Style};
 
 fn main() {
-    let mut cell = Cell::new(
-        "a",
-        1,
-        Style::default()
-            .bold()
-            .fg(Color::Green),
-    );
-    cell.set_link(Some(Arc::new(Link {
-        url: "https://example.com".into(),
-        params: String::new(),
-    })));
+    let mut cell = Cell::new("a", 1)
+        .with_style(Style::new().bold().fg(Color::Green))
+        .with_link(Arc::new(Link {
+            url: "https://example.com".into(),
+            params: String::new(),
+        }));
     assert_eq!(cell.width(), 1);
     assert_eq!(cell.style().fg, Some(Color::Green));
 
@@ -98,7 +94,7 @@ fn main() {
     cell.set_link(None);
     assert!(cell.link().is_none());
 
-    let wide = Cell::new("世", 2, Style::EMPTY);
+    let wide = Cell::new("世", 2);
     assert_eq!(wide.width(), 2);
 }
 ```

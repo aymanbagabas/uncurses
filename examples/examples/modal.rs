@@ -138,7 +138,7 @@ fn paint_status(screen: &mut Screen<Stdout>, modal_open: bool) {
     }
     let y = h - 1;
     let status = Style::default().fg(Color::Black).bg(Color::BrightWhite);
-    let blank = Cell::new(" ", 1, status);
+    let blank = Cell::new(" ", 1).with_style(status);
     screen.fill_rect(Rect::new(0, y, screen.width(), 1), &blank);
     let label = if modal_open {
         " modal: open    space/m: toggle    q: quit "
@@ -171,7 +171,7 @@ fn paint_modal(program: &mut Program<Stdin, Stdout>, rect: Rect) {
         .italic();
 
     // Solid fill so background text never bleeds through the modal.
-    let blank = Cell::new(" ", 1, body);
+    let blank = Cell::new(" ", 1).with_style(body);
     program.screen_mut().fill_rect(rect, &blank);
 
     let right = rect.x + rect.width - 1;

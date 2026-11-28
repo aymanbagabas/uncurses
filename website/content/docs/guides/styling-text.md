@@ -137,7 +137,8 @@ base you hand it, so calls never bleed into each other.
 
 This sample targets the current source checkout.
 A cell stores its OSC 8 hyperlink separately from its visual `Style`.
-Use `Cell::set_link` to move a shared `Arc<Link>` into a cell.
+Use `Cell::with_link` to move a shared `Arc<Link>` into a new cell.
+Use `Cell::set_link` to change an existing cell.
 `Cell::link` borrows that handle. `set_style` preserves the link.
 Use `set_link(None)` to clear it.
 
@@ -151,11 +152,12 @@ use uncurses::text::{Encode, Painter, TextSurface};
 
 let mut buffer = TextBuffer::new(30, 2);
 let docs = Style::new().underline().fg(Color::BrightBlue);
-let mut cell = Cell::new("D", 1, docs);
-cell.set_link(Some(Arc::new(Link {
-    url: "https://github.com/aymanbagabas/uncurses".into(),
-    params: "id=docs".into(),
-})));
+let mut cell = Cell::new("D", 1)
+    .with_style(docs)
+    .with_link(Arc::new(Link {
+        url: "https://github.com/aymanbagabas/uncurses".into(),
+        params: "id=docs".into(),
+    }));
 cell.set_style(docs.bold());
 assert!(cell.link().is_some());
 buffer.set_cell((0, 0).into(), &cell);

@@ -207,7 +207,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
                 && let Some((px, py, content, w)) = pending.take()
                 && clip.contains(Position::new(px, py))
             {
-                let mut cell = Cell::new(&content, w, pen.inherit(base));
+                let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
                 cell.set_link(link.clone());
                 self.target.set_cell(Position::new(px, py), &cell);
             }
@@ -298,7 +298,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         if let Some((px, py, content, w)) = pending.take()
             && clip.contains(Position::new(px, py))
         {
-            let mut cell = Cell::new(&content, w, pen.inherit(base));
+            let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
             cell.set_link(link);
             self.target.set_cell(Position::new(px, py), &cell);
         }
@@ -1277,8 +1277,8 @@ mod tests {
                                 let ch = expected.as_bytes()[usize::from(x - offset)] as char;
                                 match ch {
                                     ' ' => Cell::BLANK,
-                                    '.' => Cell::new(".", 1, tail_style),
-                                    _ => Cell::new(ch.to_string(), 1, style),
+                                    '.' => Cell::new(".", 1).with_style(tail_style),
+                                    _ => Cell::new(ch.to_string(), 1).with_style(style),
                                 }
                             } else {
                                 Cell::BLANK

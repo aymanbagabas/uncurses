@@ -421,7 +421,7 @@ fn paint_literal<S: SurfaceMut + ?Sized>(
         }
     };
     if width > 0 && clip.contains(start) && !overruns(start.x, u16::from(width), clip.right()) {
-        let cell = Cell::new(s, width, style);
+        let cell = Cell::new(s, width).with_style(style);
         target.set_cell(start, &cell);
         return Position::new(start.x + u16::from(width), start.y);
     }
@@ -543,7 +543,7 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
             }
         }
         if clip.contains(Position::new(x, y)) {
-            let cell = Cell::new(cluster, cw, style);
+            let cell = Cell::new(cluster, cw).with_style(style);
             target.set_cell(Position::new(x, y), &cell);
         }
         x += w;
@@ -632,7 +632,7 @@ mod tests {
         }
 
         for text in ["A", "A\u{301}"] {
-            let expected = Cell::new(text, 1, Style::new().fg(Color::Green));
+            let expected = Cell::new(text, 1).with_style(Style::new().fg(Color::Green));
             let mut surface = ReadThrough {
                 inherited: expected.clone(),
                 local: None,
@@ -644,7 +644,7 @@ mod tests {
                 surface.set_str((0, 0), text, expected.style()),
                 Position::new(1, 0)
             );
-            surface.inherited = Cell::new("Z", 1, Style::EMPTY);
+            surface.inherited = Cell::new("Z", 1);
             assert_eq!(surface.cell((0, 0).into()), Some(&expected), "{text:?}");
         }
     }
@@ -653,7 +653,7 @@ mod tests {
     fn literal_shortcuts_preserve_general_positions_and_cells() {
         let style = Style::new().fg(Color::Green);
         let mut initial = Buffer::new(8, 3);
-        initial.set((2, 1), &Cell::new("界", 2, Style::EMPTY));
+        initial.set((2, 1), &Cell::new("界", 2));
         for mode in [WidthMode::Wc, WidthMode::Grapheme] {
             for eaw in [false, true] {
                 for wrap in [WrapMode::Truncate, WrapMode::Wrap] {

@@ -164,7 +164,7 @@ mod tests {
     use crate::style::Style;
 
     fn cell(c: &str) -> Cell {
-        Cell::new(c, 1, Style::EMPTY)
+        Cell::new(c, 1)
     }
 
     fn fill_row(buf: &mut RenderBuffer, y: u16, content: &str) {
@@ -184,7 +184,7 @@ mod tests {
             } else {
                 &mut r.back_buf
             };
-            broken.set_cell((1, 0), &Cell::new("wide", 4, Style::EMPTY));
+            broken.set_cell((1, 0), &Cell::new("wide", 4));
             let continuation_style = Style::new().bg(crate::color::Color::Blue);
             broken
                 .cell_mut((2, 0))
@@ -202,7 +202,7 @@ mod tests {
             expected[0] = cell("L");
             expected[7] = cell("R");
             if broken_front {
-                expected[1] = Cell::new("wide", 4, Style::EMPTY);
+                expected[1] = Cell::new("wide", 4);
                 expected[2..5].fill(Cell::CONTINUATION);
                 expected[2].set_style(continuation_style);
             }
@@ -221,11 +221,8 @@ mod tests {
         let mut r = Renderer::new();
         {
             let mut front = RenderBuffer::new(4, 1);
-            let mut source = Cell::new(
-                text.as_str(),
-                1,
-                crate::style::Style::new().fg(crate::color::Color::Green),
-            );
+            let mut source = Cell::new(text.as_str(), 1)
+                .with_style(crate::style::Style::new().fg(crate::color::Color::Green));
             source.set_link(Some(crate::style::test_link(
                 "https://example.test",
                 "id=owned",
@@ -361,7 +358,7 @@ mod tests {
         let mut r = Renderer::new();
         let mut front = RenderBuffer::new(10, 1);
         // Wide CJK cell at col 0; col 1 is its continuation.
-        let wide = Cell::new("漢", 2, Style::EMPTY);
+        let wide = Cell::new("漢", 2);
         front.set_cell((0, 0), &wide);
         front.set_cell((3, 0), &cell("a"));
         r.sync_front(&mut front);

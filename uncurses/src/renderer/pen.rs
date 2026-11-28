@@ -52,7 +52,7 @@ mod tests {
     fn link_transitions_are_independent_from_visual_style() {
         let mut renderer = Renderer::new();
         renderer.set_color_profile(Profile::TrueColor);
-        let mut cell = Cell::new("x", 1, Style::EMPTY);
+        let mut cell = Cell::new("x", 1);
         let mut out = Vec::new();
         renderer.update_pen(&mut out, Some(&cell)).unwrap();
         assert!(out.is_empty());
@@ -86,7 +86,7 @@ mod tests {
     fn disabled_profile_suppresses_link_deltas_and_closure() {
         let mut renderer = Renderer::new();
         renderer.set_color_profile(Profile::Disabled);
-        let mut cell = Cell::new("x", 1, Style::new().bold());
+        let mut cell = Cell::new("x", 1).with_style(Style::new().bold());
         cell.set_link(Some(test_link("https://x", "")));
         let mut out = Vec::new();
         renderer.update_pen(&mut out, Some(&cell)).unwrap();

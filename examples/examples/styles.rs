@@ -72,18 +72,27 @@ fn main() -> io::Result<()> {
         url: url.into(),
         params: String::new(),
     });
-    let mut cell = Cell::new("A", 1, Style::new().underline().fg(Color::BrightBlue));
-    cell.set_link(Some(target.clone()));
+    let mut cell = Cell::new("A", 1)
+        .with_style(Style::new().underline().fg(Color::BrightBlue))
+        .with_link(target.clone());
     assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
-    let mut row = TextBuffer::new(3, 1);
+    let mut row = TextBuffer::new(4, 1);
     row.set_cell((0, 0).into(), &cell);
-    cell.set_style(Style::new().bold().fg(Color::Green));
+    cell = cell.with_style(Style::new().bold().fg(Color::Green));
     assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
     row.set_cell((1, 0).into(), &cell);
+    let linked_first = Cell::new("B", 1)
+        .with_link(target.clone())
+        .with_style(cell.style());
+    assert!(Arc::ptr_eq(linked_first.link().unwrap(), &target));
+    row.set_cell((2, 0).into(), &linked_first);
     cell.set_link(None);
     assert!(cell.link().is_none());
-    row.set_cell((2, 0).into(), &cell);
-    write!(out, "  Linked A, restyled linked A, then unlinked A: ")?;
+    row.set_cell((3, 0).into(), &cell);
+    write!(
+        out,
+        "  Linked A, restyled linked A, link-first B, then unlinked A: "
+    )?;
     row.encode(&mut out)?;
     writeln!(out)?;
 

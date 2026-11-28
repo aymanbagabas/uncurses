@@ -484,7 +484,7 @@ mod tests {
         r.cur.set_style(styled);
         let line: Vec<Cell> = "abcde"
             .chars()
-            .map(|c| Cell::new(c.to_string(), 1, styled))
+            .map(|c| Cell::new(c.to_string(), 1).with_style(styled))
             .collect();
 
         let mut buf = Vec::new();
@@ -519,7 +519,7 @@ mod tests {
             let line: Vec<Cell> = "abc"
                 .chars()
                 .map(|ch| {
-                    let mut cell = Cell::new(ch.to_string(), 1, Style::EMPTY);
+                    let mut cell = Cell::new(ch.to_string(), 1);
                     cell.set_link(row_url.map(|url| crate::style::test_link(url, "")));
                     cell
                 })
@@ -548,7 +548,7 @@ mod tests {
         r.cur.set_style(styled);
         let line: Vec<Cell> = "abcde"
             .chars()
-            .map(|c| Cell::new(c.to_string(), 1, styled))
+            .map(|c| Cell::new(c.to_string(), 1).with_style(styled))
             .collect();
 
         let mut buf = Vec::new();
