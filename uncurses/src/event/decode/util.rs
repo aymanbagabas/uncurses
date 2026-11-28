@@ -103,7 +103,8 @@ pub(super) fn sequence_fallback(data: &[u8], consumed: usize) -> ParseResult {
     ParseResult::Event(event, consumed)
 }
 
-/// Frame a control string and pass its complete body to `finalize`.
+/// Frame a control string and pass its complete body, with the number of
+/// bytes the whole string consumed, to `recognize`.
 ///
 /// Recognizes `ESC \` and standalone `0x9C`. Only OSC enables BEL.
 /// Another Escape sequence interrupts the string and stays unconsumed.
@@ -113,7 +114,7 @@ pub(super) fn sequence_fallback(data: &[u8], consumed: usize) -> ParseResult {
 pub(super) fn parse_string(
     data: &[u8],
     allow_bel: bool,
-    finalize: impl FnOnce(&[u8]) -> Event,
+    recognize: impl FnOnce(&[u8], usize) -> ParseResult,
 ) -> ParseResult {
     let prefix_len = intro_prefix_len(data[0]);
     if data.len() == prefix_len {
@@ -121,10 +122,9 @@ pub(super) fn parse_string(
     }
     let (len, end) = scan_string(&data[prefix_len..], allow_bel);
     match end {
-        StringEnd::Terminator(n) => ParseResult::Event(
-            finalize(&data[prefix_len..prefix_len + len]),
-            prefix_len + len + n,
-        ),
+        StringEnd::Terminator(n) => {
+            recognize(&data[prefix_len..prefix_len + len], prefix_len + len + n)
+        }
         StringEnd::Escape => sequence_fallback(data, prefix_len + len),
         StringEnd::Incomplete => ParseResult::IncompleteString,
     }

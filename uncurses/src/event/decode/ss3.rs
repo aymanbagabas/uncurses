@@ -34,16 +34,14 @@ impl Decoder {
         if final_byte == 0x1b {
             return sequence_fallback(buf, prefix_len);
         }
-        let raw = &buf[..consumed];
-        let evt = recognize(final_byte, raw, self.flags)
-            .unwrap_or_else(|| Event::UnknownSs3(raw.to_vec()));
-        ParseResult::Event(evt, consumed)
+        recognize(final_byte, &buf[..consumed], self.flags)
     }
 }
 
-/// Builtin SS3 recogniser: the keypad / cursor-key final-byte table and
-/// the URxvt legacy-key fallback.
-fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> Option<Event> {
+/// Builtin SS3 recogniser: the keypad / cursor-key final-byte table, the
+/// URxvt legacy-key fallback, then [`Event::UnknownSs3`].
+fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> ParseResult {
+    let consumed = raw_with_intro.len();
     let key = match final_byte {
         b'A' => Some(KeyCode::Up),
         b'B' => Some(KeyCode::Down),
@@ -73,10 +71,12 @@ fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> Opti
         b'y' => Some(KeyCode::Kp9),
         _ => None,
     };
-    if let Some(code) = key {
-        return Some(Event::KeyPress(
-            Key::new(code, KeyModifiers::empty()).normalized(),
-        ));
-    }
-    lookup_legacy_key(raw_with_intro, flags).map(Event::KeyPress)
+    let event = match key {
+        Some(code) => Event::KeyPress(Key::new(code, KeyModifiers::empty()).normalized()),
+        None => lookup_legacy_key(raw_with_intro, flags).map_or_else(
+            || Event::UnknownSs3(raw_with_intro.to_vec()),
+            Event::KeyPress,
+        ),
+    };
+    ParseResult::Event(event, consumed)
 }

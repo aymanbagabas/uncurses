@@ -17,7 +17,7 @@
 //! value `0`.
 
 use super::{AttrFlags, Style, UnderlineStyle};
-use crate::ansi::params::{Group, Params};
+use crate::ansi::params::Params;
 use crate::color::Color;
 
 /// Read SGR parameters into a mutable style.
@@ -26,14 +26,27 @@ use crate::color::Color;
 /// decodes as `0`, or an empty parameter list resets the style to
 /// [`Style::default()`]. Unknown parameters are ignored.
 pub(crate) fn read_style(params: Params<'_>, style: &mut Style) {
-    if params.is_empty() {
+    read_style_groups(
+        params
+            .iter()
+            .map(|group| group.iter().map(|v| v.unwrap_or(0))),
+        style,
+    );
+}
+
+/// Read numeric SGR groups, with omitted slots resolved to zero.
+pub(crate) fn read_style_groups<G>(groups: impl Iterator<Item = G>, style: &mut Style)
+where
+    G: Iterator<Item = u32> + Clone,
+{
+    let mut groups = groups.peekable();
+    if groups.peek().is_none() {
         *style = Style::default();
         return;
     }
 
-    let mut groups = params.iter();
     while let Some(g) = groups.next() {
-        let main = sgr_main(g);
+        let main = g.clone().next().unwrap_or(0);
         match main {
             0 => *style = Style::default(),
             1 => style.attrs |= AttrFlags::BOLD,
@@ -41,7 +54,7 @@ pub(crate) fn read_style(params: Params<'_>, style: &mut Style) {
             3 => style.attrs |= AttrFlags::ITALIC,
             4 => {
                 // Either `4` (single underline) or `4:n` for styled underline.
-                style.underline = if let Some(sub) = g.nth(1) {
+                style.underline = if let Some(sub) = g.clone().nth(1) {
                     underline_from_value(sub)
                 } else {
                     UnderlineStyle::Single
@@ -85,12 +98,6 @@ pub(crate) fn read_style(params: Params<'_>, style: &mut Style) {
     }
 }
 
-/// Main parameter value of an SGR group. Omitted slot → `0` per
-/// ECMA-48 §8.3.117.
-fn sgr_main(g: Group<'_>) -> u32 {
-    g.first().unwrap_or(0)
-}
-
 fn underline_from_value(v: u32) -> UnderlineStyle {
     match v {
         0 => UnderlineStyle::None,
@@ -112,31 +119,32 @@ fn underline_from_value(v: u32) -> UnderlineStyle {
 ///   `[38, 2, 0, r, g, b]` (with the empty colorspace slot).
 /// * Semicolon form: subsequent groups are separate entries,
 ///   `38;5;n` or `38;2;r;g;b`.
-fn read_extended_color<'a, I>(g: Group<'a>, rest: &mut I) -> Option<Color>
+fn read_extended_color<G, I>(g: G, rest: &mut I) -> Option<Color>
 where
-    I: Iterator<Item = Group<'a>>,
+    G: Iterator<Item = u32> + Clone,
+    I: Iterator<Item = G>,
 {
-    let len = g.len();
+    let len = g.clone().count();
     if len > 1 {
         // Colon-subparameter form.
-        let kind = g.nth(1).unwrap_or(0);
+        let kind = g.clone().nth(1).unwrap_or(0);
         return match kind {
-            5 => Some(index_to_color(g.nth(2).unwrap_or(0) as u8)),
+            5 => Some(index_to_color(g.clone().nth(2).unwrap_or(0) as u8)),
             2 => {
                 // Colon form may include an optional "colorspace id" slot at index 2.
                 //   38:2:r:g:b           -> values = [38, 2, r, g, b]      (len 5)
                 //   38:2::r:g:b          -> values = [38, 2, None, r, g, b] (len 6)
                 let (r, g_, b) = if len >= 6 {
                     (
-                        g.nth(3).unwrap_or(0) as u8,
-                        g.nth(4).unwrap_or(0) as u8,
-                        g.nth(5).unwrap_or(0) as u8,
+                        g.clone().nth(3).unwrap_or(0) as u8,
+                        g.clone().nth(4).unwrap_or(0) as u8,
+                        g.clone().nth(5).unwrap_or(0) as u8,
                     )
                 } else {
                     (
-                        g.nth(2).unwrap_or(0) as u8,
-                        g.nth(3).unwrap_or(0) as u8,
-                        g.nth(4).unwrap_or(0) as u8,
+                        g.clone().nth(2).unwrap_or(0) as u8,
+                        g.clone().nth(3).unwrap_or(0) as u8,
+                        g.clone().nth(4).unwrap_or(0) as u8,
                     )
                 };
                 Some(Color::Rgb(r, g_, b))
@@ -147,16 +155,16 @@ where
 
     // Semicolon form: consume following top-level groups. Omitted
     // slots (e.g. `38;;5;n`) decode as `0`.
-    let kind = rest.next().map(|g| g.first().unwrap_or(0)).unwrap_or(0);
+    let kind = rest.next().and_then(|mut g| g.next()).unwrap_or(0);
     match kind {
         5 => {
-            let n = rest.next().map(|g| g.first().unwrap_or(0)).unwrap_or(0) as u8;
+            let n = rest.next().and_then(|mut g| g.next()).unwrap_or(0) as u8;
             Some(index_to_color(n))
         }
         2 => {
-            let r = rest.next().map(|g| g.first().unwrap_or(0)).unwrap_or(0) as u8;
-            let gn = rest.next().map(|g| g.first().unwrap_or(0)).unwrap_or(0) as u8;
-            let b = rest.next().map(|g| g.first().unwrap_or(0)).unwrap_or(0) as u8;
+            let r = rest.next().and_then(|mut g| g.next()).unwrap_or(0) as u8;
+            let gn = rest.next().and_then(|mut g| g.next()).unwrap_or(0) as u8;
+            let b = rest.next().and_then(|mut g| g.next()).unwrap_or(0) as u8;
             Some(Color::Rgb(r, gn, b))
         }
         _ => None,

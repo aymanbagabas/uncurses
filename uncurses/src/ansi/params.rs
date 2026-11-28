@@ -219,6 +219,7 @@ impl<'a> Iterator for ParamIter<'a> {
 }
 
 /// Iterator over the `:`-separated sub-parameters of a [`Group`].
+#[derive(Clone)]
 pub struct SubIter<'a> {
     inner: std::slice::Split<'a, u8, fn(&u8) -> bool>,
 }

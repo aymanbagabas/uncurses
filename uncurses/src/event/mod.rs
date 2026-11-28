@@ -281,11 +281,15 @@ pub enum Event {
     /// Cursor position report (CPR or DECXCPR). Coordinates are zero-based (the
     /// 1-based wire form is normalized when parsed).
     ///
+    /// A standard report on row 1, column 1 to 16, has the same bytes as
+    /// legacy modified F3 (`CSI 1 ; m R`). For that report, the decoder emits
+    /// a [`KeyPress`](Event::KeyPress) for F3 first and this event second.
+    /// The code that owns the cursor request drops that key.
+    ///
     /// DECXCPR replies use `CSI ? row ; column R` or
     /// `CSI ? row ; column ; page R`. The decoder retains the page number
     /// and ignores additional parameters after it. These private replies
-    /// always produce a single cursor event, even at positions that make
-    /// standard CPR ambiguous with modified F3.
+    /// always produce a single cursor event.
     CursorPosition {
         /// Zero-based cell coordinates.
         position: crate::layout::Position,
@@ -441,8 +445,6 @@ pub enum Event {
     },
 
     // -- Group / unknown -----------------------------------------------------
-    /// Multiple events emitted by a single sequence.
-    Multi(Vec<Event>),
     /// Unknown CSI sequence (parameters + intermediates + final byte).
     UnknownCsi(Vec<u8>),
     /// Unknown SS3 sequence.
@@ -475,9 +477,16 @@ pub enum SettingReport {
     /// reporting its `DECSCUSR` setting. Ask for it with
     /// [`Program::request_cursor_style`](crate::program::Program::request_cursor_style).
     CursorStyle(crate::ansi::cursor::CursorStyle),
+    /// SGR parameters for the terminal's current text attributes.
+    ///
+    /// Request them with [`write_decrqss`](crate::ansi::status::write_decrqss)
+    /// and selector `"m"`. Use [`Sgr::style`](crate::ansi::sgr::Sgr::style)
+    /// to obtain a [`Style`](crate::style::Style).
+    Sgr(crate::ansi::sgr::Sgr),
     /// The setting as the terminal spelled it, for a control function this
     /// library does not decode: the whole CSI sequence without its
-    /// introducer, so `0;1m` for SGR or `>4;2m` for xterm's `XTQMODKEYS`.
+    /// introducer, such as `>4;2m` for xterm's `XTQMODKEYS`.
+    /// SGR replies with values above `u16::MAX` also use this variant.
     Raw(String),
 }
 
