@@ -300,7 +300,7 @@ impl RenderBuffer {
         let is_default_blank = |cell: &Cell| {
             cell.width() == 1
                 && cell.content == Cell::BLANK.content
-                && cell.matches_style(&crate::style::Style::EMPTY)
+                && cell.matches_style(&crate::style::Style::EMPTY, None)
         };
         for y in 0..self.height() {
             let line = self.buffer.line_mut(y).unwrap();
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn resize_height_preserves_marks_and_reuses_storage() {
         let mut buffer = super::RenderBuffer::new(4, 5);
-        buffer.set_cell((1, 1), &crate::cell::Cell::new("a", 1, Style::EMPTY));
+        buffer.set_cell((1, 1), &crate::cell::Cell::new("a", 1));
         let storage = buffer.touched.as_ptr();
         buffer.resize_height(3);
         buffer.resize_height(5);
@@ -629,12 +629,12 @@ mod tests {
     #[test]
     fn damage_reaches_a_primary_blanked_through_chained_continuations() {
         let mut rb = RenderBuffer::new(6, 1);
-        rb.set_cell((0, 0), &Cell::new("\u{4e16}", 2, Style::EMPTY));
+        rb.set_cell((0, 0), &Cell::new("\u{4e16}", 2));
         rb.buffer.line_mut(0).unwrap()[2] = Cell::CONTINUATION;
         rb.clear_touched();
 
         let before = rb.buffer.cell(Position::new(0, 0)).unwrap().clone();
-        rb.set_cell((2, 0), &Cell::new("A", 1, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("A", 1));
         let after = rb.buffer.cell(Position::new(0, 0)).unwrap().clone();
         let span = rb.touched(0).expect("row 0 touched");
 
@@ -650,23 +650,23 @@ mod tests {
         let mut rb = RenderBuffer::new(6, 1);
         // Fill the row with continuations so the back-walk would run if the
         // guard above it ever let an out-of-bounds position through.
-        rb.set_cell((0, 0), &Cell::new("\u{4e16}", 2, Style::EMPTY));
+        rb.set_cell((0, 0), &Cell::new("\u{4e16}", 2));
         for x in 2..6 {
             rb.buffer.line_mut(0).unwrap()[x] = Cell::CONTINUATION;
         }
         rb.clear_touched();
 
         // x past the right edge, y in bounds: the exact shape the review names.
-        rb.set_cell((6, 0), &Cell::new("A", 1, Style::EMPTY));
-        rb.set_cell((100, 0), &Cell::new("A", 1, Style::EMPTY));
-        rb.set_cell((u16::MAX, 0), &Cell::new("A", 1, Style::EMPTY));
+        rb.set_cell((6, 0), &Cell::new("A", 1));
+        rb.set_cell((100, 0), &Cell::new("A", 1));
+        rb.set_cell((u16::MAX, 0), &Cell::new("A", 1));
         assert!(
             !rb.has_changes(),
             "an out-of-bounds write must change nothing"
         );
 
         // y past the bottom edge too.
-        rb.set_cell((0, 9), &Cell::new("A", 1, Style::EMPTY));
+        rb.set_cell((0, 9), &Cell::new("A", 1));
         assert!(!rb.has_changes());
     }
 
@@ -676,12 +676,12 @@ mod tests {
     #[test]
     fn a_span_stops_at_the_last_column_of_the_row() {
         let mut rb = RenderBuffer::new(6, 1);
-        rb.set_cell((5, 0), &Cell::new("\u{4e16}", 2, Style::EMPTY));
+        rb.set_cell((5, 0), &Cell::new("\u{4e16}", 2));
         let span = rb.touched(0).expect("row 0 touched");
         assert_eq!(span.last, 5, "the span must stop at the last column");
 
         let mut rb = RenderBuffer::new(u16::MAX, 1);
-        rb.set_cell((u16::MAX - 1, 0), &Cell::new("\u{4e16}", 2, Style::EMPTY));
+        rb.set_cell((u16::MAX - 1, 0), &Cell::new("\u{4e16}", 2));
         let span = rb.touched(0).expect("row 0 touched");
         assert_eq!(span.last, u16::MAX - 1);
     }
@@ -694,11 +694,7 @@ mod tests {
         let cases: [(&str, Vec<Cell>, u16); 2] = [
             (
                 "a narrow neighbour is left alone",
-                vec![
-                    Cell::new("a", 1, Style::EMPTY),
-                    Cell::CONTINUATION,
-                    Cell::CONTINUATION,
-                ],
+                vec![Cell::new("a", 1), Cell::CONTINUATION, Cell::CONTINUATION],
                 2,
             ),
             (
@@ -713,7 +709,7 @@ mod tests {
                 rb.buffer.line_mut(0).unwrap()[x] = c.clone();
             }
             rb.clear_touched();
-            rb.set_cell((2, 0), &Cell::new("A", 1, Style::EMPTY));
+            rb.set_cell((2, 0), &Cell::new("A", 1));
             let span = rb.touched(0).expect("row 0 touched");
             assert_eq!(span.first, want_first, "{name}");
         }
@@ -726,11 +722,11 @@ mod tests {
     #[test]
     fn damage_reaches_the_continuation_a_wide_neighbour_owns() {
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((3, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((3, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();
-        rb.set_cell((2, 0), &Cell::new("\u{4e16}", 2, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("\u{4e16}", 2));
         let after = rb.line(0).expect("row 0").to_vec();
         let span = rb.touched(0).expect("row 0 must be dirty");
 
@@ -753,7 +749,7 @@ mod tests {
     #[test]
     fn test_set_cell_touches() {
         let mut rb = RenderBuffer::new(10, 5);
-        rb.set_cell((3, 2), &Cell::new("X", 1, Style::EMPTY));
+        rb.set_cell((3, 2), &Cell::new("X", 1));
         assert!(rb.has_changes());
         assert!(rb.touched(2).is_some());
         assert!(rb.touched(0).is_none());
@@ -775,7 +771,7 @@ mod tests {
             for x in [0, 3] {
                 for remaining in 1..u16::from(width) {
                     for style in [Style::default(), Style::EMPTY.bg(Color::Red).bold()] {
-                        let cell = Cell::new(text, width, style);
+                        let cell = Cell::new(text, width).with_style(style);
                         let mut rb = RenderBuffer::new(x + u16::from(width) + 1, 1);
                         rb.set_cell((x, 0), &cell);
                         rb.resize(x + remaining, 1);
@@ -812,7 +808,7 @@ mod tests {
     fn equal_wide_cell_that_still_fits_after_shrink_is_untouched() {
         for width in [1, 2, 8] {
             for x in [0, 3] {
-                let cell = Cell::new("W", width, Style::EMPTY);
+                let cell = Cell::new("W", width);
                 let mut rb = RenderBuffer::new(x + u16::from(width) + 1, 1);
                 rb.set_cell((x, 0), &cell);
                 rb.resize(x + u16::from(width), 1);
@@ -830,8 +826,8 @@ mod tests {
     #[test]
     fn test_touched_span_expansion() {
         let mut rb = RenderBuffer::new(10, 5);
-        rb.set_cell((2, 0), &Cell::new("A", 1, Style::EMPTY));
-        rb.set_cell((7, 0), &Cell::new("B", 1, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("A", 1));
+        rb.set_cell((7, 0), &Cell::new("B", 1));
         let span = rb.touched(0).unwrap();
         assert_eq!(span.first, 2);
         assert_eq!(span.last, 7);
@@ -840,7 +836,7 @@ mod tests {
     #[test]
     fn test_clear_touched() {
         let mut rb = RenderBuffer::new(10, 5);
-        rb.set_cell((0, 0), &Cell::new("X", 1, Style::EMPTY));
+        rb.set_cell((0, 0), &Cell::new("X", 1));
         assert!(rb.has_changes());
         rb.clear_touched();
         assert!(!rb.has_changes());
@@ -862,10 +858,10 @@ mod tests {
         // primary to learn how far the blanking goes.
         let fam = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
         let mut rb = RenderBuffer::new(12, 1);
-        rb.set_cell((0, 0), &Cell::new(fam, 8, Style::EMPTY));
+        rb.set_cell((0, 0), &Cell::new(fam, 8));
         rb.clear_touched();
 
-        rb.fill_rect(Rect::new(2, 0, 2, 1), &Cell::new("x", 1, Style::EMPTY));
+        rb.fill_rect(Rect::new(2, 0, 2, 1), &Cell::new("x", 1));
         let (_, span) = rb.touched_lines().next().expect("the row changed");
         assert_eq!(span.first, 0, "the primary blanked with the fill");
         assert_eq!(span.last, 7, "so did every column it owned");
@@ -895,7 +891,7 @@ mod tests {
         // route every write through `set_cell` so dirty tracking sees
         // the change.
         let mut rb = RenderBuffer::new(10, 5);
-        rb.fill_rect(Rect::new(2, 1, 3, 2), &Cell::new("X", 1, Style::EMPTY));
+        rb.fill_rect(Rect::new(2, 1, 3, 2), &Cell::new("X", 1));
         assert!(rb.touched(0).is_none());
         let r1 = rb.touched(1).expect("row 1 should be dirty");
         assert_eq!((r1.first, r1.last), (2, 4));
@@ -911,7 +907,7 @@ mod tests {
         // continuation marker, walks back, blanks the just-written
         // primary, then writes its own primary.
         let mut rb = RenderBuffer::new(8, 1);
-        let wide = Cell::new("漢", 2, Style::EMPTY);
+        let wide = Cell::new("漢", 2);
         rb.fill_rect(Rect::new(0, 0, 6, 1), &wide);
         for x in (0..6).step_by(2) {
             let p = rb.buffer.cell(Position::new(x, 0)).unwrap();
@@ -927,8 +923,8 @@ mod tests {
         // Odd width with a 2-wide fill leaves one trailing slot that
         // can't hold a primary; it must become a blank, not garbage.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((4, 0), &Cell::new("X", 1, Style::EMPTY));
-        let wide = Cell::new("漢", 2, Style::EMPTY);
+        rb.set_cell((4, 0), &Cell::new("X", 1));
+        let wide = Cell::new("漢", 2);
         rb.fill_rect(Rect::new(0, 0, 5, 1), &wide);
         assert_eq!(rb.buffer.cell(Position::new(0, 0)).unwrap().width(), 2);
         assert_eq!(rb.buffer.cell(Position::new(2, 0)).unwrap().width(), 2);
@@ -941,7 +937,7 @@ mod tests {
     fn clear_via_trait_default_marks_every_row() {
         let mut rb = RenderBuffer::new(4, 3);
         // Stage a non-blank background so clear() has real work to do.
-        rb.fill_rect(Rect::new(0, 0, 4, 3), &Cell::new("X", 1, Style::EMPTY));
+        rb.fill_rect(Rect::new(0, 0, 4, 3), &Cell::new("X", 1));
         rb.clear_touched();
         rb.clear();
         for y in 0..3 {
@@ -960,8 +956,8 @@ mod tests {
     #[test]
     fn clear_changed_tracks_changed_cells_and_keeps_pending_touches() {
         let mut rb = RenderBuffer::new(8, 3);
-        rb.set_cell((2, 1), &Cell::new("漢", 2, Style::new().bold()));
-        rb.set_cell((6, 1), &Cell::new("X", 1, Style::EMPTY));
+        rb.set_cell((2, 1), &Cell::new("漢", 2).with_style(Style::new().bold()));
+        rb.set_cell((6, 1), &Cell::new("X", 1));
         rb.clear_touched();
         rb.cell_mut((7, 2)).unwrap();
 
@@ -982,10 +978,12 @@ mod tests {
     fn clear_changed_normalizes_distinct_blank_cells() {
         use crate::color::Color;
 
+        let mut linked = Cell::BLANK;
+        linked.set_link(Some(crate::style::test_link("https://example.test", "")));
         for cell in [
-            Cell::new("", 1, Style::EMPTY),
-            Cell::new(" ", 1, Style::new().bg(Color::Blue)),
-            Cell::new(" ", 1, Style::new().link("https://example.test", "")),
+            Cell::new("", 1),
+            Cell::new(" ", 1).with_style(Style::new().bg(Color::Blue)),
+            linked,
         ] {
             let mut rb = RenderBuffer::new(3, 1);
             rb.set_cell((1, 0), &cell);
@@ -1006,7 +1004,7 @@ mod tests {
         // continuation but the bulk-fill path must also blank the
         // primary at col 2 so no half-wide cell is left behind.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((2, 0), &Cell::new("漢", 2, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("漢", 2));
         assert!(
             rb.buffer
                 .cell(Position::new(3, 0))
@@ -1030,7 +1028,7 @@ mod tests {
         // has to reach it: recording only the rect leaves the diff blind to a
         // column the write changed, and the stale glyph survives the frame.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((2, 0), &Cell::new("漢", 2, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("漢", 2));
         rb.clear_touched();
 
         rb.fill_rect(Rect::new(3, 0, 3, 1), &Cell::BLANK);
@@ -1055,7 +1053,7 @@ mod tests {
         // blind to a column the fill rewrote, and the stale half of the
         // cluster survives the frame.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();
@@ -1086,7 +1084,7 @@ mod tests {
         // the primary but the bulk-fill path must also blank the
         // continuation at col 6 sitting just past `hi`.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((5, 0), &Cell::new("漢", 2, Style::EMPTY));
+        rb.set_cell((5, 0), &Cell::new("漢", 2));
         assert!(
             rb.buffer
                 .cell(Position::new(6, 0))
@@ -1115,7 +1113,7 @@ mod tests {
         // its own bytes never change, so only the damage can tell the diff to
         // repaint it.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((2, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();
@@ -1151,7 +1149,7 @@ mod tests {
         // owned stays put outside the region, so the damage has to reach one
         // column past `bounds_right`.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();
@@ -1181,7 +1179,7 @@ mod tests {
         // does, and the primary it strands is just as invisible to a diff
         // that only reads the region asked for.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((2, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((2, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();
@@ -1212,7 +1210,7 @@ mod tests {
         // cannot reach it. Nothing but the damage says that column now holds
         // half of a cluster whose other half moved.
         let mut rb = RenderBuffer::new(8, 1);
-        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2, Style::EMPTY));
+        rb.set_cell((5, 0), &Cell::new("\u{6f22}", 2));
         rb.clear_touched();
 
         let before = rb.line(0).expect("row 0").to_vec();

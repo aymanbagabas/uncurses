@@ -2,7 +2,7 @@
 //!
 //! Writes styled lines straight to stdout with no raw mode or alternate
 //! screen. Each line follows the opener/closer pattern: `{style}` renders a
-//! [`Style`] to the SGR (and optional OSC 8) opener, and the alternate form
+//! [`Style`] to the SGR opener, and the alternate form
 //! `{style:#}` renders the matching closer. Both drop into an ordinary
 //! [`writeln!`] like any other value: `writeln!(out, "{style}text{style:#}")`.
 //!
@@ -11,9 +11,13 @@
 //! the text unstyled.
 
 use std::io::{self, Write};
+use std::sync::Arc;
 
+use uncurses::buffer::{SurfaceMut, TextBuffer};
+use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::style::{Style, UnderlineStyle};
+use uncurses::style::{Link, Style, UnderlineStyle};
+use uncurses::text::Encode;
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
@@ -63,15 +67,34 @@ fn main() -> io::Result<()> {
     )?;
 
     section(&mut out, "Hyperlink (OSC 8)")?;
-    // A `link(...)` makes the opener emit the OSC 8 start and the closer emit
-    // its terminator, so the same opener/closer pattern that styles text also
-    // makes it clickable.
     let url = "https://github.com/aymanbagabas/uncurses";
-    let link = Style::new().underline().fg(Color::BrightBlue).link(url, "");
-    writeln!(
+    let target = Arc::new(Link {
+        url: url.into(),
+        params: String::new(),
+    });
+    let mut cell = Cell::new("A", 1)
+        .with_style(Style::new().underline().fg(Color::BrightBlue))
+        .with_link(target.clone());
+    assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
+    let mut row = TextBuffer::new(4, 1);
+    row.set_cell((0, 0).into(), &cell);
+    cell = cell.with_style(Style::new().bold().fg(Color::Green));
+    assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
+    row.set_cell((1, 0).into(), &cell);
+    let linked_first = Cell::new("B", 1)
+        .with_link(target.clone())
+        .with_style(cell.style());
+    assert!(Arc::ptr_eq(linked_first.link().unwrap(), &target));
+    row.set_cell((2, 0).into(), &linked_first);
+    cell.set_link(None);
+    assert!(cell.link().is_none());
+    row.set_cell((3, 0).into(), &cell);
+    write!(
         out,
-        "  {link}uncurses on GitHub{link:#} (Ctrl/Cmd-click in a supporting terminal)",
+        "  Linked A, restyled linked A, link-first B, then unlinked A: "
     )?;
+    row.encode(&mut out)?;
+    writeln!(out)?;
 
     out.flush()
 }

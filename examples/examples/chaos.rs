@@ -60,7 +60,7 @@ fn build_pattern(width: u16, height: u16, rng: &mut Rng) -> Vec<Cell> {
             Attr::Italic => style.italic(),
             Attr::Reverse => style.reverse(),
         };
-        let cell = Cell::new(glyph, 1, style);
+        let cell = Cell::new(glyph, 1).with_style(style);
         cells.push(cell);
     }
     cells
