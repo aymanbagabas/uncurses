@@ -263,7 +263,7 @@ impl Decoder {
             return self.parse_clipboard_chunk(data);
         }
 
-        match self.accept_expected_reply(self.try_parse(data), data) {
+        match self.accept_expected_reply(self.try_parse(data)) {
             ParseResult::Event(event, consumed) => {
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
@@ -455,7 +455,7 @@ impl Decoder {
             }
 
             let result = self.try_parse(&self.buf);
-            match self.accept_expected_reply(result, &self.buf) {
+            match self.accept_expected_reply(result) {
                 ParseResult::Event(event, consumed) => {
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
@@ -507,7 +507,7 @@ impl Decoder {
         events
     }
 
-    fn accept_expected_reply(&self, result: ParseResult, input: &[u8]) -> ParseResult {
+    fn accept_expected_reply(&self, result: ParseResult) -> ParseResult {
         let Some(expected) = &self.expected_replies else {
             return result;
         };
@@ -523,11 +523,9 @@ impl Decoder {
                 ParseResult::Event(event, consumed)
             }
             ParseResult::Event(event @ Event::CursorPosition { .. }, consumed) => {
-                if !input.starts_with(b"\x1b[?") && !input.starts_with(b"\x9b?") {
-                    let mut expected = expected.lock().unwrap();
-                    if expected.front() == Some(&ExpectedReply::CursorPosition) {
-                        expected.pop_front();
-                    }
+                let mut expected = expected.lock().unwrap();
+                if expected.front() == Some(&ExpectedReply::CursorPosition) {
+                    expected.pop_front();
                 }
                 ParseResult::Event(event, consumed)
             }
@@ -723,6 +721,7 @@ mod tests {
 
     #[test]
     fn cursor_reply_expectations_follow_decoding_and_primary_da_boundaries() {
+        use crate::event::{KeyCode, KeyModifiers};
         use crate::layout::Position;
 
         let wire = b"\x1b[?1;2R\x1b[1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
@@ -745,6 +744,7 @@ mod tests {
                         position: Position::new(1, 0),
                         page: 0,
                     },
+                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
                     Event::CursorPosition {
                         position: Position::new(1, 0),
                         page: 0,
@@ -764,6 +764,94 @@ mod tests {
                 ],
                 "split {split}"
             );
+        }
+    }
+
+    #[test]
+    fn reply_expectations_survive_escape_lookahead_and_paste_scanning() {
+        use crate::layout::Position;
+
+        let consume = |decoder: &mut Decoder, input: &[u8], parse_one: bool| {
+            if !parse_one {
+                return decoder.parse(input);
+            }
+
+            let mut pending = input.to_vec();
+            let mut events = Vec::new();
+            loop {
+                let (consumed, event) = decoder.parse_one(&pending);
+                if consumed == 0 && event.is_none() {
+                    break;
+                }
+                pending.drain(..consumed);
+                if let Some(event) = event {
+                    events.push(event);
+                }
+            }
+            assert!(pending.is_empty());
+            events
+        };
+        let paste_body = b"\x1b[1;2R\x1b[?1;2R\x9b?1;2R\x1b[?1;2c\x9b?1;2c";
+        let paste = [b"\x1b[200~".as_slice(), paste_body, b"\x1b[201~".as_slice()].concat();
+
+        for parse_one in [false, true] {
+            let mut decoder = Decoder::default();
+            let replies = decoder.expected_replies();
+            replies.lock().unwrap().extend([
+                ExpectedReply::CursorPosition,
+                ExpectedReply::CursorPosition,
+                ExpectedReply::PrimaryDeviceAttributes,
+            ]);
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b\x1b[1;2R", parse_one),
+                [
+                    Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty())),
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                ]
+            );
+            assert!(replies.lock().unwrap().iter().copied().eq([
+                ExpectedReply::CursorPosition,
+                ExpectedReply::PrimaryDeviceAttributes,
+            ]));
+
+            assert_eq!(
+                consume(&mut decoder, &paste, parse_one),
+                [
+                    Event::PasteStart,
+                    Event::PasteChunk(paste_body.to_vec()),
+                    Event::PasteEnd { complete: true },
+                ]
+            );
+            assert!(replies.lock().unwrap().iter().copied().eq([
+                ExpectedReply::CursorPosition,
+                ExpectedReply::PrimaryDeviceAttributes,
+            ]));
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b[1;2R", parse_one),
+                [Event::CursorPosition {
+                    position: Position::new(1, 0),
+                    page: 0,
+                }]
+            );
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .eq([ExpectedReply::PrimaryDeviceAttributes,])
+            );
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b[?1;2c", parse_one),
+                [Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)])]
+            );
+            assert!(replies.lock().unwrap().is_empty());
         }
     }
 
