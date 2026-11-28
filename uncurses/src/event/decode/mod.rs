@@ -724,7 +724,7 @@ mod tests {
         use crate::event::{KeyCode, KeyModifiers};
         use crate::layout::Position;
 
-        let wire = b"\x1b[?1;2R\x1b[1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
+        let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
         for split in 0..=wire.len() {
             let mut decoder = Decoder::default();
             decoder.expected_replies().lock().unwrap().extend([
@@ -740,6 +740,10 @@ mod tests {
             assert_eq!(
                 events,
                 [
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
                     Event::CursorPosition {
                         position: Position::new(1, 0),
                         page: 0,
