@@ -34,10 +34,11 @@ use std::fmt;
 use std::io::{self, Write};
 
 use crate::buffer::Surface;
+use crate::cell::Cell;
 use crate::color::Profile;
 use crate::layout::Position;
-use crate::style::Style;
-use crate::style::diff::{convert_style, write_link_diff, write_style_diff};
+use crate::style::diff::{convert_style, write_link, write_style_diff};
+use crate::style::{Style, UnderlineStyle};
 
 /// Serialize a [`Surface`] into escape sequences and text.
 ///
@@ -151,6 +152,26 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
     w: &mut W,
     profile: Profile,
 ) -> io::Result<()> {
+    match profile {
+        Profile::Disabled => encode_impl::<false, false, _, _>(surface, w, std::convert::identity),
+        Profile::Ascii => encode_impl::<true, false, _, _>(surface, w, std::convert::identity),
+        Profile::TrueColor => encode_impl::<true, true, _, _>(surface, w, std::convert::identity),
+        Profile::Ansi => {
+            encode_impl::<true, true, _, _>(surface, w, |style| convert_style(style, Profile::Ansi))
+        }
+        Profile::Ansi256 => encode_impl::<true, true, _, _>(surface, w, |style| {
+            convert_style(style, Profile::Ansi256)
+        }),
+    }
+}
+
+// Keep profile specializations separate instead of merging their stack frames.
+#[inline(never)]
+fn encode_impl<const STYLED: bool, const COLORS: bool, S: Surface + ?Sized, W: Write>(
+    surface: &S,
+    w: &mut W,
+    convert: impl Fn(Style) -> Style,
+) -> io::Result<()> {
     let bounds = surface.bounds();
     let default = Style::default();
     let x_end = bounds.x.saturating_add(bounds.width);
@@ -169,9 +190,12 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
         let last_visible = (bounds.x..x_end).rev().find(|&x| {
             surface.cell(Position::new(x, y)).is_some_and(|cell| {
                 !cell.is_blank()
-                    || (profile != Profile::Disabled
-                        && (!convert_style(cell.style(), profile).is_empty()
-                            || cell.link().is_some()))
+                    || (STYLED
+                        && ((if COLORS {
+                            !cell.style().is_empty()
+                        } else {
+                            !cell.attrs.is_empty() || cell.underline != UnderlineStyle::None
+                        }) || cell.link().is_some()))
             })
         });
         let Some(last_visible) = last_visible else {
@@ -180,6 +204,7 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
         };
 
         // The pen starts each row in the default style with no open link.
+        let mut raw = &Cell::BLANK;
         let mut pen = default;
         let mut link = None;
         for x in bounds.x..=last_visible {
@@ -192,23 +217,48 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
                 continue;
             }
 
-            // Downsample to the target profile, then emit the SGR and OSC 8
-            // hyperlink delta from the current pen.
-            if profile != Profile::Disabled {
-                let to = convert_style(cell.style(), profile);
-                write_style_diff(w, &pen, &to)?;
+            // Convert only changed visual state. Links form an independent run.
+            if STYLED {
+                let changed = if COLORS {
+                    cell.fg != raw.fg
+                        || cell.bg != raw.bg
+                        || cell.underline_color != raw.underline_color
+                        || cell.attrs != raw.attrs
+                        || cell.underline != raw.underline
+                } else {
+                    cell.attrs != pen.attrs || cell.underline != pen.underline
+                };
+                if changed {
+                    let to = if COLORS {
+                        convert(cell.style())
+                    } else {
+                        Style {
+                            attrs: cell.attrs,
+                            underline: cell.underline,
+                            ..default
+                        }
+                    };
+                    write_style_diff(w, &pen, &to)?;
+                    raw = cell;
+                    pen = to;
+                }
                 let to_link = cell.link();
-                write_link_diff(w, link, to_link)?;
-                pen = to;
-                link = to_link;
+                if link != to_link {
+                    write_link(w, to_link)?;
+                    link = to_link;
+                }
             }
             w.write_all(cell.draw_bytes())?;
         }
 
         // Return the row to the default style, closing any open SGR state and
         // hyperlink so the next row starts clean.
-        write_style_diff(w, &pen, &default)?;
-        write_link_diff(w, link, None)?;
+        if STYLED {
+            write_style_diff(w, &pen, &default)?;
+            if link.is_some() {
+                write_link(w, None)?;
+            }
+        }
     }
 
     Ok(())
@@ -223,6 +273,38 @@ mod tests {
 
     fn reset() -> &'static str {
         std::str::from_utf8(RESET).unwrap()
+    }
+
+    #[test]
+    fn visual_and_link_runs_transition_independently() {
+        use crate::color::Color;
+
+        let open = "\x1b]8;id=run;https://x\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        for (profile, red, blue) in [
+            (Profile::TrueColor, "\x1b[31m", "\x1b[34m"),
+            (Profile::Ascii, "", ""),
+        ] {
+            let mut buf = Buffer::new(5, 1);
+            let link = crate::style::test_link("https://x", "id=run");
+            let equal = crate::style::test_link("https://x", "id=run");
+            for (x, text, style, target) in [
+                (0, "a", Style::new().fg(Color::Red), Some(&link)),
+                (1, "b", Style::new().fg(Color::Red), Some(&equal)),
+                (2, "c", Style::new().fg(Color::Blue), Some(&link)),
+                (3, "d", Style::new().fg(Color::Blue).bold(), None),
+                (4, " ", Style::new().fg(Color::Blue).bold(), Some(&link)),
+            ] {
+                let mut cell = Cell::new(text, 1, style);
+                cell.set_link(target.cloned());
+                buf.set_cell((x, 0).into(), &cell);
+            }
+            assert_eq!(
+                buf.display_with(profile).to_string(),
+                format!("{red}{open}ab{blue}c\x1b[1m{close}d{open} \x1b[m{close}"),
+                "{profile:?}"
+            );
+        }
     }
 
     #[test]
@@ -383,27 +465,95 @@ mod tests {
     }
 
     #[test]
-    fn profile_ansi_downsamples_truecolor_to_palette() {
+    fn color_profiles_preserve_raw_transitions_and_merge_equal_palette_colors() {
         use crate::color::{Color, Profile};
-        let mut buf = Buffer::new(1, 1);
-        // A pure-red 24-bit color quantizes to the nearest palette entry,
-        // xterm bright red (SGR 91), under Ansi.
-        let red = Style::new().fg(Color::Rgb(255, 0, 0));
-        buf.set_cell((0, 0).into(), &Cell::new("x", 1, red));
-        let out = buf.display_with(Profile::Ansi).to_string();
-        assert_eq!(out, "\x1b[91mx\x1b[m");
+        let mut buf = Buffer::new(6, 1);
+        let colors = Style::new()
+            .italic()
+            .underline()
+            .fg(Color::Rgb(255, 0, 0))
+            .bg(Color::Rgb(0, 255, 0))
+            .underline_color(Color::Rgb(0, 0, 255));
+        let fg = colors.fg(Color::Rgb(254, 0, 0));
+        let bg = fg.bg(Color::Rgb(0, 254, 0));
+        let underline_color = bg.underline_color(Color::Rgb(0, 0, 254));
+        let link = crate::style::test_link("https://x", "id=colors");
+        let equal = crate::style::test_link("https://x", "id=colors");
+        for (x, text, style, target) in [
+            (0, "a", colors, Some(&link)),
+            (1, "b", fg, Some(&equal)),
+            (2, "c", bg, Some(&link)),
+            (3, "d", underline_color, Some(&link)),
+            (4, "e", Style::new().italic().underline(), None),
+            (5, "f", Style::EMPTY, None),
+        ] {
+            let mut cell = Cell::new(text, 1, style);
+            cell.set_link(target.cloned());
+            buf.set_cell((x, 0).into(), &cell);
+        }
+        let open = "\x1b]8;id=colors;https://x\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        for (profile, start, run) in [
+            (
+                Profile::TrueColor,
+                "\x1b[3;4;38;2;255;0;0;48;2;0;255;0;58:2::0:0:255m",
+                "a\x1b[38;2;254;0;0mb\x1b[48;2;0;254;0mc\x1b[58:2::0:0:254md",
+            ),
+            (
+                Profile::Ansi256,
+                "\x1b[3;4;38;5;196;48;5;46;58:5:21m",
+                "abcd",
+            ),
+            (Profile::Ansi, "\x1b[3;4;91;102;58:5:12m", "abcd"),
+        ] {
+            assert_eq!(
+                buf.display_with(profile).to_string(),
+                format!("{start}{open}{run}\x1b[39;49;59m{close}e\x1b[mf"),
+                "{profile:?}"
+            );
+        }
     }
 
     #[test]
-    fn profile_ascii_keeps_attributes_but_drops_color() {
+    fn profile_ascii_keeps_visual_and_link_transitions_but_drops_colors() {
         use crate::color::{Color, Profile};
-        let mut buf = Buffer::new(1, 1);
-        let styled = Style::new().bold().fg(Color::Rgb(10, 20, 30));
-        buf.set_cell((0, 0).into(), &Cell::new("x", 1, styled));
-        // Bold (SGR 1) survives; the foreground color is dropped.
+        let mut buf = Buffer::new(10, 1);
+        let colors = Style::new()
+            .fg(Color::Rgb(10, 20, 30))
+            .bg(Color::Red)
+            .underline_color(Color::Blue);
+        let decorated = colors.bold().underline_style(UnderlineStyle::Curly);
+        let fg = decorated.fg(Color::Green);
+        let bg = fg.bg(Color::Yellow);
+        let underline_color = bg.underline_color(Color::Cyan);
+        let link = crate::style::test_link("https://x", "id=ascii");
+        let equal = crate::style::test_link("https://x", "id=ascii");
+        for (x, text, style, target) in [
+            (0, "a", colors, None),
+            (1, "b", decorated, Some(&link)),
+            (2, "c", fg, Some(&equal)),
+            (3, "d", bg, Some(&link)),
+            (4, "e", underline_color, Some(&link)),
+            (5, "f", underline_color, None),
+            (
+                6,
+                "g",
+                underline_color.underline_style(UnderlineStyle::Dotted),
+                None,
+            ),
+            (7, "h", colors, Some(&link)),
+            (8, " ", colors, Some(&link)),
+            (9, " ", colors, None),
+        ] {
+            let mut cell = Cell::new(text, 1, style);
+            cell.set_link(target.cloned());
+            buf.set_cell((x, 0).into(), &cell);
+        }
+        let open = "\x1b]8;id=ascii;https://x\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
         assert_eq!(
             buf.display_with(Profile::Ascii).to_string(),
-            "\x1b[1mx\x1b[m"
+            format!("a\x1b[1;4:3m{open}bcde{close}f\x1b[4:4mg\x1b[m{open}h {close}")
         );
     }
 
