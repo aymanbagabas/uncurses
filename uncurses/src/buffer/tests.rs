@@ -47,6 +47,55 @@ fn test_overwrite_wide_char() {
 }
 
 #[test]
+fn replacing_wide_cell_repairs_and_restyles_its_continuation() {
+    use crate::color::Color;
+
+    let old_style = Style::new()
+        .bg(Color::Blue)
+        .link("https://example.test/old", "id=old");
+    let new_style = Style::new()
+        .bold()
+        .bg(Color::Red)
+        .link("https://example.test/new", "id=new");
+    for clipped_before in [false, true] {
+        let mut buf = Buffer::new(6, 1);
+        buf.set((1, 0), &Cell::new("L", 1, Style::EMPTY));
+        buf.set((2, 0), &Cell::new("中", 2, &old_style));
+        if clipped_before {
+            buf.resize(3, 1);
+            buf.resize(6, 1);
+            assert_eq!(buf.cell((3, 0).into()), Some(&Cell::BLANK));
+        } else {
+            buf.cell_mut((3, 0).into())
+                .unwrap()
+                .set_style(Style::new().fg(Color::Green));
+        }
+        buf.set((4, 0), &Cell::new("R", 1, Style::EMPTY));
+
+        let replacement = Cell::new("語", 2, &new_style);
+        buf.set((2, 0), &replacement);
+        let mut continuation = Cell::CONTINUATION;
+        continuation.set_style(&new_style);
+        assert_eq!(buf.cell((1, 0).into()).unwrap().content(), "L");
+        assert_eq!(buf.cell((2, 0).into()), Some(&replacement));
+        assert_eq!(buf.cell((3, 0).into()), Some(&continuation));
+        assert_eq!(buf.cell((4, 0).into()).unwrap().content(), "R");
+    }
+}
+
+#[test]
+fn replacing_a_clipped_wide_cell_keeps_the_new_style() {
+    use crate::color::Color;
+
+    let mut buf = Buffer::new(3, 1);
+    buf.set((1, 0), &Cell::new("中", 2, Style::EMPTY));
+    buf.resize(2, 1);
+    let style = Style::new().bg(Color::Red).link("https://example.test", "");
+    buf.set((1, 0), &Cell::new("語", 2, &style));
+    assert_eq!(buf.cell((1, 0).into()), Some(&Cell::new(" ", 1, &style)));
+}
+
+#[test]
 fn test_broken_wide_cell_keeps_bg() {
     use crate::color::Color;
     let styled = Style::EMPTY.bg(Color::Red);

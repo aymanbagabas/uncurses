@@ -13,6 +13,8 @@
 
 extern crate test;
 
+mod public_screen;
+
 use test::{Bencher, black_box};
 
 use crate::cell::Cell;

@@ -343,6 +343,14 @@ impl Buffer {
             return;
         }
 
+        if line[x].width() == 2 && cell.width() == 2 && x + 1 < width {
+            let mut continuation = Cell::CONTINUATION;
+            continuation.copy_style_from(cell);
+            line[x + 1] = continuation;
+            line[x].clone_from(cell);
+            return;
+        }
+
         // If we're overwriting a wide cell's continuation, blank the primary
         // cell that owns it, so the wide grapheme does not survive with one
         // half replaced. The branch above already returned for an incoming

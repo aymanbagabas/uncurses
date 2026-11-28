@@ -2453,20 +2453,30 @@ fn leaving_fullscreen_repaints_too() {
 
 #[test]
 fn renderer_redraws_when_style_changes() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (5, 1)).with_color_profile(Profile::Ansi);
-        fill(&mut screen, 0, 0, "A");
-        screen.render().unwrap();
-        screen.flush().unwrap();
+    for text in ["AAAAAAAAA", "AAéAAAéAA"] {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut screen = Screen::new(&mut buf, (9, 1)).with_color_profile(Profile::TrueColor);
+            screen.set_str((0, 0), text, Style::EMPTY);
+            screen.render().unwrap();
+            screen.writer_mut().clear();
 
-        screen.set_cell((0u16, 0u16), &Cell::new("A", 1, Style::default().bold()));
-        screen.render().unwrap();
-        screen.flush().unwrap();
+            screen.set_cell((3u16, 0u16), &Cell::new("A", 1, Style::default().bold()));
+            screen.set_cell(
+                (5u16, 0u16),
+                &Cell::new("A", 1, Style::default().link("https://example.test", "")),
+            );
+            screen.render().unwrap();
+            assert_eq!(screen.diverge(), None, "{text:?}");
+        }
+        let out = s(&buf);
+        assert!(out.matches('A').count() >= 2, "{text:?}");
+        assert!(out.contains("\x1b[1m"), "missing bold SGR: {out:?}");
+        assert!(
+            out.contains("\x1b]8;;https://example.test"),
+            "missing hyperlink: {out:?}"
+        );
     }
-    let out = s(&buf);
-    assert!(out.matches('A').count() >= 2);
-    assert!(out.contains("\x1b[1m"), "missing bold SGR: {out:?}");
 }
 
 #[test]
@@ -2581,6 +2591,10 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
+        let wide_style = Style::new()
+            .bg(Color::Blue)
+            .link("https://example.test", "");
+        screen.set_str((8, 2), "語", &wide_style);
         screen.render().unwrap();
         screen.flush().unwrap();
         bytes_after_frame_one = screen.writer().len();
@@ -2590,6 +2604,7 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
+        screen.set_str((8, 2), "語", &wide_style);
         screen.render().unwrap();
         screen.flush().unwrap();
 

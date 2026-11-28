@@ -39,12 +39,16 @@ impl Renderer {
         }
         let source = &front.line(y).unwrap()[start..end];
         let previous = &self.back_buf.line(y).unwrap()[start..end];
-        if !complete_clusters(source) || !complete_clusters(previous) {
+        if !complete_clusters(source) {
             return false;
         }
+        // Equal spans have the same valid clusters.
         let Some(mut first) = source.iter().zip(previous).position(|(a, b)| a != b) else {
             return true;
         };
+        if !complete_clusters(previous) {
+            return false;
+        }
         let mut last = source
             .iter()
             .zip(previous)
