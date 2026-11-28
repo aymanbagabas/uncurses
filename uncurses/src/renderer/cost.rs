@@ -1,4 +1,4 @@
-//! Byte-length predictors for emitted ANSI sequences.
+//! Byte-length predictors for renderer ANSI plans.
 //!
 //! ## Category
 //!
@@ -6,7 +6,16 @@
 //! [`crate::ansi::screen`]. They let render planning compare equivalent cursor,
 //! erase, and scroll strategies without allocating formatted strings.
 //!
-//! Cell-aware overwrite costs live in the renderer's cursor planner.
+//! The cursor planner owns cell-aware overwrite costs.
+//!
+//! ```
+//! use uncurses::ansi::cursor::write_cup;
+//! use uncurses::renderer::cost::cup_cost;
+//!
+//! let mut bytes = Vec::new();
+//! write_cup(&mut bytes, 3, 10).unwrap();
+//! assert_eq!(cup_cost(3, 10), bytes.len());
+//! ```
 //!
 //! ## Conventions
 //!

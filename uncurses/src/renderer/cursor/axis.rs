@@ -8,10 +8,10 @@
 
 use std::io::{self, Write};
 
-use crate::ansi::{cost, cursor};
+use crate::ansi::cursor;
 use crate::cell::Cell;
-use crate::renderer::Renderer;
 use crate::renderer::caps::Optimizations;
+use crate::renderer::{Renderer, cost};
 
 /// Shape selected for the vertical leg.
 #[derive(Clone, Copy, Debug)]
