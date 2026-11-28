@@ -68,7 +68,7 @@ impl Decoder {
                     }
                     return (scan, Some(Event::PasteChunk(data[..scan].to_vec())));
                 }
-                ParseResult::Event(_, consumed) => {
+                ParseResult::Event(_, consumed) | ParseResult::Pair(_, _, consumed) => {
                     // Some other complete sequence inside the paste body
                     // — keep it as literal bytes in the chunk.
                     scan += consumed.max(1);

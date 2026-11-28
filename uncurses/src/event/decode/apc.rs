@@ -22,22 +22,26 @@ use crate::event::Event;
 
 impl Decoder {
     pub(super) fn parse_apc(&self, buf: &[u8]) -> ParseResult {
-        parse_string(buf, false, |payload| {
-            recognize(payload).unwrap_or_else(|| Event::UnknownApc(payload.to_vec()))
-        })
+        parse_string(buf, false, recognize)
     }
 }
 
-/// Builtin APC recogniser: currently just the Kitty graphics protocol.
-fn recognize(payload: &[u8]) -> Option<Event> {
+/// Builtin APC recogniser: the Kitty graphics protocol, then
+/// [`Event::UnknownApc`].
+fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
     // Kitty graphics: APC G <options>;<payload> ST
-    let rest = payload.strip_prefix(b"G")?;
-    let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
-        Some(i) => (&rest[..i], &rest[i + 1..]),
-        None => (rest, &[][..]),
+    let event = match payload.strip_prefix(b"G") {
+        Some(rest) => {
+            let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (rest, &[][..]),
+            };
+            Event::KittyGraphics {
+                options: parse_kitty_options(opts_bytes),
+                payload: gpayload.to_vec(),
+            }
+        }
+        None => Event::UnknownApc(payload.to_vec()),
     };
-    Some(Event::KittyGraphics {
-        options: parse_kitty_options(opts_bytes),
-        payload: gpayload.to_vec(),
-    })
+    ParseResult::Event(event, consumed)
 }

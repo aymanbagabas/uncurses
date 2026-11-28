@@ -5,13 +5,21 @@
 //! preserved) and exits on the next key press. Exercises the backend's
 //! inline-viewport support: `get_cursor_position` anchoring,
 //! `append_lines` scrolling, and the inline-height screen buffer.
+//!
+//! It also queries capabilities in the order that the backend needs. Ratatui
+//! asks for the cursor position when it builds an inline terminal and when a
+//! draw finds a new size. The backend takes the first cursor report it reads,
+//! so this demo skips the capability batch's cursor-based width probe.
+//! It queries after the terminal exists and waits before the first draw.
 
 use std::io;
+use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{TerminalOptions, Viewport};
 use uncurses::event::Event;
+use uncurses_ratatui::Probe;
 
 const INLINE_HEIGHT: u16 = 3;
 
@@ -28,12 +36,39 @@ fn main() -> io::Result<()> {
 }
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
+    let program = terminal.backend_mut().program_mut();
+    let probe = Probe {
+        eaw_width: false,
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(program, &[])?;
+    let deadline = Instant::now() + Duration::from_millis(300);
+    'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if !program.poll_event(Some(remaining))? {
+            break;
+        }
+        while let Some(event) = program.try_read_event()? {
+            if matches!(event, Event::KeyPress(_)) {
+                return Ok(());
+            }
+            if caps.record(&event) {
+                program.apply_capabilities(&probe, &caps)?;
+                break 'wait;
+            }
+        }
+    }
+    let name = caps
+        .terminal_name()
+        .unwrap_or("unknown terminal")
+        .to_owned();
+
     loop {
         terminal.draw(|frame| {
             let area: Rect = frame.area();
             let block = Block::default().title(" inline ").borders(Borders::ALL);
             frame.render_widget(
-                Paragraph::new("Inline viewport — press any key to exit.").block(block),
+                Paragraph::new(format!("Inline viewport on {name}. Press any key to exit."))
+                    .block(block),
                 area,
             );
         })?;

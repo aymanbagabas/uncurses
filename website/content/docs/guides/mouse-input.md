@@ -80,11 +80,10 @@ Positions are 0-based: `(0, 0)` is the top-left cell, `x` is the column and `y`
 is the row.
 
 {{< callout type="info" >}}
-`Program` sync reads observe events automatically. If you explicitly call
-`program.query_capabilities(&[])?`, the replies arrive as ordinary events. Keep
-reading until `Event::PrimaryDeviceAttributes` if you need to know discovery is
-complete, or let your normal `read_event` loop observe the replies as they
-arrive. `init()` does not probe the terminal.
+`init()` does not probe the terminal. If you call
+`probe.query_capabilities(&mut program, &[])?`, the replies arrive as ordinary
+events. Pass each event to the returned record. `caps.record(&event)` returns
+`true` when discovery is complete.
 {{< /callout >}}
 
 ## Hit testing
@@ -118,52 +117,59 @@ like dragging a graphic. Two things change, and the program helps with both.
 First, find out whether you are actually getting pixels. `init()` does not probe
 the terminal, so ask for capabilities when you need this answer. The
 terminal may not support the request, in which case you quietly keep getting
-cells. Once the capability replies have been observed, `program.capabilities()`
-tells you which mode you got:
+cells. Once the record has the replies, it tells you which mode you got:
 
 ```rust
 use uncurses::ansi::mode::Mode;
+use uncurses::program::Probe;
 
-program.query_capabilities(&[])?;
-// Later, after your read_event loop has observed the replies:
-let pixel_mode = program.capabilities().supports(Mode::MOUSE_SGR_PIXEL);
+let mut caps = Probe::default().query_capabilities(&mut program, &[])?;
+// Later, after `caps.record(&event)` returned true in your read loop:
+let pixel_mode = caps.supports(Mode::MOUSE_SGR_PIXEL);
 ```
 
 Second, when `pixel_mode` is true, a mouse event's `x` and `y` are pixels, not
-columns and rows. `program.mouse_pixels_to_cells` converts a pixel `Mouse` back
-to cell coordinates for you, using `program.cell_pixels()`. The conversion
-works once the cell size is known.
-
-`cell_pixels()` prefers the terminal's own answer to
-`request_cell_pixel_size()` and otherwise divides the window pixel size by the
-window cell size. The quotient is only an approximation, because the window
-size includes any padding the terminal draws around the grid, so send that
-request once at startup if you need the exact figure.
+columns and rows. To convert them, you need the window size in pixels. Ask for
+it with `program.request_window_pixel_size()?`, and keep the
+`Event::WindowPixelSize` reply in your own state. Then
+[`mouse_pixel_to_cell`](/api/uncurses/event/fn.mouse_pixel_to_cell.html) scales
+a pixel `Mouse` across the grid:
 
 ```rust
-use uncurses::event::Event;
+use uncurses::event::{Event, mouse_pixel_to_cell};
 use uncurses::layout::Position;
 
-if let Event::MouseClick(m) = event {
-    let m = if pixel_mode {
-        program.mouse_pixels_to_cells(m).unwrap_or(m)
-    } else {
-        m // already in cells
-    };
-    let at = Position::new(m.x, m.y);
+match event {
+    Event::WindowPixelSize { width, height } => window_pixels = Some((width, height)),
+    Event::MouseClick(m) => {
+        let m = match (pixel_mode, window_pixels) {
+            (true, Some((pw, ph))) => {
+                let grid = program.screen().size();
+                mouse_pixel_to_cell(m, pw, ph, grid.width, grid.height)
+            }
+            _ => m, // already in cells, or the size is not known yet
+        };
+        let at = Position::new(m.x, m.y);
+    }
+    _ => {}
 }
 ```
 
-`mouse_pixels_to_cells` returns `None` until uncurses knows the window pixel
-size, so `unwrap_or(m)` keeps you going until then. Once a size has been
-observed, your hit testing works in cells whether or not the terminal reports
-pixels.
+The scale uses the full grid, so a fractional cell width does not add up to
+an error across the row. On the alt screen, the screen size is the terminal
+size. Inline, pass the terminal size from `program.get_window_size()?`.
+
+To estimate one cell's pixel size, call
+`program.get_window_size()?.estimated_cell_pixel_size()`. The estimate divides
+the window's pixel dimensions by its grid dimensions. It returns `None` when
+any dimension is unknown or zero, and it can be smaller than the real cell size
+when the terminal adds padding. Use `program.request_cell_pixel_size()?` to ask
+the terminal for a direct cell-size report.
 
 {{< callout type="info" >}}
-The program never asks for these sizes on its own. Request them yourself with
-`program.request_window_pixel_size()?`, and the conversion starts working when
-the reply arrives. Ask again after a resize or a font-size change, or the
-conversion keeps using the old numbers.
+The program never asks for these sizes on its own. Request them yourself, and
+ask again after a resize or a font-size change, or the conversion keeps using
+the old numbers.
 {{< /callout >}}
 
 See `examples/examples/mouse.rs` for a live readout of motion, buttons, and
@@ -176,31 +182,55 @@ screen, the surface starts partway down the terminal, but the terminal still
 reports clicks in whole-screen coordinates. To hit test against your surface
 you need to know where its top-left cell physically sits.
 
-Call `program.request_origin()?` and the program parks the cursor at the
-surface's top-left, asks the terminal where that landed, and records the reply
-as the origin. Read it with `program.origin()`, or map a whole-screen `Mouse`
-straight into surface-local coordinates with `program.mouse_to_origin`, the
-origin analogue of `mouse_pixels_to_cells`:
+Call `program.request_origin()?` to move the cursor to the surface's top-left
+cell and request its position.
+The reply arrives as `Event::CursorPosition`, and it holds the origin.
+Pass its position to `program.set_origin`. Then read it with
+`program.origin()`, or map a whole-screen `Mouse` straight into surface-local
+coordinates with `program.mouse_to_origin`.
+
+A cursor position reply carries no request ID, so your loop must know which
+request it answers. Replies arrive in request order. Count the origin requests
+that wait for a reply, and give the next `CursorPosition` to `set_origin` while
+that count is above zero. Keep origin requests separate from other cursor
+requests, including the capability width probe, so the count matches the right
+reply. A report on row 1 also spells modified F3. The key arrives just before
+the report, so drop F3 while the count is above zero. A real modified F3 can
+have the same bytes, so this can drop that key while the request waits.
 
 ```rust
-use uncurses::event::Event;
+use uncurses::event::{Event, KeyCode};
 
-if let Event::MouseClick(m) = event {
-    let local = program.mouse_to_origin(m); // relative to the surface's top-left
-    // hit test `local.x` / `local.y` against your layout
+program.request_origin()?;
+let mut origin_requests = 1usize;
+
+match event {
+    Event::KeyPress(key) if origin_requests > 0 && key.code == KeyCode::F(3) => {}
+    Event::CursorPosition { position, .. } if origin_requests > 0 => {
+        origin_requests -= 1;
+        program.set_origin(position);
+    }
+    Event::MouseClick(m) => {
+        let local = program.mouse_to_origin(m); // relative to the surface's top-left
+        // hit test `local.x` / `local.y` against your layout
+    }
+    _ => {}
 }
 ```
 
 On the alternate screen the origin is always `(0, 0)`, so `mouse_to_origin` is a
 no-op there and the same hit-testing code works in both modes.
+`request_origin` performs no I/O there, so count requests only for an inline
+surface.
 
-Nothing refreshes the origin for you. Request it once after `enable_mouse`, and
-again on every resize, since either can move the surface:
+Request the origin once after `enable_mouse`, then again after each resize or
+resume, because either can move the surface:
 
 ```rust
 Event::Resize(_) => {
     program.autoresize()?;
     program.request_origin()?;
+    origin_requests += 1;
 }
 ```
 

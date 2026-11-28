@@ -106,9 +106,8 @@ loop {
 ```
 
 `read_event()` blocks until something happens: a keypress, a resize, a paste.
-It also observes the event for you, so terminal capability replies and resize
-state are recorded as ordinary events pass through the loop. Here we loop until
-that event is the `q` key. Keys parse from strings, so `"q"`, `"ctrl+c"`, and
+Your loop handles each event. Here it waits for the `q` key.
+Keys parse from strings, so `"q"`, `"ctrl+c"`, and
 `"f1"` all just work.
 
 **Put the terminal back.**
@@ -130,10 +129,9 @@ error. `finish()` then attempts restoration, including after an initialization
 error. `result.and(finish)` preserves the session error if both operations fail.
 
 If you want terminal capability discovery, it is explicit: call
-`program.query_capabilities(&[])?`, then keep reading events until
-`Event::PrimaryDeviceAttributes` arrives or your own timeout expires. A normal
-`read_event()` loop observes those replies automatically, though sending the
-queries and draining them stays yours to do.
+`Probe::default().query_capabilities(&mut program, &[])?` to get a record, then
+pass each event you read to `caps.record(&event)`. It returns `true` when the
+batch is complete. Use your own timeout for a terminal that does not answer.
 
 ## Going fullscreen
 

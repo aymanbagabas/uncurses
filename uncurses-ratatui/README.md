@@ -60,11 +60,15 @@ Restoration runs after setup, drawing, or input errors. `try_restore()` reports
 restoration errors when the session succeeds.
 
 The backend exposes the wrapped program as `program()` and `program_mut()`.
-Synchronous reads go through `Program`, so capability replies are observed for
-you. `try_read_event()` returns `io::Result<Option<Event>>`; use
-`observe_event` only for async streams or events read outside the program.
-Setup does not probe the terminal; call
-`backend.program_mut().query_capabilities(&[])?` when you want discovery.
+`try_read_event()` returns `io::Result<Option<Event>>`, and the async
+`event_stream()` yields the same events. Setup does not probe the terminal; call
+`probe.query_capabilities(backend.program_mut(), &[])?` with a `Probe` for a
+record, pass events to `caps.record(&ev)`, and apply it with
+`backend.program_mut().apply_capabilities(&probe, &caps)?`. Ratatui asks for the
+cursor position during inline setup and on a resized draw. The backend sends the
+request and waits for the first cursor report. It drops the F3 key that a row-1
+report also spells, and puts other events back for your loop. So query after you
+build the terminal, and complete the batch before the next `draw`.
 
 That's the shape of it; the full API and guides live at
 [uncurses.org](https://uncurses.org).

@@ -13,7 +13,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use uncurses::ansi::drag_drop::{REQUEST_DRAG_DROP, write_drag_drop};
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key};
-use uncurses::program::Program;
+use uncurses::program::{Probe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
@@ -232,17 +232,19 @@ impl Demo {
 
 fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> {
     program.init()?;
-    program.query_capabilities(REQUEST_DRAG_DROP)?;
+    let probe = Probe::default();
+    let mut caps = probe.query_capabilities(program, REQUEST_DRAG_DROP)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
             break;
         }
-        if matches!(program.read_event()?, Event::PrimaryDeviceAttributes(_)) {
+        if caps.record(&program.read_event()?) {
             break;
         }
     }
-    if !program.capabilities().drag_drop() {
+    program.apply_capabilities(&probe, &caps)?;
+    if !caps.drag_drop() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "OSC 72 support was not confirmed",
