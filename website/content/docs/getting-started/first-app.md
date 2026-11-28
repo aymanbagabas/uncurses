@@ -125,10 +125,9 @@ impl App {
 ```
 
 {{< callout type="info" >}}
-`Program` reads observe events automatically. `read_event` and `try_read_event`
-update capability state and cached window sizes before returning the event. If
-you bypass the program by reading from an `EventSource` or async stream directly,
-feed events back with `program.observe_event(&ev)?`.
+`Program` reads return each event without changes. `read_event`,
+`try_read_event`, and the async `event_stream` yield the same events, so a loop
+handles them the same way whichever one it uses.
 {{< /callout >}}
 
 The `continue` on the catch-all arm skips the redraw for events we ignore, so the

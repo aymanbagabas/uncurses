@@ -39,7 +39,7 @@ Use this map to find implementation details and nearby tests:
 | Change | Implementation and contracts | Verification and examples |
 | --- | --- | --- |
 | Input sequence | [ANSI helpers](uncurses/src/ansi/), [decoder](uncurses/src/event/decode/mod.rs), [event types](uncurses/src/event/mod.rs) | [Split-input tests](uncurses/src/event/decode_safety_tests.rs), `keylog`, `paste` |
-| Terminal mode or query | [Program](uncurses/src/program/mod.rs), [mode state](uncurses/src/program/state.rs), [terminal handle](uncurses/src/terminal/handle.rs) | [Program tests](uncurses/src/program/tests.rs), `query`, `terminal` |
+| Terminal mode or query | [Program](uncurses/src/program/mod.rs), [mode state and capability record](uncurses/src/program/state.rs), [capability probe](uncurses/src/program/probe.rs), [terminal handle](uncurses/src/terminal/handle.rs) | [Program tests](uncurses/src/program/tests.rs), `query`, `terminal` |
 | Input wait or timeout | [Event source](uncurses/src/event/source.rs), [poller contract](uncurses/src/event/poll/mod.rs), [async stream](uncurses/src/event/stream.rs) | Event source tests, `legacy_keys`, `async_input` |
 | Width or cell behavior | [Surface contract](uncurses/src/buffer/surface.rs), [Unicode](uncurses/src/unicode/), [text](uncurses/src/text/) | Buffer and text tests, `styles`, `offscreen` |
 | Renderer behavior | [Pipeline](uncurses/src/renderer/mod.rs), [frames](uncurses/src/renderer/frame/mod.rs), [screen output](uncurses/src/screen/mod.rs) | [Golden tests](uncurses/src/renderer/tests/), `tour`, `gradient` |

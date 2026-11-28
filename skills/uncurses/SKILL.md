@@ -22,13 +22,15 @@ An installed copy of this skill can be separate from the uncurses checkout.
 
 ## Mental model
 
-- `Program` owns the terminal session, input source, capabilities, and a
+- `Program` owns the terminal session, input source, mode state, and a
   `Screen`. Use `Program::stdio()` for a session over standard input and output.
 - `Screen<W>` owns a cell grid, renderer, and writer. Draw through
   `program.screen_mut()`, then call `render()` to diff and flush the frame.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
-  Capability discovery starts when you call `program.query_capabilities(&[])?`.
+  Capability discovery starts when you call
+  `probe.query_capabilities(&mut program, &[])?` on a `Probe`, which returns a
+  `Capabilities` record that the application owns.
 - `program.finish()` consumes the program and restores the terminal. Call it
   after both success and failure, including a failed initialization.
 - The default session draws **inline**, with a visible cursor. Use
@@ -88,35 +90,44 @@ mode adoption, as described below.
 
 ## Events and capability discovery
 
-Observe each event once. Choose the rule that matches its source:
-
-| Input path | Observation |
-|---|---|
-| `program.read_event()` / `try_read_event()` | Automatic; handle the returned event directly |
-| `program.event_stream()` | Call `program.observe_event(&ev)?` before application handling |
-| Reads through `program.event_source()` | Call `program.observe_event(&ev)?` yourself |
-| `program.unread_event(ev)` | Returns an already-observed event to the program's queue |
-
-An extra observation can consume a second pending request for the same reply.
+Reads return events without changes and never change program state.
+`program.read_event()`, `try_read_event()`, `program.event_stream()`, and
+reads through `program.event_source()` yield the same events. Replies to
+terminal queries are ordinary events. The application matches each reply to
+its request and keeps the values it needs, such as sizes and the origin.
 Use one input consumer in steady state; shared readers compete for events.
+
+Cursor and Primary DA replies carry no request ID. Keep at most one such
+request in flight, or match replies in request order yourself. A standard
+cursor report on row 1, column 1 to 16, also spells modified F3: the decoder
+emits an F3 `KeyPress`, then the `CursorPosition`. The code that owns the open
+request drops that F3. `caps.record` ignores it during a capability batch.
 
 - `read_event(&mut self)` blocks until an event arrives.
 - `try_read_event(&mut self)` returns `io::Result<Option<Event>>`.
-  `Ok(None)` means the queue is empty. It takes queued input, but observation
-  can write and flush output. An observation error consumes that event.
+  `Ok(None)` means the queue is empty. Reads never write to the terminal.
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
-  `Ok(true)` with a read to remove and observe the event.
-- `query_capabilities(&[])` writes requests without waiting for replies.
-  Process replies through the event loop. Drain pending replies before
-  teardown, or the shell can receive them as input. Use the final
-  `Event::PrimaryDeviceAttributes` reply to end a dedicated discovery wait.
-  Bound that wait with `poll_event`; a terminal can ignore a query.
-- `ProgramOptions` holds initialization settings, query choices, and mode
-  preferences. The `query_*` fields apply when `query_capabilities` runs.
-  The `prefer_*` fields control adoption when reports confirm support.
-- Observation records resize reports. Call `program.autoresize()?` on
-  `Event::Resize` to refit the managed area. Inline, it preserves the managed
-  height; on the alt screen, it uses the full terminal size.
+  `Ok(true)` with a read to remove the event.
+- `probe.query_capabilities(&mut program, &[])` writes requests without waiting
+  for replies and returns an empty `Capabilities` record. Pass every event from
+  the loop, sync or async, to `caps.record(&ev)`; the event stays with the
+  application. `record` returns `true` at the batch's final Primary DA reply.
+  Bound a dedicated wait with `poll_event`; a terminal can ignore a query. Drain
+  pending replies before teardown, or the shell can receive them as input. Read
+  all replies to earlier cursor and Primary DA requests before the call, and
+  send no such request until the batch completes.
+- `program.apply_capabilities(&probe, &caps)?` acts on a record: it adopts
+  preferred modes, sets Backspace decoding, applies the ambiguous width, and
+  upgrades to true color. Explicit mode and Backspace choices win over the
+  record.
+- `ProgramOptions` holds initialization settings. `Probe` holds query choices
+  and mode preferences: its query fields select what `query_capabilities`
+  sends, and its mode fields (`grapheme_clusters`, `in_band_resize`,
+  `synchronized_output`) control adoption in `apply_capabilities`.
+- Call `program.autoresize()?` on `Event::Resize` to refit the managed area.
+  `program.get_window_size()?` asks the operating system for the full size.
+  Inline, it preserves the managed height; on the alt screen, it uses the full
+  terminal size.
 
 ## Drawing and cursor pitfalls
 
@@ -163,13 +174,16 @@ Use one input consumer in steady state; shared readers compete for events.
   drag reports. `MOTION` adds hover; `PIXELS` requests pixel coordinates.
   Requests are unconditional; unsupported terminals ignore them.
   Use `program.disable_mouse()?` to disable tracking.
-- For inline mouse input, request the origin with `program.request_origin()?`.
-  Process its reply before you use `mouse_to_origin` for local coordinates.
-  Refresh the origin after resize or resume. Check physical bounds first:
-  `mouse_to_origin` clamps positions above or left of the origin to zero.
-- Convert pixel reports with `mouse_pixels_to_cells` before the origin offset.
-  It returns `None` when geometry is unknown. Request cell dimensions with
-  `request_cell_pixel_size()` and refresh them after resize or font changes.
+- For inline mouse input, call `program.request_origin()?`.
+  Count these requests. Pass the position
+  of each matching `Event::CursorPosition` reply to
+  `program.set_origin(position)`. Then `mouse_to_origin` gives local
+  coordinates. Refresh the origin after resize or resume. Check physical bounds
+  first: `mouse_to_origin` clamps positions above or left of the origin to zero.
+- Convert pixel reports to cells before the origin offset. Keep the
+  `Event::WindowPixelSize` reply to `request_window_pixel_size()`, and call
+  `uncurses::event::mouse_pixel_to_cell` with it and the grid size. Request
+  the size again after a resize or a font change.
 - Use `::empty()` for empty `KeyModifiers`, `AttrFlags`, `MouseTracking`, and
   kitty keyboard flags.
 
@@ -178,17 +192,24 @@ Use one input consumer in steady state; shared readers compete for events.
 With the `async` feature, `program.event_stream()` returns an owned
 `EventStream` over the shared decoder. It implements
 `futures_core::Stream<Item = io::Result<Event>>` and works with
-futures-compatible executors. Handle each item error, then call
-`program.observe_event(&ev)?` before application handling.
+futures-compatible executors. Handle each item error, then handle the event
+as in a sync loop. Pass the same event to a capability record when a batch is
+open.
 
 See `examples/examples/async_screen.rs` for an event loop with a frame timer.
 
 ## ratatui
 
 `uncurses-ratatui::UncursesBackend` wraps a `Program`. Access it through
-`program()` / `program_mut()`. Synchronous backend reads observe events
-automatically. Async backend streams require `backend.observe_event(&ev)?`.
-Start explicit discovery with `backend.program_mut().query_capabilities(&[])?`.
+`program()` / `program_mut()`. Sync backend reads and the async backend stream
+yield the same events. Start explicit discovery with
+`probe.query_capabilities(backend.program_mut(), &[])?` after you build the
+terminal. Ratatui asks for the cursor position during inline setup and on a
+resized draw. The backend sends the request, waits up to 100 ms for the first
+cursor report, drops the F3 key that a row-1 report also spells, and puts the
+other events back for your loop. A capability batch sends a cursor request, so
+complete the batch before the next `draw`. Read the replies to your own cursor
+requests before the next `draw` too.
 
 See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.
 
@@ -205,10 +226,11 @@ Enable at least one Unicode backend. The feature name is `unicode-rs`.
 ## Protocol-specific tasks
 
 For raw Kitty drag and drop, start with the
-[drag-and-drop guide](https://uncurses.org/docs/guides/drag-and-drop/) and
+[drag and drop API](https://uncurses.org/api/uncurses/ansi/drag_drop/) and
 `examples/examples/drag_drop.rs`. Applications handle registration, MIME
 selection, payload encoding, and transfer completion through the raw interface.
-Use the guide's terminal requirements before testing an exchange.
+See the [Kitty protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/) for
+terminal requirements.
 
 For task state, progress, and child records, use the
 [program-status guide](https://uncurses.org/docs/guides/program-status/) and
