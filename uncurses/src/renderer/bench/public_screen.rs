@@ -26,14 +26,38 @@ fn frame(shift: u16, wide: bool) -> Buffer {
     buffer
 }
 
+fn long_grapheme_frame(shift: u16) -> Buffer {
+    let mut buffer = Buffer::new(WIDTH, HEIGHT);
+    let content = if shift == 0 {
+        "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
+    } else {
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
+    };
+    let cell = Cell::new(content, 2);
+    for y in 0..HEIGHT {
+        for x in (0..WIDTH).step_by(2) {
+            buffer.set_cell((x, y).into(), &cell);
+        }
+    }
+    buffer
+}
+
 fn exercise(b: &mut Bencher, workload: u8, graphemes: bool) {
     let mut screen = Screen::new(Vec::new(), (WIDTH, HEIGHT));
     screen.set_fullscreen(true);
     screen.set_synchronized_output(workload == 4);
     screen.set_grapheme_clusters(graphemes);
     screen.set_color_profile(Profile::TrueColor);
-    let first = frame(0, workload == 5);
-    let second = frame(1, workload == 5);
+    let first = if workload >= 6 {
+        long_grapheme_frame(0)
+    } else {
+        frame(0, workload == 5)
+    };
+    let second = if workload >= 6 {
+        long_grapheme_frame(1)
+    } else {
+        frame(1, workload == 5)
+    };
     first.draw(&mut screen, (0, 0).into());
     screen.render().unwrap();
     let mut tick = false;
@@ -49,9 +73,14 @@ fn exercise(b: &mut Bencher, workload: u8, graphemes: bool) {
                 screen.clear();
                 first.draw(&mut screen, (0, 0).into());
             }
-            3..=5 => {
+            3..=5 | 7 => {
                 let frame = if tick { &second } else { &first };
                 frame.draw(&mut screen, (0, 0).into());
+            }
+            6 => first.draw(&mut screen, (0, 0).into()),
+            8 => {
+                let frame = if tick { &second } else { &first };
+                screen.set_cell((40, 12), frame.cell((40, 12).into()).unwrap());
             }
             _ => unreachable!(),
         }
@@ -98,4 +127,43 @@ fn screen_sparse_text_wc(b: &mut Bencher) {
 #[bench]
 fn screen_all_cells_changed_wc(b: &mut Bencher) {
     exercise(b, 3, false);
+}
+
+#[bench]
+fn screen_long_graphemes_unchanged(b: &mut Bencher) {
+    exercise(b, 6, true);
+}
+
+#[bench]
+fn screen_long_graphemes_changed(b: &mut Bencher) {
+    exercise(b, 7, true);
+}
+
+#[bench]
+fn screen_long_graphemes_sparse(b: &mut Bencher) {
+    exercise(b, 8, true);
+}
+
+fn exercise_clear(b: &mut Bencher, sparse: bool) {
+    let mut screen = Screen::new(Vec::new(), (WIDTH, HEIGHT));
+    screen.set_fullscreen(true);
+    screen.render().unwrap();
+    b.iter(|| {
+        if sparse {
+            screen.set_str((40, 12), "x", Style::EMPTY);
+        }
+        screen.clear();
+        screen.render().unwrap();
+        black_box(screen.writer());
+    });
+}
+
+#[bench]
+fn screen_clear_unchanged(b: &mut Bencher) {
+    exercise_clear(b, false);
+}
+
+#[bench]
+fn screen_clear_sparse(b: &mut Bencher) {
+    exercise_clear(b, true);
 }

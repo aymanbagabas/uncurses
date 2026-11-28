@@ -22,26 +22,28 @@ use super::Decoder;
 use super::result::ParseResult;
 use super::util::{ControlSequence, decode_termcap_payload, hex_decode, parse_string};
 use crate::ansi::cursor::CursorStyle;
+use crate::ansi::sgr::Sgr;
 use crate::event::{Event, SettingReport};
 
 impl Decoder {
     pub(super) fn parse_dcs(&self, buf: &[u8]) -> ParseResult {
-        parse_string(buf, false, |payload| {
-            recognize(payload).unwrap_or_else(|| Event::UnknownDcs(payload.to_vec()))
-        })
+        parse_string(buf, false, recognize)
     }
 }
 
 /// Builtin DCS recogniser: XTGETTCAP, DECRPSS, XTVersion, tertiary DA.
 ///
 /// Reads the command section with [`ControlSequence`] and matches the known
-/// reply shapes. Returns `None` for anything unrecognised or malformed so
-/// the caller falls back to [`Event::UnknownDcs`].
-fn recognize(payload: &[u8]) -> Option<Event> {
+/// reply shapes. Anything unrecognised or malformed becomes
+/// [`Event::UnknownDcs`].
+fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
+    let emit = |event| ParseResult::Event(event, consumed);
     // A DCS carries a command section shaped exactly like a CSI body, then
     // its payload, so the same parser reads the header here and the setting
     // a DECRPSS reply spells out below.
-    let (seq, data) = ControlSequence::parse(payload)?;
+    let Some((seq, data)) = ControlSequence::parse(payload) else {
+        return emit(Event::UnknownDcs(payload.to_vec()));
+    };
     let private = seq.private();
     let params_raw = seq.params().raw();
     let intermediate = seq.intermediate();
@@ -56,7 +58,7 @@ fn recognize(payload: &[u8]) -> Option<Event> {
         && final_byte == b'r'
         && (params_raw == b"1" || params_raw == b"0")
     {
-        return Some(Event::Termcap {
+        return emit(Event::Termcap {
             recognized: params_raw == b"1",
             entries: decode_termcap_payload(data),
         });
@@ -74,7 +76,7 @@ fn recognize(payload: &[u8]) -> Option<Event> {
         && intermediate == Some(b'$')
         && final_byte == b'r'
     {
-        return Some(Event::SettingReport(if params_raw == b"1" {
+        return emit(Event::SettingReport(if params_raw == b"1" {
             recognize_setting(data)
         } else {
             SettingReport::Unrecognized
@@ -83,7 +85,7 @@ fn recognize(payload: &[u8]) -> Option<Event> {
 
     // XTVersion reply: DCS > | <name version> ST
     if private == Some(b'>') && final_byte == b'|' {
-        return Some(Event::TerminalName(
+        return emit(Event::TerminalName(
             String::from_utf8_lossy(data).into_owned(),
         ));
     }
@@ -97,10 +99,10 @@ fn recognize(payload: &[u8]) -> Option<Event> {
             Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             None => String::from_utf8_lossy(data).into_owned(),
         };
-        return Some(Event::TertiaryDeviceAttributes(decoded));
+        return emit(Event::TertiaryDeviceAttributes(decoded));
     }
 
-    None
+    emit(Event::UnknownDcs(payload.to_vec()))
 }
 
 /// Decode the setting a valid DECRPSS reply carries.
@@ -119,6 +121,7 @@ fn recognize_setting(data: &[u8]) -> SettingReport {
         return raw();
     }
     match (seq.private(), seq.intermediate(), seq.final_byte()) {
+        (None, None, b'm') => Sgr::from_params(seq.params()).map_or_else(raw, SettingReport::Sgr),
         // DECSCUSR: CSI Ps SP q. A reply states the current setting, so an
         // omitted parameter is not expected here; read as 0, the terminal
         // default. Terminals do not agree on that reading when *setting* a

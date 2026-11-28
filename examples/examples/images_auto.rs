@@ -7,7 +7,7 @@ use uncurses::{
     cell::Cell,
     event::{Event, Input},
     layout::{Rect, Size},
-    program::Program,
+    program::{Probe, Program},
     screen::Screen,
     style::Style,
     text::TextSurface,
@@ -310,10 +310,7 @@ fn dump_shared(source: &Image) -> io::Result<()> {
                     let style = Style::new()
                         .fg(uncurses::color::Color::White)
                         .bg(uncurses::color::Color::Black);
-                    screen.fill_rect(
-                        Rect::new(4, 3, 6, 2),
-                        &uncurses::cell::Cell::new(" ", 1, &style),
-                    );
+                    screen.fill_rect(Rect::new(4, 3, 6, 2), &Cell::BLANK.with_style(style));
                     screen.set_str((4, 3), "Dialog", style);
                 }
             }
@@ -371,30 +368,43 @@ fn main() -> io::Result<()> {
         return dump(&source);
     }
     let mut program = Program::stdio()?;
-    let mut images = ImageRenderer::from_program(&program);
     let result = (|| {
         program.init()?;
         program.enter_alt_screen()?;
-        program.query_capabilities(&[])?;
+        let probe = Probe::default();
+        let mut reports = probe.query_capabilities(&mut program, &[])?;
         query_images(
             &mut program,
             b"\x1b[>q\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\\x1b[16t",
         )?;
+        let mut estimated = program.get_window_size()?.estimated_cell_pixel_size();
+        let mut reported: Option<Size> = None;
+        let mut images = ImageRenderer::from_program(&program, &reports, estimated);
         let mut step = 0;
-        images.capabilities = ImageCapabilities::from_program(&program);
         paint(program.screen_mut(), &mut images, &source, step)?;
         loop {
-            match program.read_event()? {
+            let event = program.read_event()?;
+            if reports.record(&event) {
+                program.apply_capabilities(&probe, &reports)?;
+            }
+            match event {
                 Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
                 Event::KeyPress(key) if key.matches("space") => step = (step + 1) % 3,
-                Event::Resize(_) => {
+                Event::CellPixelSize { width, height } => {
+                    reported = Some(Size::new(width, height));
+                }
+                Event::Resize(size) => {
                     program.autoresize()?;
+                    estimated = size.estimated_cell_pixel_size();
                     images.invalidate(program.screen_mut());
                     query_images(&mut program, uncurses::ansi::winop::REQUEST_CELL_PIXEL_SIZE)?;
                 }
                 _ => {}
             }
-            images.capabilities = ImageCapabilities::from_program(&program);
+            let cell_pixels = reported
+                .filter(|size| size.width > 0 && size.height > 0)
+                .or(estimated);
+            images.capabilities = ImageCapabilities::from_program(&program, &reports, cell_pixels);
             paint(program.screen_mut(), &mut images, &source, step)?;
         }
         program.screen_mut().clear();

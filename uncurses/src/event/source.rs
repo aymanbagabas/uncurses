@@ -655,6 +655,8 @@ where
     /// in reverse.
     pub fn unread(&mut self, event: Event) {
         self.queue.push_front(event);
+        #[cfg(feature = "async")]
+        self.wake_deadline_waiters();
     }
 
     /// Push a freshly produced event onto the queue.

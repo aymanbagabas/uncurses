@@ -7,7 +7,7 @@ use super::predicates::can_clear_with;
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{RenderBuffer, Renderer, cost};
 
 impl Renderer {
     /// Transform a single line — the core diff algorithm.
@@ -92,6 +92,17 @@ impl Renderer {
         // Scroll operations can change the old buffer outside the touched
         // span, so compare the full row before reusing its equal prefix.
         let mut first_diff = 0;
+        // Use the short-cell comparison for a contiguous run, then fall
+        // back to the general comparison for the rest of the row.
+        while first_diff < width {
+            let new_cell = &new_line[first_diff];
+            let old_cell = cur_line.as_deref().and_then(|line| line.get(first_diff));
+            if old_cell.and_then(|old| super::single_byte_cells_equal(old, new_cell)) != Some(true)
+            {
+                break;
+            }
+            first_diff += 1;
+        }
         while first_diff < width {
             let new_cell = &new_line[first_diff];
             let old_cell = cur_line.as_deref().and_then(|line| line.get(first_diff));
@@ -257,6 +268,15 @@ impl Renderer {
         let trailing = &new_line[width - 1];
         if !can_clear_with(trailing, self.opts.contains(Optimizations::BCE)) {
             let mut n_last = width - 1;
+            while n_last > first_cell {
+                let new_c = &new_line[n_last];
+                let old_c = cur_slice.and_then(|c| c.get(n_last));
+                if old_c.and_then(|o| super::single_byte_cells_equal(o, new_c)) == Some(true) {
+                    n_last -= 1;
+                } else {
+                    break;
+                }
+            }
             while n_last > first_cell {
                 let new_c = &new_line[n_last];
                 let old_c = cur_slice.and_then(|c| c.get(n_last));
@@ -447,7 +467,7 @@ impl Renderer {
                 );
                 self.move_to(out, new_buf, y, (n + 1) as u16)?;
                 let ich_count = (n_lc - o_lc) as usize;
-                let ich_cost = ansi::cost::ich_cost(ich_count as u16);
+                let ich_cost = cost::ich_cost(ich_count as u16);
                 let span = (m as isize - n) as usize;
                 // Prefer plain overwrite when ICH is available but the
                 // walk-back ended before the last non-blank cell — there
@@ -489,8 +509,8 @@ impl Renderer {
                 );
                 self.move_to(out, new_buf, y, (n_effective + 1) as u16)?;
                 let dch_count = (o_lc - n_lc) as usize;
-                let dch_cost = ansi::cost::dch_cost(dch_count as u16) as isize;
-                let el_cost = ansi::cost::el_cost(0) as isize;
+                let dch_cost = cost::dch_cost(dch_count as u16) as isize;
+                let el_cost = cost::el_cost(0) as isize;
                 let tail = n_last_nonblank as isize - (n_effective + 1);
                 if !self.opts.contains(Optimizations::DCH) || dch_cost > el_cost + tail {
                     // (n_effective+1) may exceed n_last_nonblank when

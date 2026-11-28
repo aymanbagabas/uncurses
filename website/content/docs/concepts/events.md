@@ -36,15 +36,15 @@ Events cover everything the terminal reports, not just keys:
 - **Input**: `KeyPress`, `KeyRepeat`, `KeyRelease`, and the mouse family
   (`MouseClick`, `MouseRelease`, `MouseWheel`, `MouseMove`).
 - **Desktop exchanges**: drag and drop messages carry offered formats and data.
-  See the [drag and drop guide]({{< relref "../guides/drag-and-drop.md" >}}).
+  See [`Event::DragDrop`](/api/uncurses/event/enum.Event.html#variant.DragDrop).
 - **Lifecycle**: `Resize` when the window changes, `FocusIn` and `FocusOut`,
   `Visibility` when the view becomes observable or hidden, and
   bracketed-paste events: `PasteStart`, `PasteChunk`, and `PasteEnd`.
 - **Replies**: answers to questions you asked the terminal, like
   `CursorPosition`, `BackgroundColor`, `PrimaryDeviceAttributes`, or
   `ColorScheme`. Capability probing is opt-in through
-  `program.query_capabilities(&[])?`; replies arrive on the same stream as user
-  input.
+  `probe.query_capabilities(&mut program, &[])?`; replies arrive on the same
+  stream as user input.
 - **Unknown**: anything the decoder recognizes the shape of but not the meaning,
   handed back as raw bytes rather than dropped.
 
@@ -78,21 +78,21 @@ timeout and reports whether something is ready, so you can interleave events
 with timers or other work. `try_read_event()` takes an already-decoded event
 without reading more input.
 
-`read_event()` and `try_read_event()` auto-observe what they return. That means
-ordinary reads update capability state, window size, terminal name, and
-render-affecting replies for you. Values the terminal only reports on request,
-such as the pixel sizes and the inline origin, are recorded the same way once
-you have asked for them.
+Reads return each event without changes. Replies to your requests, such as a
+pixel size or a cursor position, arrive as ordinary events, and your loop keeps
+the values it needs. Capability replies go to a record that you own; see
+[Capabilities]({{< relref "capabilities.md" >}}).
+
+Cursor and Primary DA replies carry no request ID. Keep one such request in
+flight at a time, so the next reply of that kind belongs to it. The
+[querying guide]({{< relref "../guides/querying-the-terminal.md" >}}) shows the
+pattern.
 
 ## The lower-level event source
 
 An `EventSource` wraps an input handle and owns the decoder. Use it directly
 when you are managing the terminal yourself, or when you need to share one
 decoder with async code through `Program::event_source()`.
-
-A read from a raw `EventSource`, a shared source, or `Program::event_stream()`
-bypasses the program's automatic observation. If you want tracking to stay
-current, feed each event to `program.observe_event(&event)?` yourself.
 
 ## Waking a blocked read
 
@@ -106,8 +106,8 @@ cleanly. No signals, no polling spin.
 If you would rather `await` events than block a thread, use
 `Program::event_stream()` behind the `async` feature. It returns a
 `futures_core::Stream` over the program's shared decoder, so events fit into a
-`select!` alongside your other futures. Pass each event to `observe_event` if
-you want the same tracking that `read_event()` gives you automatically. See the
+`select!` alongside your other futures. It yields the same events as
+`read_event()`. See the
 [`EventStream` guide]({{< relref "../guides/async-events.md" >}}) for the full
 async pattern.
 

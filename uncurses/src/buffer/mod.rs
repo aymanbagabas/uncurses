@@ -25,11 +25,10 @@
 //! ```rust,ignore
 //! use uncurses::buffer::{Buffer, Surface, SurfaceMut};
 //! use uncurses::cell::Cell;
-//! use uncurses::style::Style;
 //! use uncurses::layout::Position;
 //!
 //! let mut buf = Buffer::new(4, 2);
-//! buf.set_cell(Position::new(0, 0), &Cell::new("x", 1, Style::EMPTY));
+//! buf.set_cell(Position::new(0, 0), &Cell::new("x", 1));
 //! assert_eq!(buf.cell(Position::new(0, 0)).unwrap().content(), "x");
 //! ```
 //!
@@ -344,6 +343,14 @@ impl Buffer {
             return;
         }
 
+        if line[x].width() == 2 && cell.width() == 2 && x + 1 < width {
+            let mut continuation = Cell::CONTINUATION;
+            continuation.copy_style_from(cell);
+            line[x + 1] = continuation;
+            line[x].clone_from(cell);
+            return;
+        }
+
         // If we're overwriting a wide cell's continuation, blank the primary
         // cell that owns it, so the wide grapheme does not survive with one
         // half replaced. The branch above already returned for an incoming
@@ -363,7 +370,7 @@ impl Buffer {
                 // blanks so clearing it doesn't punch a hole in a colored
                 // background.
                 let mut blank = Cell::BLANK;
-                blank.set_style(line[pc].style());
+                blank.copy_style_from(&line[pc]);
                 line[pc..end].fill(blank);
             } else if line[pc].is_continuation() {
                 // Buffer is corrupted — just blank the single cell
@@ -376,7 +383,7 @@ impl Buffer {
             let w = line[x].width() as usize;
             let end = (x + w).min(width);
             let mut blank = Cell::BLANK;
-            blank.set_style(line[x].style());
+            blank.copy_style_from(&line[x]);
             line[x + 1..end].fill(blank);
         }
 
@@ -393,7 +400,7 @@ impl Buffer {
             // tail of a cell whose primary this branch then replaces.
             if x + cell_width > width {
                 let mut blank = Cell::BLANK;
-                blank.set_style(cell.style());
+                blank.copy_style_from(cell);
                 line[x] = blank;
                 return;
             }
@@ -404,13 +411,13 @@ impl Buffer {
                     let w = line[i].width() as usize;
                     let end = (i + w).min(width);
                     let mut blank = Cell::BLANK;
-                    blank.set_style(line[i].style());
+                    blank.copy_style_from(&line[i]);
                     line[i + 1..end].fill(blank);
                 }
                 // Continuations inherit the wide primary's style so the
                 // cell's bg/attributes are coherent across both columns.
                 let mut continuation = Cell::CONTINUATION;
-                continuation.set_style(cell.style());
+                continuation.copy_style_from(cell);
                 line[i] = continuation;
             }
         }
@@ -516,7 +523,7 @@ impl SurfaceMut for Buffer {
         let step = (cell.width() as u16).max(1);
         if step > 1 {
             let mut blank = Cell::BLANK;
-            blank.set_style(cell.style());
+            blank.copy_style_from(cell);
             // Stepped wide-cell fill: identical to the trait default.
             // Inlined here so the SurfaceMut::fill_rect dispatch goes
             // through this impl in both arms.
@@ -556,7 +563,7 @@ impl SurfaceMut for Buffer {
                 if !line[p].is_continuation() {
                     let pw = line[p].width() as usize;
                     let mut blank = Cell::BLANK;
-                    blank.set_style(line[p].style());
+                    blank.copy_style_from(&line[p]);
                     let end = (p + pw).min(lo);
                     line[p..end].fill(blank.clone());
                     // The same cell can also reach past `hi`, which is what
@@ -586,7 +593,7 @@ impl SurfaceMut for Buffer {
                     let pw = line[p].width() as usize;
                     let end = (p + pw).min(row_width);
                     let mut blank = Cell::BLANK;
-                    blank.set_style(line[p].style());
+                    blank.copy_style_from(&line[p]);
                     line[hi..end].fill(blank);
                 }
             }

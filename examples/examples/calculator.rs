@@ -3,13 +3,13 @@
 //!
 //! The interesting part is coordinate mapping. Terminals report mouse clicks
 //! in whole-screen cell coordinates, but an inline surface starts partway
-//! down the screen. [`Program::request_origin`] asks the terminal where the
-//! surface's top-left cell physically is, and the answer shows up as
-//! [`Program::origin`]; this asks once at startup and again on every resize,
-//! since a resize can move the surface. Each click is
-//! mapped into surface-local coordinates with [`Program::mouse_to_origin`]
-//! before hit-testing the buttons, the mouse-origin analogue of
-//! [`Program::mouse_pixels_to_cells`].
+//! down the screen. To find where the surface's top-left cell physically is,
+//! [`Program::request_origin`] moves the cursor there and requests the cursor position.
+//! The reply arrives as an ordinary cursor report. The loop counts its open
+//! origin requests, so it knows that the next report is for the origin, and
+//! passes that report to [`Program::set_origin`]. This asks once at startup and again on every
+//! resize, since a resize can move the surface. Each click is mapped into surface-local coordinates with
+//! [`Program::mouse_to_origin`] before hit-testing the buttons.
 //!
 //! Run with `cargo run --example calculator`. Click the buttons; press `q`,
 //! `Esc`, or `Ctrl-C` to quit.
@@ -17,7 +17,7 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, MouseButton};
+use uncurses::event::{Event, Key, KeyCode, MouseButton};
 use uncurses::layout::Rect;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
@@ -283,8 +283,6 @@ fn main() -> std::io::Result<()> {
     })?;
     let (cols, rows) = (program.screen().width(), program.screen().height());
     fit(program.screen_mut(), cols, rows);
-    // Ask where the surface sits, so mouse_to_origin has something to subtract.
-    program.request_origin()?;
     program.hide_cursor()?;
 
     let result = run(&mut program);
@@ -324,6 +322,11 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     let keys = buttons();
     let mut calc = Calc::default();
     let mut pressed: Option<usize> = None;
+    // Ask where the surface sits, so mouse_to_origin has something to subtract.
+    program.request_origin()?;
+    // This app sends no other cursor request, so each report answers one of
+    // these. Reports arrive in request order, so the last one is the newest.
+    let mut origin_requests = 1usize;
     render(program, &keys, &calc, pressed);
 
     loop {
@@ -344,10 +347,18 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             Event::MouseRelease(_) if pressed.take().is_some() => {
                 render(program, &keys, &calc, pressed);
             }
+            // A report on row 1 also spells modified F3, and that key comes
+            // just before the report. Drop F3 while a request is open.
+            Event::KeyPress(k) if origin_requests > 0 && k.code == KeyCode::F(3) => {}
+            Event::CursorPosition { position, .. } if origin_requests > 0 => {
+                origin_requests -= 1;
+                program.set_origin(position);
+            }
             Event::Resize(ws) => {
                 fit(program.screen_mut(), ws.col, ws.row);
                 // A resize can move the surface, so the origin is stale now.
                 program.request_origin()?;
+                origin_requests += 1;
                 render(program, &keys, &calc, pressed);
             }
             _ => {}
@@ -379,7 +390,7 @@ fn render(
 fn paint_display(screen: &mut Screen<Stdout>, text: &str, dx: u16) {
     let style = Style::default().fg(Color::BrightWhite).bg(Color::Black);
     let rect = Rect::new(dx, 0, BOARD_W, DISPLAY_H);
-    let blank = Cell::new(" ", 1, &style);
+    let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(rect, &blank);
     // Right-align the number, one cell of padding from the edge.
     let width = BOARD_W as usize;
@@ -407,7 +418,7 @@ fn paint_button(screen: &mut Screen<Stdout>, btn: &Button, label: &str, dx: u16,
     };
     let style = Style::default().fg(fg).bg(bg);
     let r = btn.rect(dx);
-    let blank = Cell::new(" ", 1, &style);
+    let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(r, &blank);
     // Center the label.
     let label_w = label.chars().count() as u16;

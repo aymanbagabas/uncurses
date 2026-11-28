@@ -41,12 +41,16 @@ impl Renderer {
         }
         let source = &front.line(y).unwrap()[start..end];
         let previous = &self.back_buf.line(y).unwrap()[start..end];
-        if !complete_clusters(source) || !complete_clusters(previous) {
+        if !complete_clusters(source) {
             return false;
         }
+        // Equal spans have the same valid clusters.
         let Some(mut first) = source.iter().zip(previous).position(|(a, b)| a != b) else {
             return true;
         };
+        if !complete_clusters(previous) {
+            return false;
+        }
         let mut last = source
             .iter()
             .zip(previous)
@@ -156,8 +160,9 @@ impl Renderer {
                             "unregistered placement cell",
                         ));
                     }
-                    self.back_buf
-                        .set_cell(pos, &Cell::new(" ", 1, new_cell.style()));
+                    let mut blank = Cell::BLANK;
+                    blank.copy_style_from(new_cell);
+                    self.back_buf.set_cell(pos, &blank);
                 } else {
                     self.back_buf.set_cell(pos, new_cell);
                 }
@@ -182,7 +187,7 @@ mod tests {
     use crate::style::Style;
 
     fn cell(c: &str) -> Cell {
-        Cell::new(c, 1, Style::EMPTY)
+        Cell::new(c, 1)
     }
 
     fn fill_row(buf: &mut RenderBuffer, y: u16, content: &str) {
@@ -197,16 +202,15 @@ mod tests {
         let mut front = RenderBuffer::new(2, 1);
         let style = crate::style::Style::new()
             .bold()
-            .bg(crate::color::Color::Blue)
-            .link("https://example.com", "");
+            .bg(crate::color::Color::Blue);
+        let link = crate::style::test_link("https://example.com", "");
         let mut placement = Cell::placement(1);
-        placement.set_style(&style);
+        placement.set_style(style);
+        placement.set_link(Some(link.clone()));
         front.set_cell((0, 0), &placement);
         renderer.sync_front(&mut front);
-        assert_eq!(
-            renderer.back_buf.cell((0, 0).into()),
-            Some(&Cell::new(" ", 1, style))
-        );
+        let expected = Cell::BLANK.with_style(style).with_link(link);
+        assert_eq!(renderer.back_buf.cell((0, 0).into()), Some(&expected));
     }
 
     #[test]
@@ -220,12 +224,12 @@ mod tests {
             } else {
                 &mut r.back_buf
             };
-            broken.set_cell((1, 0), &Cell::new("wide", 4, Style::EMPTY));
+            broken.set_cell((1, 0), &Cell::new("wide", 4));
             let continuation_style = Style::new().bg(crate::color::Color::Blue);
             broken
                 .cell_mut((2, 0))
                 .unwrap()
-                .set_style(&continuation_style);
+                .set_style(continuation_style);
             broken.buffer.resize(3, 1);
             broken.buffer.resize(8, 1);
             assert_eq!(broken.cell((1, 0).into()).unwrap().width(), 4);
@@ -238,7 +242,7 @@ mod tests {
             expected[0] = cell("L");
             expected[7] = cell("R");
             if broken_front {
-                expected[1] = Cell::new("wide", 4, Style::EMPTY);
+                expected[1] = Cell::new("wide", 4);
                 expected[2..5].fill(Cell::CONTINUATION);
                 expected[2].set_style(continuation_style);
             }
@@ -257,13 +261,12 @@ mod tests {
         let mut r = Renderer::new();
         {
             let mut front = RenderBuffer::new(4, 1);
-            let source = Cell::new(
-                text.as_str(),
-                1,
-                crate::style::Style::new()
-                    .fg(crate::color::Color::Green)
-                    .link("https://example.test", "id=owned"),
-            );
+            let mut source = Cell::new(text.as_str(), 1)
+                .with_style(crate::style::Style::new().fg(crate::color::Color::Green));
+            source.set_link(Some(crate::style::test_link(
+                "https://example.test",
+                "id=owned",
+            )));
             front.set_cell((0, 0), &source);
             r.sync_front(&mut front);
             front.set_cell((0, 0), &Cell::BLANK);
@@ -288,14 +291,14 @@ mod tests {
         let mut renderer = Renderer::new();
         let mut front = RenderBuffer::new(3, 1);
         let style = crate::style::Style::new().bold();
-        front.set_cell((1, 0), &Cell::new("\u{754c}", 2, &style));
+        front.set_cell((1, 0), &Cell::new("\u{754c}", 2).with_style(style));
         renderer.sync_front(&mut front);
 
         front.resize(2, 1);
         renderer.sync_front(&mut front);
         assert_eq!(
             renderer.back_buf.cell((1, 0).into()),
-            Some(&Cell::new(" ", 1, style))
+            Some(&Cell::BLANK.with_style(style))
         );
     }
 
@@ -411,7 +414,7 @@ mod tests {
         let mut r = Renderer::new();
         let mut front = RenderBuffer::new(10, 1);
         // Wide CJK cell at col 0; col 1 is its continuation.
-        let wide = Cell::new("漢", 2, Style::EMPTY);
+        let wide = Cell::new("漢", 2);
         front.set_cell((0, 0), &wide);
         front.set_cell((3, 0), &cell("a"));
         r.sync_front(&mut front);

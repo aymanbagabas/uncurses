@@ -21,6 +21,9 @@ pub(super) enum ParseResult {
     /// A complete sequence was recognized; `usize` is the number of
     /// input bytes consumed.
     Event(Event, usize),
+    /// A complete sequence that has two readings, emitted in this order.
+    /// Standard cursor position reports on row 1 also spell modified F3.
+    Pair(Event, Event, usize),
     /// The prefix is the start of a valid sequence but the rest of the
     /// sequence hasn't arrived yet. The driver should hand more bytes
     /// to the decoder before retrying.

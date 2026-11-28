@@ -48,7 +48,8 @@ pub enum Profile {
     ///
     /// Used for non-TTY output and terminals that should not receive escape
     /// sequences. Color conversion returns `None`; callers that convert whole
-    /// styles generally drop colors, attributes, underline state, and links.
+    /// styles drop colors, attributes, and underline state.
+    /// Renderers and surface encoders also suppress hyperlinks.
     Disabled,
     /// ASCII/no-color profile where text decoration is still allowed.
     ///
@@ -80,6 +81,7 @@ impl Profile {
     /// `None` for [`Profile::Disabled`] or [`Profile::Ascii`]. `TrueColor`
     /// preserves the original value; `Ansi256` and `Ansi` resolve the input to
     /// RGB and quantize to the nearest supported palette.
+    #[inline]
     pub fn convert(self, color: Color) -> Option<Color> {
         use super::convert::*;
         match self {

@@ -31,14 +31,19 @@ pub(crate) fn compressed(previous: &Cell, current: &Cell) -> Option<Cell> {
         && ch == ph
         && current.style().fg == previous.style().fg
         && current.style().underline_color == previous.style().underline_color)
-        .then(|| Cell::new("\u{10eeee}", 1, current.style()))
+        .then(|| {
+            let mut cell = Cell::new("\u{10eeee}", 1).with_style(current.style());
+            cell.set_link(current.link().cloned());
+            cell
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use uncurses::color::Color;
-    use uncurses::style::Style;
+    use uncurses::style::{Link, Style};
 
     fn placeholder(y: usize, x: usize, high: Option<usize>) -> Cell {
         let table = KITTY_PLACEHOLDER_DIACRITICS;
@@ -46,7 +51,7 @@ mod tests {
         if let Some(high) = high {
             text.push(table[high]);
         }
-        Cell::new(&text, 1, Style::EMPTY)
+        Cell::new(&text, 1)
     }
 
     #[test]
@@ -54,13 +59,20 @@ mod tests {
         let first = placeholder(2, 4, Some(3));
         let next = placeholder(2, 5, Some(3));
         assert_eq!(compressed(&first, &next).unwrap().content(), "\u{10eeee}");
+        let link = Arc::new(Link {
+            url: "https://example.test".into(),
+            params: String::new(),
+        });
+        let mut linked = next.clone();
+        linked.set_link(Some(link.clone()));
+        assert_eq!(compressed(&first, &linked).unwrap().link(), Some(&link));
         let mut colored = first.clone();
         colored.set_style(Style::new().fg(Color::Red));
         let mut underlined = first.clone();
         underlined.set_style(Style::new().underline_color(Color::Red));
         for previous in [
             Cell::BLANK,
-            Cell::new("\u{10eeee}", 1, Style::EMPTY),
+            Cell::new("\u{10eeee}", 1),
             placeholder(1, 4, Some(3)),
             placeholder(2, 3, Some(3)),
             placeholder(2, 4, Some(2)),

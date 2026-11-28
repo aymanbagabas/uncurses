@@ -11,7 +11,7 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Capabilities, Probe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
@@ -20,9 +20,11 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     program.autoresize()?;
+    let probe = Probe::default();
+    let mut reports = Capabilities::default();
+    let mut waiting_for_reports = false;
     loop {
         let selected = program.state();
-        let reports = program.capabilities();
         let alternate = selected.alt_screen();
         let keyboard = match selected.kitty_keyboard() {
             None => "undecided",
@@ -36,6 +38,11 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
             format!("reported keyboard: {:?}", reports.kitty_keyboard()),
             format!("reported resize: {:?}", reports.mode(Mode::IN_BAND_RESIZE)),
+            if waiting_for_reports {
+                "reports: waiting for terminal".to_owned()
+            } else {
+                "reports: press r to query".to_owned()
+            },
         ];
         let screen = program.screen_mut();
         screen.clear();
@@ -43,7 +50,12 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             screen.set_str((0, row as u16), line, Style::default());
         }
         screen.render()?;
-        match program.read_event()? {
+        let event = program.read_event()?;
+        if reports.record(&event) {
+            waiting_for_reports = false;
+            program.apply_capabilities(&probe, &reports)?;
+        }
+        match event {
             Event::KeyPress(Key {
                 code: KeyCode::Char('q'),
                 ..
@@ -74,7 +86,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 if alternate {
                     program.exit_alt_screen()?;
                     let width = program.screen().size().width;
-                    program.screen_mut().resize((width, 6));
+                    program.screen_mut().resize((width, lines.len() as u16));
                 } else {
                     program.enter_alt_screen()?;
                     program.autoresize()?;
@@ -84,8 +96,10 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 code: KeyCode::Char('r'),
                 ..
             }) => {
-                program.request_kitty_keyboard()?;
-                program.request_mode(Mode::IN_BAND_RESIZE)?;
+                if !waiting_for_reports {
+                    reports = probe.query_capabilities(program, &[])?;
+                    waiting_for_reports = true;
+                }
             }
             Event::Resize(_) => program.autoresize()?,
             _ => {}
