@@ -1,10 +1,9 @@
 //! Cell-diff renderer and terminal byte planner.
 //!
-//! The renderer turns a desired [`RenderBuffer`] into the shortest safe
+//! The renderer turns a desired `RenderBuffer` into the shortest safe
 //! sequence of terminal bytes it can produce for the configured
-//! [`Optimizations`]. Most applications use it through
-//! [`crate::screen::Screen`]; direct access is useful for lower-level
-//! integrations and renderer-focused tests.
+//! [`Optimizations`]. Applications use it through [`crate::screen::Screen`].
+//! The public [`cost`] module exposes sequence predictors.
 //!
 //! ## Diff pipeline
 //!
@@ -39,6 +38,8 @@
 //! cells as an overwrite advance. Forward tabs use the terminal's true
 //! next tab stop, not a right-edge-clamped value, so a tab is never
 //! chosen unless it lands at or before the target column.
+//! Sequence predictors live in [`cost`]. The cursor planner owns
+//! cell-aware overwrite costs beside their emission walk.
 //!
 //! ```text
 //! from ─▶ prefix? ─▶ vertical leg ─▶ horizontal leg ─▶ to
@@ -68,6 +69,7 @@ pub(crate) mod buffer;
 pub(crate) mod caps;
 pub(crate) mod color_cache;
 mod commit;
+pub mod cost;
 pub(crate) mod cursor;
 #[cfg(test)]
 mod cursor_planner_tests;
@@ -98,6 +100,6 @@ mod render_tests;
 #[path = "tests/optimizations_golden.rs"]
 mod optimizations_golden;
 
-pub use buffer::RenderBuffer;
+pub(crate) use buffer::RenderBuffer;
 pub use caps::Optimizations;
-pub use state::Renderer;
+pub(crate) use state::Renderer;
