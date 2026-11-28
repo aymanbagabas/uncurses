@@ -78,21 +78,13 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
 fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_enabled: bool) {
     screen.clear();
     let dim = Style::default().fg(Color::BrightBlack);
-    screen.set_str(
-        (0, 0),
-        "Paste some text. F2: idle timeout. q quits.",
-        dim.clone(),
-    );
+    screen.set_str((0, 0), "Paste some text. F2: idle timeout. q quits.", dim);
     let setting = if timeout_enabled {
         "2 seconds"
     } else {
         "disabled"
     };
-    screen.set_str(
-        (0, 1),
-        &format!("Paste idle timeout: {setting}"),
-        dim.clone(),
-    );
+    screen.set_str((0, 1), &format!("Paste idle timeout: {setting}"), dim);
 
     match last {
         None => {
@@ -112,7 +104,7 @@ fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_en
                 if row >= height {
                     break;
                 }
-                screen.set_str((0, row), line, body.clone());
+                screen.set_str((0, row), line, body);
             }
         }
     }

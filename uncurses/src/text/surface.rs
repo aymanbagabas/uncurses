@@ -632,17 +632,14 @@ mod tests {
         }
 
         for text in ["A", "A\u{301}"] {
-            let expected = Cell::new(
-                text,
-                1,
-                Style::new()
-                    .fg(Color::Green)
-                    .link("https://example.test/override", ""),
-            );
+            let expected = Cell::new(text, 1, Style::new().fg(Color::Green));
             let mut surface = ReadThrough {
                 inherited: expected.clone(),
                 local: None,
             };
+            surface
+                .inherited
+                .set_link(Some(crate::style::test_link("https://old", "")));
             assert_eq!(
                 surface.set_str((0, 0), text, expected.style()),
                 Position::new(1, 0)
@@ -654,9 +651,7 @@ mod tests {
 
     #[test]
     fn literal_shortcuts_preserve_general_positions_and_cells() {
-        let style = Style::new()
-            .fg(Color::Green)
-            .link("https://example.test", "");
+        let style = Style::new().fg(Color::Green);
         let mut initial = Buffer::new(8, 3);
         initial.set((2, 1), &Cell::new("界", 2, Style::EMPTY));
         for mode in [WidthMode::Wc, WidthMode::Grapheme] {
@@ -728,10 +723,15 @@ mod tests {
         let mut buffer = TextBuffer::new(4, 1);
         {
             let borrowed = expected.clone();
-            let style = Style::new()
-                .fg(Color::Green)
-                .link("https://example.test", "id=owned");
-            assert_eq!(buffer.set_str((0, 0), &borrowed, &style), (1, 0).into());
+            let style = Style::new().fg(Color::Green);
+            assert_eq!(buffer.set_str((0, 0), &borrowed, style), (1, 0).into());
+            buffer
+                .cell_mut((0, 0).into())
+                .unwrap()
+                .set_link(Some(crate::style::test_link(
+                    "https://example.test",
+                    "id=owned",
+                )));
         }
         let cell = buffer.cell((0, 0).into()).unwrap();
         assert_eq!(cell.content(), expected);
@@ -741,6 +741,7 @@ mod tests {
         let cell = buffer.cell((0, 0).into()).unwrap();
         assert_eq!(cell.content(), "x");
         assert_eq!(cell.style(), Style::EMPTY);
+        assert!(cell.link().is_none());
     }
 
     /// `right()` is exclusive and saturates at `u16::MAX`, so a row that ends

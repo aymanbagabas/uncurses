@@ -1,59 +1,47 @@
 //! Style diffing for compact visual transitions.
 //!
-//! A diff compares two [`Style`] values and emits only what changed to move
-//! the terminal from `from` to `to`. [`write_style_diff`] emits both deltas:
-//! the SGR delta (a single `CSI … m` sequence) followed by the OSC 8 hyperlink
-//! delta. SGR and OSC 8 are independent terminal state machines, so each is
-//! written only when its own state changed.
+//! [`write_style_diff`] compares visual [`Style`] values and emits their SGR delta.
+//! [`write_link_diff`] compares borrowed links and emits their OSC 8 delta.
+//! Each function writes only when its own state changes.
 //!
-//! [`write_sgr_diff`] is the SGR-only core: it compares just the SGR-relevant
-//! fields and ignores hyperlinks. It uses targeted reset parameters when
+//! The SGR core uses targeted reset parameters when
 //! possible (`22`, `23`, `24`, `25`, `27`, `28`, `29`, `39`, `49`, `59`) and
 //! falls back to a full reset only when transitioning to an SGR-empty style.
 
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use super::sgr::{
     RESET, SgrSeq, push_bg_params, push_fg_params, push_sep, push_underline_color_params,
 };
 use super::{AttrFlags, Style, UnderlineStyle};
 
-/// Write the compact visual transition from `from` to `to`.
-///
-/// This emits both the SGR delta (a single `CSI … m` sequence) and the OSC 8
-/// hyperlink delta, in that order, so it captures the full visible difference
-/// between two [`Style`] values including their hyperlinks. SGR and OSC 8 are
-/// independent terminal state machines; this writes whichever of them changed.
-///
-/// Returns `Ok(true)` if any bytes were written and `Ok(false)` if `from` and
-/// `to` are visually identical (same SGR state and same link).
-///
-/// The function returns I/O errors from `w` and does not panic.
-pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
-    let wrote_sgr = write_sgr_diff(w, from, to)?;
-
-    let wrote_link = from.link != to.link;
+/// Write an OSC 8 transition from borrowed hyperlink values.
+pub(crate) fn write_link_diff<W: Write>(
+    w: &mut W,
+    from: Option<&Arc<super::Link>>,
+    to: Option<&Arc<super::Link>>,
+) -> io::Result<bool> {
+    let wrote_link = from != to;
     if wrote_link {
-        match to.link.as_deref() {
+        match to {
             Some(link) => crate::ansi::hyperlink::write_hyperlink(w, &link.url, &link.params)?,
             None => w.write_all(crate::ansi::hyperlink::HYPERLINK_RESET)?,
         }
     }
 
-    Ok(wrote_sgr || wrote_link)
+    Ok(wrote_link)
 }
 
 /// Write a compact SGR sequence that transitions from `from` to `to`.
 ///
 /// Returns `Ok(true)` if any bytes were written and `Ok(false)` if the two
 /// styles have identical SGR state. The emitted bytes, when present, are one
-/// `CSI … m` sequence. Hyperlinks (OSC 8) are orthogonal to SGR and ignored
-/// here; [`write_style_diff`] layers the link delta on top.
+/// `CSI ... m` sequence. [`write_link_diff`] handles the separate OSC 8 delta.
 ///
 /// The function returns I/O errors from `w` and does not panic.
-fn write_sgr_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
-    let from_sgr = sgr_eq(from, to);
-    if from_sgr {
+pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
+    if from == to {
         return Ok(false);
     }
 
@@ -196,12 +184,12 @@ fn write_sgr_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<b
 ///
 /// [`Profile::Disabled`](crate::color::Profile::Disabled) returns a fully
 /// empty style. [`Profile::Ascii`](crate::color::Profile::Ascii) preserves
-/// non-color state (attributes, underline style, and link) while clearing all
+/// non-color state (attributes and underline style) while clearing all
 /// colors. Color-capable profiles downsample foreground, background, and
 /// underline colors through [`Profile::convert`](crate::color::Profile::convert)
 /// and preserve the rest of the style.
 ///
-/// The conversion consumes the style and reuses its hyperlink allocation.
+/// Hyperlink state stays separate from this visual conversion.
 pub(crate) fn convert_style(style: Style, profile: crate::color::Profile) -> Style {
     use crate::color::Profile;
     match profile {
@@ -219,18 +207,6 @@ pub(crate) fn convert_style(style: Style, profile: crate::color::Profile) -> Sty
             ..style
         },
     }
-}
-
-/// Whether two styles are equal in their SGR-relevant fields (colors,
-/// attributes, underline). Hyperlinks are ignored, they are emitted
-/// via OSC 8 separately from SGR, so a hyperlink-only change doesn't
-/// require any SGR transition.
-fn sgr_eq(a: &Style, b: &Style) -> bool {
-    a.fg == b.fg
-        && a.bg == b.bg
-        && a.underline_color == b.underline_color
-        && a.underline == b.underline
-        && a.attrs == b.attrs
 }
 
 #[cfg(test)]
@@ -372,8 +348,10 @@ mod tests {
     fn test_diff_adds_hyperlink_after_sgr() {
         let mut buf = Vec::new();
         let from = Style::default();
-        let to = Style::default().bold().link("https://example.com", "");
+        let to = Style::default().bold();
         let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
+        let link = super::super::test_link("https://example.com", "");
+        assert!(write_link_diff(&mut buf, None, Some(&link)).unwrap());
         assert!(wrote);
         // SGR opener first, then OSC 8 hyperlink start.
         assert_eq!(buf, b"\x1b[1m\x1b]8;;https://example.com\x1b\\");
@@ -384,9 +362,8 @@ mod tests {
         // Same SGR state, only the link differs: the old SGR-only diff would
         // have emitted nothing. The combined diff must still toggle OSC 8.
         let mut buf = Vec::new();
-        let from = Style::default().bold();
-        let to = Style::default().bold().link("https://example.com", "");
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
+        let link = super::super::test_link("https://example.com", "");
+        let wrote = write_link_diff(&mut buf, None, Some(&link)).unwrap();
         assert!(wrote);
         assert_eq!(buf, b"\x1b]8;;https://example.com\x1b\\");
     }
@@ -394,9 +371,8 @@ mod tests {
     #[test]
     fn test_diff_removes_hyperlink() {
         let mut buf = Vec::new();
-        let from = Style::default().link("https://example.com", "");
-        let to = Style::default();
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
+        let link = super::super::test_link("https://example.com", "");
+        let wrote = write_link_diff(&mut buf, Some(&link), None).unwrap();
         assert!(wrote);
         // No SGR change, only the OSC 8 terminator.
         assert_eq!(buf, b"\x1b]8;;\x1b\\");
@@ -405,8 +381,9 @@ mod tests {
     #[test]
     fn test_diff_identical_link_writes_nothing() {
         let mut buf = Vec::new();
-        let s = Style::default().bold().link("https://example.com", "");
-        let wrote = write_style_diff(&mut buf, &s, &s).unwrap();
+        let a = super::super::test_link("https://example.com", "");
+        let b = Arc::new((*a).clone());
+        let wrote = write_link_diff(&mut buf, Some(&a), Some(&b)).unwrap();
         assert!(!wrote);
         assert!(buf.is_empty());
     }

@@ -66,12 +66,14 @@ back.
 
 Construct a cell with `Cell::new` and specify its content, width, and style.
 Use `style()` to read or copy its style.
-Use `set_style()` to change an existing cell:
+Use `set_style()` to change an existing cell.
+This sample targets the current source checkout:
 
 ```rust
+use std::sync::Arc;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::style::Style;
+use uncurses::style::{Link, Style};
 
 fn main() {
     let mut cell = Cell::new(
@@ -79,9 +81,12 @@ fn main() {
         1,
         Style::default()
             .bold()
-            .fg(Color::Green)
-            .link("https://example.com", ""),
+            .fg(Color::Green),
     );
+    cell.set_link(Some(Arc::new(Link {
+        url: "https://example.com".into(),
+        params: String::new(),
+    })));
     assert_eq!(cell.width(), 1);
     assert_eq!(cell.style().fg, Some(Color::Green));
 
@@ -89,11 +94,18 @@ fn main() {
     style.bg = Some(Color::Blue);
     cell.set_style(style);
     assert_eq!(cell.style().bg, Some(Color::Blue));
+    assert_eq!(cell.link().unwrap().url, "https://example.com");
+    cell.set_link(None);
+    assert!(cell.link().is_none());
 
     let wide = Cell::new("世", 2, Style::EMPTY);
     assert_eq!(wide.width(), 2);
 }
 ```
+
+`Style` is a small, copyable visual value. A cell stores its shared hyperlink
+separately. `set_style()` preserves that link. `link()` borrows the shared
+handle, and `set_link(None)` clears it.
 
 Measure the width rather than guessing it: `WidthMode::grapheme_width` gives
 the number the terminal will advance, and passing that keeps the grid and the

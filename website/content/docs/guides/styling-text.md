@@ -4,14 +4,14 @@ weight: 3
 ---
 
 Every bit of text you draw carries a `Style`: foreground and background color,
-attributes like bold and italic, an underline shape and color, and optionally an
-OSC 8 hyperlink. You build a style with chained methods and hand it to whatever
+attributes like bold and italic, and an underline shape and color.
+You build a style with chained methods and hand it to whatever
 paints the text.
 
 ## Building a style
 
 `Style::new()` (or `Style::default()`) starts empty: no color, no attributes, no
-underline, and no link. Builder methods return an updated style, so you chain
+underline. Builder methods return an updated style, so you chain
 only what you want.
 
 ```rust
@@ -135,34 +135,52 @@ base you hand it, so calls never bleed into each other.
 
 ## Hyperlinks
 
-A `Style` can carry an OSC 8 hyperlink with `Style::link`. Any rendered cell
-whose style has a link becomes clickable in terminals that support OSC 8.
+This sample targets the current source checkout.
+A cell stores its OSC 8 hyperlink separately from its visual `Style`.
+Use `Cell::set_link` to move a shared `Arc<Link>` into a cell.
+`Cell::link` borrows that handle. `set_style` preserves the link.
+Use `set_link(None)` to clear it.
 
 ```rust
+use std::sync::Arc;
+use uncurses::buffer::{SurfaceMut, TextBuffer};
+use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::screen::Screen;
-use uncurses::style::Style;
-use uncurses::text::TextSurface;
+use uncurses::style::{Link, Style};
+use uncurses::text::{Encode, Painter, TextSurface};
 
-let mut screen = Screen::new(Vec::new(), (30, 6));
-let docs = Style::new()
-    .underline()
-    .fg(Color::BrightBlue)
-    .link("https://github.com/aymanbagabas/uncurses", "");
+let mut buffer = TextBuffer::new(30, 2);
+let docs = Style::new().underline().fg(Color::BrightBlue);
+let mut cell = Cell::new("D", 1, docs);
+cell.set_link(Some(Arc::new(Link {
+    url: "https://github.com/aymanbagabas/uncurses".into(),
+    params: "id=docs".into(),
+})));
+cell.set_style(docs.bold());
+assert!(cell.link().is_some());
+buffer.set_cell((0, 0).into(), &cell);
+cell.set_link(None);
+buffer.set_cell((1, 0).into(), &cell);
 
-screen.set_str((2, 5), "uncurses on GitHub", docs);
+Painter::new(&mut buffer).set_str(
+    (0, 1),
+    "\x1b]8;id=docs;https://github.com/aymanbagabas/uncurses\x1b\\uncurses\x1b]8;;\x1b\\",
+    docs,
+);
+let mut output = Vec::new();
+buffer.encode(&mut output).unwrap();
 ```
 
-The second argument is the OSC 8 parameter string, usually left empty. A
-nonempty value such as `id=docs` asks terminals that support it to treat
-separate runs as parts of the same link. That can help when a link wraps across
-lines; the exact presentation is terminal-dependent.
+`Link::params` holds the OSC 8 parameter string, usually empty.
+`id=docs` lets capable terminals group separate runs as one link.
+`Painter` parses OSC 8 in strings, as the second row shows.
+An SGR reset preserves the active link until an OSC 8 close sequence.
+Each paint call starts without a link.
 
 ## Styling plain output
 
 Off the grid, a `Style` also implements `Display`: formatting it writes the
-opener, which is any SGR sequence plus an OSC 8 start if the style carries a
-link. The alternate form `{style:#}` writes that style's closer, so styled
+SGR opener. The alternate form `{style:#}` writes that style's closer, so styled
 `println!` follows an open/close pattern with a single value:
 
 ```rust
@@ -178,8 +196,8 @@ the opener to the closer, so `{bold:#}` means "close this style".
 {{< /callout >}}
 
 The opener is additive, so an empty style writes nothing. The closer only emits
-what it needs: an SGR-only style closes with `CSI m`, while a linked style also
-writes the OSC 8 terminator. The closer resets that span to defaults; it does
+what it needs: a visual style closes with `CSI m`.
+The closer resets that span to defaults; it does
 not restore an outer style or the terminal's previous state.
 
 This works with any `io::Write` too, since `write!` forwards `Display`:

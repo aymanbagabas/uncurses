@@ -189,7 +189,7 @@ mod tests {
             broken
                 .cell_mut((2, 0))
                 .unwrap()
-                .set_style(&continuation_style);
+                .set_style(continuation_style);
             broken.buffer.resize(3, 1);
             broken.buffer.resize(8, 1);
             assert_eq!(broken.cell((1, 0).into()).unwrap().width(), 4);
@@ -221,13 +221,15 @@ mod tests {
         let mut r = Renderer::new();
         {
             let mut front = RenderBuffer::new(4, 1);
-            let source = Cell::new(
+            let mut source = Cell::new(
                 text.as_str(),
                 1,
-                crate::style::Style::new()
-                    .fg(crate::color::Color::Green)
-                    .link("https://example.test", "id=owned"),
+                crate::style::Style::new().fg(crate::color::Color::Green),
             );
+            source.set_link(Some(crate::style::test_link(
+                "https://example.test",
+                "id=owned",
+            )));
             front.set_cell((0, 0), &source);
             r.sync_front(&mut front);
             front.set_cell((0, 0), &Cell::BLANK);

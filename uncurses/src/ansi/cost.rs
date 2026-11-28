@@ -291,9 +291,20 @@ pub(crate) fn crossable_under_every_policy(content: &str, want: usize) -> bool {
 /// The renderer decides eligibility the same way when it emits the move,
 /// and the two have to agree or the planner picks a move it cannot
 /// produce.
+/// The public cost helper assumes an unlinked pen with the supplied visual style.
 pub fn overwrite_cost(
     line: &[crate::cell::Cell],
     style: &crate::style::Style,
+    from: u16,
+    to: u16,
+) -> Option<usize> {
+    overwrite_cost_with_link(line, style, None, from, to)
+}
+
+pub(crate) fn overwrite_cost_with_link(
+    line: &[crate::cell::Cell],
+    style: &crate::style::Style,
+    link: Option<&std::sync::Arc<crate::style::Link>>,
     from: u16,
     to: u16,
 ) -> Option<usize> {
@@ -319,7 +330,7 @@ pub fn overwrite_cost(
     while i < to {
         let cell = &line[i];
         if !cell.is_continuation() {
-            if !cell.matches_style(style) {
+            if !cell.matches_style(style, link) {
                 return None;
             }
             let content = cell.content();

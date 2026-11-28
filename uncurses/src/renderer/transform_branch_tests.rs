@@ -242,9 +242,10 @@ fn transform_osc8_link_open_and_close() {
     let mut renderer = renderer(width, 1, Optimizations::none());
     renderer.cur_buf = Some(RenderBuffer::new(width, 1));
 
-    let linked_style = Style::default().link("https://example.test", "");
+    let mut linked_cell = Cell::new("L", 1, Style::EMPTY);
+    linked_cell.set_link(Some(crate::style::test_link("https://example.test", "")));
     let mut linked_buf = RenderBuffer::new(width, 1);
-    linked_buf.set_cell((0, 0), &Cell::new("L", 1, linked_style));
+    linked_buf.set_cell((0, 0), &linked_cell);
     let open = transform_output(&mut renderer, &linked_buf);
     assert!(
         open.windows(b"\x1b]8;;https://example.test\x1b\\L".len())
@@ -266,9 +267,7 @@ fn transform_osc8_link_open_and_close() {
 #[test]
 fn reset_pen_closes_osc8_and_emits_sgr_reset() {
     let mut renderer = renderer(10, 1, Optimizations::none());
-    renderer
-        .cur
-        .set_style(Style::default().link("https://example.test", ""));
+    renderer.cur.link = Some(crate::style::test_link("https://example.test", ""));
 
     let mut out = Vec::new();
     renderer.reset_pen(&mut out).unwrap();
@@ -279,7 +278,7 @@ fn reset_pen_closes_osc8_and_emits_sgr_reset() {
         std::str::from_utf8(&out)
     );
     assert!(
-        renderer.cur.style().link.is_none(),
+        renderer.cur.link.is_none(),
         "link tracking should be cleared after reset_pen"
     );
 }

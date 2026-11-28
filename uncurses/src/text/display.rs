@@ -37,7 +37,7 @@ use crate::buffer::Surface;
 use crate::color::Profile;
 use crate::layout::Position;
 use crate::style::Style;
-use crate::style::diff::{convert_style, write_style_diff};
+use crate::style::diff::{convert_style, write_link_diff, write_style_diff};
 
 /// Serialize a [`Surface`] into escape sequences and text.
 ///
@@ -170,7 +170,8 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
             surface.cell(Position::new(x, y)).is_some_and(|cell| {
                 !cell.is_blank()
                     || (profile != Profile::Disabled
-                        && !convert_style(cell.style(), profile).is_empty())
+                        && (!convert_style(cell.style(), profile).is_empty()
+                            || cell.link().is_some()))
             })
         });
         let Some(last_visible) = last_visible else {
@@ -179,7 +180,8 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
         };
 
         // The pen starts each row in the default style with no open link.
-        let mut pen = default.clone();
+        let mut pen = default;
+        let mut link = None;
         for x in bounds.x..=last_visible {
             let Some(cell) = surface.cell(Position::new(x, y)) else {
                 continue;
@@ -195,7 +197,10 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
             if profile != Profile::Disabled {
                 let to = convert_style(cell.style(), profile);
                 write_style_diff(w, &pen, &to)?;
+                let to_link = cell.link();
+                write_link_diff(w, link, to_link)?;
                 pen = to;
+                link = to_link;
             }
             w.write_all(cell.draw_bytes())?;
         }
@@ -203,6 +208,7 @@ fn encode_surface<S: Surface + ?Sized, W: Write>(
         // Return the row to the default style, closing any open SGR state and
         // hyperlink so the next row starts clean.
         write_style_diff(w, &pen, &default)?;
+        write_link_diff(w, link, None)?;
     }
 
     Ok(())
@@ -223,8 +229,8 @@ mod tests {
     fn styled_run_emits_one_opener_and_a_trailing_reset() {
         let mut buf = Buffer::new(2, 1);
         let bold = Style::new().bold();
-        buf.set_cell((0, 0).into(), &Cell::new("h", 1, &bold));
-        buf.set_cell((1, 0).into(), &Cell::new("i", 1, &bold));
+        buf.set_cell((0, 0).into(), &Cell::new("h", 1, bold));
+        buf.set_cell((1, 0).into(), &Cell::new("i", 1, bold));
 
         let out = buf.display().to_string();
         // The run shares a style, so the opener appears once before the text
@@ -317,13 +323,28 @@ mod tests {
     }
 
     #[test]
+    fn linked_trailing_spaces_close_at_each_row() {
+        let mut buf = Buffer::new(4, 2);
+        let mut space = Cell::BLANK;
+        space.set_link(Some(crate::style::test_link("https://x", "")));
+        for y in 0..2 {
+            buf.set_cell((1, y).into(), &space);
+        }
+        assert_eq!(
+            buf.display().to_string(),
+            " \x1b]8;;https://x\x1b\\ \x1b]8;;\x1b\\\r\n \x1b]8;;https://x\x1b\\ \x1b]8;;\x1b\\"
+        );
+        assert_eq!(buf.display_with(Profile::Disabled).to_string(), "\r\n");
+    }
+
+    #[test]
     fn styled_trailing_space_is_not_trimmed() {
         use crate::color::Color;
         let mut buf = Buffer::new(3, 1);
         buf.set_cell((0, 0).into(), &Cell::new("a", 1, Style::EMPTY));
         // A trailing space with a background is visible, so it survives.
         let bg = Style::new().bg(Color::Red);
-        buf.set_cell((2, 0).into(), &Cell::new(" ", 1, &bg));
+        buf.set_cell((2, 0).into(), &Cell::new(" ", 1, bg));
         // "a", a positional blank, then the bg-styled space, then reset.
         assert_eq!(buf.display().to_string(), "a \x1b[41m \x1b[m");
     }
@@ -333,10 +354,12 @@ mod tests {
         use crate::color::{Color, Profile};
         let mut buf = Buffer::new(3, 1);
         buf.set_cell((0, 0).into(), &Cell::new("a", 1, Style::EMPTY));
-        let bg = Style::new()
-            .bg(Color::Red)
-            .link("https://example.test/tail", "");
-        buf.set_cell((2, 0).into(), &Cell::new(" ", 1, &bg));
+        let mut tail = Cell::new(" ", 1, Style::new().bg(Color::Red));
+        tail.set_link(Some(crate::style::test_link(
+            "https://example.test/tail",
+            "",
+        )));
+        buf.set_cell((2, 0).into(), &tail);
         // Under Disabled the background is dropped, so the trailing space is
         // unstyled and gets trimmed along with the interior blank.
         assert_eq!(buf.display_with(Profile::Disabled).to_string(), "a");
@@ -346,12 +369,15 @@ mod tests {
     fn profile_disabled_drops_all_styling() {
         use crate::color::{Color, Profile};
         let mut buf = Buffer::new(2, 1);
-        let styled = Style::new()
-            .bold()
-            .fg(Color::Red)
-            .link("https://example.test/text", "");
-        buf.set_cell((0, 0).into(), &Cell::new("h", 1, &styled));
-        buf.set_cell((1, 0).into(), &Cell::new("i", 1, &styled));
+        let styled = Style::new().bold().fg(Color::Red);
+        for (x, text) in ["h", "i"].into_iter().enumerate() {
+            let mut cell = Cell::new(text, 1, styled);
+            cell.set_link(Some(crate::style::test_link(
+                "https://example.test/text",
+                "",
+            )));
+            buf.set_cell((x as u16, 0).into(), &cell);
+        }
         // Disabled strips every escape: only the text remains.
         assert_eq!(buf.display_with(Profile::Disabled).to_string(), "hi");
     }
@@ -363,7 +389,7 @@ mod tests {
         // A pure-red 24-bit color quantizes to the nearest palette entry,
         // xterm bright red (SGR 91), under Ansi.
         let red = Style::new().fg(Color::Rgb(255, 0, 0));
-        buf.set_cell((0, 0).into(), &Cell::new("x", 1, &red));
+        buf.set_cell((0, 0).into(), &Cell::new("x", 1, red));
         let out = buf.display_with(Profile::Ansi).to_string();
         assert_eq!(out, "\x1b[91mx\x1b[m");
     }
@@ -373,7 +399,7 @@ mod tests {
         use crate::color::{Color, Profile};
         let mut buf = Buffer::new(1, 1);
         let styled = Style::new().bold().fg(Color::Rgb(10, 20, 30));
-        buf.set_cell((0, 0).into(), &Cell::new("x", 1, &styled));
+        buf.set_cell((0, 0).into(), &Cell::new("x", 1, styled));
         // Bold (SGR 1) survives; the foreground color is dropped.
         assert_eq!(
             buf.display_with(Profile::Ascii).to_string(),
@@ -385,9 +411,12 @@ mod tests {
     fn truecolor_profile_matches_default() {
         use crate::color::{Color, Profile};
         let mut buf = Buffer::new(2, 1);
-        let styled = Style::new().fg(Color::Rgb(1, 2, 3)).link("https://e.x", "");
-        buf.set_cell((0, 0).into(), &Cell::new("h", 1, &styled));
-        buf.set_cell((1, 0).into(), &Cell::new("i", 1, &styled));
+        let styled = Style::new().fg(Color::Rgb(1, 2, 3));
+        for (x, text) in ["h", "i"].into_iter().enumerate() {
+            let mut cell = Cell::new(text, 1, styled);
+            cell.set_link(Some(crate::style::test_link("https://e.x", "")));
+            buf.set_cell((x as u16, 0).into(), &cell);
+        }
         assert_eq!(
             buf.display_with(Profile::TrueColor).to_string(),
             buf.display().to_string(),

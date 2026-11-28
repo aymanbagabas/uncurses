@@ -10,8 +10,9 @@
 //!
 //! - `content`: the grapheme cluster to display. Continuation cells have no
 //!   content of their own.
-//! - Visual style: colors, attributes, underline data, and a shared
-//!   hyperlink. [`Cell::style`] returns these as an owned [`Style`].
+//! - Presentation: visual colors, attributes, underline data, and a shared
+//!   hyperlink. [`Cell::style`] returns visual fields as a copyable [`Style`].
+//!   [`Cell::link`] borrows the separate hyperlink handle.
 //! - `width`: the cell's column footprint, returned by [`Cell::width`].
 //!
 //! Width also encodes the cell's structural role. A width of `1` or more
@@ -212,8 +213,7 @@ impl Cell {
     /// - `width`: number of terminal columns the content occupies. Width `0`
     ///   makes a continuation placeholder whatever the content, so use
     ///   [`Cell::CONTINUATION`] when that is what you mean.
-    /// - `style`: visual style to apply. An owned style transfers its
-    ///   hyperlink. A borrowed style shares the hyperlink allocation.
+    /// - `style`: visual style to apply. The new cell starts without a link.
     ///
     /// # Returns
     ///
@@ -385,7 +385,7 @@ impl Cell {
 
     /// Return the visual style as an owned value.
     ///
-    /// The returned style shares its hyperlink allocation with this cell.
+    /// The returned value contains the visual fields. Use [`Self::link`] for the hyperlink.
     /// Changes to the returned style take effect after [`Self::set_style`].
     #[inline]
     pub fn style(&self) -> Style {
@@ -395,13 +395,12 @@ impl Cell {
             underline_color: self.underline_color,
             attrs: self.attrs,
             underline: self.underline,
-            link: self.link.clone(),
         }
     }
 
     /// Replace the visual style without changing content or width.
     ///
-    /// An owned style transfers its hyperlink. A borrowed style shares it.
+    /// The cell keeps its hyperlink.
     #[inline]
     pub fn set_style(&mut self, style: impl Into<Style>) {
         let style = style.into();
@@ -410,7 +409,19 @@ impl Cell {
         self.underline_color = style.underline_color;
         self.attrs = style.attrs;
         self.underline = style.underline;
-        self.link = style.link;
+    }
+
+    /// Borrow the shared OSC 8 hyperlink handle.
+    pub fn link(&self) -> Option<&Arc<Link>> {
+        self.link.as_ref()
+    }
+
+    /// Set the OSC 8 hyperlink by moving its shared handle.
+    ///
+    /// `None` or a link with an empty URL clears the current hyperlink.
+    /// The cell keeps its visual style, content, and width.
+    pub fn set_link(&mut self, link: Option<Arc<Link>>) {
+        self.link = link.filter(|link| !link.url.is_empty());
     }
 
     #[inline]
@@ -434,13 +445,13 @@ impl Cell {
     }
 
     #[inline]
-    pub(crate) fn matches_style(&self, style: &Style) -> bool {
+    pub(crate) fn matches_style(&self, style: &Style, link: Option<&Arc<Link>>) -> bool {
         self.fg == style.fg
             && self.bg == style.bg
             && self.underline_color == style.underline_color
             && self.attrs == style.attrs
             && self.underline == style.underline
-            && self.link == style.link
+            && self.link.as_ref() == link
     }
 }
 
@@ -589,9 +600,13 @@ mod tests {
                 .bg(Color::Indexed(200))
                 .underline_color(Color::BrightCyan)
                 .underline_style(underline)
-                .attrs(AttrFlags::from_bits_retain(u16::MAX))
-                .link("https://example.test/flat", "id=roundtrip");
-            let cell = Cell::new("中", 2, &style);
+                .attrs(AttrFlags::from_bits_retain(u16::MAX));
+            let mut cell = Cell::new("中", 2, style);
+            assert!(cell.link().is_none());
+            cell.set_link(Some(Arc::new(Link {
+                url: "https://example.test/flat".into(),
+                params: "id=roundtrip".into(),
+            })));
             assert_eq!(cell.style(), style);
             assert_eq!(cell.fg, style.fg);
             assert_eq!(cell.bg, style.bg);
@@ -607,7 +622,9 @@ mod tests {
             assert_eq!(cell.style(), style);
             copy.set_style(Style::EMPTY);
             assert_eq!(copy.style(), Style::EMPTY);
-            assert!(copy.link.as_deref().is_none());
+            assert!(Arc::ptr_eq(copy.link().unwrap(), cell.link().unwrap()));
+            copy.set_link(None);
+            assert!(copy.link().is_none());
             assert_eq!((copy.content(), copy.width()), ("中", 2));
         }
 
@@ -625,10 +642,13 @@ mod tests {
             .bg(Color::Blue)
             .underline_color(Color::Red)
             .attrs(AttrFlags::from_bits_retain(u16::MAX))
-            .underline_style(UnderlineStyle::Curly)
-            .link("https://example.test/shared", "id=long");
-        let shared = style.link.as_ref().unwrap();
-        let mut source = Cell::new(text.as_str(), 2, &style);
+            .underline_style(UnderlineStyle::Curly);
+        let shared = &Arc::new(Link {
+            url: "https://example.test/shared".into(),
+            params: "id=long".into(),
+        });
+        let mut source = Cell::new(text.as_str(), 2, style);
+        source.set_link(Some(shared.clone()));
         let mut continuation = Cell::CONTINUATION;
         continuation.copy_style_from(&source);
         assert_eq!(continuation.style(), source.style());
@@ -652,7 +672,7 @@ mod tests {
         assert_eq!(copy.width(), 2);
         let extracted = copy.style();
         assert_eq!(extracted, style);
-        assert!(Arc::ptr_eq(extracted.link.as_ref().unwrap(), shared));
+        assert!(Arc::ptr_eq(copy.link().unwrap(), shared));
         assert!(std::ptr::eq(copy.link.as_deref().unwrap(), shared.as_ref()));
         for x in 0..2 {
             let cell = buffer.cell((x, 0).into()).unwrap();
@@ -664,40 +684,37 @@ mod tests {
     }
 
     #[test]
-    fn style_comparisons_use_link_values_and_preserve_empty_links() {
-        let a = Cell::new("A", 1, Style::new().link("https://example.test", "id=same"));
-        let b = Cell::new(
-            "中",
-            2,
-            Style::new().link("https://example.test", "id=same"),
-        );
+    fn style_comparisons_use_link_values_and_empty_urls_clear() {
+        let mut a = Cell::new("A", 1, Style::EMPTY);
+        let mut b = Cell::new("中", 2, Style::EMPTY);
+        for cell in [&mut a, &mut b] {
+            cell.set_link(Some(Arc::new(Link {
+                url: "https://example.test".into(),
+                params: "id=same".into(),
+            })));
+        }
         assert!(!std::ptr::eq(
             a.link.as_deref().unwrap(),
             b.link.as_deref().unwrap()
         ));
         assert_eq!(a.style(), b.style());
         assert!(a.same_style(&b));
-        assert!(a.matches_style(&b.style()));
+        assert!(a.matches_style(&b.style(), b.link()));
         let mut same = b.clone();
         same.content.clone_from(&a.content);
         same.width = a.width;
         assert_eq!(a, same);
         assert_ne!(a, b);
 
-        let empty_link = Style {
-            link: Some(Arc::new(Link {
-                url: String::new(),
-                params: "id=empty".into(),
-            })),
-            ..Style::EMPTY
-        };
-        let mut cell = Cell::BLANK;
-        cell.set_style(&empty_link);
-        assert_ne!(cell, Cell::BLANK);
-        assert_eq!(cell.style(), empty_link);
-        assert!(cell.style().link.is_some());
-        assert!(!cell.same_style(&Cell::BLANK));
-        assert!(!cell.matches_style(&Style::EMPTY));
+        let mut cell = a.clone();
+        cell.set_link(Some(Arc::new(Link {
+            url: String::new(),
+            params: "id=empty".into(),
+        })));
+        assert!(cell.link().is_none());
+        assert!(cell.same_style(&Cell::BLANK));
+        assert!(cell.matches_style(&Style::EMPTY, None));
+        assert_ne!(a, cell);
 
         for style in [
             Style::new().fg(Color::Green),
@@ -707,9 +724,9 @@ mod tests {
             Style::new().attrs(AttrFlags::from_bits_retain(1 << 15)),
             Style::new().underline_style(UnderlineStyle::Curly),
         ] {
-            let changed = Cell::new(" ", 1, &style);
+            let changed = Cell::new(" ", 1, style);
             assert!(!Cell::BLANK.same_style(&changed), "{style:?}");
-            assert!(!Cell::BLANK.matches_style(&style), "{style:?}");
+            assert!(!Cell::BLANK.matches_style(&style, None), "{style:?}");
         }
     }
 }

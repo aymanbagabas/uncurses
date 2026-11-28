@@ -105,7 +105,8 @@ fn write(screen: &mut Screen<Stdout>, x: u16, y: u16, s: &str, style: &Style) {
 }
 
 fn write_link(screen: &mut Screen<Stdout>, x: u16, y: u16, s: &str, style: &Style, url: &str) {
-    screen.set_str((x, y), s, style.clone().link(url, ""));
+    let linked = format!("\x1b]8;;{url}\x1b\\{s}\x1b]8;;\x1b\\");
+    uncurses::text::Painter::new(screen).set_str((x, y), &linked, style);
 }
 
 fn footer(program: &mut Program<Stdin, Stdout>, a: Anchor, hint: &str) {
@@ -290,7 +291,7 @@ fn scene_panels(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
                 let x = a.x + dx;
                 let y = a.y + dy;
                 let style = Style::default().bg(bg).fg(fg);
-                let cell = Cell::new(" ", 1, &style);
+                let cell = Cell::new(" ", 1, style);
                 for yy in y..y + h {
                     for xx in x..x + w {
                         program.screen_mut().set_cell(Position::new(xx, yy), &cell);

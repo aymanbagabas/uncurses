@@ -24,6 +24,7 @@ pub(in crate::renderer) fn collect_overwrite_bytes(
     out: &mut Vec<u8>,
     line: &[Cell],
     style: &Style,
+    link: Option<&std::sync::Arc<crate::style::Link>>,
     from_x: u16,
     to_x: u16,
 ) -> bool {
@@ -50,7 +51,7 @@ pub(in crate::renderer) fn collect_overwrite_bytes(
     while i < to {
         let cell = &line[i];
         if !cell.is_continuation() {
-            if !cell.matches_style(style) {
+            if !cell.matches_style(style, link) {
                 return false;
             }
             // Matches the cost pass, which prices this move in bytes and so
@@ -110,7 +111,7 @@ mod tests {
         let line = vec![Cell::new("a", 1, Style::EMPTY); 4];
         let style = Style::default();
         let mut out = Vec::new();
-        let accepted = collect_overwrite_bytes(&mut out, &line, &style, 0, 8);
+        let accepted = collect_overwrite_bytes(&mut out, &line, &style, None, 0, 8);
         assert!(!accepted, "OOB range must return false in release");
         assert!(out.is_empty());
     }
@@ -120,7 +121,7 @@ mod tests {
         let line = vec![Cell::new("x", 1, Style::EMPTY); 3];
         let style = Style::default();
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &line, &style, 0, 3));
+        assert!(collect_overwrite_bytes(&mut out, &line, &style, None, 0, 3));
         assert_eq!(out, b"xxx");
     }
 }
@@ -153,6 +154,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             1,
             6
         ));
@@ -169,6 +171,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             0,
             5
         ));
@@ -183,6 +186,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             0,
             6
         ));
@@ -234,7 +238,7 @@ mod passes_agree {
                 let priced = overwrite_cost(&line, &style, from as u16, to as u16).is_some();
                 let mut out = Vec::new();
                 let emitted =
-                    collect_overwrite_bytes(&mut out, &line, &style, from as u16, to as u16);
+                    collect_overwrite_bytes(&mut out, &line, &style, None, from as u16, to as u16);
                 assert_eq!(
                     priced, emitted,
                     "range {from}..{to}: the cost pass says {priced} and the emit pass says {emitted}"
@@ -252,7 +256,7 @@ mod passes_agree {
         for from in 0..=line.len() {
             for to in from..=line.len() {
                 let mut out = Vec::new();
-                if !collect_overwrite_bytes(&mut out, &line, &style, from as u16, to as u16) {
+                if !collect_overwrite_bytes(&mut out, &line, &style, None, from as u16, to as u16) {
                     continue;
                 }
                 let drawn: usize = String::from_utf8_lossy(&out)
@@ -293,7 +297,7 @@ mod still_useful {
         // Both clusters plus the narrow cell.
         assert_eq!(overwrite_cost(&line, &style, 0, 5), Some(7));
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &line, &style, 0, 5));
+        assert!(collect_overwrite_bytes(&mut out, &line, &style, None, 0, 5));
         assert_eq!(String::from_utf8_lossy(&out), "\u{4e16}\u{754c}a");
 
         // And a single cluster on its own.
@@ -332,7 +336,7 @@ mod width_honesty {
                 cell.content()
             );
             assert!(
-                !collect_overwrite_bytes(&mut out, &line, &style, 0, 1),
+                !collect_overwrite_bytes(&mut out, &line, &style, None, 0, 1),
                 "emitted a move over {:?}",
                 cell.content()
             );
@@ -357,13 +361,17 @@ mod unowned_continuation {
         let line = vec![Cell::new("a", 1, Style::EMPTY), Cell::CONTINUATION];
         assert_eq!(overwrite_cost(&line, &style, 0, 2), None);
         let mut out = Vec::new();
-        assert!(!collect_overwrite_bytes(&mut out, &line, &style, 0, 2));
+        assert!(!collect_overwrite_bytes(
+            &mut out, &line, &style, None, 0, 2
+        ));
 
         // The same columns with an owner are still offered, and draw both.
         let owned = vec![Cell::new("\u{4e16}", 2, Style::EMPTY), Cell::CONTINUATION];
         assert_eq!(overwrite_cost(&owned, &style, 0, 2), Some(3));
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &owned, &style, 0, 2));
+        assert!(collect_overwrite_bytes(
+            &mut out, &owned, &style, None, 0, 2
+        ));
         assert_eq!(String::from_utf8_lossy(&out), "\u{4e16}");
     }
 }

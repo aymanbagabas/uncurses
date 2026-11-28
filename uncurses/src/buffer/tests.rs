@@ -103,7 +103,7 @@ fn test_broken_wide_cell_keeps_bg() {
     // Overwriting a wide cell's continuation blanks the primary; the blank
     // must keep the wide cell's background instead of resetting to default.
     let mut buf = Buffer::new(10, 1);
-    buf.set((3, 0), &Cell::new("中", 2, styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2, styled));
     buf.set((4, 0), &Cell::new("A", 1, Style::EMPTY));
     let primary = buf.cell(Position::new(3, 0)).unwrap();
     assert!(primary.is_blank());
@@ -112,14 +112,14 @@ fn test_broken_wide_cell_keeps_bg() {
     // Overwriting the primary blanks the trailing continuation; that blank
     // keeps the wide cell's background too.
     let mut buf = Buffer::new(10, 1);
-    buf.set((3, 0), &Cell::new("中", 2, styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2, styled));
     buf.set((3, 0), &Cell::new("A", 1, Style::EMPTY));
     assert_eq!(buf.cell(Position::new(4, 0)).unwrap().bg, Some(Color::Red));
 
     // A wide cell that doesn't fit at the right edge is stored as a blank
     // that still carries its background.
     let mut buf = Buffer::new(4, 1);
-    buf.set((3, 0), &Cell::new("中", 2, styled.clone()));
+    buf.set((3, 0), &Cell::new("中", 2, styled));
     let edge = buf.cell(Position::new(3, 0)).unwrap();
     assert!(edge.is_blank());
     assert_eq!(edge.bg, Some(Color::Red));
@@ -131,16 +131,17 @@ fn check_partial_fill_style(use_view: bool) {
 
     let style = Style {
         attrs: AttrFlags::BOLD,
-        ..Style::EMPTY
-            .fg(Color::White)
-            .bg(Color::Red)
-            .link("https://example.com/fill", "")
+        ..Style::EMPTY.fg(Color::White).bg(Color::Red)
     };
     for width in [2, 3, 8] {
         for columns in [1, 5, 10] {
             let mut buf = Buffer::new(16, 3);
             let rect = Rect::new(2, 1, columns, 1);
-            let fill = Cell::new("W", width, style.clone());
+            let mut fill = Cell::new("W", width, style);
+            fill.set_link(Some(crate::style::test_link(
+                "https://example.com/fill",
+                "",
+            )));
             if use_view {
                 View::new(&mut buf, rect).fill_rect(Rect::new(0, 0, 16, 3), &fill);
             } else {
@@ -155,7 +156,7 @@ fn check_partial_fill_style(use_view: bool) {
                         if offset >= full_columns {
                             {
                                 let mut styled_cell = Cell::BLANK;
-                                styled_cell.set_style(style.clone());
+                                styled_cell.copy_style_from(&fill);
                                 styled_cell
                             }
                         } else if offset.is_multiple_of(u16::from(width)) {
@@ -163,7 +164,7 @@ fn check_partial_fill_style(use_view: bool) {
                         } else {
                             {
                                 let mut styled_cell = Cell::CONTINUATION;
-                                styled_cell.set_style(style.clone());
+                                styled_cell.copy_style_from(&fill);
                                 styled_cell
                             }
                         }
@@ -197,21 +198,17 @@ fn check_fill_boundary_style(rect: Rect) {
 
     let old_style = Style {
         attrs: AttrFlags::BOLD,
-        ..Style::EMPTY
-            .fg(Color::Yellow)
-            .bg(Color::Blue)
-            .link("https://example.com/old", "")
+        ..Style::EMPTY.fg(Color::Yellow).bg(Color::Blue)
     };
-    let fill = Cell::new(
-        "x",
-        1,
-        Style::EMPTY
-            .fg(Color::White)
-            .bg(Color::Red)
-            .link("https://example.com/fill", ""),
-    );
+    let mut fill = Cell::new("x", 1, Style::EMPTY.fg(Color::White).bg(Color::Red));
+    fill.set_link(Some(crate::style::test_link(
+        "https://example.com/fill",
+        "",
+    )));
     let mut buf = Buffer::new(12, 3);
-    buf.set((2, 1), &Cell::new("W", 8, old_style.clone()));
+    let mut old = Cell::new("W", 8, old_style);
+    old.set_link(Some(crate::style::test_link("https://example.com/old", "")));
+    buf.set((2, 1), &old);
     buf.fill_rect(rect, &fill);
     for y in 0..3 {
         for x in 0..12 {
@@ -221,7 +218,7 @@ fn check_fill_boundary_style(rect: Rect) {
             } else if y == 1 && (2..10).contains(&x) {
                 {
                     let mut styled_cell = Cell::BLANK;
-                    styled_cell.set_style(old_style.clone());
+                    styled_cell.copy_style_from(&old);
                     styled_cell
                 }
             } else {
@@ -436,9 +433,9 @@ fn write_string_with_link() {
     let mut buf = TextBuffer::new(10, 1);
     Painter::new(&mut buf).set_str_wrap(
         (0, 0),
-        "hi",
+        "\x1b]8;;https://example.com\x1b\\hi",
         WrapMode::Truncate,
-        Style::default().link("https://example.com", ""),
+        Style::default(),
     );
     assert_eq!(
         link_of(buf.cell(Position::new(0, 0)).unwrap()),

@@ -376,7 +376,7 @@ pub trait SurfaceMut: Surface {
         let clipped = self.bounds().intersection(rect);
         let step = (cell.width() as u16).max(1);
         let mut blank = Cell::BLANK;
-        blank.set_style(cell.style());
+        blank.copy_style_from(cell);
         for y in clipped.top()..clipped.bottom() {
             let mut x = clipped.left();
             while !overruns(x, step, clipped.right()) {

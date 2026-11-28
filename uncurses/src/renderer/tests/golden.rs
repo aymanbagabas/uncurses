@@ -306,11 +306,11 @@ fn golden_a_colored_tail_is_erased_with_bce() {
 
     let red = Style::default().bg(Color::Red);
     for x in 0..14u16 {
-        buf.set_cell((x, 0), &Cell::new(" ", 1, red.clone()));
+        buf.set_cell((x, 0), &Cell::new(" ", 1, red));
     }
-    buf.set_cell((2, 0), &Cell::new(FAMILY, 8, red.clone()));
+    buf.set_cell((2, 0), &Cell::new(FAMILY, 8, red));
     for c in 3..10u16 {
-        buf.set_cell((c, 0), &Cell::new("", 0, red.clone()));
+        buf.set_cell((c, 0), &Cell::new("", 0, red));
     }
 
     assert_golden(

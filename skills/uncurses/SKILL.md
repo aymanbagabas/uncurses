@@ -124,6 +124,11 @@ Use one input consumer in steady state; shared readers compete for events.
   for dimensions and `SurfaceMut` for cell writes and `clear`.
 - `set_str` paints literal text with the supplied style. Use `text::Painter`
   when the input contains ANSI styling or hyperlink escapes.
+- `Style` is a copyable visual value. Cells store hyperlinks separately.
+  `Cell::set_link(Some(Arc::new(Link { url, params })))` attaches a link.
+  Import `std::sync::Arc` and `uncurses::style::Link`.
+  `Cell::link()` borrows the handle. `set_style` preserves the link.
+  `set_link(None)` clears it. An SGR reset preserves an active OSC 8 link.
 - `set_str_truncate(pos, s, s_style, tail, tail_style)` uses separate text
   and indicator styles. `set_str_rect_truncate` takes a rectangle instead of
   a position. Both `TextSurface` and `Painter` use this argument order.
