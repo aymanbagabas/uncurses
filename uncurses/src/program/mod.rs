@@ -69,8 +69,8 @@ mod state;
 mod tests;
 
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
-pub use state::{Capabilities, State};
 use state::PendingQuery;
+pub use state::{Capabilities, State};
 
 use std::collections::VecDeque;
 use std::io::{self, Write};

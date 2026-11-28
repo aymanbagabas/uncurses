@@ -30,6 +30,16 @@ use crate::event::{ColorScheme, ModifyOtherKeysMode, ProgramStatusCapabilities};
 use super::MouseTracking;
 use super::ProgressState;
 
+/// Requests whose replies delimit or consume the shared cursor-report queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingQuery {
+    CursorPosition,
+    ExtendedCursorPosition,
+    Origin,
+    EawWidth,
+    PrimaryDeviceAttributes,
+}
+
 /// Session choices tracked by [`Program`](super::Program) for save and restore.
 ///
 /// The values record requests staged through `Program`, including preferences
@@ -44,15 +54,6 @@ use super::ProgressState;
 /// snapshot. Neither operation sends queries or waits for replies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-/// Requests whose replies delimit or consume the shared cursor-report queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PendingQuery {
-    CursorPosition,
-    ExtendedCursorPosition,
-    Origin,
-    EawWidth,
-    PrimaryDeviceAttributes,
-}
     /// Cursor style.
     pub(super) cursor_style: CursorStyle,
     /// Requested mouse tracking, or `None` when mouse tracking is disabled.
