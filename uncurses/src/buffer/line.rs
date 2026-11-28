@@ -23,7 +23,7 @@ pub(crate) fn fill_line_into(slot: &mut [Cell], fill: &Cell) {
     // for that cell's colours too. Leaving it default paints a hole in the
     // second column of every pair when the fill carries a background.
     let mut cont = Cell::CONTINUATION;
-    cont.set_style(fill.style());
+    cont.copy_style_from(fill);
     let mut x = 0;
     while x + step <= width {
         slot[x] = fill.clone();

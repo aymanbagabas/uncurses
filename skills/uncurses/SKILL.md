@@ -124,14 +124,21 @@ Use one input consumer in steady state; shared readers compete for events.
   for dimensions and `SurfaceMut` for cell writes and `clear`.
 - `set_str` paints literal text with the supplied style. Use `text::Painter`
   when the input contains ANSI styling or hyperlink escapes.
+- `Style` is a copyable visual value. Cells store hyperlinks separately.
+  `Cell::set_link(Some(Arc::new(Link { url, params })))` attaches a link.
+  Import `std::sync::Arc` and `uncurses::style::Link`.
+  `Cell::link()` borrows the handle. `set_style` preserves the link.
+  `set_link(None)` clears it. An SGR reset preserves an active OSC 8 link.
 - `set_str_truncate(pos, s, s_style, tail, tail_style)` uses separate text
   and indicator styles. `set_str_rect_truncate` takes a rectangle instead of
   a position. Both `TextSurface` and `Painter` use this argument order.
 - Measure text with the destination's width policy, such as `screen.str_width`.
   Byte length and character count can differ from terminal column width.
-- `Cell::new(content, width, style)` takes an explicit width and style.
-  Use `Style::EMPTY` for the default style. Use `cell.style()` to read a
-  style and `cell.set_style(style)` to change it. Use `cell.content()` and
+- `Cell::new(content, width)` starts with the default style and no link.
+  Use `.with_style(style)` and `.with_link(shared_link)` in either order.
+  The builders preserve the other presentation fields.
+  Use `cell.style()` to read a style and `cell.set_style(style)` to change it.
+  Use `cell.content()` and
   `cell.width()` to read the content and width. Surface writes
   create continuation cells automatically. Prefer `set_str` for ordinary text.
 - `screen.set_cursor_position((x, y))` stages a position that persists across
