@@ -300,7 +300,7 @@ impl RenderBuffer {
         let is_default_blank = |cell: &Cell| {
             cell.width() == 1
                 && cell.content == Cell::BLANK.content
-                && cell.matches_style(&crate::style::Style::EMPTY)
+                && cell.matches_style(&crate::style::Style::EMPTY, None)
         };
         for y in 0..self.height() {
             let line = self.buffer.line_mut(y).unwrap();
@@ -982,10 +982,12 @@ mod tests {
     fn clear_changed_normalizes_distinct_blank_cells() {
         use crate::color::Color;
 
+        let mut linked = Cell::BLANK;
+        linked.set_link(Some(crate::style::test_link("https://example.test", "")));
         for cell in [
             Cell::new("", 1, Style::EMPTY),
             Cell::new(" ", 1, Style::new().bg(Color::Blue)),
-            Cell::new(" ", 1, Style::new().link("https://example.test", "")),
+            linked,
         ] {
             let mut rb = RenderBuffer::new(3, 1);
             rb.set_cell((1, 0), &cell);

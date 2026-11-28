@@ -2500,10 +2500,9 @@ fn renderer_redraws_when_style_changes() {
             screen.writer_mut().clear();
 
             screen.set_cell((3u16, 0u16), &Cell::new("A", 1, Style::default().bold()));
-            screen.set_cell(
-                (5u16, 0u16),
-                &Cell::new("A", 1, Style::default().link("https://example.test", "")),
-            );
+            let mut linked = Cell::new("A", 1, Style::EMPTY);
+            linked.set_link(Some(crate::style::test_link("https://example.test", "")));
+            screen.set_cell((5u16, 0u16), &linked);
             screen.render().unwrap();
             assert_eq!(screen.diverge(), None, "{text:?}");
         }
@@ -2629,10 +2628,9 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
-        let wide_style = Style::new()
-            .bg(Color::Blue)
-            .link("https://example.test", "");
-        screen.set_str((8, 2), "語", &wide_style);
+        let mut wide = Cell::new("語", 2, Style::new().bg(Color::Blue));
+        wide.set_link(Some(crate::style::test_link("https://example.test", "")));
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
         bytes_after_frame_one = screen.writer().len();
@@ -2642,7 +2640,7 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
-        screen.set_str((8, 2), "語", &wide_style);
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
 
