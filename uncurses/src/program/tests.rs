@@ -2149,7 +2149,6 @@ fn a_synchronous_read_observes_without_a_second_call() {
         program.request_origin().unwrap();
 
         writer.write_all(wire).unwrap();
-        drop(writer);
 
         let ev = program.read_event().unwrap();
         assert!(
@@ -2163,6 +2162,19 @@ fn a_synchronous_read_observes_without_a_second_call() {
             "the read did not observe"
         );
         assert_eq!(program.origin(), Position::new(2, 4));
+
+        writer.write_all(b"\x1b[1;2R").unwrap();
+        let next = program.read_event().unwrap();
+        let key = match &next {
+            Event::Multi(events) => events.iter().find_map(Event::as_key),
+            event => event.as_key(),
+        };
+        assert!(
+            matches!(key, Some(key)
+                if key.code == crate::event::KeyCode::F(3)
+                    && key.modifiers == crate::event::KeyModifiers::SHIFT),
+            "{next:?}"
+        );
     }
 }
 

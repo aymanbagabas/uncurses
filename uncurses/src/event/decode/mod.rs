@@ -267,7 +267,7 @@ impl Decoder {
 
         match self.try_parse(data) {
             ParseResult::Event(event, consumed) => {
-                let event = self.commit_reply(event, &data[..consumed]);
+                let event = self.commit_reply(event);
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
                 }
@@ -304,7 +304,7 @@ impl Decoder {
 
     /// Retire replies only after the driver accepts a non-paste event.
     /// Lookahead and paste scanning must leave the expectations intact.
-    fn commit_reply(&self, mut event: Event, bytes: &[u8]) -> Event {
+    fn commit_reply(&self, mut event: Event) -> Event {
         let Some(expected) = &self.expected_replies else {
             return event;
         };
@@ -316,9 +316,7 @@ impl Decoder {
             {
                 expected.drain(..=end);
             }
-        } else if matches!(event, Event::CursorPosition { .. } | Event::Multi(_))
-            && !matches!(bytes, [0x1b, b'[', b'?', ..] | [0x9b, b'?', ..])
-        {
+        } else if matches!(event, Event::CursorPosition { .. } | Event::Multi(_)) {
             let mut expected = expected.lock().unwrap();
             if expected.front() == Some(&ExpectedReply::CursorPosition) {
                 expected.pop_front();
@@ -494,7 +492,7 @@ impl Decoder {
 
             match self.try_parse(&self.buf) {
                 ParseResult::Event(event, consumed) => {
-                    let event = self.commit_reply(event, &self.buf[..consumed]);
+                    let event = self.commit_reply(event);
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
                     // Flatten `Event::Multi` into individual events so callers
@@ -729,6 +727,7 @@ mod tests {
 
     #[test]
     fn cursor_reply_expectations_follow_decoding_and_primary_da_boundaries() {
+        use crate::event::{KeyCode, KeyModifiers};
         use crate::layout::Position;
 
         // Private replies in both CSI forms precede the first standard reply.
@@ -753,6 +752,7 @@ mod tests {
                         position: Position::new(1, 0),
                         page: 0,
                     },
+                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
                     Event::CursorPosition {
                         position: Position::new(1, 0),
                         page: 0,
