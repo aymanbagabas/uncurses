@@ -190,7 +190,7 @@ impl<W: Write> Screen<W> {
         let position = position.into();
         let area = Rect::new(position.x, position.y, size.width, size.height);
         let style = style.into();
-        let mut draw = crate::style::diff::convert_style(style.clone(), self.color_profile())
+        let mut draw = crate::style::diff::convert_style(style, self.color_profile())
             .to_string()
             .into_bytes();
         write_sized_text(&mut draw, text, sizing)?;
@@ -205,7 +205,7 @@ impl<W: Write> Screen<W> {
         )?;
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
-                self.front_buf.cell_mut((x, y)).unwrap().set_style(&style);
+                self.front_buf.cell_mut((x, y)).unwrap().set_style(style);
             }
         }
         Ok(())
@@ -646,9 +646,9 @@ mod tests {
             ..Default::default()
         };
         let style = Style::new().bold().fg(Color::White).bg(Color::Black);
-        let original_style = style.clone();
+        let original_style = style;
         screen
-            .set_sized_text(1, (2, 1), "Demo", sizing, &style)
+            .set_sized_text(1, (2, 1), "Demo", sizing, style)
             .unwrap();
         for y in 1..3 {
             for x in 2..10 {
@@ -666,13 +666,13 @@ mod tests {
         );
         screen.writer_mut().clear();
         screen
-            .set_sized_text(1, (2, 1), "Demo", sizing, &style)
+            .set_sized_text(1, (2, 1), "Demo", sizing, style)
             .unwrap();
         screen.render().unwrap();
         assert!(screen.writer().is_empty());
 
         let overlay = Style::new().bg(Color::Blue);
-        screen.set_str((3, 2), "X", &overlay);
+        screen.set_str((3, 2), "X", overlay);
         screen.render().unwrap();
         assert!(!String::from_utf8_lossy(screen.writer()).contains("\x1b]66;"));
         for y in 1..3 {
@@ -752,8 +752,7 @@ mod tests {
         let style = Style::new()
             .bold()
             .fg(Color::Rgb(255, 0, 0))
-            .bg(Color::Rgb(0, 0, 255))
-            .link("https://example.com", "");
+            .bg(Color::Rgb(0, 0, 255));
         for profile in [
             Profile::Disabled,
             Profile::Ascii,
@@ -764,11 +763,11 @@ mod tests {
             let mut screen = Screen::new(Vec::new(), (8, 2));
             screen.set_color_profile(profile);
             screen
-                .set_sized_text(1, (1, 0), "", TextSizing::default(), &style)
+                .set_sized_text(1, (1, 0), "", TextSizing::default(), style)
                 .unwrap();
             assert_eq!(screen.cell((1, 0).into()).unwrap().style(), style);
             screen.render().unwrap();
-            let converted = crate::style::diff::convert_style(style.clone(), profile);
+            let converted = crate::style::diff::convert_style(style, profile);
             let expected = format!("{converted}\x1b]66;s=1:w=1:n=0:d=0:v=0:h=0; \x1b\\");
             assert!(String::from_utf8_lossy(screen.writer()).contains(&expected));
         }
@@ -780,11 +779,11 @@ mod tests {
         let sizing = TextSizing::default();
         let style = Style::new().bold();
         screen
-            .set_sized_text(1, (1, 1), "A", sizing, &style)
+            .set_sized_text(1, (1, 1), "A", sizing, style)
             .unwrap();
         screen.render().unwrap();
         screen
-            .set_sized_text(1, (5, 1), "B", sizing, &style)
+            .set_sized_text(1, (5, 1), "B", sizing, style)
             .unwrap();
         assert!(screen.cell((1, 1).into()).unwrap().is_blank());
         assert_eq!(screen.cell((1, 1).into()).unwrap().style(), style);
@@ -929,6 +928,7 @@ mod tests {
         use crate::color::Color;
         let style = Style::new().bold().fg(Color::White).bg(Color::Black);
         let overlay = Style::new().bg(Color::Blue);
+        let link = crate::style::test_link("https://example.com", "");
         for operation in ["overwrite", "remove", "move", "resize"] {
             let mut screen = Screen::new(Vec::new(), (10, 5));
             let area = Rect::new(1, 1, 4, 2);
@@ -937,13 +937,13 @@ mod tests {
                 erase_on_overwrite: true,
                 ..Default::default()
             };
-            screen.fill_rect(area, &Cell::new(" ", 1, &style));
+            screen.fill_rect(area, &Cell::BLANK.with_style(style).with_link(link.clone()));
             screen.set_placement(1, area, &options).unwrap();
             assert_eq!(screen.cell((1, 1).into()).unwrap().style(), style);
             screen.render().unwrap();
             match operation {
                 "overwrite" => {
-                    screen.set_str((2, 2), "X", &overlay);
+                    screen.set_str((2, 2), "X", overlay);
                 }
                 "remove" => screen.remove_placement(1),
                 "move" => screen
@@ -958,9 +958,11 @@ mod tests {
                     let cell = screen.cell((x, y).into()).unwrap();
                     if operation == "overwrite" && (x, y) == (2, 2) {
                         assert_eq!(cell.style(), overlay);
+                        assert!(cell.link().is_none());
                         assert_eq!(cell.content(), "X");
                     } else {
                         assert_eq!(cell.style(), style, "{operation}: {x},{y}");
+                        assert_eq!(cell.link(), Some(&link), "{operation}: {x},{y}");
                         assert!(cell.is_blank());
                     }
                 }
@@ -1031,7 +1033,7 @@ mod tests {
         assert!(second.render().is_err());
         assert!(second.writer().is_empty());
         let mut empty = Screen::new(Vec::new(), (20, 5));
-        empty.set_cell((1, 1), &Cell::new("\0p2:unknown", 1, Style::EMPTY));
+        empty.set_cell((1, 1), &Cell::new("\0p2:unknown", 1));
         assert!(empty.render().is_err());
         assert!(empty.writer().is_empty());
     }
@@ -1044,7 +1046,7 @@ mod tests {
             .unwrap();
         screen.render().unwrap();
         screen.writer_mut().clear();
-        screen.set_cell((2, 1), &Cell::new("\n", 1, Style::EMPTY));
+        screen.set_cell((2, 1), &Cell::new("\n", 1));
         for _ in 0..2 {
             assert!(screen.render().is_err());
             assert!(screen.writer().is_empty());
@@ -1225,7 +1227,10 @@ mod tests {
         screen
             .set_placement(1, Rect::new(1, 1, 8, 2), &options)
             .unwrap();
-        screen.set_cell((14, 1), &Cell::new("", 3, Style::default().fg(Color::Red)));
+        screen.set_cell(
+            (14, 1),
+            &Cell::new("", 3).with_style(Style::default().fg(Color::Red)),
+        );
         screen.render().unwrap();
         assert_eq!(options, original);
         assert!(String::from_utf8_lossy(screen.writer()).contains("\x1b[31m   "));

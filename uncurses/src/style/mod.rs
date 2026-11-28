@@ -1,35 +1,21 @@
-//! Text style values and terminal SGR/OSC 8 rendering.
+//! Visual text styles and terminal SGR output.
 //!
 //! ## Style as a value
 //!
-//! [`Style`] is an owned description of how text should look: optional
-//! foreground/background colors, optional underline color, an
-//! [`UnderlineStyle`], an [`AttrFlags`] bitset, and an optional OSC 8
-//! [`Link`]. Builder methods take and return `Self`, so styles can be composed
-//! fluently and then cloned into cells or spans.
+//! [`Style`] is a small, copyable visual value. It contains optional colors,
+//! an [`UnderlineStyle`], and [`AttrFlags`]. Cells store their shared OSC 8
+//! [`Link`] separately. Use [`crate::cell::Cell::set_link`] to attach a link.
 //!
 //! ## Open/close versus wrapped rendering
 //!
 //! The [`std::fmt::Display`] implementation for [`Style`] emits the opener: the
-//! SGR sequence (`CSI … m`), followed by the OSC 8 hyperlink start when the
-//! style carries a link. The opener does not reset the terminal or close the
-//! link afterward; following output remains in that style until another style
+//! SGR sequence (`CSI ... m`). Following output remains in that style until another style
 //! or reset is written.
 //!
-//! The alternate form (`{style:#}`) emits the matching closer: the OSC 8
-//! hyperlink terminator (when the style carries a link) followed by the SGR
-//! reset (`CSI m`). Used together, `{style}` and `{style:#}` wrap a complete
+//! The alternate form (`{style:#}`) emits the matching SGR reset (`CSI m`).
+//! Used together, `{style}` and `{style:#}` wrap a complete
 //! span with a single style value. The SGR reset clears to defaults rather than
 //! restoring a previously active style, so wrap each span independently:
-//!
-//! ```text
-//! without link: ┌─────────┐ ┌──────┐ ┌───────┐
-//!               │ CSI … m │▶│ text │▶│ CSI m │
-//!               └─────────┘ └──────┘ └───────┘
-//! with link:    ┌─────────┐ ┌───────┐ ┌──────┐ ┌───────────┐ ┌───────┐
-//!               │ CSI … m │▶│ OSC 8 │▶│ text │▶│ OSC 8 end │▶│ CSI m │
-//!               └─────────┘ └───────┘ └──────┘ └───────────┘ └───────┘
-//! ```
 //!
 //! ## Attributes and underline
 //!
@@ -61,32 +47,37 @@
 //! let heading = Style::default().bold().fg(Color::Green);
 //! println!("{heading}Hello{heading:#}");
 //!
-//! let link = Style::default()
-//!     .underline()
-//!     .link("https://example.com", "");
-//! println!("{link}docs{link:#}");
+//! let emphasis = Style::default().underline();
+//! println!("{emphasis}docs{emphasis:#}");
 //! ```
 
 pub(crate) mod diff;
 mod parse;
 mod sgr;
 
-pub(crate) use parse::read_style;
+pub(crate) use parse::{read_style, read_style_groups};
 #[cfg(test)]
 pub(crate) use sgr::RESET;
 
 use std::borrow::Borrow;
 use std::io::{self, Write};
-use std::sync::Arc;
 
 use bitflags::bitflags;
 
 use crate::color::Color;
 
-/// OSC 8 hyperlink target carried by a [`Style`].
+#[cfg(test)]
+pub(crate) fn test_link(url: &str, params: &str) -> std::sync::Arc<Link> {
+    std::sync::Arc::new(Link {
+        url: url.into(),
+        params: params.into(),
+    })
+}
+
+/// A shared OSC 8 hyperlink target for a [`Cell`](crate::cell::Cell).
 ///
 /// A link is used when styled text should also open a terminal hyperlink.
-/// [`Style::link`] stores non-empty URLs behind an [`Arc`] so many cells in
+/// Cells store links behind an [`Arc`](std::sync::Arc) so many cells in
 /// the same hyperlink span can share one allocation. The URL and parameter
 /// string are emitted verbatim as `OSC 8 ; params ; url ST`; callers are
 /// responsible for passing values that are appropriate for the target
@@ -95,8 +86,7 @@ use crate::color::Color;
 pub struct Link {
     /// Target URI written into the OSC 8 sequence.
     ///
-    /// Empty URLs are not stored by [`Style::link`]; passing an empty URL to
-    /// that builder clears the current link instead.
+    /// An empty URL clears the link through [`Cell::set_link`](crate::cell::Cell::set_link).
     pub url: String,
     /// OSC 8 parameter string written between the two semicolons.
     ///
@@ -169,18 +159,17 @@ pub enum UnderlineStyle {
     Dashed = 5,
 }
 
-/// A complete terminal text style.
+/// A copyable visual terminal text style.
 ///
 /// `Style` is the central value used by cells, text painters, and renderers.
 /// It stores SGR state (foreground/background/underline colors, underline
-/// shape, and attributes) plus an optional OSC 8 hyperlink. Build styles with
+/// shape, and attributes). Build styles with
 /// the provided value-taking builders, then render with the
 /// [`std::fmt::Display`] implementation: `{style}` writes the opener and
 /// `{style:#}` writes the matching closer.
 ///
-/// Cloning is cheap for hyperlinks: the [`Link`] is reference-counted so a
-/// long span of identically-linked cells keeps a single shared allocation.
-#[derive(Debug, Default)]
+/// Cells store OSC 8 hyperlinks separately from their visual styles.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Style {
     /// Foreground/text color.
     ///
@@ -201,72 +190,16 @@ pub struct Style {
     pub underline: UnderlineStyle,
     /// Boolean SGR text attributes.
     pub attrs: AttrFlags,
-    /// Optional OSC 8 hyperlink target.
-    pub link: Option<Arc<Link>>,
-}
-
-impl Clone for Style {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self {
-            fg: self.fg,
-            bg: self.bg,
-            underline_color: self.underline_color,
-            underline: self.underline,
-            attrs: self.attrs,
-            link: self.link.clone(),
-        }
-    }
-
-    #[inline]
-    fn clone_from(&mut self, source: &Self) {
-        self.fg = source.fg;
-        self.bg = source.bg;
-        self.underline_color = source.underline_color;
-        self.underline = source.underline;
-        self.attrs = source.attrs;
-        self.link.clone_from(&source.link);
-    }
-}
-
-impl PartialEq for Style {
-    fn eq(&self, other: &Self) -> bool {
-        self.fg == other.fg
-            && self.bg == other.bg
-            && self.underline_color == other.underline_color
-            && self.underline == other.underline
-            && self.attrs == other.attrs
-            && match (&self.link, &other.link) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
-                _ => false,
-            }
-    }
-}
-
-impl Eq for Style {}
-
-impl std::hash::Hash for Style {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.fg.hash(state);
-        self.bg.hash(state);
-        self.underline_color.hash(state);
-        self.underline.hash(state);
-        self.attrs.hash(state);
-        if let Some(l) = &self.link {
-            l.hash(state);
-        }
-    }
 }
 
 impl From<&Style> for Style {
-    /// Clone a borrowed style into an owned one.
+    /// Copy a borrowed style into an owned one.
     ///
     /// This lets APIs that accept `impl Into<Style>` take a `&Style` without
     /// the caller writing `.clone()`. Owned styles convert for free via the
     /// blanket `From<Style> for Style`.
     fn from(style: &Style) -> Self {
-        style.clone()
+        *style
     }
 }
 
@@ -285,13 +218,13 @@ impl Style {
     /// Create an empty style.
     ///
     /// Equivalent to [`Style::default`] and [`Style::EMPTY`]: no colors,
-    /// attributes, underline, or hyperlink. Chain the builder methods such as
+    /// attributes, or underline. Chain the builder methods such as
     /// [`bold`](Self::bold) or [`fg`](Self::fg) to add settings.
     pub const fn new() -> Self {
         Self::EMPTY
     }
 
-    /// Style with no colors, attributes, underline, or hyperlink.
+    /// Style with no colors, attributes, or underline.
     ///
     /// This is equivalent to [`Style::default()`]. Writing it as a style opener
     /// emits nothing, since the opener is additive; format any style with the
@@ -303,22 +236,19 @@ impl Style {
         underline_color: None,
         underline: UnderlineStyle::None,
         attrs: AttrFlags::empty(),
-        link: None,
     };
 
     /// Return whether this style is entirely empty.
     ///
-    /// Empty means no SGR-relevant fields and no OSC 8 hyperlink. This is
+    /// Empty means no visual attributes or colors. This is
     /// equivalent to `*self == Style::EMPTY`.
     pub fn is_empty(&self) -> bool {
-        self.is_sgr_empty() && self.is_link_empty()
+        self.is_sgr_empty()
     }
 
     /// Return whether this style has no SGR-relevant settings.
     ///
     /// Colors, attributes, underline shape, and underline color are checked.
-    /// The hyperlink is intentionally ignored because it is emitted via OSC 8,
-    /// not SGR.
     pub(crate) fn is_sgr_empty(&self) -> bool {
         self.fg.is_none()
             && self.bg.is_none()
@@ -327,18 +257,10 @@ impl Style {
             && self.attrs.is_empty()
     }
 
-    /// Return whether this style carries no hyperlink.
-    ///
-    /// Companion to [`Style::is_sgr_empty`]; together they decide whether the
-    /// style value has any terminal-visible state.
-    pub(crate) fn is_link_empty(&self) -> bool {
-        self.link.is_none()
-    }
-
     /// Inherit from `base`, returning `self` with its unset fields filled in.
     ///
     /// `self` takes precedence, like a child overriding inherited values: its
-    /// foreground, background, underline color, underline shape, and hyperlink
+    /// foreground, background, underline color, and underline shape
     /// win wherever `self` sets them, and `base` only supplies a fallback for
     /// each field `self` leaves at its default. Attributes from both are
     /// combined. Inheriting from any `base` therefore never clears a field
@@ -359,7 +281,6 @@ impl Style {
                 self.underline
             },
             attrs: self.attrs | base.attrs,
-            link: self.link.clone().or_else(|| base.link.clone()),
         }
     }
 
@@ -487,49 +408,20 @@ impl Style {
         self
     }
 
-    /// Attach or clear an OSC 8 hyperlink and return the updated style.
-    ///
-    /// A non-empty `url` stores a [`Link`] with the supplied `params`. An empty
-    /// `url` clears any existing link and ignores `params`. Parameters are the
-    /// raw OSC 8 parameter string, commonly empty or a terminal-supported value
-    /// such as `id=foo`.
-    pub fn link(mut self, url: impl Into<String>, params: impl Into<String>) -> Self {
-        let url = url.into();
-        if url.is_empty() {
-            self.link = None;
-        } else {
-            self.link = Some(Arc::new(Link {
-                url,
-                params: params.into(),
-            }));
-        }
-        self
-    }
-
-    /// Write this style's opener bytes: the SGR sequence (`CSI … m`) followed
-    /// by an OSC 8 hyperlink start when this style carries a [`link`](Self::link).
+    /// Write this style's SGR opener bytes.
     ///
     /// Additive: an [empty](Self::is_empty) style writes nothing.
     fn write_opener<W: Write>(&self, w: &mut W) -> io::Result<()> {
-        sgr::write_style(w, self)?;
-        if let Some(link) = &self.link {
-            crate::ansi::hyperlink::write_hyperlink(w, &link.url, &link.params)?;
-        }
-        Ok(())
+        sgr::write_style(w, self)
     }
 
-    /// Write this style's closer bytes: the OSC 8 hyperlink terminator when this
-    /// style carries a [`link`](Self::link), followed by the SGR reset (`CSI m`)
-    /// when it carries any SGR state.
+    /// Write the SGR reset (`CSI m`) when this style carries SGR state.
     ///
     /// The SGR reset clears all attributes to their defaults, so the closer
     /// returns the terminal to a clean state rather than restoring whatever
     /// style was active before the opener. An [empty](Self::is_empty) style
     /// writes nothing.
     fn write_closer<W: Write>(&self, w: &mut W) -> io::Result<()> {
-        if self.link.is_some() {
-            w.write_all(crate::ansi::hyperlink::HYPERLINK_RESET)?;
-        }
         if !self.is_sgr_empty() {
             w.write_all(sgr::RESET)?;
         }
@@ -540,12 +432,10 @@ impl Style {
 /// Render this style as ANSI escape sequences.
 ///
 /// The default form (`{style}`) renders the **opener**: the SGR sequence
-/// (`CSI … m`) followed by an OSC 8 hyperlink start when this style carries a
-/// [`link`](Style::link). The opener is additive, so an empty style renders
+/// (`CSI ... m`). The opener is additive, so an empty style renders
 /// nothing.
 ///
-/// The alternate form (`{style:#}`) renders the **closer**: the OSC 8
-/// hyperlink terminator (when the style carries a link) followed by the SGR
+/// The alternate form (`{style:#}`) renders the **closer**: the SGR
 /// reset (`CSI m`, when it carries SGR state). The SGR reset clears all
 /// attributes to their defaults rather than restoring a previously active
 /// style.
@@ -595,21 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn link_empty_url_clears() {
-        let s = Style::EMPTY.link("https://x", "id=42");
-        let l = s.link.as_deref().unwrap();
-        assert_eq!((l.url.as_str(), l.params.as_str()), ("https://x", "id=42"));
-
-        // Empty url clears, regardless of params.
-        let s = s.link("", "id=ignored");
-        assert!(s.link.is_none());
-        assert!(s.is_empty());
-
-        let s = Style::EMPTY.link("", "");
-        assert!(s.link.is_none());
-    }
-
-    #[test]
     fn display_emits_sgr_opener_without_reset() {
         let s = Style::EMPTY.bold().fg(Color::Red);
         assert_eq!(format!("{s}"), "\x1b[1;31m");
@@ -629,13 +504,8 @@ mod tests {
 
     #[test]
     fn alternate_display_closes_only_what_is_set() {
-        // A link adds the OSC 8 terminator before the SGR reset.
-        let s = Style::EMPTY.bold().link("https://x", "");
-        assert_eq!(format!("{s:#}"), "\x1b]8;;\x1b\\\x1b[m");
-
-        // A link-only style emits just the OSC 8 terminator, no SGR reset.
-        let s = Style::EMPTY.link("https://x", "");
-        assert_eq!(format!("{s:#}"), "\x1b]8;;\x1b\\");
+        let s = Style::EMPTY.bold();
+        assert_eq!(format!("{s:#}"), "\x1b[m");
 
         // An empty style resets nothing.
         assert_eq!(format!("{:#}", Style::EMPTY), "");
@@ -657,7 +527,7 @@ mod tests {
     fn inherit_empty_self_returns_base() {
         let base = Style::EMPTY.bold().fg(Color::Red);
         // An empty child inherits everything from the base.
-        assert_eq!(Style::EMPTY.inherit(&base), base);
+        assert_eq!(Style::EMPTY.inherit(base), base);
     }
 
     #[test]
@@ -665,15 +535,5 @@ mod tests {
         let style = Style::EMPTY.bold().fg(Color::Red);
         let merged = style.inherit(Style::EMPTY);
         assert_eq!(merged, style);
-    }
-
-    #[test]
-    fn span_wraps_link_in_osc8() {
-        let s = Style::EMPTY.underline().link("https://example.com", "");
-        // SGR opener, hyperlink start, text, hyperlink end, SGR reset.
-        assert_eq!(
-            format!("{s}docs{s:#}"),
-            "\x1b[4m\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\\x1b[m"
-        );
     }
 }

@@ -101,7 +101,8 @@ Run `cargo run -p examples --example sized_text_drag -- --overlay` in a terminal
 ## Own image resources
 
 Use `uncurses_images::ImageRenderer` for automatic protocol selection and resource management.
-Create it from a `Program` with terminal reports and environment, or supply explicit `ImageCapabilities`.
+Create it from a `Program`, capability reports, and cell pixel size.
+Or supply explicit `ImageCapabilities`.
 It prefers Kitty placeholders, Kitty, iTerm2, Sixel, then symbols.
 Unsupported paths or unsuitable geometry fall back to the next usable path.
 Kitty placeholders and symbols use ordinary buffers.
@@ -147,8 +148,10 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Default capabilities select symbols. Use `ImageRenderer::from_program(&program)` for a terminal session.
-Update `images.capabilities` with `ImageCapabilities::from_program(&program)` after new replies or changes in pixel geometry.
+Default capabilities select symbols.
+Use `ImageRenderer::from_program(&program, &reports, cell_pixels)` for a terminal session.
+Update `images.capabilities` with `ImageCapabilities::from_program(&program, &reports, cell_pixels)` after new replies or changes in pixel geometry.
+The [terminal query guide]({{< relref "querying-the-terminal.md" >}}) explains how to collect reports and cell sizes.
 Draw retained images again after those changes or changes to the screen's color and width policies.
 
 Finish automatic image frames with `images.render(screen)`.

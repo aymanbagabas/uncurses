@@ -11,8 +11,9 @@ use uncurses::{
     color::Profile,
     event::Input,
     layout::{Rect, Size},
-    program::Program,
+    program::{Capabilities, Program},
     screen::{PlacementId, PlacementOptions, Screen},
+    terminal::Env,
     text::{TextSurface, WidthMode},
 };
 
@@ -40,9 +41,10 @@ pub struct ImageCapabilities {
 }
 
 impl ImageCapabilities {
-    /// Read the program's current reports and terminal environment.
+    /// Read the terminal environment, capability reports, and cell size.
     ///
-    /// Process capability replies when available. Kitty graphics uses a query
+    /// Pass the reports recorded by the application and the current cell size.
+    /// Kitty graphics uses a query
     /// reply or a Kitty, Rio, or Ghostty identity. Placeholders require Rio,
     /// Ghostty, or a reported Kitty version of at least 0.28.
     /// Sixel skips the first primary DA parameter and looks for capability 4
@@ -56,17 +58,21 @@ impl ImageCapabilities {
     /// [`ImageRenderer::from_program`] wraps placeholder resources for tmux.
     /// GNU Screen (`STY`) and other transports require explicit resource
     /// forwarding. This method sends no queries.
-    pub fn from_program<I: Input, W: Write>(program: &Program<I, W>) -> Self {
-        let caps = program.capabilities();
-        let multiplexed = ["TMUX", "STY"].iter().any(|key| {
-            program
-                .env()
-                .get(key)
-                .is_some_and(|value| !value.is_empty())
-        });
-        let name = program.terminal_name().unwrap_or("");
-        let term_program = program.env().get("TERM_PROGRAM");
-        let term = program.env().get("TERM");
+    pub fn from_program<I: Input, W: Write>(
+        program: &Program<I, W>,
+        caps: &Capabilities,
+        cell_pixels: Option<Size>,
+    ) -> Self {
+        Self::from_reports(program.env(), caps, cell_pixels)
+    }
+
+    fn from_reports(env: &dyn Env, caps: &Capabilities, cell_pixels: Option<Size>) -> Self {
+        let multiplexed = ["TMUX", "STY"]
+            .iter()
+            .any(|key| env.get(key).is_some_and(|value| !value.is_empty()));
+        let name = caps.terminal_name().unwrap_or("");
+        let term_program = env.get("TERM_PROGRAM");
+        let term = env.get("TERM");
         let identity = terminal_identity(name, term_program.as_deref(), term.as_deref());
         let kitty = caps.kitty_graphics() || kitty(identity);
         Self {
@@ -75,7 +81,7 @@ impl ImageCapabilities {
             kitty: !multiplexed && kitty,
             iterm2: !multiplexed && iterm2(identity),
             sixel: !multiplexed && sixel(caps.primary_device_attributes()),
-            cell_pixels: program.cell_pixels(),
+            cell_pixels,
         }
     }
 
@@ -248,13 +254,17 @@ impl ImageRenderer {
         }
     }
 
-    /// Configure from the program's current reports and environment.
+    /// Configure from the terminal environment, reports, and cell size.
     ///
     /// In tmux, wrap placeholder uploads, virtual placements, and deletion.
     /// Ordinary cells stay in the pane's text grid. Enable `allow-passthrough`
     /// in tmux. Other multiplexer transports require explicit forwarding.
-    pub fn from_program<I: Input, W: Write>(program: &Program<I, W>) -> Self {
-        let mut renderer = Self::new(ImageCapabilities::from_program(program));
+    pub fn from_program<I: Input, W: Write>(
+        program: &Program<I, W>,
+        caps: &Capabilities,
+        cell_pixels: Option<Size>,
+    ) -> Self {
+        let mut renderer = Self::new(ImageCapabilities::from_program(program, caps, cell_pixels));
         renderer.tmux_passthrough = program
             .env()
             .get("TMUX")

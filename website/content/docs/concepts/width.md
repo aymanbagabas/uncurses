@@ -103,15 +103,16 @@ and the `wide_clusters` example.
 You rarely call the measurement functions yourself. Any
 [surface]({{< relref "surfaces.md" >}}) that paints text carries a width mode
 and an `eaw_wide` flag, and its string-painting methods use them, laying down
-wide primaries and their continuations for you. [`TextBuffer`](/api/uncurses/buffer/struct.TextBuffer.html)
-exposes `set_width_mode` and `set_eaw_wide`; a
-[screen]({{< relref "screen.md" >}}) carries the same mode so it measures the
-way the terminal does. Keeping the two in step is the
-[program]({{< relref "program.md" >}})'s job: `enable_grapheme_clusters` emits
-the terminal mode and switches the screen's measurement together. That also
-happens on its own once the terminal reports the mode as supported, since
-`ProgramOptions::prefer_grapheme_clusters` defaults to `true`; set it to `false`
-to stay on per-code-point measurement. When you do want the raw measurement:
+wide primaries and their continuations for you.
+[`TextBuffer`](/api/uncurses/buffer/struct.TextBuffer.html) exposes
+`set_width_mode` and `set_eaw_wide`; a [screen]({{< relref "screen.md" >}})
+carries the same mode so it measures the way the terminal does. Keeping the two
+in step is the [program]({{< relref "program.md" >}})'s job:
+`enable_grapheme_clusters` emits the terminal mode and switches the screen's
+measurement together. `program.apply_capabilities(&probe, &caps)` also enables
+the mode when the record reports support and `Probe::grapheme_clusters` is
+`true`, its default. Set that field to `false` to keep per-code-point
+measurement. For raw measurement:
 
 ```rust
 use uncurses::text::grapheme_width;

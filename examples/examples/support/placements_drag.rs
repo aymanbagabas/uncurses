@@ -188,9 +188,7 @@ fn local_press(point: Position, origin: Position, viewport: Size) -> Option<Posi
 }
 
 fn resize_cell_pixels(size: Winsize) -> Option<Size> {
-    let width = size.xpixel.checked_div(size.col)?;
-    let height = size.ypixel.checked_div(size.row)?;
-    (width > 0 && height > 0).then_some(Size::new(width, height))
+    size.estimated_cell_pixel_size()
 }
 
 pub fn parse_cell_pixels(value: Option<String>) -> io::Result<Size> {
@@ -264,7 +262,10 @@ pub fn run_interactive(options: Options, mut content: impl Content) -> io::Resul
         }
         program.hide_cursor()?;
 
-        let mut pixels = options.cell_pixels.or_else(|| program.cell_pixels());
+        let mut pixels = match options.cell_pixels {
+            Some(pixels) => Some(pixels),
+            None => resize_cell_pixels(program.get_window_size()?),
+        };
         if content.geometry() != PixelGeometry::Unused && options.cell_pixels.is_none() {
             program.request_cell_pixel_size()?;
         }
@@ -469,7 +470,7 @@ fn paint<W: Write>(
                 .bold();
             screen.fill_rect(
                 Rect::new(position.x, position.y, width, height),
-                &uncurses::cell::Cell::new(" ", 1, &style),
+                &uncurses::cell::Cell::BLANK.with_style(style),
             );
             screen.set_str(position, &"Dialog"[..usize::from(width.min(6))], style);
         }

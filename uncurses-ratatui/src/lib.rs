@@ -78,13 +78,10 @@
 //! The backend owns the same input source as the wrapped program. Synchronous
 //! event loops can call [`UncursesBackend::poll_event`],
 //! [`UncursesBackend::try_read_event`], or [`UncursesBackend::read_event`] on
-//! `terminal.backend_mut()`. Those reads keep capability tracking alive on
-//! their own.
+//! `terminal.backend_mut()`.
 //!
 //! With the `async` feature, use [`UncursesBackend::event_stream`] when an
-//! asynchronous loop is more convenient. The stream bypasses the backend, so
-//! that is the one path where you call [`UncursesBackend::observe_event`]
-//! yourself.
+//! asynchronous loop is more convenient. It yields the same events.
 //!
 //! ## Manual setup
 //!
@@ -115,4 +112,4 @@ pub use init::{
     DefaultTerminal, init, init_with_options, restore, try_init, try_init_with_options, try_restore,
 };
 #[doc(no_inline)]
-pub use uncurses::program::{MouseTracking, ProgramOptions};
+pub use uncurses::program::{MouseTracking, Probe, ProgramOptions};

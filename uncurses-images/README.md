@@ -9,8 +9,9 @@ The symbol implementation uses the existing Rust port.
 ## Choose an output path
 
 Use `ImageRenderer` to select a protocol and cache encoded image data.
-Create it with `ImageRenderer::from_program` from terminal reports and environment,
-or supply `ImageCapabilities` to `ImageRenderer::new`.
+Create it with `ImageRenderer::from_program` and pass the program, capability
+reports, and cell pixel size. Or supply `ImageCapabilities` to
+`ImageRenderer::new`.
 Selection prefers Kitty placeholders, Kitty, iTerm2, Sixel, then symbols.
 It checks the screen's color profile, image dimensions, and available pixel geometry.
 

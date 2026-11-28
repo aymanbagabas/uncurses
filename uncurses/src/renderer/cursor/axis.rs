@@ -8,10 +8,10 @@
 
 use std::io::{self, Write};
 
-use crate::ansi::{cost, cursor};
+use crate::ansi::cursor;
 use crate::cell::Cell;
-use crate::renderer::Renderer;
 use crate::renderer::caps::Optimizations;
+use crate::renderer::{Renderer, cost};
 
 /// Shape selected for the vertical leg.
 #[derive(Clone, Copy, Debug)]
@@ -435,7 +435,13 @@ impl Renderer {
         // iteration-free on long forward moves.
         if (n as usize) < cuf
             && let Some(line) = overwrite_line
-            && let Some(ow) = cost::overwrite_cost(line, self.cur.style(), fx, tx)
+            && let Some(ow) = super::overwrite::overwrite_cost_with_link(
+                line,
+                self.cur.style(),
+                self.cur.link.as_ref(),
+                fx,
+                tx,
+            )
             && ow < best_cost
         {
             best_kind = ForwardKind::Overwrite { fx, tx };
@@ -461,6 +467,7 @@ impl Renderer {
                     &mut tmp,
                     line,
                     self.cur.style(),
+                    self.cur.link.as_ref(),
                     fx,
                     tx,
                 );
@@ -557,11 +564,8 @@ mod tests {
         // Cells match the active pen so overwrite is eligible.
         let line: Vec<Cell> = (0..20)
             .map(|i| {
-                Cell::new(
-                    ((b'a' + (i as u8 % 26)) as char).to_string(),
-                    1,
-                    r.cur.style().clone(),
-                )
+                Cell::new(((b'a' + (i as u8 % 26)) as char).to_string(), 1)
+                    .with_style(*r.cur.style())
             })
             .collect();
         for fx in 0u16..20 {

@@ -8,7 +8,18 @@ use super::predicates::{can_clear_with, is_rep_ascii};
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{RenderBuffer, Renderer, cost};
+
+#[inline]
+fn same_cell(left: &Cell, right: &Cell) -> bool {
+    if left.width() == 1
+        && right.width() == 1
+        && let Some(equal) = super::single_byte_cells_equal(left, right)
+    {
+        return equal;
+    }
+    left == right
+}
 
 /// The first column at or before `at` that owns the cell it holds.
 ///
@@ -152,7 +163,7 @@ impl Renderer {
             }
 
             // Singleton: the cell differs from its successor.
-            if line[x] != line[next_idx] {
+            if !same_cell(&line[x], &line[next_idx]) {
                 self.emit_cell(out, &line[x], surface_width, surface_height)?;
                 x = next_idx;
                 continue;
@@ -162,18 +173,18 @@ impl Renderer {
             let cell0 = &line[x];
             let mut count = 2u16;
             let mut j = next_idx + stride;
-            while j <= last && line[j] == *cell0 {
+            while j <= last && same_cell(&line[j], cell0) {
                 count += 1;
                 j += stride;
             }
 
-            let ech_b = ansi::cost::ech_cost(count);
+            let ech_b = cost::ech_cost(count);
             let move_b = if sequential {
-                ansi::cost::cuf_cost(count)
+                cost::cuf_cost(count)
             } else {
-                ansi::cost::cup_cost(self.cur.pos().y, self.cur.pos().x.saturating_add(count))
+                cost::cup_cost(self.cur.pos().y, self.cur.pos().x.saturating_add(count))
             };
-            let rep_b = ansi::cost::rep_cost(count);
+            let rep_b = cost::rep_cost(count);
 
             if has_ech
                 && (count as usize) > ech_b + move_b
@@ -320,12 +331,12 @@ impl Renderer {
         // cursor jump?" threshold.
         let inline = {
             let s = start as u16;
-            let mut c = crate::ansi::cost::cup_cost(y, s).min(crate::ansi::cost::cuf_cost(s));
+            let mut c = cost::cup_cost(y, s).min(cost::cuf_cost(s));
             if self.opts.contains(Optimizations::HPA) {
-                c = c.min(crate::ansi::cost::hpa_cost(s));
+                c = c.min(cost::hpa_cost(s));
             }
             if self.opts.contains(Optimizations::CHA) {
-                c = c.min(crate::ansi::cost::cha_cost(s));
+                c = c.min(cost::cha_cost(s));
             }
             c
         };
@@ -344,7 +355,7 @@ impl Renderer {
                     j += 1;
                     continue;
                 }
-                let equal = old_cell.is_some_and(|o| o == new_cell);
+                let equal = old_cell.is_some_and(|o| same_cell(o, new_cell));
                 if equal {
                     same += 1;
                 } else {
@@ -469,7 +480,6 @@ impl Renderer {
 #[cfg(test)]
 mod cluster_bounds {
     use super::*;
-    use crate::style::Style;
 
     /// A row of two-column clusters: column `2n` owns one, `2n + 1`
     /// continues it.
@@ -477,7 +487,7 @@ mod cluster_bounds {
         (0..6)
             .map(|i| {
                 if i % 2 == 0 {
-                    Cell::new("\u{4e16}", 2, Style::EMPTY)
+                    Cell::new("\u{4e16}", 2)
                 } else {
                     Cell::CONTINUATION
                 }
@@ -491,7 +501,7 @@ mod cluster_bounds {
     /// that narrow cell with a two-column cluster.
     #[test]
     fn a_narrow_cell_does_not_own_a_following_continuation() {
-        let line = vec![Cell::new("a", 1, Style::EMPTY), Cell::CONTINUATION];
+        let line = vec![Cell::new("a", 1), Cell::CONTINUATION];
         assert_eq!(cluster_start(&line, 1), 1);
         assert_eq!(cluster_end(&line, 0), 0);
     }
@@ -502,7 +512,7 @@ mod cluster_bounds {
     #[test]
     fn a_cluster_closes_on_the_columns_its_owner_accounts_for() {
         let chained = vec![
-            Cell::new("\u{4e16}", 2, Style::EMPTY),
+            Cell::new("\u{4e16}", 2),
             Cell::CONTINUATION,
             Cell::CONTINUATION,
         ];
@@ -561,7 +571,7 @@ mod cluster_bounds {
         assert_eq!(cluster_start(&line, 0), 0);
 
         // One with an owner still closes back to it.
-        let owned = vec![Cell::new("\u{4e16}", 2, Style::EMPTY), Cell::CONTINUATION];
+        let owned = vec![Cell::new("\u{4e16}", 2), Cell::CONTINUATION];
         assert_eq!(cluster_start(&owned, 1), 0);
     }
 }

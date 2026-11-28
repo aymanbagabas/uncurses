@@ -10,12 +10,10 @@ Keyboard input arrives as key events. A press is `Event::KeyPress` carrying a
 `text` it would produce.
 
 {{< callout type="info" >}}
-`Program` owns input, terminal modes, and capability tracking. Draw through
-`program.screen_mut()`, but read through `program.read_event()` or
-`program.try_read_event()?`. The sync readers observe events automatically, so
-capability replies and resize tracking stay current as you read. If you take
-events from `program.event_stream()`, feed each one to `program.observe_event(&ev)?`
-as shown in the async guide.
+`Program` owns input and terminal modes. Draw through `program.screen_mut()`,
+but read through `program.read_event()` or `program.try_read_event()?`. The
+async `program.event_stream()` yields the same events, as shown in the async
+guide.
 {{< /callout >}}
 
 ## Matching keys the easy way

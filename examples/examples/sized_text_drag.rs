@@ -53,7 +53,7 @@ fn main() -> io::Result<()> {
             size: sizing.size()?,
             text: "Drag".to_owned(),
             sizing,
-            style: style.clone(),
+            style,
         })
     })
 }

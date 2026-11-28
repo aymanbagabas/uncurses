@@ -129,6 +129,45 @@ fn selection_uses_each_priority_and_only_usable_protocols() {
 }
 
 #[test]
+fn capability_reports_and_cell_size_control_detection() {
+    use uncurses::event::Event;
+    use uncurses::terminal::EnvList;
+
+    let mut reports = Capabilities::default();
+    reports.record(&Event::TerminalName("XTerm(380)".into()));
+    reports.record(&Event::KittyGraphics {
+        options: Vec::new(),
+        payload: Vec::new(),
+    });
+    reports.record(&Event::PrimaryDeviceAttributes(vec![Some(64), Some(4)]));
+    let pixels = Some(Size::new(8, 16));
+    let env = EnvList::from_pairs([("TERM_PROGRAM", "WezTerm")]);
+    assert_eq!(
+        ImageCapabilities::from_reports(&env, &reports, pixels),
+        ImageCapabilities {
+            kitty_placeholders: false,
+            kitty: true,
+            iterm2: false,
+            sixel: true,
+            cell_pixels: pixels,
+        }
+    );
+
+    reports.record(&Event::TerminalName("kitty(0.30.0)".into()));
+    let tmux = EnvList::from_pairs([("TERM_PROGRAM", "WezTerm"), ("TMUX", "session")]);
+    assert_eq!(
+        ImageCapabilities::from_reports(&tmux, &reports, pixels),
+        ImageCapabilities {
+            kitty_placeholders: true,
+            kitty: false,
+            iterm2: false,
+            sixel: false,
+            cell_pixels: pixels,
+        }
+    );
+}
+
+#[test]
 fn iterm2_detection_accepts_supported_terminal_identities() {
     for name in [
         "iTerm2 3.5.0",
@@ -991,12 +1030,12 @@ fn rejected_frames_and_commits_can_be_corrected_without_image_invalidation() {
         let error = if rejected_commit {
             renderer.commit_rows(&mut screen, 1).unwrap_err()
         } else {
-            screen.set_cell((1, 0), &Cell::new("\x07", 1, uncurses::style::Style::EMPTY));
+            screen.set_cell((1, 0), &Cell::new("\x07", 1));
             renderer.render(&mut screen).unwrap_err()
         };
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(screen.writer().is_empty());
-        screen.set_cell((1, 0), &Cell::new("X", 1, uncurses::style::Style::EMPTY));
+        screen.set_cell((1, 0), &Cell::new("X", 1));
         renderer.render(&mut screen).unwrap();
         assert!(String::from_utf8_lossy(screen.writer()).contains("a=t,"));
     }

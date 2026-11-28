@@ -71,17 +71,16 @@ with separate teardown behavior.
 
 ## Detect support explicitly
 
-Detection is optional. `program.request_program_status()?` sends the query.
-A supporting terminal replies with `Event::ProgramStatus(report)`.
-The `ProgramStatusCapabilities` payload owns the accepted `states` and `kinds` lists.
-Synchronous program reads observe the reply automatically.
-`program.capabilities().program_status()` returns `Some(&report)` after a reply.
-Read the accepted names from `report.states` and `report.kinds`.
+Detection is optional. `program.request_program_status()?` sends the query. A
+supporting terminal replies with `Event::ProgramStatus(report)`. The
+`ProgramStatusCapabilities` payload owns the accepted `states` and `kinds`
+lists. Pass the reply to a capability record with `caps.record(&event)`.
+`caps.program_status()` returns `Some(&report)` after a reply. Read the accepted
+names from `report.states` and `report.kinds`.
 
-For async streams, pass the reply through `program.observe_event(&event)?`.
-Use a bounded wait with `poll_event` when you need a support decision.
-Before a reply, the accessor returns `None`, which means support remains unconfirmed.
-Use `.is_some()` when you need only the support result.
+Use a bounded wait with `poll_event` when you need a support decision. Before a
+reply, the accessor returns `None`, which means support remains unconfirmed. Use
+`.is_some()` when you need only the support result.
 
 A reply that omits a list uses the protocol's fixed defaults:
 `idle`, `working`, `done`, `blocked`, and `error` for states;
@@ -107,12 +106,12 @@ The writer validates custom names before output and enforces the complete
 4096-byte sequence limit. Choose a supported standard name when the terminal
 does not advertise an extension.
 
-For a query batch, set `ProgramOptions::query_program_status` to `true` in
-`init_with`, then call `program.query_capabilities(&[])?`.
-The option defaults to `false`. It selects the query; initialization sends
-no queries. The final Primary DA reply marks the end of the batch.
+For a query batch, set `Probe::program_status` to `true`, then call
+`probe.query_capabilities(&mut program, &[])?` to get the record.
+The field defaults to `false`. It selects the query; initialization sends
+no queries. `caps.record(&event)` returns `true` at the end of the batch.
 
-The option controls discovery only. Reports and reply observation work
+The field controls discovery only. Reports and reply observation work
 regardless of its value. For custom batches, the query bytes are available
 as `uncurses::ansi::program_status::REQUEST_PROGRAM_STATUS`.
 
@@ -128,7 +127,7 @@ report, so its output remains useful outside a supporting terminal.
 It also prints an escaped wire preview for the illustrative extension names
 `paused` and `confirm`, without sending those reports to the terminal.
 
-Add `-- --query` to detect support through `ProgramOptions` first. This mode
+Add `-- --query` to detect support through a `Probe` first. This mode
 requires a terminal and waits up to 300 milliseconds for replies.
 It prints whether support was confirmed and the accepted state and kind
 names, then sends the same reports.
