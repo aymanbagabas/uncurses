@@ -134,13 +134,12 @@ pub mod color;
 pub mod event;
 pub mod layout;
 pub mod program;
+pub mod renderer;
 pub mod screen;
 pub mod style;
 pub mod terminal;
 pub mod text;
 pub mod unicode;
-
-pub(crate) mod renderer;
 
 #[cfg(all(test, unix, not(target_os = "l4re")))]
 mod testutil;

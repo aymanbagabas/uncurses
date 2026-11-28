@@ -7,7 +7,7 @@ use super::predicates::can_clear_with;
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{RenderBuffer, Renderer, cost};
 
 impl Renderer {
     /// Transform a single line — the core diff algorithm.
@@ -467,7 +467,7 @@ impl Renderer {
                 );
                 self.move_to(out, new_buf, y, (n + 1) as u16)?;
                 let ich_count = (n_lc - o_lc) as usize;
-                let ich_cost = ansi::cost::ich_cost(ich_count as u16);
+                let ich_cost = cost::ich_cost(ich_count as u16);
                 let span = (m as isize - n) as usize;
                 // Prefer plain overwrite when ICH is available but the
                 // walk-back ended before the last non-blank cell — there
@@ -509,8 +509,8 @@ impl Renderer {
                 );
                 self.move_to(out, new_buf, y, (n_effective + 1) as u16)?;
                 let dch_count = (o_lc - n_lc) as usize;
-                let dch_cost = ansi::cost::dch_cost(dch_count as u16) as isize;
-                let el_cost = ansi::cost::el_cost(0) as isize;
+                let dch_cost = cost::dch_cost(dch_count as u16) as isize;
+                let el_cost = cost::el_cost(0) as isize;
                 let tail = n_last_nonblank as isize - (n_effective + 1);
                 if !self.opts.contains(Optimizations::DCH) || dch_cost > el_cost + tail {
                     // (n_effective+1) may exceed n_last_nonblank when

@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn test_cup_cost() {
-        use crate::ansi::cost::cup_cost;
+        use crate::renderer::cost::cup_cost;
         assert_eq!(cup_cost(9, 0), 5); // \x1b[10H
         assert_eq!(cup_cost(9, 9), 8); // \x1b[10;10H
     }
