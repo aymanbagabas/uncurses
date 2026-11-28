@@ -22,7 +22,7 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -150,27 +150,44 @@ fn main() -> std::io::Result<()> {
         mouse: Some(MouseTracking::MOTION),
         ..ProgramOptions::default()
     })?;
-    program.query_capabilities(&[])?;
+    let probe = Probe::default();
+    let caps = probe.query_capabilities(&mut program, &[])?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 
-    let result = run(&mut program);
+    let result = run(&mut program, &probe, caps);
     program.finish()?;
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn rows(screen: &Screen<Stdout>) -> Vec<Row> {
+    LINES.iter().map(|line| Row::new(line, screen)).collect()
+}
+
+fn run(
+    program: &mut Program<Stdin, Stdout>,
+    probe: &Probe,
+    mut caps: Capabilities,
+) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-    let mut rows: Vec<Row> = LINES
-        .iter()
-        .map(|line| Row::new(line, program.screen()))
-        .collect();
+    let mut rows = rows(program.screen());
     let mut selection = Selection::default();
 
     render(program.screen_mut(), &rows, &selection)?;
 
     loop {
-        match program.read_event()? {
+        let event = program.read_event()?;
+        if caps.record(&event) {
+            // The terminal has answered. Adopting grapheme clusters or a
+            // measured ambiguous width changes how text segments, so the
+            // rows are rebuilt from the updated screen.
+            program.apply_capabilities(probe, &caps)?;
+            rows = self::rows(program.screen());
+            selection = Selection::default();
+            render(program.screen_mut(), &rows, &selection)?;
+            continue;
+        }
+        match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
             Event::MouseClick(m) => {
                 let point = locate(&rows, m.x, m.y);
@@ -187,10 +204,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             }
             Event::Resize(_) => {
                 program.autoresize()?;
-                rows = LINES
-                    .iter()
-                    .map(|line| Row::new(line, program.screen()))
-                    .collect();
+                rows = self::rows(program.screen());
             }
             _ => continue,
         }

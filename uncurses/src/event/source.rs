@@ -379,10 +379,6 @@ where
         self.parser.flags()
     }
 
-    pub(crate) fn expected_replies(&mut self) -> super::decode::ExpectedReplies {
-        self.parser.expected_replies()
-    }
-
     /// Return the decoder's current Backarrow mode (DECBKM).
     ///
     /// Defaults to reset (`false`).
@@ -659,6 +655,8 @@ where
     /// in reverse.
     pub fn unread(&mut self, event: Event) {
         self.queue.push_front(event);
+        #[cfg(feature = "async")]
+        self.wake_deadline_waiters();
     }
 
     /// Push a freshly produced event onto the queue.

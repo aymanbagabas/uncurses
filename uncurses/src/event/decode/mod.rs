@@ -66,16 +66,7 @@ pub use flags::DecoderFlags;
 use result::ParseResult;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 pub(crate) use util::is_c1_introducer;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExpectedReply {
-    CursorPosition,
-    PrimaryDeviceAttributes,
-}
-
-pub(crate) type ExpectedReplies = Arc<Mutex<VecDeque<ExpectedReply>>>;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -110,7 +101,6 @@ pub struct Decoder {
     /// (e.g. a win32-input-mode key with `wRepeatCount > 1`). These are
     /// drained before consuming any new bytes.
     pub(super) pending: RefCell<VecDeque<Event>>,
-    expected_replies: Option<ExpectedReplies>,
     /// Last-seen control-key state from the win32-input-mode stream. Used
     /// to recover left/right modifier identity on key-release records.
     pub(super) win32_last_cks: Cell<u32>,
@@ -144,7 +134,6 @@ impl Decoder {
             utf8_mouse: false,
             expired: false,
             pending: RefCell::new(VecDeque::new()),
-            expected_replies: None,
             win32_last_cks: Cell::new(0),
             win32_high_surrogate: Cell::new([None, None]),
         }
@@ -210,10 +199,6 @@ impl Decoder {
         self.backspace_mode = enabled;
     }
 
-    pub(crate) fn expected_replies(&mut self) -> ExpectedReplies {
-        Arc::clone(self.expected_replies.get_or_insert_with(Default::default))
-    }
-
     /// Enable or disable UTF-8 mouse decoding (xterm mode 1005).
     ///
     /// When enabled, X10-style `CSI M` mouse reports read their three values as
@@ -263,7 +248,7 @@ impl Decoder {
             return self.parse_clipboard_chunk(data);
         }
 
-        match self.accept_expected_reply(self.try_parse(data), data) {
+        match self.try_parse(data) {
             ParseResult::Event(event, consumed) => {
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
@@ -454,8 +439,7 @@ impl Decoder {
                 break;
             }
 
-            let result = self.try_parse(&self.buf);
-            match self.accept_expected_reply(result, &self.buf) {
+            match self.try_parse(&self.buf) {
                 ParseResult::Event(event, consumed) => {
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
@@ -505,43 +489,6 @@ impl Decoder {
         }
 
         events
-    }
-
-    fn accept_expected_reply(&self, result: ParseResult, input: &[u8]) -> ParseResult {
-        let Some(expected) = &self.expected_replies else {
-            return result;
-        };
-        match result {
-            ParseResult::Event(event @ Event::PrimaryDeviceAttributes(_), consumed) => {
-                let mut expected = expected.lock().unwrap();
-                if let Some(end) = expected
-                    .iter()
-                    .position(|reply| *reply == ExpectedReply::PrimaryDeviceAttributes)
-                {
-                    expected.drain(..=end);
-                }
-                ParseResult::Event(event, consumed)
-            }
-            ParseResult::Event(event @ Event::CursorPosition { .. }, consumed) => {
-                if !input.starts_with(b"\x1b[?") && !input.starts_with(b"\x9b?") {
-                    let mut expected = expected.lock().unwrap();
-                    if expected.front() == Some(&ExpectedReply::CursorPosition) {
-                        expected.pop_front();
-                    }
-                }
-                ParseResult::Event(event, consumed)
-            }
-            ParseResult::Pair(first, second, consumed) => {
-                let mut expected = expected.lock().unwrap();
-                if expected.front() == Some(&ExpectedReply::CursorPosition) {
-                    expected.pop_front();
-                    ParseResult::Event(second, consumed)
-                } else {
-                    ParseResult::Pair(first, second, consumed)
-                }
-            }
-            other => other,
-        }
     }
 
     fn try_parse(&self, buf: &[u8]) -> ParseResult {
@@ -719,52 +666,6 @@ mod tests {
             Event::CursorPosition { position, page: 0 }
                 if position == crate::layout::Position::new(8, 0)
         ));
-    }
-
-    #[test]
-    fn cursor_reply_expectations_follow_decoding_and_primary_da_boundaries() {
-        use crate::layout::Position;
-
-        let wire = b"\x1b[?1;2R\x1b[1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
-        for split in 0..=wire.len() {
-            let mut decoder = Decoder::default();
-            decoder.expected_replies().lock().unwrap().extend([
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-            ]);
-            let mut events = decoder.parse(&wire[..split]);
-            events.extend(decoder.parse(&wire[split..]));
-            assert_eq!(
-                events,
-                [
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::CursorPosition {
-                        position: Position::new(2, 0),
-                        page: 0,
-                    },
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                ],
-                "split {split}"
-            );
-        }
     }
 
     #[test]

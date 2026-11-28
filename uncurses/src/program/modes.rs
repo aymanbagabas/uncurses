@@ -19,7 +19,6 @@ use crate::event::Input;
 use super::MouseTracking;
 use super::Program;
 use super::ProgressState;
-use super::state::PendingQuery;
 use crate::ansi::cursor::{CursorShape, CursorStyle};
 
 /// DEC private modes for the mouse tracking modes and encodings this
@@ -58,10 +57,10 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Query OSC 7501 support and flush, without waiting for a reply.
     ///
     /// The reply is [`Event::ProgramStatus`](crate::event::Event::ProgramStatus),
-    /// with the accepted state and kind names. Event observation records
-    /// support and both lists in [`Capabilities`](super::Capabilities).
-    /// To include this query in [`Self::query_capabilities`], enable
-    /// [`ProgramOptions::query_program_status`](super::ProgramOptions::query_program_status).
+    /// with the accepted state and kind names.
+    /// [`Capabilities::record`](super::Capabilities::record) records support
+    /// and both lists. To include this query in a capability batch, set
+    /// [`Probe::program_status`](super::Probe::program_status).
     /// Initialization sends no queries.
     pub fn request_program_status(&mut self) -> io::Result<()> {
         self.screen
@@ -156,7 +155,7 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Enable mouse tracking and flush.
     ///
     /// This emits exactly what is asked for and does not consult terminal
-    /// [`capabilities`](Self::capabilities). Unsupported modes are ignored by
+    /// [`Capabilities`](super::Capabilities). Unsupported modes are ignored by
     /// the terminal, and because the mode requests are mutually exclusive, each
     /// terminal settles on the most capable variant it understands:
     ///
@@ -174,17 +173,17 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Pass [`MouseTracking::empty()`] for basic button tracking with no
     /// extras. To turn mouse tracking off, call [`disable_mouse`](Self::disable_mouse).
     ///
-    /// To learn which variant a terminal actually chose, read
-    /// [`capabilities`](Self::capabilities) (for example
+    /// To learn which variant a terminal actually chose, read the
+    /// [`Capabilities`](super::Capabilities) record (for example
     /// [`supports(Mode::MOUSE_SGR_PIXEL)`](super::Capabilities::supports) to
     /// tell whether pixels or cells will arrive). When pixel reporting is active, a
     /// [`Mouse`](crate::event::Mouse) event's pixel coordinates can be converted
-    /// to cells with [`mouse_pixels_to_cells`](Self::mouse_pixels_to_cells).
+    /// to cells with [`mouse_pixel_to_cell`](crate::event::mouse_pixel_to_cell).
     ///
-    /// Mouse coordinates are physical screen coordinates. Inline, follow this
-    /// with [`request_origin`](Self::request_origin) to learn where the managed
-    /// area sits, so [`mouse_to_origin`](Self::mouse_to_origin) can map them
-    /// into it.
+    /// Mouse coordinates are physical screen coordinates. Inline, call
+    /// [`request_origin`](Self::request_origin) and pass the matching reply to
+    /// [`set_origin`](Self::set_origin), so
+    /// [`mouse_to_origin`](Self::mouse_to_origin) can map them into it.
     ///
     /// The request is recorded for save/restore.
     pub fn enable_mouse(&mut self, tracking: MouseTracking) -> io::Result<()> {
@@ -340,8 +339,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// required. The event source stops synthesizing resizes from `SIGWINCH`
     /// while this is on, so a size change is reported once, not twice.
     ///
-    /// Only call this after [`capabilities`](Self::capabilities) reports
-    /// [`supports(Mode::IN_BAND_RESIZE)`](super::Capabilities::supports); a
+    /// Only call this after the [`Capabilities`](super::Capabilities) record
+    /// reports [`supports(Mode::IN_BAND_RESIZE)`](super::Capabilities::supports); a
     /// terminal that ignores the mode would otherwise leave you with no
     /// resize events at all.
     ///
@@ -494,8 +493,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// switching the screen to measure text per extended grapheme cluster so
     /// it agrees with the terminal.
     ///
-    /// Only call this after [`capabilities`](Self::capabilities) reports
-    /// [`supports(Mode::UNICODE_CORE)`](super::Capabilities::supports); a
+    /// Only call this after the [`Capabilities`](super::Capabilities) record
+    /// reports [`supports(Mode::UNICODE_CORE)`](super::Capabilities::supports); a
     /// terminal that ignores the mode still measures per code point, and the
     /// two disagreeing misplaces every cell after the first cluster on a line.
     pub fn enable_grapheme_clusters(&mut self) -> io::Result<()> {
@@ -518,8 +517,9 @@ impl<I: Input, O: Write> Program<I, O> {
 
     /// Return the decoder's current Backarrow mode (DECBKM).
     ///
-    /// Reset (`false`) is the default assumption. [`Self::observe_event`]
-    /// applies recognized reports to future decoding. Already queued events
+    /// Reset (`false`) is the default assumption.
+    /// [`apply_capabilities`](Self::apply_capabilities) applies a recorded
+    /// report to future decoding. Already queued events
     /// keep their decoded values.
     pub fn backspace_mode(&self) -> bool {
         self.source.lock().unwrap().backspace_mode()
@@ -532,8 +532,9 @@ impl<I: Input, O: Write> Program<I, O> {
     /// choose the ambiguous interpretations. Terminals can ignore the request.
     ///
     /// Teardown resets an application-selected mode. Resume reapplies this
-    /// selection. Received reports update decoding without changing that
-    /// lifecycle selection. The caller's options remain unchanged.
+    /// selection. After this call,
+    /// [`apply_capabilities`](Self::apply_capabilities) leaves decoding as
+    /// selected. The caller's options remain unchanged.
     pub fn set_backspace_mode(&mut self, enabled: bool) -> io::Result<()> {
         self.write_backspace_mode(enabled)?;
         self.state.backspace_mode = enabled;
@@ -922,10 +923,9 @@ impl<I: Input, O: Write> Program<I, O> {
     // --- Request delegates -----------------------------------------------
     //
     // Each writes a terminal query and flushes; the reply arrives later
-    // through the event flow. Replies that double as capability
-    // reports (mode, kitty keyboard) are recorded into
-    // [`capabilities`](Self::capabilities); value replies (cursor
-    // position, colors, pixel sizes) surface to the caller as events.
+    // through the event flow. Pass replies that describe the terminal
+    // (mode, kitty keyboard, colors) to a `Capabilities` record; the
+    // application keeps the geometry replies it needs.
 
     /// Request the window size in pixels (XTWINOPS `CSI 14 t`). Reply:
     /// [`Event::WindowPixelSize`](crate::event::Event::WindowPixelSize).
@@ -943,48 +943,42 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
-    /// Request the physical screen coordinate of the managed area's top-left
-    /// cell: park the cursor there and ask the terminal where it landed
-    /// (`CSI 6n`).
+    /// Move the cursor to the managed area's top-left cell, request its
+    /// physical position, and flush.
     ///
-    /// The reply arrives asynchronously as a
-    /// [`CursorPosition`](crate::event::Event::CursorPosition) event and is
-    /// recorded (and clipped to keep the managed area on screen) by
-    /// [`observe_event`](Self::observe_event); read the result with
-    /// [`origin`](Self::origin). The event is still delivered to you.
+    /// The reply arrives through the event flow as
+    /// [`Event::CursorPosition`](crate::event::Event::CursorPosition).
+    /// Match it to this request in your read loop, then pass its position to
+    /// [`set_origin`](Self::set_origin).
     ///
-    /// Call this once mouse mapping starts, again whenever the terminal
-    /// resizes, and again after [`resume`](Self::resume), each of which can
-    /// move the managed area. Without it the origin stays at `(0, 0)` and
-    /// [`mouse_to_origin`](Self::mouse_to_origin) is an identity.
+    /// Cursor reports carry no request ID. Keep origin requests separate
+    /// from other cursor requests, including the width measurement from
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities).
+    /// See [`request_cursor_position`](Self::request_cursor_position) for
+    /// the modified F3 ambiguity.
     ///
-    /// A no-op in fullscreen, where the origin is always `(0, 0)`.
+    /// Request the origin again after a resize or
+    /// [`resume`](Self::resume), because either can move the managed area.
+    /// In fullscreen, the origin is `(0, 0)` and this call performs no I/O.
     pub fn request_origin(&mut self) -> io::Result<()> {
         if self.screen.fullscreen() {
             return Ok(());
         }
-        // Park the cursor at the surface top-left; in relative-cursor inline
-        // mode that is the physical origin, so the reply *is* the origin.
-        // Stage the move rather than using move_cursor_to, which would flush
-        // before the query is written.
         self.screen
             .stage_move_cursor_to(crate::layout::Position::ORIGIN);
-        self.screen
-            .write_all(crate::ansi::status::REQUEST_CURSOR_POSITION)?;
-        self.track_query(PendingQuery::Origin);
-        self.screen.flush()
+        self.request_cursor_position()
     }
 
     /// Request the terminal's active Kitty keyboard flags (`CSI ? u`).
-    /// The reply is recorded in [`capabilities`](Self::capabilities).
+    /// [`Capabilities::record`](super::Capabilities::record) records the reply.
     pub fn request_kitty_keyboard(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::kitty::REQUEST_KITTY_KEYBOARD)?;
         self.screen.flush()
     }
 
-    /// Request the terminal's modifyOtherKeys state (`CSI ? 4 m`). The
-    /// reply is recorded in [`capabilities`](Self::capabilities).
+    /// Request the terminal's modifyOtherKeys state (`CSI ? 4 m`).
+    /// [`Capabilities::record`](super::Capabilities::record) records the reply.
     pub fn request_modify_other_keys(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::xterm::QUERY_MODIFY_OTHER_KEYS)?;
@@ -1038,13 +1032,20 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Request the cursor position (`CSI 6 n`). Reply:
     /// [`Event::CursorPosition`](crate::event::Event::CursorPosition).
     ///
+    /// A report on row 1, column 1 to 16, has the same bytes as legacy
+    /// modified F3. For that report, the decoder emits a
+    /// [`KeyPress`](crate::event::Event::KeyPress) for F3 just before the
+    /// cursor event. The code that waits for the report drops that key.
+    /// A real modified F3 can have the same bytes. If it arrives while a
+    /// standard request waits, the code that drops the ambiguous key can lose
+    /// that input.
+    ///
     /// For a reply distinct from modified F3, use
     /// [`request_extended_cursor_position`](Self::request_extended_cursor_position)
     /// on terminals that support DECXCPR.
     pub fn request_cursor_position(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::status::REQUEST_CURSOR_POSITION)?;
-        self.track_query(PendingQuery::CursorPosition);
         self.screen.flush()
     }
 
@@ -1055,16 +1056,16 @@ impl<I: Input, O: Write> Program<I, O> {
     /// reported. An absent page is zero. The private reply distinguishes cursor
     /// reports from modified F3.
     ///
-    /// A Primary DA request follows DECXCPR. Its reply retires an unanswered
-    /// extended request before subsequent cursor queries. Consume this boundary
-    /// before using Primary DA to end a later capability batch.
+    /// A Primary DA request follows DECXCPR. Its reply arrives after the
+    /// cursor report, or alone when the terminal ignores DECXCPR. Read that
+    /// reply before you call
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities), which uses Primary DA
+    /// to end its batch.
     pub fn request_extended_cursor_position(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::status::REQUEST_EXTENDED_CURSOR_POSITION)?;
-        self.track_query(PendingQuery::ExtendedCursorPosition);
         self.screen
             .write_all(crate::ansi::ctrl::REQUEST_PRIMARY_DA)?;
-        self.track_query(PendingQuery::PrimaryDeviceAttributes);
         self.screen.flush()
     }
 

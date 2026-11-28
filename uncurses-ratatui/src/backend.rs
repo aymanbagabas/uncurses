@@ -7,7 +7,7 @@ use ratatui::buffer::Cell as RtCell;
 use ratatui::layout::{Position as RtPosition, Size as RtSize};
 use uncurses::buffer::SurfaceMut;
 use uncurses::cell::Cell as CzCell;
-use uncurses::event::{Event, Input};
+use uncurses::event::{Event, Input, KeyCode};
 use uncurses::layout::Position;
 use uncurses::program::{Program, ProgramOptions};
 use uncurses::terminal::{Stdin, Stdout, TtyInput, TtyOutput};
@@ -46,16 +46,6 @@ impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
 /// most once per inline-viewport setup, so a small budget keeps setup
 /// responsive on terminals that never answer.
 const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
-
-/// Extract a cursor-position report from a reply event. The decoder emits the
-/// modified-F3 key and cursor report as separate events when their wire forms
-/// overlap.
-fn cursor_position_report(ev: &Event) -> Option<Position> {
-    match ev {
-        Event::CursorPosition { position, .. } => Some(*position),
-        _ => None,
-    }
-}
 
 /// Backend implementation that drives rendering, input, and lifecycle through
 /// one [`Program`].
@@ -108,9 +98,7 @@ fn cursor_position_report(ev: &Event) -> Option<Position> {
 /// Use [`poll_event`](Self::poll_event),
 /// [`try_read_event`](Self::try_read_event), and [`read_event`](Self::read_event)
 /// for synchronous loops, or [`event_stream`](Self::event_stream) with the
-/// `async` feature. The synchronous reads keep capability tracking alive on
-/// their own; only the stream needs
-/// [`observe_event`](Self::observe_event) called by hand.
+/// `async` feature. Both paths yield the same events.
 ///
 /// ## Setup
 ///
@@ -298,8 +286,8 @@ where
 
     /// Borrow the wrapped [`Program`] facade.
     ///
-    /// Use this for read-only access to screen state such as cached capability
-    /// or size information. Rendering and input operations that mutate the
+    /// Use this for read-only access to screen state such as cached size
+    /// information. Rendering and input operations that mutate the
     /// screen require [`program_mut`](Self::program_mut).
     ///
     /// ## Returns
@@ -318,8 +306,7 @@ where
     /// Use this for screen operations not surfaced by the backend: setting
     /// screen modes, using the alternate screen directly, configuring renderer
     /// options, or manual rendering. For the async event stream, prefer the
-    /// backend's own [`event_stream`](Self::event_stream) paired with
-    /// [`observe_event`](Self::observe_event).
+    /// backend's own [`event_stream`](Self::event_stream).
     ///
     /// ## Returns
     ///
@@ -363,7 +350,7 @@ where
     ///
     /// ## Usage note
     ///
-    /// Polling through the backend keeps capability detection and application
+    /// Polling through the backend keeps capability replies and application
     /// input on the same event source.
     pub fn poll_event(&self, timeout: Option<Duration>) -> io::Result<bool> {
         self.program.poll_event(timeout)
@@ -371,9 +358,7 @@ where
 
     /// Try to read the next queued event without blocking.
     ///
-    /// This delegates to the wrapped [`Program`], which tracks capabilities as
-    /// the event passes through. Do not also pass the event to
-    /// [`observe_event`](Self::observe_event); it would count twice.
+    /// This delegates to the wrapped [`Program`].
     ///
     /// ## Returns
     ///
@@ -393,9 +378,7 @@ where
 
     /// Block until the next event is available.
     ///
-    /// This delegates to the wrapped [`Program`], which tracks capabilities as
-    /// the event passes through. Do not also pass the event to
-    /// [`observe_event`](Self::observe_event); it would count twice.
+    /// This delegates to the wrapped [`Program`].
     ///
     /// ## Returns
     ///
@@ -418,30 +401,11 @@ where
         self.program.read_event()
     }
 
-    /// Feed an event back through the wrapped [`Program`] for capability
-    /// tracking.
-    ///
-    /// Only the async [`event_stream`](Self::event_stream) needs this: it
-    /// bypasses the backend, so nothing has observed what it yields. The
-    /// synchronous reads ([`read_event`](Self::read_event),
-    /// [`try_read_event`](Self::try_read_event)) already observe on your
-    /// behalf, and observing one of their events again would count it twice.
-    ///
-    /// ## Errors
-    ///
-    /// Returns the errors [`Program::observe_event`] reports.
-    pub fn observe_event(&mut self, event: &Event) -> io::Result<()> {
-        self.program.observe_event(event)
-    }
-
     /// Build an async [`EventStream`](uncurses::event::EventStream) over the
     /// wrapped screen's input.
     ///
     /// The stream shares the screen's decoder, so it does not race the sync read
-    /// methods on the same file descriptor. Unlike those, it yields events
-    /// without observing them; pair it with
-    /// [`observe_event`](Self::observe_event) in your `select!` loop to keep
-    /// capability tracking alive.
+    /// methods on the same file descriptor. It yields the same events.
     ///
     /// ## Returns
     ///
@@ -676,6 +640,13 @@ where
     ///
     /// The reply parser also accepts the multi-event ambiguity that occurs when
     /// the row-1 CPR wire form collides with a modified function key sequence.
+    ///
+    /// Cursor reports carry no request ID, and this method takes the first
+    /// report it reads. Read the replies to your own cursor requests before
+    /// ratatui calls this method. Ratatui calls it when it builds an inline
+    /// terminal and when a draw finds a new size. A capability batch from
+    /// [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities) also sends a cursor
+    /// request, so complete the batch before the next draw.
     fn get_cursor_position(&mut self) -> io::Result<RtPosition> {
         // Query the terminal for its cursor position (CPR): write the
         // request, then read events until the report arrives or the timeout
@@ -689,19 +660,31 @@ where
         // stash them and put them back (in original order) so the app's loop
         // still sees them.
         let mut stash: Vec<Event> = Vec::new();
+        // Queued events are read before the deadline check, so the report
+        // that the decoder queues behind its F3 is never left behind.
         let found = loop {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break None;
-            };
-            if !self.program.poll_event(Some(remaining))? {
-                break None;
-            }
             match self.program.try_read_event()? {
-                Some(ev) => match cursor_position_report(&ev) {
-                    Some(pos) => break Some(pos),
-                    None => stash.push(ev),
-                },
-                None => continue,
+                Some(Event::CursorPosition { position, .. }) => {
+                    // A standard report on row 1, column 1 to 16, also spells
+                    // modified F3, and the decoder emits that key just before
+                    // the report. It belongs to this request, so drop it.
+                    if position.y == 0
+                        && position.x <= 15
+                        && matches!(stash.last(), Some(Event::KeyPress(key)) if key.code == KeyCode::F(3))
+                    {
+                        stash.pop();
+                    }
+                    break Some(position);
+                }
+                Some(ev) => stash.push(ev),
+                None => {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break None;
+                    };
+                    if !self.program.poll_event(Some(remaining))? {
+                        break None;
+                    }
+                }
             }
         };
         for ev in stash.into_iter().rev() {
@@ -999,41 +982,5 @@ where
         _amount: u16,
     ) -> io::Result<()> {
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::cursor_position_report;
-    use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-    use uncurses::layout::Position;
-
-    #[test]
-    fn report_from_plain_cursor_position() {
-        for page in [0, 2] {
-            let ev = Event::CursorPosition {
-                position: Position::new(4, 9),
-                page,
-            };
-            assert_eq!(cursor_position_report(&ev), Some(Position::new(4, 9)));
-        }
-    }
-
-    #[test]
-    fn report_uses_separate_event_for_row1_f3_ambiguity() {
-        let key = Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::empty()));
-        assert_eq!(cursor_position_report(&key), None);
-        let report = Event::CursorPosition {
-            position: Position::new(2, 0),
-            page: 0,
-        };
-        assert_eq!(cursor_position_report(&report), Some(Position::new(2, 0)));
-    }
-
-    #[test]
-    fn report_ignores_unrelated_events() {
-        let ev = Event::KeyPress(Key::new(KeyCode::Char('x'), KeyModifiers::empty()));
-        assert_eq!(cursor_position_report(&ev), None);
-        assert_eq!(cursor_position_report(&Event::FocusIn), None);
     }
 }
