@@ -421,7 +421,7 @@ fn paint_literal<S: SurfaceMut + ?Sized>(
         }
     };
     if width > 0 && clip.contains(start) && !overruns(start.x, u16::from(width), clip.right()) {
-        let cell = Cell::new(s, width, style);
+        let cell = Cell::new(s, width).with_style(style);
         target.set_cell(start, &cell);
         return Position::new(start.x + u16::from(width), start.y);
     }
@@ -543,7 +543,7 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
             }
         }
         if clip.contains(Position::new(x, y)) {
-            let cell = Cell::new(cluster, cw, style);
+            let cell = Cell::new(cluster, cw).with_style(style);
             target.set_cell(Position::new(x, y), &cell);
         }
         x += w;
@@ -632,33 +632,37 @@ mod tests {
         }
 
         for text in ["A", "A\u{301}"] {
-            let expected = Cell::new(
-                text,
-                1,
-                Style::new()
-                    .fg(Color::Green)
-                    .link("https://example.test/override", ""),
-            );
-            let mut surface = ReadThrough {
-                inherited: expected.clone(),
-                local: None,
-            };
-            assert_eq!(
-                surface.set_str((0, 0), text, expected.style()),
-                Position::new(1, 0)
-            );
-            surface.inherited = Cell::new("Z", 1, Style::EMPTY);
-            assert_eq!(surface.cell((0, 0).into()), Some(&expected), "{text:?}");
+            for stale_link in [false, true] {
+                let expected = Cell::new(text, 1).with_style(Style::new().fg(Color::Green));
+                let mut surface = ReadThrough {
+                    inherited: expected.clone(),
+                    local: None,
+                };
+                if stale_link {
+                    surface
+                        .inherited
+                        .set_link(Some(crate::style::test_link("https://old", "")));
+                }
+                assert_eq!(surface.inherited == expected, !stale_link);
+                assert_eq!(
+                    surface.set_str((0, 0), text, expected.style()),
+                    Position::new(1, 0)
+                );
+                surface.inherited = Cell::new("Z", 1);
+                assert_eq!(
+                    surface.cell((0, 0).into()),
+                    Some(&expected),
+                    "{text:?}, stale_link={stale_link}"
+                );
+            }
         }
     }
 
     #[test]
     fn literal_shortcuts_preserve_general_positions_and_cells() {
-        let style = Style::new()
-            .fg(Color::Green)
-            .link("https://example.test", "");
+        let style = Style::new().fg(Color::Green);
         let mut initial = Buffer::new(8, 3);
-        initial.set((2, 1), &Cell::new("界", 2, Style::EMPTY));
+        initial.set((2, 1), &Cell::new("界", 2));
         for mode in [WidthMode::Wc, WidthMode::Grapheme] {
             for eaw in [false, true] {
                 for wrap in [WrapMode::Truncate, WrapMode::Wrap] {
@@ -728,10 +732,15 @@ mod tests {
         let mut buffer = TextBuffer::new(4, 1);
         {
             let borrowed = expected.clone();
-            let style = Style::new()
-                .fg(Color::Green)
-                .link("https://example.test", "id=owned");
-            assert_eq!(buffer.set_str((0, 0), &borrowed, &style), (1, 0).into());
+            let style = Style::new().fg(Color::Green);
+            assert_eq!(buffer.set_str((0, 0), &borrowed, style), (1, 0).into());
+            buffer
+                .cell_mut((0, 0).into())
+                .unwrap()
+                .set_link(Some(crate::style::test_link(
+                    "https://example.test",
+                    "id=owned",
+                )));
         }
         let cell = buffer.cell((0, 0).into()).unwrap();
         assert_eq!(cell.content(), expected);
@@ -741,6 +750,7 @@ mod tests {
         let cell = buffer.cell((0, 0).into()).unwrap();
         assert_eq!(cell.content(), "x");
         assert_eq!(cell.style(), Style::EMPTY);
+        assert!(cell.link().is_none());
     }
 
     /// `right()` is exclusive and saturates at `u16::MAX`, so a row that ends

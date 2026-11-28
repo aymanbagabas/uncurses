@@ -732,7 +732,7 @@ fn palette_matching_and_geometry_keep_caller_options() {
 fn invalid_selection_leaves_the_screen_unchanged() {
     let image = Image::from_rgba(1, 1, vec![255; 4]).unwrap();
     let mut screen = Screen::new(Vec::new(), (4, 2));
-    screen.set_cell((0, 0), &Cell::new("X", 1, Style::EMPTY));
+    screen.set_cell((0, 0), &Cell::new("X", 1));
     assert_eq!(
         image
             .symbols((4, 2).into(), &options(), SymbolSet::NONE, &screen,)

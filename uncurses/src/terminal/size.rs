@@ -44,6 +44,25 @@ impl Default for Winsize {
     }
 }
 
+impl Winsize {
+    /// Estimate one cell's pixel size from the terminal's window dimensions.
+    ///
+    /// This divides the pixel width and height by the number of columns and
+    /// rows. It returns `None` when a dimension is zero or unknown. The
+    /// result is rounded down and may be smaller than the actual cell size
+    /// when the window has padding.
+    ///
+    /// Use [`crate::program::Program::request_cell_pixel_size`] when you need
+    /// the size reported directly by the terminal.
+    pub fn estimated_cell_pixel_size(self) -> Option<crate::layout::Size> {
+        if self.col == 0 || self.row == 0 || self.xpixel == 0 || self.ypixel == 0 {
+            return None;
+        }
+        let size = crate::layout::Size::new(self.xpixel / self.col, self.ypixel / self.row);
+        (size.width > 0 && size.height > 0).then_some(size)
+    }
+}
+
 impl From<Winsize> for (u16, u16) {
     /// Convert to a `(width, height)` cell pair.
     ///
@@ -150,5 +169,52 @@ mod tests {
         let s = Winsize::default();
         assert_eq!(s.col, 80);
         assert_eq!(s.row, 24);
+    }
+
+    #[test]
+    fn estimated_cell_pixel_size_divides_window_dimensions() {
+        let size = Winsize {
+            row: 30,
+            col: 100,
+            xpixel: 1500,
+            ypixel: 900,
+        };
+        assert_eq!(
+            size.estimated_cell_pixel_size(),
+            Some(crate::layout::Size::new(15, 30))
+        );
+    }
+
+    #[test]
+    fn estimated_cell_pixel_size_returns_none_for_unknown_or_zero_dimensions() {
+        for size in [
+            Winsize::default(),
+            Winsize {
+                row: 0,
+                col: 100,
+                xpixel: 1500,
+                ypixel: 900,
+            },
+            Winsize {
+                row: 30,
+                col: 0,
+                xpixel: 1500,
+                ypixel: 900,
+            },
+            Winsize {
+                row: 30,
+                col: 100,
+                xpixel: 1,
+                ypixel: 900,
+            },
+            Winsize {
+                row: 30,
+                col: 100,
+                xpixel: 1500,
+                ypixel: 1,
+            },
+        ] {
+            assert_eq!(size.estimated_cell_pixel_size(), None, "{size:?}");
+        }
     }
 }

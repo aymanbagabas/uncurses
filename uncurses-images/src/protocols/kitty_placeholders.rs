@@ -148,7 +148,7 @@ fn placeholder_cells(size: Size, id: u32) -> Buffer {
             if high != 0 {
                 text.push(DIACRITICS[usize::from(high)]);
             }
-            cells.set_cell(Position::new(x, y), &Cell::new(text, 1, &style));
+            cells.set_cell(Position::new(x, y), &Cell::new(text, 1).with_style(style));
         }
     }
     cells

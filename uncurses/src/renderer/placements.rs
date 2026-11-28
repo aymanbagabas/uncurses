@@ -315,10 +315,13 @@ impl State {
             while x < overlay.len() {
                 let width = usize::from(overlay[x].width());
                 if width == 0 {
-                    overlay[x] = Cell::new(" ", 1, overlay[x].style());
+                    let mut blank = Cell::BLANK;
+                    blank.copy_style_from(&overlay[x]);
+                    overlay[x] = blank;
                     x += 1;
                 } else if width > overlay.len() - x {
-                    let blank = Cell::new(" ", 1, overlay[x].style());
+                    let mut blank = Cell::BLANK;
+                    blank.copy_style_from(&overlay[x]);
                     overlay[x..].fill(blank);
                     break;
                 } else {
@@ -489,7 +492,8 @@ fn clear_cells(front: &mut RenderBuffer, reference: u64, area: Rect) {
             if let Some(cell) = front.cell((x, y).into())
                 && cell.placement_ref().ok().flatten() == Some(reference)
             {
-                let blank = Cell::new(" ", 1, cell.style());
+                let mut blank = Cell::BLANK;
+                blank.copy_style_from(cell);
                 front.set_cell((x, y), &blank);
             }
         }

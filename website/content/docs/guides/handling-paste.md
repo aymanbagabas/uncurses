@@ -58,8 +58,7 @@ fn collect_paste(ev: Event, paste: &mut Option<Vec<u8>>) -> Option<(String, bool
 }
 ```
 
-Program sync reads observe events automatically. Paste decoding does not depend
-on capability tracking.
+Paste decoding does not depend on capability discovery.
 
 {{< callout type="warning" >}}
 Decode at the end, not per chunk: a multibyte character can be split across

@@ -55,7 +55,7 @@ flowchart TB
 drops styling entirely. That is the difference between a frame that is monochrome
 but still has structure, and one that is plain text.
 
-## Detection follows your reads
+## Detection is a call you make
 
 A [`Program`]({{< relref "program.md" >}}) picks an initial profile when you
 call `init`. It starts from the environment, the same way other CLI tools decide
@@ -63,13 +63,15 @@ whether to emit color. `init` never probes the terminal on its own, so that
 first answer is environment-only.
 
 To go further, ask for it:
-[`program.query_capabilities(&[])?`](/api/uncurses/program/struct.Program.html#method.query_capabilities)
+[`probe.query_capabilities(&mut program, &[])?`](/api/uncurses/program/struct.Probe.html#method.query_capabilities)
 sends the query set, which includes an XTGETTCAP request for the `RGB`
-capability. The upgrade to `TrueColor` happens when the reply comes back
-through your read loop,
-since [`read_event`](/api/uncurses/program/struct.Program.html#method.read_event)
-records capabilities as it goes. Never call `query_capabilities` and nothing is
-sent. The environment conventions the initial guess reads:
+capability. Pass the replies from your read loop to the returned record, then
+call
+[`program.apply_capabilities(&probe, &caps)?`](/api/uncurses/program/struct.Program.html#method.apply_capabilities).
+That call upgrades the profile to `TrueColor` when the terminal reported `RGB`
+or `Tc`, or when it runs in Terminal.app 470 or later. Never call
+`query_capabilities` and nothing is sent. The environment conventions the
+initial guess reads:
 
 - Output that is not a TTY is `Disabled`, unless `TTY_FORCE` makes it follow TTY
   rules or `CLICOLOR_FORCE` forces color.
@@ -88,13 +90,9 @@ regardless of the environment. `set_color_profile` cannot fail and writes
 nothing; it only changes how the next frame is encoded.
 
 {{< callout type="info" >}}
-`Program`'s own reads record capabilities for you, so a normal
-`read_event` loop picks up the direct-color reply with no extra work. The same
-holds for the Ratatui `UncursesBackend`, whose synchronous reads go through
-`Program`. Feeding events through
-[`observe_event`](/api/uncurses/program/struct.Program.html#method.observe_event)
-by hand is only needed when the events reach you some other way, such as the
-async `event_stream()`.
+The record works the same in every loop: a `read_event` loop, the Ratatui
+`UncursesBackend`, or the async `event_stream()`. Each loop passes its events to
+`caps.record(&event)` and applies the record when the batch completes.
 {{< /callout >}}
 
 ## Choosing a profile yourself

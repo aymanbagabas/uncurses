@@ -43,7 +43,7 @@ that is the right fit.
 
 ## Program
 
-The interactive facade. `Program` owns a `Terminal`, an `EventSource`, capability
+The interactive facade. `Program` owns a `Terminal`, an `EventSource`, mode
 state, and a `Screen` renderer. It is where raw mode, alternate screen, mouse,
 bracketed paste, focus events, cursor visibility, queries, pause, resume, and
 teardown live. Drawing is reached through `program.screen_mut()`, and `render()`
@@ -80,11 +80,11 @@ changing display, and a terminal it should leave spotless on exit. If you are
 not sure which layer you want, it is this one.
 
 `init()` enters raw mode and applies the selected `ProgramOptions`, but it does
-not probe the terminal. Capability discovery is opt-in: call
-`program.query_capabilities(&[])?`, then read events until
-`Event::PrimaryDeviceAttributes` arrives or your timeout expires. `read_event()`
-and `try_read_event()` observe replies automatically, so a normal event loop can
-collect them without a separate drain path.
+not probe the terminal. Capability discovery is opt-in: a `Probe` selects the
+queries, and `probe.query_capabilities(&mut program, &[])?` sends them and
+returns a record. Pass each event from your normal loop to
+`caps.record(&event)`. It returns `true` when the batch is complete, and
+`program.apply_capabilities(&probe, &caps)?` acts on the answers.
 
 ## Screen
 
@@ -190,9 +190,9 @@ Three ways to pull events: `read()` blocks until one arrives, `poll(timeout)`
 waits until one is queued or the timeout expires, and `try_read()` returns the
 next queued event without blocking. With the `async` feature, `into_stream()`
 turns the source into an `EventStream`. On `Program`, these are spelled
-`read_event`, `poll_event`, and `try_read_event`, with `event_stream()` for async
-loops over the program's own decoder. Program event reads observe automatically;
-reach for a bare `EventSource` when you need decoded terminal input on its own,
+`read_event`, `poll_event`, and `try_read_event`, with `event_stream()` for
+async loops over the program's own decoder. All of them yield the same events.
+Reach for a bare `EventSource` when you need decoded terminal input on its own,
 separate from the drawing and session that `Program` bundles around it.
 
 ## Terminal
