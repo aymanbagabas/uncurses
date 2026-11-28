@@ -24,13 +24,18 @@ pub(crate) fn write_link_diff<W: Write>(
 ) -> io::Result<bool> {
     let wrote_link = from != to;
     if wrote_link {
-        match to {
-            Some(link) => crate::ansi::hyperlink::write_hyperlink(w, &link.url, &link.params)?,
-            None => w.write_all(crate::ansi::hyperlink::HYPERLINK_RESET)?,
-        }
+        write_link(w, to)?;
     }
 
     Ok(wrote_link)
+}
+
+/// Write an OSC 8 state after the caller detects a link change.
+pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -> io::Result<()> {
+    match link {
+        Some(link) => crate::ansi::hyperlink::write_hyperlink(w, &link.url, &link.params),
+        None => w.write_all(crate::ansi::hyperlink::HYPERLINK_RESET),
+    }
 }
 
 /// Write a compact SGR sequence that transitions from `from` to `to`.
@@ -190,6 +195,7 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
 /// and preserve the rest of the style.
 ///
 /// Hyperlink state stays separate from this visual conversion.
+#[inline]
 pub(crate) fn convert_style(style: Style, profile: crate::color::Profile) -> Style {
     use crate::color::Profile;
     match profile {
