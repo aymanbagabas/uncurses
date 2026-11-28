@@ -8,10 +8,10 @@
 
 use std::io::{self, Write};
 
-use crate::ansi::{cost, cursor};
+use crate::ansi::cursor;
 use crate::cell::Cell;
-use crate::renderer::Renderer;
 use crate::renderer::caps::Optimizations;
+use crate::renderer::{Renderer, cost};
 
 /// Shape selected for the vertical leg.
 #[derive(Clone, Copy, Debug)]
@@ -435,7 +435,8 @@ impl Renderer {
         // iteration-free on long forward moves.
         if (n as usize) < cuf
             && let Some(line) = overwrite_line
-            && let Some(ow) = cost::overwrite_cost(line, self.cur.style(), fx, tx)
+            && let Some(ow) =
+                super::overwrite::overwrite_cost_with_link(line, self.cur.style(), fx, tx)
             && ow < best_cost
         {
             best_kind = ForwardKind::Overwrite { fx, tx };
