@@ -92,6 +92,17 @@ impl Renderer {
         // Scroll operations can change the old buffer outside the touched
         // span, so compare the full row before reusing its equal prefix.
         let mut first_diff = 0;
+        // Use the short-cell comparison for a contiguous run, then fall
+        // back to the general comparison for the rest of the row.
+        while first_diff < width {
+            let new_cell = &new_line[first_diff];
+            let old_cell = cur_line.as_deref().and_then(|line| line.get(first_diff));
+            if old_cell.and_then(|old| super::single_byte_cells_equal(old, new_cell)) != Some(true)
+            {
+                break;
+            }
+            first_diff += 1;
+        }
         while first_diff < width {
             let new_cell = &new_line[first_diff];
             let old_cell = cur_line.as_deref().and_then(|line| line.get(first_diff));
@@ -257,6 +268,15 @@ impl Renderer {
         let trailing = &new_line[width - 1];
         if !can_clear_with(trailing, self.opts.contains(Optimizations::BCE)) {
             let mut n_last = width - 1;
+            while n_last > first_cell {
+                let new_c = &new_line[n_last];
+                let old_c = cur_slice.and_then(|c| c.get(n_last));
+                if old_c.and_then(|o| super::single_byte_cells_equal(o, new_c)) == Some(true) {
+                    n_last -= 1;
+                } else {
+                    break;
+                }
+            }
             while n_last > first_cell {
                 let new_c = &new_line[n_last];
                 let old_c = cur_slice.and_then(|c| c.get(n_last));

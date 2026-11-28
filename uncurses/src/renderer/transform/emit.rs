@@ -10,6 +10,17 @@ use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
 use crate::renderer::{RenderBuffer, Renderer};
 
+#[inline]
+fn same_cell(left: &Cell, right: &Cell) -> bool {
+    if left.width() == 1
+        && right.width() == 1
+        && let Some(equal) = super::single_byte_cells_equal(left, right)
+    {
+        return equal;
+    }
+    left == right
+}
+
 /// The first column at or before `at` that owns the cell it holds.
 ///
 /// A diff finds its boundaries by comparing columns, so one can land inside
@@ -152,7 +163,7 @@ impl Renderer {
             }
 
             // Singleton: the cell differs from its successor.
-            if line[x] != line[next_idx] {
+            if !same_cell(&line[x], &line[next_idx]) {
                 self.emit_cell(out, &line[x], surface_width, surface_height)?;
                 x = next_idx;
                 continue;
@@ -162,7 +173,7 @@ impl Renderer {
             let cell0 = &line[x];
             let mut count = 2u16;
             let mut j = next_idx + stride;
-            while j <= last && line[j] == *cell0 {
+            while j <= last && same_cell(&line[j], cell0) {
                 count += 1;
                 j += stride;
             }
@@ -344,7 +355,7 @@ impl Renderer {
                     j += 1;
                     continue;
                 }
-                let equal = old_cell.is_some_and(|o| o == new_cell);
+                let equal = old_cell.is_some_and(|o| same_cell(o, new_cell));
                 if equal {
                     same += 1;
                 } else {

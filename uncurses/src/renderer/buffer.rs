@@ -295,6 +295,27 @@ impl RenderBuffer {
         self.touched.fill(None);
     }
 
+    /// Clear non-default cells while preserving pending touches.
+    pub(crate) fn clear_changed(&mut self) {
+        let is_default_blank = |cell: &Cell| {
+            cell.width() == 1
+                && cell.content == Cell::BLANK.content
+                && cell.matches_style(&crate::style::Style::EMPTY)
+        };
+        for y in 0..self.height() {
+            let line = self.buffer.line_mut(y).unwrap();
+            let Some(first) = line.iter().position(|cell| !is_default_blank(cell)) else {
+                continue;
+            };
+            let last = line
+                .iter()
+                .rposition(|cell| !is_default_blank(cell))
+                .unwrap();
+            line[first..=last].fill(Cell::BLANK);
+            self.touch_line(y, first as u16, last as u16);
+        }
+    }
+
     /// Mark every row as touched across the full width.
     ///
     /// Rows in a zero-width buffer remain untouched because there are no
@@ -926,6 +947,55 @@ mod tests {
         for y in 0..3 {
             let span = rb.touched(y).expect("every row should be dirty");
             assert_eq!((span.first, span.last), (0, 3));
+        }
+
+        rb.clear_touched();
+        rb.clear();
+        for y in 0..3 {
+            let span = rb.touched(y).expect("clear touches every row");
+            assert_eq!((span.first, span.last), (0, 3));
+        }
+    }
+
+    #[test]
+    fn clear_changed_tracks_changed_cells_and_keeps_pending_touches() {
+        let mut rb = RenderBuffer::new(8, 3);
+        rb.set_cell((2, 1), &Cell::new("漢", 2, Style::new().bold()));
+        rb.set_cell((6, 1), &Cell::new("X", 1, Style::EMPTY));
+        rb.clear_touched();
+        rb.cell_mut((7, 2)).unwrap();
+
+        rb.clear_changed();
+        assert!(rb.line(1).unwrap().iter().all(|cell| cell == &Cell::BLANK));
+        assert!(rb.touched(0).is_none());
+        let changed = rb.touched(1).unwrap();
+        assert_eq!((changed.first, changed.last), (2, 6));
+        let pending = rb.touched(2).unwrap();
+        assert_eq!((pending.first, pending.last), (7, 7));
+
+        rb.clear_touched();
+        rb.clear_changed();
+        assert!(!rb.has_changes());
+    }
+
+    #[test]
+    fn clear_changed_normalizes_distinct_blank_cells() {
+        use crate::color::Color;
+
+        for cell in [
+            Cell::new("", 1, Style::EMPTY),
+            Cell::new(" ", 1, Style::new().bg(Color::Blue)),
+            Cell::new(" ", 1, Style::new().link("https://example.test", "")),
+        ] {
+            let mut rb = RenderBuffer::new(3, 1);
+            rb.set_cell((1, 0), &cell);
+            rb.clear_touched();
+
+            rb.clear_changed();
+
+            assert_eq!(rb.cell((1, 0).into()), Some(&Cell::BLANK), "{cell:?}");
+            let span = rb.touched(0).expect("the cell changed");
+            assert_eq!((span.first, span.last), (1, 1), "{cell:?}");
         }
     }
 

@@ -1036,6 +1036,10 @@ impl<W: Write> SurfaceMut for Screen<W> {
         self.front_buf.cell_mut(pos)
     }
 
+    fn clear(&mut self) {
+        self.front_buf.clear_changed();
+    }
+
     fn insert_lines(&mut self, y: u16, n: u16, bounds_bottom: u16, fill: &Cell) {
         self.front_buf.insert_lines(y, n, bounds_bottom, fill);
     }

@@ -8,6 +8,14 @@ pub(super) mod line;
 pub(super) mod predicates;
 pub(super) mod uncertain;
 
+#[inline]
+fn single_byte_cells_equal(left: &crate::cell::Cell, right: &crate::cell::Cell) -> Option<bool> {
+    match (left.content().as_bytes(), right.content().as_bytes()) {
+        ([a], [b]) => Some(left.width() == right.width() && a == b && left.same_style(right)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::predicates::can_clear_with;
