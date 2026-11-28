@@ -752,11 +752,11 @@ mod tests {
                         position: Position::new(1, 0),
                         page: 0,
                     },
-                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
                     Event::CursorPosition {
                         position: Position::new(1, 0),
                         page: 0,
                     },
+                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
                     Event::CursorPosition {
                         position: Position::new(1, 0),
                         page: 0,
