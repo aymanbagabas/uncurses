@@ -632,20 +632,29 @@ mod tests {
         }
 
         for text in ["A", "A\u{301}"] {
-            let expected = Cell::new(text, 1).with_style(Style::new().fg(Color::Green));
-            let mut surface = ReadThrough {
-                inherited: expected.clone(),
-                local: None,
-            };
-            surface
-                .inherited
-                .set_link(Some(crate::style::test_link("https://old", "")));
-            assert_eq!(
-                surface.set_str((0, 0), text, expected.style()),
-                Position::new(1, 0)
-            );
-            surface.inherited = Cell::new("Z", 1);
-            assert_eq!(surface.cell((0, 0).into()), Some(&expected), "{text:?}");
+            for stale_link in [false, true] {
+                let expected = Cell::new(text, 1).with_style(Style::new().fg(Color::Green));
+                let mut surface = ReadThrough {
+                    inherited: expected.clone(),
+                    local: None,
+                };
+                if stale_link {
+                    surface
+                        .inherited
+                        .set_link(Some(crate::style::test_link("https://old", "")));
+                }
+                assert_eq!(surface.inherited == expected, !stale_link);
+                assert_eq!(
+                    surface.set_str((0, 0), text, expected.style()),
+                    Position::new(1, 0)
+                );
+                surface.inherited = Cell::new("Z", 1);
+                assert_eq!(
+                    surface.cell((0, 0).into()),
+                    Some(&expected),
+                    "{text:?}, stale_link={stale_link}"
+                );
+            }
         }
     }
 
