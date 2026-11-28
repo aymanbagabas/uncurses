@@ -9,7 +9,7 @@ use crate::buffer::{SurfaceMut, fill_line_into};
 use crate::cell::Cell;
 use crate::layout::Position;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{RenderBuffer, Renderer, cost};
 
 impl Renderer {
     /// Clear trailing blank lines from the bottom using ED (erase display).
@@ -186,7 +186,7 @@ impl Renderer {
         if self.opts.contains(Optimizations::BCE) {
             0
         } else {
-            ansi::cost::el_cost(0)
+            cost::el_cost(0)
         }
     }
 

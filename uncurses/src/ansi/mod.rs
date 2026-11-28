@@ -56,7 +56,6 @@ pub mod c1;
 pub mod charset;
 pub mod clipboard;
 pub mod color;
-pub mod cost;
 pub mod ctrl;
 pub mod cursor;
 pub mod cwd;
