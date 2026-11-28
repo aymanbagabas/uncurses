@@ -435,7 +435,7 @@ impl Renderer {
         // iteration-free on long forward moves.
         if (n as usize) < cuf
             && let Some(line) = overwrite_line
-            && let Some(ow) = cost::overwrite_cost_with_link(
+            && let Some(ow) = super::overwrite::overwrite_cost_with_link(
                 line,
                 self.cur.style(),
                 self.cur.link.as_ref(),
