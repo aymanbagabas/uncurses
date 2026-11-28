@@ -439,6 +439,7 @@ impl Cell {
     ///
     /// `None` or a link with an empty URL clears the current hyperlink.
     /// The cell keeps its visual style, content, and width.
+    #[inline]
     pub fn set_link(&mut self, link: Option<Arc<Link>>) {
         self.link = link.filter(|link| !link.url.is_empty());
     }
