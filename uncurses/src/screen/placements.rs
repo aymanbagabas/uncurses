@@ -986,6 +986,66 @@ mod tests {
     }
 
     #[test]
+    fn repeating_a_placement_preserves_styles_and_restores_overlaid_cells() {
+        use crate::color::Color;
+
+        let mut screen = Screen::new(Vec::new(), (6, 3));
+        let area = Rect::new(1, 1, 3, 1);
+        let options = options();
+        screen.set_placement(1, area, &options).unwrap();
+        screen.render().unwrap();
+
+        let retained = Style::new().bg(Color::Blue);
+        let link = crate::style::test_link("https://example.test", "");
+        let overlay = Style::new().bold().bg(Color::Red);
+        let cell = screen.cell_mut((1, 1)).unwrap();
+        cell.set_style(retained);
+        cell.set_link(Some(link.clone()));
+        screen.set_cell((2, 1), &Cell::new("X", 1).with_style(overlay));
+        screen.set_placement(1, area, &options).unwrap();
+        for (x, style, expected_link) in [(1, retained, Some(&link)), (2, overlay, None)] {
+            let cell = screen.cell((x, 1).into()).unwrap();
+            assert!(cell.is_placement());
+            assert_eq!(cell.style(), style);
+            assert_eq!(cell.link(), expected_link);
+        }
+
+        screen.render().unwrap();
+        screen.remove_placement(1);
+        screen.render().unwrap();
+        for (x, expected) in [
+            (1, Cell::BLANK.with_style(retained).with_link(link)),
+            (2, Cell::BLANK.with_style(overlay)),
+        ] {
+            assert_eq!(screen.cell((x, 1).into()), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn clear_removes_the_placement_and_its_cells() {
+        use crate::buffer::SurfaceMut;
+
+        let mut screen = Screen::new(Vec::new(), (20, 5));
+        let area = Rect::new(1, 1, 8, 2);
+        screen.set_placement(1, area, &options()).unwrap();
+        screen.set_str((0, 4), "text", Style::EMPTY);
+        screen.render().unwrap();
+        screen.writer_mut().clear();
+
+        screen.clear();
+        screen.render().unwrap();
+
+        let output = String::from_utf8_lossy(screen.writer());
+        assert!(output.contains("<ERASE>"));
+        assert!(!output.contains("<DRAW>"));
+        for y in 0..5 {
+            for x in 0..20 {
+                assert_eq!(screen.cell((x, y).into()), Some(&Cell::BLANK));
+            }
+        }
+    }
+
+    #[test]
     fn resize_drops_clipped_payload_and_handoff_preserves_pending_edits() {
         let mut screen = Screen::new(Vec::new(), (20, 5));
         screen
