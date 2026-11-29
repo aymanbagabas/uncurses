@@ -83,7 +83,8 @@ pub(crate) enum ExpectedReply {
 #[derive(Default)]
 pub(crate) struct ReplyTracker {
     pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
-    pub(crate) cursor_replies: VecDeque<(u64, crate::layout::Position)>,
+    pub(crate) cursor_replies: VecDeque<(Option<u64>, crate::layout::Position)>,
+    pub(crate) consumed_cursor_replies: VecDeque<(u64, crate::layout::Position)>,
 }
 
 pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
@@ -328,7 +329,19 @@ impl Decoder {
             {
                 replies.expected.drain(..=end);
             }
-        } else if matches!(event, Event::CursorPosition { .. } | Event::Multi(_)) {
+        } else if matches!(event, Event::CursorPosition { .. }) {
+            let mut replies = expected.lock().unwrap();
+            let owner =
+                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
+                    replies.expected.pop_front();
+                    Some(owner)
+                } else {
+                    None
+                };
+            if let Event::CursorPosition { position, .. } = &event {
+                replies.cursor_replies.push_back((owner, *position));
+            }
+        } else if matches!(event, Event::Multi(_)) {
             let mut replies = expected.lock().unwrap();
             if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
                 replies.expected.pop_front();
@@ -337,7 +350,7 @@ impl Decoder {
                     event = events.pop().unwrap();
                 }
                 if let Event::CursorPosition { position, .. } = event {
-                    replies.cursor_replies.push_back((owner, position));
+                    replies.cursor_replies.push_back((Some(owner), position));
                 }
             }
         }

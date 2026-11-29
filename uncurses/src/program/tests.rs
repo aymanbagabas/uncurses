@@ -48,7 +48,7 @@ impl<I: Input, O: Write> Program<I, O> {
             .lock()
             .unwrap()
             .cursor_replies
-            .push_back((self.reply_owner, position));
+            .push_back((Some(self.reply_owner), position));
         self.observe_event(&Event::CursorPosition { position, page: 0 })
             .unwrap();
     }
@@ -482,17 +482,20 @@ fn cursor_reports_decoded_before_eaw_probe_do_not_answer_it() {
 #[cfg(unix)]
 #[test]
 fn parent_cursor_replies_do_not_answer_child_eaw_probe() {
-    let buf = RefCell::new(Vec::new());
-    let (input, mut replies) = std::io::pipe().unwrap();
-    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
-    let mut parent = Program::with_render(terminal, (20, 1)).unwrap();
-    parent.window_cells = Some(Size::new(20, 24));
+    let Some((mut replies, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut parent = Program::new(terminal()).unwrap();
+    parent.init().unwrap();
     parent.request_origin().unwrap();
     replies.write_all(b"\x1b[1;2R").unwrap();
-    assert!(parent.poll_event(Some(Duration::ZERO)).unwrap());
+    assert!(parent.poll_event(Some(Duration::from_secs(1))).unwrap());
+    parent.pause().unwrap();
 
-    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
-    let mut child = Program::render_with_source(terminal, (20, 1), parent.event_source());
+    let mut child = Program::with_event_source(terminal(), parent.event_source()).unwrap();
+    child.init().unwrap();
+    child.window_cells = Some(Size::new(20, 24));
     child.query_capabilities(&[]).unwrap();
     replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
     for x in [1, 2] {
@@ -510,6 +513,19 @@ fn parent_cursor_replies_do_not_answer_child_eaw_probe() {
     ));
     assert_eq!(child.capabilities().eaw_width(), Some(2));
     assert!(child.pending_queries.is_empty());
+    child.finish().unwrap();
+
+    parent.resume().unwrap();
+    parent.request_origin().unwrap();
+    replies.write_all(b"\x1b[1;5R").unwrap();
+    loop {
+        if matches!(parent.read_event().unwrap(), Event::CursorPosition { .. }) {
+            break;
+        }
+    }
+    assert_eq!(parent.origin(), Position::new(4, 0));
+    assert!(parent.pending_queries.is_empty());
+    parent.finish().unwrap();
 }
 
 #[cfg(unix)]
