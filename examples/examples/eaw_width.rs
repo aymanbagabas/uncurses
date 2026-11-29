@@ -13,7 +13,10 @@ fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
     let result: io::Result<_> = (|| {
         program.init()?;
-        let probe = Probe::default();
+        let probe = Probe {
+            in_band_resize: false,
+            ..Probe::default()
+        };
         let mut caps = probe.query_capabilities(&mut program, &[])?;
         let deadline = Instant::now() + Duration::from_millis(300);
         'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {

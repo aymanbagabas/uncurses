@@ -43,19 +43,25 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     };
     let mut caps = probe.query_capabilities(program, &[])?;
     let deadline = Instant::now() + Duration::from_millis(300);
+    let mut exit_requested = false;
     'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
             break;
         }
         while let Some(event) = program.try_read_event()? {
             if matches!(event, Event::KeyPress(_)) {
-                return Ok(());
+                exit_requested = true;
             }
             if caps.record(&event) {
-                program.apply_capabilities(&probe, &caps)?;
+                if !exit_requested {
+                    program.apply_capabilities(&probe, &caps)?;
+                }
                 break 'wait;
             }
         }
+    }
+    if exit_requested {
+        return Ok(());
     }
     let name = caps
         .terminal_name()
