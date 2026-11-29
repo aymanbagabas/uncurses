@@ -618,6 +618,29 @@ fn handoff_reconciles_missing_probe_before_later_origin() {
 
 #[cfg(unix)]
 #[test]
+fn owner_reconciles_consumed_cursor_before_its_batch_boundary() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    parent.query_capabilities(&[]).unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::CursorPosition { .. }
+    ));
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(parent.capabilities().eaw_width(), Some(2));
+    assert!(parent.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn extended_cursor_boundaries_preserve_later_standard_replies() {
     for query_width in [false, true] {
         for extended_reply in [false, true] {

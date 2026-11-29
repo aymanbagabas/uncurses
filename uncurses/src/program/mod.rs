@@ -743,6 +743,7 @@ where
     /// ```
     pub fn observe_event(&mut self, event: &Event) -> io::Result<()> {
         use crate::ansi::mode::Mode;
+        self.reconcile_consumed_replies();
         match *event {
             Event::ModeReport { mode, setting } => {
                 // Record every report, including "not recognized": a definite
