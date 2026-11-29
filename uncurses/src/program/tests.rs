@@ -1622,35 +1622,36 @@ fn reset_clears_kitty_keyboard_on_both_buffers_when_alt_active() {
 
 #[test]
 fn restore_reapplies_kitty_keyboard_on_both_buffers_when_alt_active() {
-    let buf = RefCell::new(Vec::new());
     use crate::ansi::kitty::KittyKeyboardFlags;
-    {
+    for flags in [
+        KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES,
+        KittyKeyboardFlags::empty(),
+    ] {
+        let buf = RefCell::new(Vec::new());
         let mut program = Program::for_test(&buf, (20, 1));
-        program
-            .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
-            .unwrap();
+        program.set_kitty_keyboard(Some(flags)).unwrap();
         program.set_alt_screen(true).unwrap();
         program.reset().unwrap();
-        // Swap writers so only restore-side bytes land in restore_buf.
+        // Clear the buffer so only restore-side bytes remain.
         buf.borrow_mut().clear();
         program.restore().unwrap();
         program.screen_mut().flush().unwrap();
+        let out = written(&buf);
+        let bits = flags.bits();
+        let enter = out.find("\x1b[?1049h").expect("alt-program enter");
+        let head = &out[..enter];
+        let tail = &out[enter..];
+        // Set on main first (before the alt-program enter), then on alt
+        // (after entering).
+        assert!(
+            head.contains(&format!("\x1b[={bits};1u")),
+            "main set missing: head={head:?}"
+        );
+        assert!(
+            tail.contains(&format!("\x1b[={bits};1u")),
+            "alt set missing: tail={tail:?}"
+        );
     }
-    let out = written(&buf);
-    let bits = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES.bits();
-    let enter = out.find("\x1b[?1049h").expect("alt-program enter");
-    let head = &out[..enter];
-    let tail = &out[enter..];
-    // Set on main first (before the alt-program enter), then on alt
-    // (after entering).
-    assert!(
-        head.contains(&format!("\x1b[={bits};1u")),
-        "main set missing: head={head:?}"
-    );
-    assert!(
-        tail.contains(&format!("\x1b[={bits};1u")),
-        "alt set missing: tail={tail:?}"
-    );
 }
 
 #[test]
