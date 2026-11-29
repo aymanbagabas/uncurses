@@ -586,7 +586,11 @@ impl Renderer {
         let mut cell = Cell::placement(reference);
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
-                cell.copy_style_from(front.cell((x, y).into()).unwrap());
+                let existing = front.cell((x, y).into()).unwrap();
+                if existing.width() == 1 && existing.content() == cell.content() {
+                    continue;
+                }
+                cell.copy_style_from(existing);
                 front.set_cell((x, y), &cell);
             }
         }
