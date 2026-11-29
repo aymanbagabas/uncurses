@@ -162,6 +162,19 @@ where
     reply_owner: u64,
 }
 
+impl<I: Input, O: Write> Drop for Program<I, O> {
+    fn drop(&mut self) {
+        let mut replies = self
+            .expected_replies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        replies.active_owners.remove(&self.reply_owner);
+        replies
+            .consumed_replies
+            .retain(|(owner, _)| *owner != self.reply_owner);
+    }
+}
+
 /// Options for session setup, capability queries, and mode preferences.
 ///
 /// [`Program::init_with`] applies `bracketed_paste`, `mouse`, `color_profile`,
@@ -801,15 +814,19 @@ where
                 // Stored unparsed: the attribute numbers are a terminal-author
                 // extension point, so callers test the ones they care about.
                 self.caps.primary_device_attributes = Some(attrs.clone());
-                let owner = self
+                let reply = self
                     .expected_replies
                     .lock()
                     .unwrap()
                     .primary_da_replies
-                    .pop_front()
-                    .flatten();
-                if let Some(owner) = owner {
-                    self.apply_or_defer_reply(owner, ConsumedReply::PrimaryDeviceAttributes);
+                    .pop_front();
+                if let Some((unanswered, owner)) = reply {
+                    for owner in unanswered {
+                        self.apply_or_defer_reply(owner, ConsumedReply::UnansweredCursorPosition);
+                    }
+                    if let Some(owner) = owner {
+                        self.apply_or_defer_reply(owner, ConsumedReply::PrimaryDeviceAttributes);
+                    }
                 }
             }
             Event::SecondaryDeviceAttributes(ref attrs) => {
@@ -934,17 +951,28 @@ where
         if owner == self.reply_owner {
             self.apply_consumed_reply(reply);
         } else {
-            self.expected_replies
-                .lock()
-                .unwrap()
-                .consumed_replies
-                .push_back((owner, reply));
+            let mut replies = self.expected_replies.lock().unwrap();
+            if replies.active_owners.contains(&owner) {
+                replies.consumed_replies.push_back((owner, reply));
+            }
         }
     }
 
     fn apply_consumed_reply(&mut self, reply: ConsumedReply) {
         match reply {
             ConsumedReply::CursorPosition(position) => self.apply_cursor_position(position),
+            ConsumedReply::UnansweredCursorPosition => {
+                if let Some(index) = self.pending_queries.iter().position(|query| {
+                    matches!(
+                        query,
+                        PendingQuery::CursorPosition
+                            | PendingQuery::Origin
+                            | PendingQuery::EawWidth
+                    )
+                }) {
+                    self.pending_queries.remove(index);
+                }
+            }
             ConsumedReply::PrimaryDeviceAttributes => {
                 if let Some(end) = self
                     .pending_queries
@@ -1101,10 +1129,12 @@ where
     }
 }
 
-fn next_reply_owner() -> u64 {
+fn next_reply_owner(expected_replies: &ExpectedReplies) -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    let owner = NEXT.fetch_add(1, Ordering::Relaxed);
+    expected_replies.lock().unwrap().active_owners.insert(owner);
+    owner
 }
 
 impl<I, O> Program<I, O>
@@ -1133,6 +1163,7 @@ where
         screen.set_optimizations(optimizations);
 
         let expected_replies = source.lock().unwrap().expected_replies();
+        let reply_owner = next_reply_owner(&expected_replies);
         #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
@@ -1152,7 +1183,7 @@ where
             origin: Position::ORIGIN,
             pending_queries: VecDeque::new(),
             expected_replies,
-            reply_owner: next_reply_owner(),
+            reply_owner,
         }
     }
 

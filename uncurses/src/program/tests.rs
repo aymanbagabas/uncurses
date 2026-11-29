@@ -58,7 +58,7 @@ impl<I: Input, O: Write> Program<I, O> {
             .lock()
             .unwrap()
             .primary_da_replies
-            .push_back(Some(self.reply_owner));
+            .push_back((Vec::new(), Some(self.reply_owner)));
         self.observe_event(&Event::PrimaryDeviceAttributes(vec![]))
             .unwrap();
     }
@@ -105,6 +105,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         screen.set_optimizations(optimizations);
         let source = Arc::new(Mutex::new(crate::event::EventSource::new(input).unwrap()));
         let expected_replies = source.lock().unwrap().expected_replies();
+        let reply_owner = next_reply_owner(&expected_replies);
         #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
@@ -124,7 +125,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             origin: Position::ORIGIN,
             pending_queries: VecDeque::new(),
             expected_replies,
-            reply_owner: next_reply_owner(),
+            reply_owner,
         }
     }
 }
@@ -637,6 +638,106 @@ fn owner_reconciles_consumed_cursor_before_its_batch_boundary() {
     ));
     assert_eq!(parent.capabilities().eaw_width(), Some(2));
     assert!(parent.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn child_boundary_retires_parent_unanswered_origin() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    parent.request_origin().unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    child.options.query_eaw_width = false;
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[?1;2c").unwrap();
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+
+    parent.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::CursorPosition { .. }
+    ));
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(parent.origin(), Position::ORIGIN);
+    assert_eq!(parent.capabilities().eaw_width(), Some(2));
+    assert!(parent.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn finished_child_replies_do_not_accumulate_on_the_parent() {
+    let Some((mut replies, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut parent = Program::new(terminal()).unwrap();
+    parent.init().unwrap();
+    parent.pause().unwrap();
+    let mut child = Program::with_event_source(terminal(), parent.event_source()).unwrap();
+    child.init().unwrap();
+    child.window_cells = Some(Size::new(20, 24));
+    child.query_capabilities(&[]).unwrap();
+    child.finish().unwrap();
+    parent.resume().unwrap();
+    parent.window_cells = Some(Size::new(20, 24));
+    parent.query_capabilities(&[]).unwrap();
+    replies
+        .write_all(b"\x1b[1;3R\x1b[?1;2c\x1b[1;2R\x1b[?1;2c")
+        .unwrap();
+    for _ in 0..4 {
+        parent.read_event().unwrap();
+    }
+    assert_eq!(parent.capabilities().eaw_width(), Some(1));
+    assert!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .is_empty()
+    );
+    parent.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_child_removes_replies_deferred_before_drop() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    parent.read_event().unwrap();
+    parent.read_event().unwrap();
+    assert_eq!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .len(),
+        2
+    );
+    drop(child);
+    assert!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .is_empty()
+    );
 }
 
 #[cfg(unix)]
