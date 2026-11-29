@@ -156,7 +156,10 @@ impl Probe {
     /// # fn main() -> std::io::Result<()> {
     /// let mut program = Program::stdio()?;
     /// program.init()?;
-    /// let probe = Probe::default();
+    /// let probe = Probe {
+    ///     in_band_resize: false,
+    ///     ..Probe::default()
+    /// };
     /// let mut caps = probe.query_capabilities(&mut program, &[])?;
     ///
     /// let deadline = Instant::now() + Duration::from_millis(300);
