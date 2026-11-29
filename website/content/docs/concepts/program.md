@@ -4,8 +4,8 @@ weight: 9
 ---
 
 `Program<I, O>` runs an interactive terminal session. It holds the connection to
-the terminal, turns arriving bytes into events, remembers what the terminal said
-about itself and which modes it switched on, and owns a
+the terminal, turns arriving bytes into events, remembers which modes it
+switched on and where an inline surface starts, and owns a
 [`Screen`]({{< relref "screen.md" >}}) for the drawing. Drawing still happens on
 `Screen`; `Program` is everything around it.
 
@@ -16,12 +16,12 @@ flowchart TB
   accTitle: The parts of a Program
   accDescr {
     Program brings together a terminal connection, input events, enabled modes,
-    terminal capability replies, and the Screen renderer.
+    the inline origin, and the Screen renderer.
   }
   program["Program"] --> terminal["The terminal connection"]
   program --> events["Keys, mouse, and other events"]
   program --> modes["The modes it switched on"]
-  program --> caps["What the terminal said about itself"]
+  program --> origin["The inline origin"]
   program --> screen["Screen: the renderer"]
 ```
 
@@ -123,16 +123,15 @@ reference](/api/uncurses/program/struct.Program.html) has the full set.
 Input belongs to `Program`. It can block for the next event, wait with a
 timeout, or take one without blocking, whichever suits the loop you are writing.
 
-Reads through `Program` observe what they return, which is what keeps
-capabilities, the window size, and the renderer current without any bookkeeping
-on your part. If you take events from the shared event source or an async stream
-instead, hand each one to `observe_event` so the same updates still happen. See
+Reads hand you each event without changes, whether they come from
+`read_event`, the shared event source, or an async stream. See
 [Events]({{< relref "events.md" >}}).
 
-Observing records, it never queries. Nothing in the read path asks the terminal
-a question, so no reply reaches your loop that you did not ask for. The flip
-side is that anything a terminal only reports on request, such as the pixel
-sizes and the inline origin, goes stale until you ask again.
+Nothing in the read path asks the terminal a question, so no reply reaches your
+loop that you did not ask for. A reply is an ordinary event: your loop matches
+it to its request and keeps the value it needs. For example, a cursor position
+reply that answers an origin request goes to `set_origin`, which places the
+inline area for mouse mapping.
 
 ## Startup options
 
@@ -140,8 +139,9 @@ sizes and the inline origin, goes stale until you ask again.
 things like bracketed paste or mouse reporting are on before your first frame
 rather than being separate calls after it.
 
-Three options act on what the terminal reports about itself instead of
-being emitted outright, which means they stay dormant until you query. That
+A separate `Probe` selects the capability queries, and three of its fields act
+on what the terminal reports about itself instead of being emitted outright.
+They take effect when you apply a capability record. That
 story lives with the rest of discovery in
 [Capabilities]({{< relref "capabilities.md" >}}), along with everything a
 terminal can tell you and how to ask.

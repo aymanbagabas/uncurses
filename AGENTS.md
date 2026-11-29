@@ -6,7 +6,8 @@ The library provides typed input, terminal queries, and a diff renderer.
 
 ## Understand the pieces
 
-- `Program` owns the terminal session, input, capabilities, and a `Screen`.
+- `Program` owns the terminal session, input, mode state, and a `Screen`.
+- `Probe` sends capability queries. The application owns the `Capabilities` record.
 - `Screen<W>` owns a cell grid, renderer, and writer. `render()` emits changes.
 - `TextBuffer` holds a frame that the caller can encode and write independently.
 

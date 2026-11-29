@@ -34,76 +34,118 @@ options you turned on. The capability queries below are always a call you make.
 
 ## Capability probing
 
-Set `ProgramOptions::query_program_status` to `true` to include OSC 7501
-support detection in `query_capabilities`. The option defaults to `false`.
-See the
-[program status guide]({{< relref "program-status.md" >}}) for reports,
-feature detection, and record lifetime.
+Create a `Probe` and call
+`probe.query_capabilities(&mut program, &extra_bytes)?` to ask for the standard
+capability set. The probe's fields select the optional queries and the modes to
+adopt later. `query_capabilities` writes the default queries, then your extra
+bytes, then Primary Device Attributes last, and flushes. It returns an empty
+`Capabilities` record for that batch.
 
-Pass `ansi::drag_drop::REQUEST_DRAG_DROP` as extra bytes to query Kitty drag
-and drop support. Read the result through `capabilities().drag_drop()`.
+The default width probe writes an ellipsis at column zero, then erases the first
+two cells on the current row. Run it on a blank row before drawing. It leaves
+the cursor at column zero. Set `eaw_width` to `false` to skip this probe and
+preserve the row.
 
-Call `program.query_capabilities(&extra_bytes)?` when you want uncurses to ask
-for its standard capability set. It writes the default queries, then your extra
-bytes, then Primary Device Attributes last, and flushes. The Primary DA reply is
-the sentinel: because its request was sent last, seeing
-`Event::PrimaryDeviceAttributes` means every earlier reply in that batch has
-already been delivered.
+The replies arrive as ordinary events in your own loop. Pass each event to
+`caps.record(&event)`. The record keeps the replies that describe the terminal,
+and the event stays yours, so the loop still handles keys that arrive during the
+wait. `record` returns `true` at the batch's own Primary DA reply. That reply is
+the sentinel: its request was sent last, so every earlier reply in the batch has
+already arrived.
 
-`query_capabilities` only writes. Consuming the replies is your job, so bound the
-wait with `poll_event(Some(timeout))`. A silent terminal never answers, including
-the sentinel.
+Bound the wait with `poll_event(Some(timeout))`. A silent terminal never
+answers, including the sentinel.
 
-Reading those replies is not purely passive. A few are adopted as they pass
-through, each gated by a `ProgramOptions` field that defaults to `true`:
-`prefer_synchronized_output`, `prefer_grapheme_clusters` and
-`prefer_in_band_resize`. Set any of them to `false` to record the capability
-without acting on it.
+Cursor position and Primary DA replies carry no request ID, so the record
+matches them by request order. Read every reply to an earlier cursor or
+Primary DA request before you call `query_capabilities`. Send no such request
+until the batch completes. A timeout does not cancel a request: the terminal
+can still answer later.
+
+Set `Probe::program_status` to `true` to include OSC 7501
+support detection in the batch. The field defaults to `false`. See the
+[program status guide]({{< relref "program-status.md" >}}) for reports and
+feature detection. Pass `ansi::drag_drop::REQUEST_DRAG_DROP` as extra bytes to
+query Kitty drag and drop support, then read `caps.drag_drop()`. See the
+[drag and drop API](/api/uncurses/ansi/drag_drop/) for the protocol interface.
+
+```rust
+use std::time::{Duration, Instant};
+
+use uncurses::program::{Probe, Program};
+
+fn main() -> std::io::Result<()> {
+    let mut program = Program::stdio()?;
+    let result = (|| {
+        program.init()?;
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &[])?;
+
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                if caps.record(&event) {
+                    break 'wait;
+                }
+            }
+        }
+
+        program.apply_capabilities(&probe, &caps)?;
+        let _name = caps.terminal_name();
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
+}
+```
+
+## Applying what the terminal reported
+
+Call `program.apply_capabilities(&probe, &caps)?` when `record` returns `true`,
+or at any later time. Pass the probe that sent the batch. It acts on the record
+as follows:
+
+- It adopts synchronized output, grapheme clusters, and in-band resize when the
+  terminal reports them. Each one is gated by a `Probe` field that
+  defaults to `true`: `synchronized_output`,
+  `grapheme_clusters`, and `in_band_resize`.
+- It sets how the decoder reads Backspace from a Backarrow mode report, until
+  `set_backspace_mode` selects a mode.
+- It applies the measured East Asian Ambiguous width to the screen.
+- It upgrades the color profile to true color after an `RGB` or `Tc` termcap
+  reply, and for Apple's Terminal.app from version 470.
 
 What adoption does differs by capability. Grapheme-cluster mode and in-band
 resize are terminal modes, so adopting one emits the mode, records it in the
 program's emitted-mode set, and `finish()` undoes it. Synchronized output is a
 render property: adoption only tells the screen to start wrapping frames in the
 2026 markers, so nothing is written at adoption time and there is nothing for
-`finish()` to undo.
+`finish()` to undo. An explicit `enable_*` or `disable_*` call settles a mode,
+and adoption leaves a settled mode as it is. The ambiguous width and the color
+profile follow the record on each call, so set your own values after it.
 
-```rust
-use std::time::{Duration, Instant};
+Text measured before the call keeps its old widths. Rewrite text after a change
+to grapheme clusters or the ambiguous width.
 
-use uncurses::event::Event;
-use uncurses::program::Program;
+## Keeping the record
 
-fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init()?;
-    program.query_capabilities(&[])?;
+The record accepts every reply that describes the terminal, not only the ones
+`query_capabilities` asks for. Keep passing events to it, and a
+`request_background_color` answered mid-session updates it too. Keep the record
+wherever your application keeps its other state.
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(timeout))? {
-            break;
-        }
-        if matches!(program.try_read_event()?, Some(Event::PrimaryDeviceAttributes(_))) {
-            break;
-        }
-    }
-
-    let _caps = program.capabilities();
-    program.finish()
-}
-```
-
-Reads on `Program` auto-observe, so the loop above updates `capabilities()` as it
-reads replies. An ordinary event loop gets the same benefit for free: if it keeps
-calling `read_event`, `try_read_event`, or `poll_event` plus a read, capability
-replies are applied as they arrive.
-
-That covers every reply describing the terminal, not only the ones
-`query_capabilities` asks for. A `request_background_color` answered mid-session
-is recorded just the same, so you can read it back from `capabilities()` later
-instead of matching the event and storing it yourself. Sizes are the exception:
-window and cell geometry lives on `Program` as `window_cells()`,
-`window_pixels()`, and `cell_pixels()`, since it changes with every resize.
+Sizes are not part of the record, because every resize changes them.
+`program.get_window_size()?` asks the operating system for the current size in
+cells (and in pixels, where the platform reports them). When you need a pixel
+size from the terminal, keep the `WindowPixelSize` or `CellPixelSize` event in
+your own state, as shown in [Mouse input]({{< relref "mouse-input.md" >}}).
 
 ## Asking one question
 
@@ -154,6 +196,26 @@ The reply arrives as `Event::CursorPosition { position, page }`.
 `page` holds the reported one-based page number, or zero when absent.
 `request_cursor_position()` requests standard CPR.
 Run `cargo run --example query -- --extended` to try the extended request.
+
+A standard report on row 1, column 1 to 16, has the same bytes as legacy
+modified F3. For that report, you get a `KeyPress` for F3 first, and then the
+`CursorPosition` event. While a standard request is open, drop F3 key presses
+in your loop. A real modified F3 can have the same bytes, so this can drop that
+key while the request waits. Store the position for your cursor query. Call
+`set_origin` only when the reply matches a `request_origin` call:
+
+```rust
+let cursor_position = match event {
+    Event::KeyPress(key) if waiting_for_cursor && key.code == KeyCode::F(3) => None,
+    Event::CursorPosition { position, .. } if waiting_for_cursor => {
+        waiting_for_cursor = false;
+        Some(position)
+    }
+    _ => None,
+};
+```
+
+`examples/examples/calculator.rs` uses this pattern for its origin requests.
 
 ## Read a clipboard reply
 
@@ -219,34 +281,45 @@ If you want your own query to share the Primary DA sentinel, pass its bytes as
 `extra`. uncurses writes them after the default capability queries and before the
 sentinel, so the same drain loop covers both the built-in replies and yours.
 
+Replace the empty `MY_EXTRA_QUERY` placeholder with your query bytes.
+Handle its reply in the loop alongside `caps.record(&event)`.
+
 ```rust
 use std::time::{Duration, Instant};
 
-use uncurses::ansi::color::REQUEST_BACKGROUND_COLOR;
-use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Probe, Program};
+
+const MY_EXTRA_QUERY: &[u8] = b"";
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    program.query_capabilities(REQUEST_BACKGROUND_COLOR)?;
+    let result = (|| {
+        program.init()?;
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, MY_EXTRA_QUERY)?;
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(timeout))? {
-            break;
-        }
-        while let Some(ev) = program.try_read_event()? {
-            match ev {
-                Event::PrimaryDeviceAttributes(_) => break 'wait,
-                _ => {}
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                // Handle your extra query's reply here.
+                if caps.record(&event) {
+                    break 'wait;
+                }
             }
         }
-    }
 
-    // Recorded on the way through, so there is nothing to match on.
-    let _bg = program.capabilities().background_color();
-    program.finish()
+        program.apply_capabilities(&probe, &caps)?;
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 
@@ -258,41 +331,67 @@ different kind of question, so it sits outside the default capability set and yo
 send it as an extra query.
 
 ```rust
+use std::time::{Duration, Instant};
+
 use uncurses::ansi::status::write_decrqss;
 use uncurses::event::{Event, SettingReport};
-use uncurses::program::Program;
+use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
+    let result = (|| {
+        program.init()?;
 
-    let mut query = Vec::new();
-    write_decrqss(&mut query, "m")?; // "m" is SGR, the active text attributes
-    program.query_capabilities(&query)?;
+        let mut query = Vec::new();
+        write_decrqss(&mut query, "m")?; // "m" is SGR, the active text attributes
+        let probe = Probe {
+            eaw_width: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &query)?;
 
-    let mut sgr = None;
-    loop {
-        match program.read_event()? {
-            // The reply to the only DECRQSS we sent, so it answers "m".
-            Event::SettingReport(SettingReport::Sgr(report)) => sgr = Some(report.style()),
-            Event::SettingReport(SettingReport::Unrecognized) => break,
-            Event::PrimaryDeviceAttributes(_) => break,
-            _ => {}
+        let mut sgr = None;
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(timeout))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                if caps.record(&event) {
+                    break 'wait;
+                }
+                match event {
+                    Event::SettingReport(SettingReport::Sgr(report)) => {
+                        sgr = Some(report.style())
+                    }
+                    Event::SettingReport(SettingReport::Unrecognized) => sgr = None,
+                    _ => {}
+                }
+            }
         }
-    }
 
-    let _ = sgr;
-    program.finish()
+        program.apply_capabilities(&probe, &caps)?;
+        let _ = sgr;
+        Ok(())
+    })();
+
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 
-The SGR reply uses a typed `Sgr` value. Its `style()` method returns the current
-text style. A refusal uses `Unrecognized`, and `Raw` preserves a setting that
-the library does not decode.
+`SettingReport::Sgr` holds an `ansi::sgr::Sgr` value. Its `params` field contains
+semicolon-separated groups of colon-separated `u16` values. Omitted values
+become zero. The `style()` helper applies these parameters to the default
+`Style`. Unknown parameters remain in `params` and do not change the style.
+The `sgr_report` example shows the conversion without a terminal:
+`cargo run --example sgr_report`.
 
-What the reply is about lives in the request, and the request is yours. Send one
-DECRQSS at a time, or track the order you sent them in, and match the replies
-up as they arrive.
+The other typed setting reply is `SettingReport::CursorStyle`.
+Other settings arrive as `SettingReport::Raw`, with the complete CSI body.
+A refusal arrives as `SettingReport::Unrecognized` and identifies no setting.
+Send one DECRQSS at a time, or track request order to identify refusals.
+Keep current settings in your application state alongside the capability record.
 
 ## Asking without a Program
 
@@ -304,5 +403,6 @@ you want a terminator, and use a deadline for terminals that do not answer.
 
 The `query` example (`cargo run --example query`) shows this raw-byte pattern.
 The `gradient` example shows the usual app pattern: call
-`program.query_capabilities(&[])?`, keep reading events in the normal loop, and
-let Program's auto-observation update capabilities as replies arrive.
+`probe.query_capabilities(&mut program, &[])?`, pass each event in the normal
+loop to the record, and apply the record when the batch completes. The
+`async_screen` example shows the same pattern in a `tokio::select!` loop.
