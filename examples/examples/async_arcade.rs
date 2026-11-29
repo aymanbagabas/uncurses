@@ -748,7 +748,7 @@ fn put(screen: &mut Screen<Stdout>, x: u16, y: u16, glyph: &str, style: Style) {
     } else {
         style
     };
-    let cell = Cell::new(glyph, 1, style);
+    let cell = Cell::new(glyph, 1).with_style(style);
     screen.set_cell(pos, &cell);
 }
 

@@ -14,14 +14,10 @@ fn frame(shift: u16, wide: bool) -> Buffer {
         let mut x = 0;
         while x < WIDTH {
             let cell = if wide {
-                Cell::new(
-                    if shift == 0 { "\u{754c}" } else { "\u{8a9e}" },
-                    2,
-                    Style::EMPTY,
-                )
+                Cell::new(if shift == 0 { "\u{754c}" } else { "\u{8a9e}" }, 2)
             } else {
                 let value = b'a' + ((x + (y + shift) % HEIGHT) % 26) as u8;
-                Cell::new(char::from(value).to_string(), 1, Style::EMPTY)
+                Cell::new(char::from(value).to_string(), 1)
             };
             buffer.set_cell((x, y).into(), &cell);
             x += u16::from(cell.width());
@@ -37,7 +33,7 @@ fn long_grapheme_frame(shift: u16) -> Buffer {
     } else {
         "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
     };
-    let cell = Cell::new(content, 2, Style::EMPTY);
+    let cell = Cell::new(content, 2);
     for y in 0..HEIGHT {
         for x in (0..WIDTH).step_by(2) {
             buffer.set_cell((x, y).into(), &cell);

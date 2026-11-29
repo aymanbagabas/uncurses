@@ -131,7 +131,8 @@ fn render(screen: &mut Screen<Stdout>, links: &[Link]) {
 
     let link_style = Style::default().fg(Color::BrightBlue).underline();
     for l in links {
-        screen.set_str((l.x, l.y), l.label, link_style.clone().link(l.url, ""));
+        let linked = format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", l.url, l.label);
+        uncurses::text::Painter::new(&mut *screen).set_str((l.x, l.y), &linked, link_style);
     }
 
     let _ = screen.render();
