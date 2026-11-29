@@ -80,13 +80,11 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
         let source = Arc::new(Mutex::new(crate::event::EventSource::new(input).unwrap()));
-        #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
             terminal,
             screen,
             source,
-            #[cfg(windows)]
             source_waker,
             state: state::State::default(),
             origin: Position::ORIGIN,
@@ -1589,35 +1587,39 @@ fn restore_selects_explicit_main_buffer_before_its_keyboard_flags() {
 #[test]
 fn reset_clears_kitty_keyboard_on_both_buffers_when_alt_active() {
     use crate::ansi::kitty::KittyKeyboardFlags;
-    let buf = RefCell::new(Vec::new());
-    {
+    for selected in [
+        KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES,
+        KittyKeyboardFlags::empty(),
+    ] {
+        let buf = RefCell::new(Vec::new());
         let mut program = Program::for_test(&buf, (20, 1));
         program
             .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
             .unwrap();
         program.set_alt_screen(true).unwrap();
+        program.set_kitty_keyboard(Some(selected)).unwrap();
+        // Clear the buffer so only reset-side bytes remain.
+        program.screen_mut().flush().unwrap();
+        buf.borrow_mut().clear();
         program.reset().unwrap();
         // State preserved across reset for restore to use.
-        assert_eq!(
-            program.state.kitty_keyboard,
-            KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
-        );
+        assert_eq!(program.state.kitty_keyboard, selected);
         program.screen_mut().flush().unwrap();
+        let out = written(&buf);
+        let leave = out.find("\x1b[?1049l").expect("alt-program leave");
+        let head = &out[..leave];
+        let tail = &out[leave..];
+        // A clear targets the alt buffer before leaving, and another
+        // clear targets the main buffer afterwards.
+        assert!(
+            head.contains("\x1b[=0;1u"),
+            "alt clear missing: head={head:?}"
+        );
+        assert!(
+            tail.contains("\x1b[=0;1u"),
+            "main clear missing: tail={tail:?}"
+        );
     }
-    let out = written(&buf);
-    let leave = out.find("\x1b[?1049l").expect("alt-program leave");
-    let head = &out[..leave];
-    let tail = &out[leave..];
-    // A clear targets the alt buffer before leaving, and another
-    // clear targets the main buffer afterwards.
-    assert!(
-        head.contains("\x1b[=0;1u"),
-        "alt clear missing: head={head:?}"
-    );
-    assert!(
-        tail.contains("\x1b[=0;1u"),
-        "main clear missing: tail={tail:?}"
-    );
 }
 
 #[test]
@@ -1768,6 +1770,43 @@ fn unread_events_preserve_wakes_in_poll_and_read() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn unread_event_interrupts_a_blocked_shared_reader() {
+    use std::sync::mpsc;
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test_with_input(&buf, (10, 3), reader);
+    let source = program.event_source();
+    let (started, waiting) = mpsc::sync_channel(0);
+    let (unread, finished) = mpsc::sync_channel(0);
+    std::thread::scope(|scope| {
+        let blocked = scope.spawn(|| {
+            let mut source = source.lock().unwrap();
+            started.send(()).unwrap();
+            source.read()
+        });
+        // Release the reader when unread_event waits for input.
+        let watchdog = scope.spawn(move || {
+            let waited = finished.recv_timeout(Duration::from_secs(2)).is_err();
+            if waited {
+                writer.write_all(b"x").unwrap();
+            }
+            waited
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        program.unread_event(Event::PasteStart);
+        let _ = unread.send(());
+        assert!(!watchdog.join().unwrap(), "unread_event waited for input");
+        assert_eq!(
+            blocked.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    });
+    assert_eq!(program.read_event().unwrap(), Event::PasteStart);
+}
+
 #[cfg(all(unix, feature = "async"))]
 #[test]
 fn unread_events_wake_and_reach_the_async_stream() {
@@ -1845,7 +1884,7 @@ fn mode_changes_keep_interrupting_retrying_and_competing_readers() {
                     })
                 });
                 let transition = scope.spawn(|| {
-                    let _source = lock_source_for_mode_change(&source, &waker).unwrap();
+                    let _source = lock_source_interrupting_readers(&source, &waker).unwrap();
                     acquired.send(()).unwrap();
                 });
                 let result = finished.recv_timeout(Duration::from_secs(2));
