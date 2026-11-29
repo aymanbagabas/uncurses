@@ -160,7 +160,8 @@ where
 
 /// Options for session setup, capability queries, and mode preferences.
 ///
-/// [`Program::init_with`] applies `bracketed_paste`, `mouse`, and `legacy_keys`.
+/// [`Program::init_with`] applies `bracketed_paste`, `mouse`, `color_profile`,
+/// and `legacy_keys`.
 /// It stores the other options for later use.
 ///
 /// The `query_*` fields select optional requests for
@@ -177,6 +178,12 @@ pub struct ProgramOptions {
     /// terminals ignore modes they do not support and degrade gracefully.
     /// Defaults to `None` (mouse tracking off).
     pub mouse: Option<MouseTracking>,
+    /// Select the initial renderer color profile.
+    ///
+    /// `None` detects the profile from the environment and output terminal.
+    /// `Some(profile)` uses the supplied profile, including for redirected output.
+    /// Later capability discovery can still upgrade the profile to truecolor.
+    pub color_profile: Option<Profile>,
     /// Enable grapheme-cluster mode (DEC mode 2027) once the terminal reports
     /// it as available, so the terminal and the [`Screen`] measure text the
     /// same way. Defaults to `true`.
@@ -314,6 +321,7 @@ impl Default for ProgramOptions {
         Self {
             bracketed_paste: true,
             mouse: None,
+            color_profile: None,
             prefer_grapheme_clusters: true,
             prefer_in_band_resize: true,
             prefer_synchronized_output: true,
@@ -902,13 +910,14 @@ where
         raw.split('.').next()?.trim().parse().ok()
     }
 
-    /// Detect the environment-derived color profile and apply it to the
-    /// screen, clamping to no color when the output half is not a terminal
-    /// (e.g. redirected to a file or pipe). `is_tty` is the output's
-    /// terminal status; the caller supplies it since the platform handle
-    /// bounds live on `init_with`.
-    fn apply_env_color_profile(&mut self, is_tty: bool) {
-        let profile = Profile::detect_from(self.terminal.env(), is_tty);
+    /// Apply the explicit profile or detect one from the environment.
+    /// The caller supplies output terminal status because its handle bounds
+    /// live on `init_with`.
+    fn apply_color_profile(&mut self, is_tty: bool) {
+        let profile = self
+            .options
+            .color_profile
+            .unwrap_or_else(|| Profile::detect_from(self.terminal.env(), is_tty));
         self.screen.set_color_profile(profile);
     }
 
@@ -984,7 +993,7 @@ where
     ) -> Self {
         let env = terminal.env();
         // Provisional profile; init_with reapplies it with the real
-        // output-is-tty signal via apply_env_color_profile.
+        // output-is-tty signal via apply_color_profile.
         let color_profile = Profile::detect_from(env, true);
         let optimizations = Optimizations::from_env(env);
         let mut screen = Screen::new(terminal.output(), size);
@@ -1077,8 +1086,8 @@ where
         use crate::ansi::mode::Mode;
         use crate::ansi::termcap::write_xtgettcap;
 
-        // The env-derived profile is already applied by init_with via
-        // apply_env_color_profile; read it back to decide whether there is
+        // The initial profile is already applied by init_with via
+        // apply_color_profile; read it back to decide whether there is
         // headroom to upgrade via XTGETTCAP.
         let profile = self.screen.color_profile();
 
@@ -1224,11 +1233,10 @@ where
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
         self.autoresize()?;
-        // Apply the env color profile on every path so output downsamples
-        // correctly even when capability queries are skipped. Disable color
-        // when the output is not a terminal (redirected to a file or pipe).
+        // Apply the initial profile before any frame, including sessions
+        // that skip capability discovery.
         let is_tty = self.terminal.is_terminal().1;
-        self.apply_env_color_profile(is_tty);
+        self.apply_color_profile(is_tty);
         self.reset_tab_stops()?;
         if self.options.bracketed_paste {
             self.enable_bracketed_paste()?;
