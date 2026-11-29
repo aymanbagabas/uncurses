@@ -86,7 +86,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 if alternate {
                     program.exit_alt_screen()?;
                     let width = program.screen().size().width;
-                    program.screen_mut().resize((width, 6));
+                    program.screen_mut().resize((width, lines.len() as u16));
                 } else {
                     program.enter_alt_screen()?;
                     program.autoresize()?;
