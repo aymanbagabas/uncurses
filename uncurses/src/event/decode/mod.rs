@@ -75,7 +75,16 @@ pub(crate) enum ExpectedReply {
     PrimaryDeviceAttributes,
 }
 
-pub(crate) type ExpectedReplies = Arc<Mutex<VecDeque<ExpectedReply>>>;
+/// Replies the program waits for, and the positions of cursor replies the
+/// decoder matched to them. Program applies only matched positions, so a
+/// cursor report decoded before its request cannot answer that request.
+#[derive(Default)]
+pub(crate) struct ReplyTracker {
+    pub(crate) expected: VecDeque<ExpectedReply>,
+    pub(crate) cursor_replies: VecDeque<crate::layout::Position>,
+}
+
+pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -309,20 +318,24 @@ impl Decoder {
             return event;
         };
         if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-            let mut expected = expected.lock().unwrap();
-            if let Some(end) = expected
+            let mut replies = expected.lock().unwrap();
+            if let Some(end) = replies
+                .expected
                 .iter()
                 .position(|reply| *reply == ExpectedReply::PrimaryDeviceAttributes)
             {
-                expected.drain(..=end);
+                replies.expected.drain(..=end);
             }
         } else if matches!(event, Event::CursorPosition { .. } | Event::Multi(_)) {
-            let mut expected = expected.lock().unwrap();
-            if expected.front() == Some(&ExpectedReply::CursorPosition) {
-                expected.pop_front();
+            let mut replies = expected.lock().unwrap();
+            if replies.expected.front() == Some(&ExpectedReply::CursorPosition) {
+                replies.expected.pop_front();
                 if let Event::Multi(mut events) = event {
                     // The recognizer places CPR after its ambiguous F3.
                     event = events.pop().unwrap();
+                }
+                if let Event::CursorPosition { position, .. } = event {
+                    replies.cursor_replies.push_back(position);
                 }
             }
         }
@@ -735,7 +748,7 @@ mod tests {
         let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
         for split in 0..=wire.len() {
             let mut decoder = Decoder::default();
-            decoder.expected_replies().lock().unwrap().extend([
+            decoder.expected_replies().lock().unwrap().expected.extend([
                 ExpectedReply::CursorPosition,
                 ExpectedReply::PrimaryDeviceAttributes,
                 ExpectedReply::CursorPosition,
@@ -824,7 +837,7 @@ mod tests {
             ]);
             for split in 0..=wire.len() {
                 let mut decoder = Decoder::default();
-                decoder.expected_replies().lock().unwrap().extend([
+                decoder.expected_replies().lock().unwrap().expected.extend([
                     ExpectedReply::CursorPosition,
                     ExpectedReply::PrimaryDeviceAttributes,
                 ]);
@@ -845,7 +858,14 @@ mod tests {
                 }
                 assert_eq!(events, expected, "prefix {prefix:?}, split {split}");
                 assert!(pending.is_empty());
-                assert!(decoder.expected_replies().lock().unwrap().is_empty());
+                assert!(
+                    decoder
+                        .expected_replies()
+                        .lock()
+                        .unwrap()
+                        .expected
+                        .is_empty()
+                );
             }
         }
     }
