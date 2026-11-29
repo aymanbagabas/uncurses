@@ -9,7 +9,6 @@
 //! Private to the renderer — public APIs (Screen, Renderer) still
 //! speak [`Profile`] directly.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use rustc_hash::FxBuildHasher;
@@ -70,31 +69,25 @@ impl ColorCache {
 
     /// Cached counterpart of [`crate::style::diff::convert_style`] —
     /// downsample a style under the wrapped profile, hitting the cache
-    /// for each colored field. Hyperlinks are dropped entirely under
-    /// [`Profile::Disabled`] so piped / non-TTY output stays free of
-    /// OSC 8 sequences.
+    /// for each colored field. This conversion handles only visual state.
     ///
-    /// Returns a borrowed reference whenever possible to avoid the
-    /// per-cell rebuild on the hot pen-update path:
-    /// - `TrueColor`: pass-through (no downsampling needed).
-    /// - `Disabled`: owned empty style (no SGR, no link).
-    /// - `Ascii` / `Ansi` / `Ansi256`: build an owned, converted copy.
-    pub(super) fn convert_style<'a>(&mut self, style: &'a Style) -> Cow<'a, Style> {
+    /// Returns a small visual copy with colors adapted to the profile.
+    pub(super) fn convert_style(&mut self, style: &Style) -> Style {
         match self.profile {
-            Profile::TrueColor => Cow::Borrowed(style),
-            Profile::Disabled => Cow::Owned(Style::default()),
-            Profile::Ascii => Cow::Owned(Style {
+            Profile::TrueColor => *style,
+            Profile::Disabled => Style::default(),
+            Profile::Ascii => Style {
                 fg: None,
                 bg: None,
                 underline_color: None,
-                ..style.clone()
-            }),
-            Profile::Ansi | Profile::Ansi256 => Cow::Owned(Style {
+                ..*style
+            },
+            Profile::Ansi | Profile::Ansi256 => Style {
                 fg: style.fg.and_then(|c| self.convert(c)),
                 bg: style.bg.and_then(|c| self.convert(c)),
                 underline_color: style.underline_color.and_then(|c| self.convert(c)),
-                ..style.clone()
-            }),
+                ..*style
+            },
         }
     }
 }
