@@ -82,7 +82,7 @@ use bitflags::bitflags;
 use crate::ansi::{kitty::KittyKeyboardFlags, mode, progress};
 use crate::color::Profile;
 use crate::event::Input;
-use crate::event::decode::{ExpectedReplies, ExpectedReply};
+use crate::event::decode::{ConsumedReply, ExpectedReplies, ExpectedReply};
 use crate::event::{DecoderFlags, Event, EventSource};
 use crate::layout::{Position, Size};
 use crate::renderer::Optimizations;
@@ -800,12 +800,15 @@ where
                 // Stored unparsed: the attribute numbers are a terminal-author
                 // extension point, so callers test the ones they care about.
                 self.caps.primary_device_attributes = Some(attrs.clone());
-                if let Some(end) = self
-                    .pending_queries
-                    .iter()
-                    .position(|query| *query == PendingQuery::PrimaryDeviceAttributes)
-                {
-                    self.pending_queries.drain(..=end);
+                let owner = self
+                    .expected_replies
+                    .lock()
+                    .unwrap()
+                    .primary_da_replies
+                    .pop_front()
+                    .flatten();
+                if let Some(owner) = owner {
+                    self.apply_or_defer_reply(owner, ConsumedReply::PrimaryDeviceAttributes);
                 }
             }
             Event::SecondaryDeviceAttributes(ref attrs) => {
@@ -863,15 +866,9 @@ where
                     .cursor_replies
                     .pop_front();
                 match reply {
-                    Some((Some(owner), position)) if owner == self.reply_owner => {
-                        self.apply_cursor_position(position);
+                    Some((Some(owner), position)) => {
+                        self.apply_or_defer_reply(owner, ConsumedReply::CursorPosition(position));
                     }
-                    Some((Some(owner), position)) => self
-                        .expected_replies
-                        .lock()
-                        .unwrap()
-                        .consumed_cursor_replies
-                        .push_back((owner, position)),
                     Some((None, _)) | None => {
                         if matches!(
                             self.pending_queries.front(),
@@ -932,28 +929,55 @@ where
         }
     }
 
-    fn reconcile_consumed_cursor_replies(&mut self) {
-        let positions = {
+    fn apply_or_defer_reply(&mut self, owner: u64, reply: ConsumedReply) {
+        if owner == self.reply_owner {
+            self.apply_consumed_reply(reply);
+        } else {
+            self.expected_replies
+                .lock()
+                .unwrap()
+                .consumed_replies
+                .push_back((owner, reply));
+        }
+    }
+
+    fn apply_consumed_reply(&mut self, reply: ConsumedReply) {
+        match reply {
+            ConsumedReply::CursorPosition(position) => self.apply_cursor_position(position),
+            ConsumedReply::PrimaryDeviceAttributes => {
+                if let Some(end) = self
+                    .pending_queries
+                    .iter()
+                    .position(|query| *query == PendingQuery::PrimaryDeviceAttributes)
+                {
+                    self.pending_queries.drain(..=end);
+                }
+            }
+        }
+    }
+
+    fn reconcile_consumed_replies(&mut self) {
+        let consumed = {
             let mut replies = self.expected_replies.lock().unwrap();
-            let mut positions = Vec::new();
+            let mut consumed = Vec::new();
             let mut index = 0;
-            while index < replies.consumed_cursor_replies.len() {
-                if replies.consumed_cursor_replies[index].0 == self.reply_owner {
-                    let (_, position) = replies.consumed_cursor_replies.remove(index).unwrap();
-                    positions.push(position);
+            while index < replies.consumed_replies.len() {
+                if replies.consumed_replies[index].0 == self.reply_owner {
+                    let (_, reply) = replies.consumed_replies.remove(index).unwrap();
+                    consumed.push(reply);
                 } else {
                     index += 1;
                 }
             }
-            positions
+            consumed
         };
-        for position in positions {
-            self.apply_cursor_position(position);
+        for reply in consumed {
+            self.apply_consumed_reply(reply);
         }
     }
 
     fn track_query(&mut self, query: PendingQuery) {
-        self.reconcile_consumed_cursor_replies();
+        self.reconcile_consumed_replies();
         let expected = match query {
             PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth => {
                 Some(ExpectedReply::CursorPosition)
@@ -1475,7 +1499,7 @@ where
     /// [`BS`](Optimizations::BS) and resets the hardware tab stops, since
     /// whatever ran while paused may have disturbed both.
     pub fn resume(&mut self) -> io::Result<()> {
-        self.reconcile_consumed_cursor_replies();
+        self.reconcile_consumed_replies();
         self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
