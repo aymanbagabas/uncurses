@@ -13,7 +13,7 @@
 //!
 //! - **[`program::Program`]** is the interactive facade. It owns a terminal,
 //!   an [`event::EventSource`], and a `Screen` to draw with. It manages raw
-//!   mode, terminal modes, capability tracking, and teardown, and hands you
+//!   mode, terminal modes, and teardown, and hands you
 //!   the screen through [`screen`](program::Program::screen) /
 //!   [`screen_mut`](program::Program::screen_mut). Reach for it to drive an
 //!   interactive app, inline or fullscreen. See the [`program`] module docs

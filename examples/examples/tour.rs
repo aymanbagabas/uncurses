@@ -126,8 +126,7 @@ fn run_scene(
     dur: Option<Duration>,
     mut tick: impl FnMut(&mut Program<Stdin, Stdout>, Duration) -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
-    // Drop anything queued by the previous scene. The reads still observe on
-    // their way through, so capability tracking stays current.
+    // Drop anything queued by the previous scene.
     while program.try_read_event()?.is_some() {}
     let start = Instant::now();
     let end = dur.map(|d| start + d);

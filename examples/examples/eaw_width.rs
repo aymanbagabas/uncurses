@@ -7,26 +7,30 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Probe, Program};
 
 fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
     let result: io::Result<_> = (|| {
         program.init()?;
-        program.query_capabilities(&[])?;
+        let probe = Probe {
+            in_band_resize: false,
+            ..Probe::default()
+        };
+        let mut caps = probe.query_capabilities(&mut program, &[])?;
         let deadline = Instant::now() + Duration::from_millis(300);
         'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             if !program.poll_event(Some(remaining))? {
                 break;
             }
             while let Some(event) = program.try_read_event()? {
-                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
+                if caps.record(&event) {
                     break 'wait;
                 }
             }
         }
-        Ok(program.capabilities().eaw_width())
+        program.apply_capabilities(&probe, &caps)?;
+        Ok(caps.eaw_width())
     })();
     let finish = program.finish();
     let width = result?;

@@ -714,11 +714,11 @@ impl<W: Write> Screen<W> {
     /// that support it present the frame atomically, with no mid-frame
     /// repaint. Terminals that don't support 2026 ignore the markers.
     ///
-    /// This is your switch to flip: uncurses does not second-guess it against
-    /// detected capabilities. [`Program`](crate::program::Program) enables it
-    /// automatically when the terminal reports 2026 support, which happens once
-    /// the caller has asked and read the reply, and you can override that here
-    /// at any time.
+    /// This setter directly controls frame wrapping.
+    /// [`Program::apply_capabilities`](crate::program::Program::apply_capabilities)
+    /// also enables it when the record reports mode 2026 support and
+    /// [`Probe::synchronized_output`](crate::program::Probe::synchronized_output)
+    /// is `true`. Call this setter afterward to choose another value.
     ///
     /// Enabling it also changes how the cursor is handled per frame. With sync
     /// off, a visible cursor is hidden around the cell diff so it doesn't dance
@@ -783,7 +783,8 @@ impl<W: Write> Screen<W> {
     /// Synchronized output is off by default, and a
     /// [`Program`](crate::program::Program) turns it on only once the
     /// terminal has reported 2026 support, which takes an explicit
-    /// [`query_capabilities`](crate::program::Program::query_capabilities).
+    /// [`Probe::query_capabilities`](crate::program::Probe::query_capabilities)
+    /// and [`apply_capabilities`](crate::program::Program::apply_capabilities).
     /// An application that never asks never gets scroll optimization,
     /// whatever its terminal supports.
     ///

@@ -7,9 +7,20 @@
 //! any other async work (here: a frame timer) merge in a single
 //! `tokio::select!`, and the same task renders. No app-owned helper thread, no channels.
 //!
-//! The stream is pure: reading an event does not touch capability tracking.
-//! Feed each event back through [`Program::observe_event`] so capability
-//! tracking and resize handling still apply. That one line is the whole contract.
+//! The stream yields the same events as [`Program::read_event`], so the loop
+//! handles them the same way.
+//!
+//! Capability discovery is async by nature, so it fits the same loop.
+//! [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities) sends the queries and
+//! returns a record.
+//! The loop passes each event to
+//! [`Capabilities::record`](uncurses::program::Capabilities::record), which
+//! returns true at the batch's own device attributes reply. The loop then
+//! calls [`Program::apply_capabilities`] with the same probe and shows the reported terminal name.
+//! Input and the frame timer keep running while the terminal answers.
+//! If a quit key arrives before the batch completes, the loop drains replies
+//! for up to 300 ms before restoring the terminal. Later replies can still
+//! reach the shell.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
 //! `cargo run --example async_screen`. Press `q`, `Esc`, or `Ctrl-C` to quit.
@@ -21,7 +32,7 @@ use tokio_stream::StreamExt;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::{Probe, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -30,6 +41,7 @@ use uncurses::text::TextSurface;
 /// ~60 fps: smooth, and idles cheaply because `select!` only wakes on a tick
 /// or a real key, never a busy loop.
 const FRAME: Duration = Duration::from_millis(16);
+const QUERY_DRAIN_TIMEOUT: Duration = Duration::from_millis(300);
 
 struct Ball {
     x: f32,
@@ -72,9 +84,17 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     let quit_keys: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
 
     // The async input stream over the screen's own decoder. Owned, so it does
-    // not borrow the screen: render and observe freely while it is live.
+    // not borrow the screen: render freely while it is live.
     let mut events = program.event_stream();
     let mut ticker = tokio::time::interval(FRAME);
+    // The terminal name query needs no cursor report.
+    let probe = Probe {
+        eaw_width: false,
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut batch_complete = false;
+    let mut terminal = String::from("(asking)");
 
     let mut ball = Ball {
         x: 4.0,
@@ -91,10 +111,28 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             maybe = events.next() => {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
-                // Keep capability tracking alive on the pure stream.
-                program.observe_event(&ev)?;
+                if caps.record(&ev) {
+                    batch_complete = true;
+                    program.apply_capabilities(&probe, &caps)?;
+                    terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
+                }
                 match ev {
-                    Event::KeyPress(ref key) if quit_keys.contains(key) => break,
+                    Event::KeyPress(ref key) if quit_keys.contains(key) => {
+                        if !batch_complete {
+                            let drain = async {
+                                while let Some(event) = events.next().await {
+                                    if caps.record(&event?) {
+                                        break;
+                                    }
+                                }
+                                Ok::<(), std::io::Error>(())
+                            };
+                            if let Ok(result) = tokio::time::timeout(QUERY_DRAIN_TIMEOUT, drain).await {
+                                result?;
+                            }
+                        }
+                        break;
+                    }
                     Event::KeyPress(ref key) => last_key = key.to_string(),
                     Event::Resize(_) => program.autoresize()?,
                     _ => {}
@@ -107,13 +145,13 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             }
         }
 
-        draw(program.screen_mut(), &ball, frames, &last_key);
+        draw(program.screen_mut(), &ball, frames, &last_key, &terminal);
         program.screen_mut().render()?;
     }
     Ok(())
 }
 
-fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str) {
+fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, terminal: &str) {
     screen.clear();
     let w = screen.width();
     let h = screen.height();
@@ -124,6 +162,7 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str) {
         &format!("async Screen + EventStream • frame {frames} • last key: {last_key}"),
         hud,
     );
+    screen.set_str((0, 1), &format!("terminal: {terminal}"), hud);
     screen.set_str((0, h.saturating_sub(1)), "q / Esc / Ctrl-C: quit", hud);
 
     if w >= 1 && h >= 1 {

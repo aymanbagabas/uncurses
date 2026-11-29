@@ -21,8 +21,9 @@ use uncurses::ansi::cursor::{
     write_request_cursor_position, write_request_extended_cursor_position,
 };
 use uncurses::ansi::mode::Mode;
+use uncurses::ansi::status::write_decrqss;
 use uncurses::ansi::winop::REQUEST_CELL_PIXEL_SIZE;
-use uncurses::event::{Event, EventSource};
+use uncurses::event::{Event, EventSource, SettingReport};
 use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
@@ -44,10 +45,21 @@ fn main() -> io::Result<()> {
     }
     Mode::BACKARROW_KEY.request(&mut out)?;
     out.write_all(REQUEST_CELL_PIXEL_SIZE)?;
+    write_decrqss(&mut out, "m")?;
     out.write_all(REQUEST_PRIMARY_DA)?;
     out.flush()?;
 
     let mut lines = Vec::new();
+    // A failed size query only makes the estimate unavailable.
+    if let Some(size) = term
+        .get_window_size()
+        .ok()
+        .and_then(|size| size.estimated_cell_pixel_size())
+    {
+        lines.push(format!("estimated cell size: {size} pixels"));
+    } else {
+        lines.push("estimated cell size: unavailable".to_string());
+    }
     let deadline = Instant::now() + Duration::from_millis(300);
     'wait: loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -56,6 +68,10 @@ fn main() -> io::Result<()> {
         }
         while let Some(ev) = events.try_read() {
             match ev {
+                Event::SettingReport(SettingReport::Sgr(sgr)) => {
+                    lines.push(format!("SGR parameters: {:?}", sgr.params));
+                    lines.push(format!("text style: {:?}", sgr.style()));
+                }
                 Event::BackgroundColor(c) => lines.push(format!("background color: {c:?}")),
                 Event::CursorPosition { position, page } => {
                     let mut line =

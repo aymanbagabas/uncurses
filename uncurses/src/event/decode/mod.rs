@@ -65,37 +65,8 @@ use super::Event;
 pub use flags::DecoderFlags;
 use result::ParseResult;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
 pub(crate) use util::is_c1_introducer;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExpectedReply {
-    CursorPosition,
-    PrimaryDeviceAttributes,
-}
-
-pub(crate) enum ConsumedReply {
-    CursorPosition(crate::layout::Position),
-    UnansweredCursorPosition,
-    PrimaryDeviceAttributes,
-}
-
-/// Replies that programs wait for, and the cursor replies the decoder matched
-/// to them. Each entry names the program that made the request, because
-/// programs that hand off one source keep separate request queues. A program
-/// applies only its own matched positions, so a cursor report decoded before
-/// its request cannot answer that request.
-#[derive(Default)]
-pub(crate) struct ReplyTracker {
-    pub(crate) active_owners: HashSet<u64>,
-    pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
-    pub(crate) cursor_replies: VecDeque<(Option<u64>, crate::layout::Position)>,
-    pub(crate) primary_da_replies: VecDeque<(Vec<u64>, Option<u64>)>,
-    pub(crate) consumed_replies: VecDeque<(u64, ConsumedReply)>,
-}
-
-pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -130,7 +101,6 @@ pub struct Decoder {
     /// (e.g. a win32-input-mode key with `wRepeatCount > 1`). These are
     /// drained before consuming any new bytes.
     pub(super) pending: RefCell<VecDeque<Event>>,
-    expected_replies: Option<ExpectedReplies>,
     /// Last-seen control-key state from the win32-input-mode stream. Used
     /// to recover left/right modifier identity on key-release records.
     pub(super) win32_last_cks: Cell<u32>,
@@ -164,7 +134,6 @@ impl Decoder {
             utf8_mouse: false,
             expired: false,
             pending: RefCell::new(VecDeque::new()),
-            expected_replies: None,
             win32_last_cks: Cell::new(0),
             win32_high_surrogate: Cell::new([None, None]),
         }
@@ -230,10 +199,6 @@ impl Decoder {
         self.backspace_mode = enabled;
     }
 
-    pub(crate) fn expected_replies(&mut self) -> ExpectedReplies {
-        Arc::clone(self.expected_replies.get_or_insert_with(Default::default))
-    }
-
     /// Enable or disable UTF-8 mouse decoding (xterm mode 1005).
     ///
     /// When enabled, X10-style `CSI M` mouse reports read their three values as
@@ -283,7 +248,7 @@ impl Decoder {
             return self.parse_clipboard_chunk(data);
         }
 
-        match self.accept_expected_reply(self.try_parse(data)) {
+        match self.try_parse(data) {
             ParseResult::Event(event, consumed) => {
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
@@ -474,8 +439,7 @@ impl Decoder {
                 break;
             }
 
-            let result = self.try_parse(&self.buf);
-            match self.accept_expected_reply(result) {
+            match self.try_parse(&self.buf) {
                 ParseResult::Event(event, consumed) => {
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
@@ -525,64 +489,6 @@ impl Decoder {
         }
 
         events
-    }
-
-    fn accept_expected_reply(&self, result: ParseResult) -> ParseResult {
-        let Some(expected) = &self.expected_replies else {
-            return result;
-        };
-        match result {
-            ParseResult::Event(event @ Event::PrimaryDeviceAttributes(_), consumed) => {
-                let mut replies = expected.lock().unwrap();
-                let mut unanswered = Vec::new();
-                let owner = if let Some(end) = replies
-                    .expected
-                    .iter()
-                    .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
-                {
-                    let owner = replies.expected[end].1;
-                    for (reply, owner) in replies.expected.drain(..=end) {
-                        if reply == ExpectedReply::CursorPosition {
-                            unanswered.push(owner);
-                        }
-                    }
-                    Some(owner)
-                } else {
-                    None
-                };
-                replies.primary_da_replies.push_back((unanswered, owner));
-                ParseResult::Event(event, consumed)
-            }
-            ParseResult::Event(event @ Event::CursorPosition { position, .. }, consumed) => {
-                let mut replies = expected.lock().unwrap();
-                let owner = if let Some(&(ExpectedReply::CursorPosition, owner)) =
-                    replies.expected.front()
-                {
-                    replies.expected.pop_front();
-                    Some(owner)
-                } else {
-                    None
-                };
-                replies.cursor_replies.push_back((owner, position));
-                ParseResult::Event(event, consumed)
-            }
-            ParseResult::Pair(first, second, consumed) => {
-                let mut replies = expected.lock().unwrap();
-                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
-                    replies.expected.pop_front();
-                    if let Event::CursorPosition { position, .. } = second {
-                        replies.cursor_replies.push_back((Some(owner), position));
-                    }
-                    ParseResult::Event(second, consumed)
-                } else {
-                    if let Event::CursorPosition { position, .. } = &second {
-                        replies.cursor_replies.push_back((None, *position));
-                    }
-                    ParseResult::Pair(first, second, consumed)
-                }
-            }
-            other => other,
-        }
     }
 
     fn try_parse(&self, buf: &[u8]) -> ParseResult {
@@ -760,169 +666,6 @@ mod tests {
             Event::CursorPosition { position, page: 0 }
                 if position == crate::layout::Position::new(8, 0)
         ));
-    }
-
-    #[test]
-    fn cursor_reply_expectations_follow_decoding_and_primary_da_boundaries() {
-        use crate::event::{KeyCode, KeyModifiers};
-        use crate::layout::Position;
-
-        let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
-        for split in 0..=wire.len() {
-            let mut decoder = Decoder::default();
-            decoder.expected_replies().lock().unwrap().expected.extend(
-                [
-                    ExpectedReply::CursorPosition,
-                    ExpectedReply::PrimaryDeviceAttributes,
-                    ExpectedReply::CursorPosition,
-                    ExpectedReply::PrimaryDeviceAttributes,
-                    ExpectedReply::CursorPosition,
-                    ExpectedReply::PrimaryDeviceAttributes,
-                ]
-                .map(|reply| (reply, 0)),
-            );
-            let mut events = decoder.parse(&wire[..split]);
-            events.extend(decoder.parse(&wire[split..]));
-            assert_eq!(
-                events,
-                [
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::CursorPosition {
-                        position: Position::new(2, 0),
-                        page: 0,
-                    },
-                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                ],
-                "split {split}"
-            );
-        }
-    }
-
-    #[test]
-    fn reply_expectations_survive_escape_lookahead_and_paste_scanning() {
-        use crate::layout::Position;
-
-        let consume = |decoder: &mut Decoder, input: &[u8], parse_one: bool| {
-            if !parse_one {
-                return decoder.parse(input);
-            }
-
-            let mut pending = input.to_vec();
-            let mut events = Vec::new();
-            loop {
-                let (consumed, event) = decoder.parse_one(&pending);
-                if consumed == 0 && event.is_none() {
-                    break;
-                }
-                pending.drain(..consumed);
-                if let Some(event) = event {
-                    events.push(event);
-                }
-            }
-            assert!(pending.is_empty());
-            events
-        };
-        let paste_body = b"\x1b[1;2R\x1b[?1;2R\x9b?1;2R\x1b[?1;2c\x9b?1;2c";
-        let paste = [b"\x1b[200~".as_slice(), paste_body, b"\x1b[201~".as_slice()].concat();
-
-        for parse_one in [false, true] {
-            let mut decoder = Decoder::default();
-            let replies = decoder.expected_replies();
-            replies.lock().unwrap().expected.extend(
-                [
-                    ExpectedReply::CursorPosition,
-                    ExpectedReply::CursorPosition,
-                    ExpectedReply::PrimaryDeviceAttributes,
-                ]
-                .map(|reply| (reply, 0)),
-            );
-
-            assert_eq!(
-                consume(&mut decoder, b"\x1b\x1b[1;2R", parse_one),
-                [
-                    Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty())),
-                    Event::CursorPosition {
-                        position: Position::new(1, 0),
-                        page: 0,
-                    },
-                ]
-            );
-            assert!(
-                replies
-                    .lock()
-                    .unwrap()
-                    .expected
-                    .iter()
-                    .map(|(reply, _)| *reply)
-                    .eq([
-                        ExpectedReply::CursorPosition,
-                        ExpectedReply::PrimaryDeviceAttributes,
-                    ])
-            );
-
-            assert_eq!(
-                consume(&mut decoder, &paste, parse_one),
-                [
-                    Event::PasteStart,
-                    Event::PasteChunk(paste_body.to_vec()),
-                    Event::PasteEnd { complete: true },
-                ]
-            );
-            assert!(
-                replies
-                    .lock()
-                    .unwrap()
-                    .expected
-                    .iter()
-                    .map(|(reply, _)| *reply)
-                    .eq([
-                        ExpectedReply::CursorPosition,
-                        ExpectedReply::PrimaryDeviceAttributes,
-                    ])
-            );
-
-            assert_eq!(
-                consume(&mut decoder, b"\x1b[1;2R", parse_one),
-                [Event::CursorPosition {
-                    position: Position::new(1, 0),
-                    page: 0,
-                }]
-            );
-            assert!(
-                replies
-                    .lock()
-                    .unwrap()
-                    .expected
-                    .iter()
-                    .map(|(reply, _)| *reply)
-                    .eq([ExpectedReply::PrimaryDeviceAttributes,])
-            );
-
-            assert_eq!(
-                consume(&mut decoder, b"\x1b[?1;2c", parse_one),
-                [Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)])]
-            );
-            assert!(replies.lock().unwrap().expected.is_empty());
-        }
     }
 
     #[test]

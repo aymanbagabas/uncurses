@@ -25,20 +25,10 @@ use crate::ansi::cursor::CursorStyle;
 use crate::ansi::kitty::KittyKeyboardFlags;
 use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
-use crate::event::{ColorScheme, ModifyOtherKeysMode, ProgramStatusCapabilities};
+use crate::event::{ColorScheme, Event, ModifyOtherKeysMode, ProgramStatusCapabilities};
 
 use super::MouseTracking;
 use super::ProgressState;
-
-/// Requests whose replies delimit or consume the shared cursor-report queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PendingQuery {
-    CursorPosition,
-    ExtendedCursorPosition,
-    Origin,
-    EawWidth,
-    PrimaryDeviceAttributes,
-}
 
 /// Session choices tracked by [`Program`](super::Program) for save and restore.
 ///
@@ -316,18 +306,25 @@ impl State {
 /// folds in both, and what remains here is the reply itself via
 /// [`supports_termcap`](Self::supports_termcap).
 ///
-/// The facade records these as reply events flow through
-/// [`read_event`](super::Program::read_event) /
-/// [`try_read_event`](super::Program::try_read_event), whichever way the
-/// question was put: see
-/// [`query_capabilities`](super::Program::query_capabilities), which asks for
-/// only some of this, and takes extra bytes so you can ask for the rest. An
-/// individual `request_*` method fills a single entry, and a few reports
-/// arrive unprompted once their mode is on, such as a color-scheme change
-/// under DEC mode 2031. Read it back with
-/// [`Program::capabilities`](super::Program::capabilities).
+/// The application owns this record.
+/// [`Probe::query_capabilities`](super::Probe::query_capabilities) sends the
+/// queries and returns an empty record for that batch. Pass events from your
+/// own read loop, sync or async, to [`record`](Self::record). The record keeps
+/// each reply about the terminal and returns `true` when the batch is
+/// complete. Then call
+/// [`apply_capabilities`](super::Program::apply_capabilities) to act on it.
+///
+/// The record accepts every reply that describes the terminal, whichever way
+/// the question was put. An individual `request_*` method fills a single
+/// entry, and a few reports arrive unprompted once their mode is on, such as
+/// a color-scheme change under DEC mode 2031. A [`Default`] record has no
+/// batch, so it only collects replies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    /// The batch's Primary DA reply has not arrived yet.
+    pub(super) batch_pending: bool,
+    /// The batch's width probe report has not arrived yet.
+    pub(super) eaw_probe: bool,
     pub(super) eaw_width: Option<u8>,
     pub(super) modes: BTreeMap<Mode, ModeSetting>,
     pub(super) primary_device_attributes: Option<Vec<Option<u32>>>,
@@ -348,11 +345,105 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// Record `event` if it describes the terminal. Return `true` when it is
+    /// the Primary DA reply that ends this record's batch.
+    ///
+    /// The event is only read, so your loop still handles it as usual. Pass
+    /// each event once, in the order it arrives. Primary DA is sent last, so
+    /// when this returns `true`, every earlier reply in the batch has been
+    /// recorded. A terminal that answers nothing never completes the batch,
+    /// so bound the wait yourself.
+    ///
+    /// Cursor and Primary DA replies carry no request ID. The record takes
+    /// the first cursor report as the width probe and the first Primary DA
+    /// reply as the end of the batch. See
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities) for the
+    /// request order that this needs.
+    ///
+    /// Keep calling this after the batch is complete to record late replies,
+    /// mid-session `request_*` replies, and unprompted reports. A DECRPSS
+    /// [`Event::SettingReport`] is not recorded: it does not say which
+    /// setting it answers, so match it against your own DECRQSS request.
+    pub fn record(&mut self, event: &Event) -> bool {
+        match *event {
+            Event::ModeReport { mode, setting } => {
+                // A "not recognized" report is a definite no, which is not
+                // the same as silence, so it is recorded too.
+                self.modes.insert(mode, setting);
+            }
+            Event::KittyKeyboardEnhancements(flags) => self.kitty_keyboard = Some(flags),
+            // Any modifyOtherKeys report (`CSI > 4 ; n m`) answers the
+            // query, so a reply means the terminal recognizes the feature.
+            Event::ModifyOtherKeys(mode) => self.modify_other_keys = Some(mode),
+            Event::PrimaryDeviceAttributes(ref attrs) => {
+                // Stored unparsed: the attribute numbers are a terminal-author
+                // extension point, so callers test the ones they care about.
+                self.primary_device_attributes = Some(attrs.clone());
+                // Every batch reply comes before Primary DA, so an
+                // unanswered width probe will not be answered.
+                self.eaw_probe = false;
+                return std::mem::take(&mut self.batch_pending);
+            }
+            Event::SecondaryDeviceAttributes(ref attrs) => {
+                self.secondary_device_attributes = Some(attrs.clone());
+            }
+            Event::TertiaryDeviceAttributes(ref id) => {
+                self.tertiary_device_attributes = Some(id.clone());
+            }
+            Event::TerminalName(ref report) => self.terminal_name = Some(report.clone()),
+            // A graphics response is the Kitty protocol's own support test:
+            // terminals that do not implement it stay silent.
+            Event::KittyGraphics { .. } => self.kitty_graphics = true,
+            Event::DragDrop { ref options, .. }
+                if options
+                    .iter()
+                    .any(|(key, value)| key == "t" && value == "q") =>
+            {
+                self.drag_drop = true;
+            }
+            Event::ProgramStatus(ref report) => self.program_status = Some(report.clone()),
+            Event::ForegroundColor(color) => self.foreground_color = Some(color),
+            Event::BackgroundColor(color) => self.background_color = Some(color),
+            Event::CursorColor(color) => self.cursor_color = Some(color),
+            Event::PaletteColor { index, color } => {
+                self.palette.insert(index, color);
+            }
+            // Mode 2031 keeps sending these as the scheme changes, so the
+            // record is the current scheme rather than a one-time answer.
+            Event::ColorScheme(scheme) => self.color_scheme = Some(scheme),
+            Event::CursorPosition { position, .. } if self.eaw_probe => {
+                self.eaw_probe = false;
+                // CPR coordinates are zero-based, so x is the measured
+                // advance from the carriage return.
+                if matches!(position.x, 1 | 2) {
+                    self.eaw_width = Some(position.x as u8);
+                }
+            }
+            Event::Termcap {
+                recognized,
+                ref entries,
+            } => {
+                // A failure reply echoes the requested names, so it is
+                // recorded as an explicit "not supported" rather than
+                // dropped.
+                for (name, value) in entries {
+                    self.termcap.insert(
+                        name.clone(),
+                        recognized.then(|| value.clone().unwrap_or_default()),
+                    );
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
     /// Measured East Asian Ambiguous width: one or two terminal columns.
     ///
     /// `None` means the probe has not returned a valid width.
-    /// [`Program::query_capabilities`](super::Program::query_capabilities)
-    /// measures U+2026 (HORIZONTAL ELLIPSIS) by default. Observation also
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities)
+    /// measures U+2026 (HORIZONTAL ELLIPSIS) by default.
+    /// [`Program::apply_capabilities`](super::Program::apply_capabilities)
     /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
     pub fn eaw_width(&self) -> Option<u8> {
         self.eaw_width
@@ -374,7 +465,7 @@ impl Capabilities {
     /// ```ignore
     /// use uncurses::ansi::mode::Mode;
     ///
-    /// if program.capabilities().supports(Mode::MOUSE_SGR_PIXEL) {
+    /// if caps.supports(Mode::MOUSE_SGR_PIXEL) {
     ///     // pixel-accurate mouse reporting is available
     /// }
     /// ```
@@ -432,7 +523,7 @@ impl Capabilities {
     ///
     /// `false` means support remains unconfirmed. Pass
     /// [`REQUEST_DRAG_DROP`](crate::ansi::drag_drop::REQUEST_DRAG_DROP) to
-    /// [`Program::query_capabilities`](super::Program::query_capabilities).
+    /// [`Probe::query_capabilities`](super::Probe::query_capabilities) as `extra`.
     pub fn drag_drop(&self) -> bool {
         self.drag_drop
     }
