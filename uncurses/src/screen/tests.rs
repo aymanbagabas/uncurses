@@ -23,7 +23,7 @@ fn shrink_then_grow_preserves_a_retained_wide_glyph() {
     let glyph = "\u{1f469}\u{200d}\u{1f4bb}";
     for render_clipped in [false, true] {
         let mut screen = Screen::new(Vec::new(), (5, 1));
-        screen.set_cell((0, 0), &Cell::new(glyph, 4, Style::EMPTY));
+        screen.set_cell((0, 0), &Cell::new(glyph, 4));
         screen.render().unwrap();
 
         screen.resize((2, 1));
@@ -45,7 +45,7 @@ fn shrink_then_grow_preserves_a_retained_wide_glyph() {
         );
 
         screen.writer_mut().clear();
-        screen.set_cell((2, 0), &Cell::new("X", 1, Style::EMPTY));
+        screen.set_cell((2, 0), &Cell::new("X", 1));
         screen.render().unwrap();
         let output = std::str::from_utf8(screen.writer()).unwrap();
         assert!(output.contains('X'), "render_clipped={render_clipped}");
@@ -63,7 +63,7 @@ fn shrink_then_grow_preserves_an_explicit_write_before_render() {
         (false, 5, " "),
     ] {
         let mut screen = Screen::new(Vec::new(), (5, 1));
-        screen.set_cell((0, 0), &Cell::new(glyph, 4, Style::EMPTY));
+        screen.set_cell((0, 0), &Cell::new(glyph, 4));
         screen.render().unwrap();
 
         screen.resize((2, 1));
@@ -72,7 +72,7 @@ fn shrink_then_grow_preserves_an_explicit_write_before_render() {
         }
         screen.resize((write_width, 1));
         screen.writer_mut().clear();
-        let write = Cell::new(content, 1, Style::EMPTY);
+        let write = Cell::new(content, 1);
         screen.set_cell((2, 0), &write);
         if write_width < 5 {
             screen.resize((5, 1));
@@ -97,10 +97,7 @@ fn shrink_then_grow_preserves_an_explicit_write_before_render() {
 fn clipped_continuation_style_does_not_color_a_visible_blank() {
     let mut screen = Screen::new(Vec::new(), (5, 1));
     screen.set_color_profile(Profile::TrueColor);
-    screen.set_cell(
-        (0, 0),
-        &Cell::new("\u{1f469}\u{200d}\u{1f4bb}", 4, Style::EMPTY),
-    );
+    screen.set_cell((0, 0), &Cell::new("\u{1f469}\u{200d}\u{1f4bb}", 4));
     screen.render().unwrap();
     screen.resize((2, 1));
     screen.render().unwrap();
@@ -118,13 +115,18 @@ fn clipped_continuation_style_does_not_color_a_visible_blank() {
 #[test]
 fn continuation_style_changes_reach_the_renderer() {
     let mut screen = Screen::new(Vec::new(), (4, 1));
-    screen.set_cell((0, 0), &Cell::new("界", 2, Style::EMPTY));
+    screen.set_cell((0, 0), &Cell::new("界", 2));
     screen.render().unwrap();
 
-    let style = Style::new()
-        .bg(Color::Blue)
-        .link("https://example.test/continuation", "id=continuation");
-    screen.cell_mut((1, 0)).unwrap().set_style(&style);
+    let style = Style::new().bg(Color::Blue);
+    screen.cell_mut((1, 0)).unwrap().set_style(style);
+    screen
+        .cell_mut((1, 0))
+        .unwrap()
+        .set_link(Some(crate::style::test_link(
+            "https://example.test/continuation",
+            "id=continuation",
+        )));
     screen.render().unwrap();
     assert_eq!(screen.diverge(), None);
     let continuation = screen.cell((1, 0).into()).unwrap();
@@ -141,7 +143,7 @@ fn continuation_style_changes_reach_the_renderer() {
 fn primary_style_changes_preserve_continuation_styles() {
     for (content, width) in [("界", 2), ("abcd", 4)] {
         let mut screen = Screen::new(Vec::new(), (6, 1));
-        screen.set_cell((0, 0), &Cell::new(content, width, Style::EMPTY));
+        screen.set_cell((0, 0), &Cell::new(content, width));
         screen.render().unwrap();
 
         screen
@@ -149,11 +151,12 @@ fn primary_style_changes_preserve_continuation_styles() {
             .unwrap()
             .set_style(Style::new().fg(Color::Green));
         for x in 1..u16::from(width) {
-            screen.cell_mut((x, 0)).unwrap().set_style(
-                Style::new()
-                    .bg(Color::Indexed(x as u8))
-                    .link(format!("https://example.test/{x}"), ""),
-            );
+            let cell = screen.cell_mut((x, 0)).unwrap();
+            cell.set_style(Style::new().bg(Color::Indexed(x as u8)));
+            cell.set_link(Some(crate::style::test_link(
+                &format!("https://example.test/{x}"),
+                "",
+            )));
         }
         screen.render().unwrap();
         assert_eq!(screen.diverge(), None, "stored width {width}");
@@ -470,7 +473,7 @@ fn s(bytes: &[u8]) -> String {
 }
 
 fn fill(screen: &mut Screen<&mut Vec<u8>>, x: u16, y: u16, content: &str) {
-    screen.set_cell((x, y), &Cell::new(content, 1, Style::EMPTY));
+    screen.set_cell((x, y), &Cell::new(content, 1));
 }
 
 fn draw_wrapped(screen: &mut Screen<&mut Vec<u8>>, src: &str) {
@@ -547,7 +550,7 @@ fn truecolor_profile_emits_38_2_rgb() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::TrueColor);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -567,7 +570,7 @@ fn ansi256_profile_emits_38_5_index() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi256);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -584,7 +587,7 @@ fn ansi_profile_emits_basic_sgr_3x_or_9x() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -606,7 +609,7 @@ fn ascii_profile_emits_no_color_sgr() {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ascii);
         screen.set_cell(
             (0u16, 0u16),
-            &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -822,7 +825,7 @@ fn invalidate_forces_redraw_of_existing_content() {
 #[test]
 fn equal_wide_cell_after_screen_shrink_is_normalized() {
     for (text, width) in [("中", 2), ("👩‍👩‍👧‍👦", 8)] {
-        let cell = Cell::new(text, width, Style::EMPTY);
+        let cell = Cell::new(text, width);
         let mut screen = Screen::new(Vec::new(), (u16::from(width), 1));
         screen.set_cell((0, 0), &cell);
         screen.render().unwrap();
@@ -2026,7 +2029,7 @@ fn wide_characters_round_trip_to_output() {
         let mut screen = Screen::for_test(&mut buf, (10, 1));
         let wide = ["🌟", "中", "文", "字"];
         for (i, ch) in wide.iter().enumerate() {
-            screen.set_cell((i as u16 * 2, 0u16), &Cell::new(*ch, 2, Style::EMPTY));
+            screen.set_cell((i as u16 * 2, 0u16), &Cell::new(*ch, 2));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2042,7 +2045,7 @@ fn zero_width_combining_mark_reaches_output() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (5, 1));
-        screen.set_cell((0u16, 0u16), &Cell::new("a\u{0301}", 1, Style::EMPTY));
+        screen.set_cell((0u16, 0u16), &Cell::new("a\u{0301}", 1));
         screen.render().unwrap();
         screen.flush().unwrap();
     }
@@ -2054,18 +2057,21 @@ fn styled_text_emits_specific_sgr_payloads() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (4, 1)).with_color_profile(Profile::TrueColor);
-        screen.set_cell((0u16, 0u16), &Cell::new("X", 1, Style::default().bold()));
+        screen.set_cell(
+            (0u16, 0u16),
+            &Cell::new("X", 1).with_style(Style::default().bold()),
+        );
         screen.set_cell(
             (1u16, 0u16),
-            &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+            &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
         );
         screen.set_cell(
             (2u16, 0u16),
-            &Cell::new("X", 1, Style::default().bg(Color::rgb(0, 255, 0))),
+            &Cell::new("X", 1).with_style(Style::default().bg(Color::rgb(0, 255, 0))),
         );
         screen.set_cell(
             (3u16, 0u16),
-            &Cell::new("X", 1, Style::default().bold().fg(Color::rgb(0, 0, 255))),
+            &Cell::new("X", 1).with_style(Style::default().bold().fg(Color::rgb(0, 0, 255))),
         );
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2078,16 +2084,49 @@ fn styled_text_emits_specific_sgr_payloads() {
 }
 
 #[test]
+fn hyperlink_only_cell_changes_reach_the_renderer() {
+    for text in ["x", " "] {
+        let mut screen = Screen::new(Vec::new(), (2, 1));
+        screen.set_color_profile(Profile::TrueColor);
+        screen.set_cell((0, 0), &Cell::new(text, 1));
+        screen.render().unwrap();
+        screen.writer_mut().clear();
+
+        screen
+            .cell_mut((0, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://x", "")));
+        screen.render().unwrap();
+        let expected = format!("\x1b]8;;https://x\x1b\\{text}\x1b]8;;\x1b\\");
+        assert!(s(screen.writer()).contains(&expected));
+        assert_eq!(screen.diverge(), None);
+        screen.writer_mut().clear();
+
+        screen
+            .cell_mut((0, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://x", "")));
+        screen.render().unwrap();
+        assert!(screen.writer().is_empty());
+
+        screen.cell_mut((0, 0)).unwrap().set_link(None);
+        screen.render().unwrap();
+        assert!(!screen.writer().is_empty());
+        assert!(!s(screen.writer()).contains("\x1b]8;"));
+        assert_eq!(screen.diverge(), None);
+    }
+}
+
+#[test]
 fn hyperlinks_emit_osc8_with_url() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (10, 1));
-        let style = Style::default().link("https://example.com", "");
+        let link = crate::style::test_link("https://example.com", "");
         for (i, ch) in "link".chars().enumerate() {
-            screen.set_cell(
-                (i as u16, 0u16),
-                &Cell::new(ch.to_string(), 1, style.clone()),
-            );
+            let mut cell = Cell::new(ch.to_string(), 1);
+            cell.set_link(Some(link.clone()));
+            screen.set_cell((i as u16, 0u16), &cell);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2106,12 +2145,11 @@ fn hyperlinks_suppressed_under_disabled_profile() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (10, 1)).with_color_profile(Profile::Disabled);
-        let style = Style::default().link("https://example.com", "");
+        let link = crate::style::test_link("https://example.com", "");
         for (i, ch) in "link".chars().enumerate() {
-            screen.set_cell(
-                (i as u16, 0u16),
-                &Cell::new(ch.to_string(), 1, style.clone()),
-            );
+            let mut cell = Cell::new(ch.to_string(), 1);
+            cell.set_link(Some(link.clone()));
+            screen.set_cell((i as u16, 0u16), &cell);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2154,7 +2192,7 @@ fn scroll_optimization_default_keeps_bottom_row_glyph() {
             for x in 0..10u16 {
                 screen.set_cell(
                     (x, y),
-                    &Cell::new(char::from(b'A' + y as u8).to_string(), 1, Style::EMPTY),
+                    &Cell::new(char::from(b'A' + y as u8).to_string(), 1),
                 );
             }
         }
@@ -2164,12 +2202,12 @@ fn scroll_optimization_default_keeps_bottom_row_glyph() {
             for x in 0..10u16 {
                 screen.set_cell(
                     (x, y),
-                    &Cell::new(char::from(b'A' + 1 + y as u8).to_string(), 1, Style::EMPTY),
+                    &Cell::new(char::from(b'A' + 1 + y as u8).to_string(), 1),
                 );
             }
         }
         for x in 0..10u16 {
-            screen.set_cell((x, 4u16), &Cell::new("F", 1, Style::EMPTY));
+            screen.set_cell((x, 4u16), &Cell::new("F", 1));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2190,7 +2228,7 @@ fn large_buffer_renders_bottom_right_glyph() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (1000, 1000));
-        screen.set_cell((999u16, 999u16), &Cell::new("X", 1, Style::EMPTY));
+        screen.set_cell((999u16, 999u16), &Cell::new("X", 1));
         screen.render().unwrap();
         screen.flush().unwrap();
     }
@@ -2213,7 +2251,7 @@ fn underline_styles_emit_extended_sgr_params() {
         ];
         for (i, u) in styles.iter().enumerate() {
             let st = Style::default().underline_style(*u);
-            screen.set_cell((i as u16, 0u16), &Cell::new("U", 1, st));
+            screen.set_cell((i as u16, 0u16), &Cell::new("U", 1).with_style(st));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2239,7 +2277,7 @@ fn text_attribute_variants_emit_matching_sgr_params() {
             Style::default().bold(),
         ];
         for (i, st) in styles.iter().enumerate() {
-            screen.set_cell((i as u16, 0u16), &Cell::new("A", 1, st.clone()));
+            screen.set_cell((i as u16, 0u16), &Cell::new("A", 1).with_style(*st));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2277,7 +2315,7 @@ fn color_downsampling_emits_profile_specific_sgr() {
         let mut buf: Vec<u8> = Vec::new();
         {
             let mut screen = Screen::for_test(&mut buf, (3, 1)).with_color_profile(profile);
-            let cell = Cell::new("C", 1, Style::default().fg(Color::rgb(123, 234, 45)));
+            let cell = Cell::new("C", 1).with_style(Style::default().fg(Color::rgb(123, 234, 45)));
             screen.set_cell((0u16, 0u16), &cell);
             screen.render().unwrap();
             screen.flush().unwrap();
@@ -2303,7 +2341,7 @@ fn phantom_cursor_wraps_glyph_in_autowrap_disable() {
         let mut screen = Screen::for_test(&mut buf, (5, 3));
         screen.set_alt_screen(true);
         for y in 0..3u16 {
-            screen.set_cell((4u16, y), &Cell::new("X", 1, Style::EMPTY));
+            screen.set_cell((4u16, y), &Cell::new("X", 1));
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2330,7 +2368,7 @@ fn line_clearing_uses_el_when_row_shrinks() {
         screen.flush().unwrap();
         for x in 0..10u16 {
             let c = if x == 0 {
-                Cell::new("X", 1, Style::EMPTY)
+                Cell::new("X", 1)
             } else {
                 Cell::BLANK
             };
@@ -2461,11 +2499,13 @@ fn renderer_redraws_when_style_changes() {
             screen.render().unwrap();
             screen.writer_mut().clear();
 
-            screen.set_cell((3u16, 0u16), &Cell::new("A", 1, Style::default().bold()));
             screen.set_cell(
-                (5u16, 0u16),
-                &Cell::new("A", 1, Style::default().link("https://example.test", "")),
+                (3u16, 0u16),
+                &Cell::new("A", 1).with_style(Style::default().bold()),
             );
+            let mut linked = Cell::new("A", 1);
+            linked.set_link(Some(crate::style::test_link("https://example.test", "")));
+            screen.set_cell((5u16, 0u16), &linked);
             screen.render().unwrap();
             assert_eq!(screen.diverge(), None, "{text:?}");
         }
@@ -2484,7 +2524,7 @@ fn basic_color_fg_emits_sgr_31() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (1, 1)).with_color_profile(Profile::Ansi);
-        let cell = Cell::new("X", 1, Style::default().fg(Color::Red));
+        let cell = Cell::new("X", 1).with_style(Style::default().fg(Color::Red));
         screen.set_cell((0u16, 0u16), &cell);
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2559,10 +2599,10 @@ fn inline_erase_until_end_of_line_clears_trailing_cells() {
 
         for x in 0..10u16 {
             let cell = match x {
-                0 => Cell::new("A", 1, Style::EMPTY),
-                1 => Cell::new("B", 1, Style::EMPTY),
-                2 => Cell::new("C", 1, Style::EMPTY),
-                3 => Cell::new("E", 1, Style::EMPTY),
+                0 => Cell::new("A", 1),
+                1 => Cell::new("B", 1),
+                2 => Cell::new("C", 1),
+                3 => Cell::new("E", 1),
                 _ => Cell::BLANK,
             };
             screen.set_cell((x, 1u16), &cell);
@@ -2591,10 +2631,9 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
-        let wide_style = Style::new()
-            .bg(Color::Blue)
-            .link("https://example.test", "");
-        screen.set_str((8, 2), "語", &wide_style);
+        let mut wide = Cell::new("語", 2).with_style(Style::new().bg(Color::Blue));
+        wide.set_link(Some(crate::style::test_link("https://example.test", "")));
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
         bytes_after_frame_one = screen.writer().len();
@@ -2604,7 +2643,7 @@ fn redraw_identical_frame_after_clear_emits_zero_bytes() {
         screen.set_str((0, 0), "Hello", crate::style::Style::default());
         screen.set_str((0, 1), "World", crate::style::Style::default());
         screen.set_str((0, 2), "!!!!", crate::style::Style::default());
-        screen.set_str((8, 2), "語", &wide_style);
+        screen.set_cell((8, 2), &wide);
         screen.render().unwrap();
         screen.flush().unwrap();
 
@@ -2695,7 +2734,7 @@ fn truecolor_termcap_upgrade_repaints_unchanged_cells() {
     let mut screen = Screen::for_test(Vec::new(), (1, 1)).with_color_profile(Profile::Ansi256);
     screen.set_cell(
         (0u16, 0u16),
-        &Cell::new("X", 1, Style::default().fg(Color::rgb(255, 0, 0))),
+        &Cell::new("X", 1).with_style(Style::default().fg(Color::rgb(255, 0, 0))),
     );
     screen.render().unwrap();
 
@@ -2748,7 +2787,7 @@ fn inline_render_resets_pen_before_every_newline() {
         screen.set_color_profile(crate::color::Profile::Ansi);
         let bg = Style::default().bg(Color::Blue);
         for y in 0..3u16 {
-            screen.set_str((0, y), "abcdefghij", bg.clone());
+            screen.set_str((0, y), "abcdefghij", bg);
         }
         screen.render().unwrap();
         screen.flush().unwrap();
@@ -2819,7 +2858,7 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
         for y in 0..H {
             if y < TREE_ROWS {
                 for (i, ch) in format!("tree-{y:02}").chars().enumerate() {
-                    screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1, Style::EMPTY));
+                    screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
                 }
             }
             let n = y as usize + offset;
@@ -2830,10 +2869,7 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
                 .take((W - SIDEBAR) as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell(
-                    (SIDEBAR + i as u16, y),
-                    &Cell::new(ch.to_string(), 1, Style::EMPTY),
-                );
+                screen.set_cell((SIDEBAR + i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     }
@@ -2899,7 +2935,7 @@ fn plain_scroll_frame(sync_output: bool, shift: i32) -> String {
                 .take(W as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1, Style::EMPTY));
+                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     }
@@ -3028,9 +3064,9 @@ fn thumb_second_frame(sync_output: bool) -> String {
     fn paint(screen: &mut Screen<Vec<u8>>, offset: usize) {
         for y in 0..H {
             let track = if y == THUMB_ROW {
-                Cell::new("\u{2588}", 1, Style::default().bg(Color::Red))
+                Cell::new("\u{2588}", 1).with_style(Style::default().bg(Color::Red))
             } else {
-                Cell::new(" ", 1, Style::EMPTY)
+                Cell::new(" ", 1)
             };
             screen.set_cell((0, y), &track);
             let n = y as usize + offset;
@@ -3041,10 +3077,7 @@ fn thumb_second_frame(sync_output: bool) -> String {
                 .take((W - 1) as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell(
-                    (1 + i as u16, y),
-                    &Cell::new(ch.to_string(), 1, Style::EMPTY),
-                );
+                screen.set_cell((1 + i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     }
@@ -3127,7 +3160,7 @@ fn turning_sync_output_off_between_frames_stops_scrolling() {
                 .take(W as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1, Style::EMPTY));
+                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     };
@@ -3180,7 +3213,7 @@ fn scroll_detection_stays_off_inline() {
                 .take(W as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1, Style::EMPTY));
+                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     };
@@ -3228,7 +3261,7 @@ fn scroll_detection_is_off_until_synchronized_output_is_enabled() {
                 .take(W as usize)
                 .collect();
             for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1, Style::EMPTY));
+                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
             }
         }
     };
@@ -3472,7 +3505,7 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
     let mut screen = Screen::for_test(Vec::new(), (10, 3));
     screen.set_fullscreen(true);
     for y in 0..3 {
-        screen.set_str((0, y), "0123456789", st.clone());
+        screen.set_str((0, y), "0123456789", st);
     }
     screen.set_cursor_position((0, 0));
     screen.render().unwrap();
@@ -3484,7 +3517,7 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
 
     // Wide cells, whose continuation columns the diff has to keep in step.
     let mut screen = Screen::for_test(Vec::new(), (12, 2));
-    screen.set_str((0, 0), "漢字テスト", st.clone());
+    screen.set_str((0, 0), "漢字テスト", st);
     screen.set_cursor_position((2, 0));
     screen.render().unwrap();
     assert_eq!(screen.diverge(), None, "wide cells");
@@ -3498,12 +3531,12 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
     screen.set_fullscreen(true);
     screen.set_synchronized_output(true);
     for y in 0..6 {
-        screen.set_str((0, y), &format!("line{y}"), st.clone());
+        screen.set_str((0, y), &format!("line{y}"), st);
     }
     screen.render().unwrap();
     screen.writer_mut().clear();
     for y in 0..6 {
-        screen.set_str((0, y), &format!("line{}", y + 2), st.clone());
+        screen.set_str((0, y), &format!("line{}", y + 2), st);
     }
     screen.set_cursor_position((3, 3));
     screen.render().unwrap();
@@ -3512,7 +3545,7 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
 
     // A resize, whose repaint rebuilds both buffers.
     screen.resize((15, 4));
-    screen.set_str((0, 3), "grown", st.clone());
+    screen.set_str((0, 3), "grown", st);
     screen.render().unwrap();
     assert_eq!(screen.diverge(), None, "after a resize");
 }
@@ -3645,14 +3678,14 @@ fn a_cell_claiming_no_column_renders_the_same_as_it_encodes() {
     // by reading the width.
     for content in ["\u{301}", "a"] {
         let mut buf = Buffer::new(3, 1);
-        buf.set_cell((0, 0).into(), &Cell::new("A", 1, Style::EMPTY));
-        buf.set_cell((1, 0).into(), &Cell::new(content, 0, Style::EMPTY));
-        buf.set_cell((2, 0).into(), &Cell::new("B", 1, Style::EMPTY));
+        buf.set_cell((0, 0).into(), &Cell::new("A", 1));
+        buf.set_cell((1, 0).into(), &Cell::new(content, 0));
+        buf.set_cell((2, 0).into(), &Cell::new("B", 1));
 
         let mut screen = Screen::for_test(Vec::new(), (3, 1));
-        screen.set_cell((0, 0), &Cell::new("A", 1, Style::EMPTY));
-        screen.set_cell((1, 0), &Cell::new(content, 0, Style::EMPTY));
-        screen.set_cell((2, 0), &Cell::new("B", 1, Style::EMPTY));
+        screen.set_cell((0, 0), &Cell::new("A", 1));
+        screen.set_cell((1, 0), &Cell::new(content, 0));
+        screen.set_cell((2, 0), &Cell::new("B", 1));
         screen.render().unwrap();
 
         let encoded = buf.display().to_string();
@@ -3690,10 +3723,10 @@ fn a_run_of_empty_primaries_draws_every_column_each_one_claims() {
     }
 
     let lone = render(&[
-        (0, Cell::new("", 3, Style::EMPTY)),
+        (0, Cell::new("", 3)),
         (1, Cell::CONTINUATION),
         (2, Cell::CONTINUATION),
-        (3, Cell::new("X", 1, Style::EMPTY)),
+        (3, Cell::new("X", 1)),
     ]);
     assert!(
         lone.contains("   X"),
@@ -3701,13 +3734,13 @@ fn a_run_of_empty_primaries_draws_every_column_each_one_claims() {
     );
 
     let run = render(&[
-        (0, Cell::new("", 3, Style::EMPTY)),
+        (0, Cell::new("", 3)),
         (1, Cell::CONTINUATION),
         (2, Cell::CONTINUATION),
-        (3, Cell::new("", 3, Style::EMPTY)),
+        (3, Cell::new("", 3)),
         (4, Cell::CONTINUATION),
         (5, Cell::CONTINUATION),
-        (6, Cell::new("X", 1, Style::EMPTY)),
+        (6, Cell::new("X", 1)),
     ]);
     assert!(
         run.contains("      X"),
@@ -3728,25 +3761,19 @@ fn an_inserted_empty_primary_opens_room_for_every_column_it_claims() {
     // Without ICH the shift runs under insert mode, which writes each
     // shifted cell through the same path ICH uses.
     screen.set_optimizations(Optimizations::all() - Optimizations::ICH);
-    screen.set_cell((0, 0), &Cell::new("X", 1, Style::EMPTY));
+    screen.set_cell((0, 0), &Cell::new("X", 1));
     for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
-        screen.set_cell(
-            (i as u16 + 1, 0),
-            &Cell::new(ch.to_string(), 1, Style::EMPTY),
-        );
+        screen.set_cell((i as u16 + 1, 0), &Cell::new(ch.to_string(), 1));
     }
     screen.render().unwrap();
     screen.writer_mut().clear();
     // The narrow prefix puts the insert boundary before the wide primary.
-    screen.set_cell((1, 0), &Cell::new("*", 1, Style::EMPTY));
-    screen.set_cell((2, 0), &Cell::new("", 3, Style::EMPTY));
+    screen.set_cell((1, 0), &Cell::new("*", 1));
+    screen.set_cell((2, 0), &Cell::new("", 3));
     screen.set_cell((3, 0), &Cell::CONTINUATION);
     screen.set_cell((4, 0), &Cell::CONTINUATION);
     for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
-        screen.set_cell(
-            (i as u16 + 5, 0),
-            &Cell::new(ch.to_string(), 1, Style::EMPTY),
-        );
+        screen.set_cell((i as u16 + 5, 0), &Cell::new(ch.to_string(), 1));
     }
     screen.render().unwrap();
 
@@ -3772,7 +3799,7 @@ fn an_empty_primary_at_a_split_insert_boundary_repaints_the_suffix() {
             screen.render().unwrap();
             screen.writer_mut().clear();
 
-            screen.set_cell((1, 0), &Cell::new("", width, Style::EMPTY));
+            screen.set_cell((1, 0), &Cell::new("", width));
             screen.set_str((u16::from(width) + 1, 0), "ABCDEFGHIJ", Style::EMPTY);
             screen.render().unwrap();
 
@@ -3836,7 +3863,7 @@ fn imperative_cursor_respects_uncertain_cluster_boundaries() {
     for (cluster, width) in [(FAMILY, 8), ("\u{2764}\u{fe0f}", 1), ("1\u{20e3}", 1)] {
         let mut screen = Screen::for_test(Vec::new(), (40, 1));
         screen.set_str((0, 0), "ab", Style::EMPTY);
-        screen.set_cell((2, 0), &Cell::new(cluster, width, Style::EMPTY));
+        screen.set_cell((2, 0), &Cell::new(cluster, width));
         screen.set_str((2 + u16::from(width), 0), "A", Style::EMPTY);
         screen.render().unwrap();
         screen.writer_mut().clear();
@@ -3944,11 +3971,13 @@ fn imperative_cursor_walk_advances_past_a_trailing_erase() {
 fn imperative_cursor_walk_closes_styles_and_links() {
     let mut screen = rendered_family_rows(false);
     screen.set_color_profile(Profile::Ansi);
-    screen.set_str(
-        (8, 0),
-        "RED",
-        Style::EMPTY.fg(Color::Red).link("https://example.com", ""),
-    );
+    screen.set_str((8, 0), "RED", Style::EMPTY.fg(Color::Red));
+    for x in 8..11 {
+        screen
+            .cell_mut((x, 0))
+            .unwrap()
+            .set_link(Some(crate::style::test_link("https://example.com", "")));
+    }
     screen.render().unwrap();
     screen.writer_mut().clear();
     screen.move_cursor_to((11, 0)).unwrap();

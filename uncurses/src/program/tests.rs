@@ -2018,6 +2018,41 @@ fn init_carries_the_legacy_key_choice_to_the_decoder() {
     );
 }
 
+#[cfg(all(unix, not(target_os = "l4re")))]
+#[test]
+fn init_applies_optional_color_profile() {
+    let Some((_master, slave)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    for (profile, expected) in [
+        (None, Profile::Disabled),
+        (Some(Profile::TrueColor), Profile::TrueColor),
+        (Some(Profile::Ansi256), Profile::Ansi256),
+    ] {
+        let env = crate::terminal::EnvList::from_pairs([("NO_COLOR", "1")]);
+        let terminal = crate::terminal::Terminal::new(&slave, &slave, env);
+        let mut program = Program::new(terminal).expect("program over a pty");
+        program
+            .init_with(ProgramOptions {
+                color_profile: profile,
+                ..ProgramOptions::default()
+            })
+            .expect("init over a pty");
+        assert_eq!(program.screen().color_profile(), expected);
+        program.finish().expect("restore terminal");
+    }
+}
+
+#[test]
+fn color_profile_override_applies_to_redirected_output() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (10, 3));
+    program.apply_color_profile(Some(Profile::TrueColor), false);
+    assert_eq!(program.screen().color_profile(), Profile::TrueColor);
+    program.apply_color_profile(None, false);
+    assert_eq!(program.screen().color_profile(), Profile::Disabled);
+}
+
 /// `init` must grant the line-discipline optimizations from the state the
 /// terminal is in *after* `make_raw`, not the one it was in before. Raw mode
 /// clears `OPOST`, so tabs and backspace reach the terminal untouched and `\n`
