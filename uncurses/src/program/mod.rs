@@ -847,6 +847,26 @@ where
     /// whatever ran while paused may have disturbed both.
     pub fn resume(&mut self) -> io::Result<()> {
         self.enter_raw_mode()?;
+        self.resume_screen()
+    }
+
+    /// Lend the screen and input source to another terminal UI while staying in raw mode.
+    ///
+    /// Call on an initialized program. The work can initialize and finish a second
+    /// program with [`Self::with_event_source`]. When it returns, this program
+    /// restores its rendering modes and schedules a repaint. Its original terminal
+    /// mode remains saved for [`Self::finish`] or [`Self::pause`].
+    pub fn with_screen_handoff<T>(
+        &mut self,
+        work: impl FnOnce(Arc<Mutex<EventSource<I>>>) -> T,
+    ) -> io::Result<T> {
+        self.teardown()?;
+        let result = work(self.event_source());
+        self.resume_screen()?;
+        Ok(result)
+    }
+
+    fn resume_screen(&mut self) -> io::Result<()> {
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
         self.autoresize()?;
