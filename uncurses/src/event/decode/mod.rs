@@ -75,6 +75,11 @@ pub(crate) enum ExpectedReply {
     PrimaryDeviceAttributes,
 }
 
+pub(crate) enum ConsumedReply {
+    CursorPosition(crate::layout::Position),
+    PrimaryDeviceAttributes,
+}
+
 /// Replies that programs wait for, and the cursor replies the decoder matched
 /// to them. Each entry names the program that made the request, because
 /// programs that hand off one source keep separate request queues. A program
@@ -84,7 +89,8 @@ pub(crate) enum ExpectedReply {
 pub(crate) struct ReplyTracker {
     pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
     pub(crate) cursor_replies: VecDeque<(Option<u64>, crate::layout::Position)>,
-    pub(crate) consumed_cursor_replies: VecDeque<(u64, crate::layout::Position)>,
+    pub(crate) primary_da_replies: VecDeque<Option<u64>>,
+    pub(crate) consumed_replies: VecDeque<(u64, ConsumedReply)>,
 }
 
 pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
@@ -322,13 +328,18 @@ impl Decoder {
         };
         if matches!(event, Event::PrimaryDeviceAttributes(_)) {
             let mut replies = expected.lock().unwrap();
-            if let Some(end) = replies
+            let owner = if let Some(end) = replies
                 .expected
                 .iter()
                 .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
             {
+                let owner = replies.expected[end].1;
                 replies.expected.drain(..=end);
-            }
+                Some(owner)
+            } else {
+                None
+            };
+            replies.primary_da_replies.push_back(owner);
         } else if matches!(event, Event::CursorPosition { .. }) {
             let mut replies = expected.lock().unwrap();
             let owner =
@@ -351,6 +362,12 @@ impl Decoder {
                 }
                 if let Event::CursorPosition { position, .. } = event {
                     replies.cursor_replies.push_back((Some(owner), position));
+                }
+            } else if let Event::Multi(ref events) = event {
+                for event in events {
+                    if let Event::CursorPosition { position, .. } = event {
+                        replies.cursor_replies.push_back((None, *position));
+                    }
                 }
             }
         }
