@@ -18,6 +18,9 @@
 //! returns true at the batch's own device attributes reply. The loop then
 //! calls [`Program::apply_capabilities`] with the same probe and shows the reported terminal name.
 //! Input and the frame timer keep running while the terminal answers.
+//! If a quit key arrives before the batch completes, the loop drains replies
+//! for up to 300 ms before restoring the terminal. Later replies can still
+//! reach the shell.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
 //! `cargo run --example async_screen`. Press `q`, `Esc`, or `Ctrl-C` to quit.
@@ -38,6 +41,7 @@ use uncurses::text::TextSurface;
 /// ~60 fps: smooth, and idles cheaply because `select!` only wakes on a tick
 /// or a real key, never a busy loop.
 const FRAME: Duration = Duration::from_millis(16);
+const QUERY_DRAIN_TIMEOUT: Duration = Duration::from_millis(300);
 
 struct Ball {
     x: f32,
@@ -89,6 +93,7 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         ..Probe::default()
     };
     let mut caps = probe.query_capabilities(program, &[])?;
+    let mut batch_complete = false;
     let mut terminal = String::from("(asking)");
 
     let mut ball = Ball {
@@ -107,11 +112,27 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
                 if caps.record(&ev) {
+                    batch_complete = true;
                     program.apply_capabilities(&probe, &caps)?;
                     terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
                 }
                 match ev {
-                    Event::KeyPress(ref key) if quit_keys.contains(key) => break,
+                    Event::KeyPress(ref key) if quit_keys.contains(key) => {
+                        if !batch_complete {
+                            let drain = async {
+                                while let Some(event) = events.next().await {
+                                    if caps.record(&event?) {
+                                        break;
+                                    }
+                                }
+                                Ok::<(), std::io::Error>(())
+                            };
+                            if let Ok(result) = tokio::time::timeout(QUERY_DRAIN_TIMEOUT, drain).await {
+                                result?;
+                            }
+                        }
+                        break;
+                    }
                     Event::KeyPress(ref key) => last_key = key.to_string(),
                     Event::Resize(_) => program.autoresize()?,
                     _ => {}
