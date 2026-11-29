@@ -120,7 +120,6 @@ where
     /// single-reader case.
     source: Arc<Mutex<EventSource<I>>>,
     /// Interrupts a shared reader without acquiring its source lock.
-    #[cfg(windows)]
     source_waker: crate::event::Waker,
     state: state::State,
     /// Physical screen coordinate (0-based, from the terminal's top-left) of
@@ -329,8 +328,13 @@ where
     ///
     /// The shared [`event_source`](Self::event_source) holds these events,
     /// so synchronous readers and async streams can receive them.
+    ///
+    /// A synchronous reader blocked on the shared source is interrupted, so
+    /// this call does not wait for input.
     pub fn unread_event(&mut self, event: Event) {
-        self.source.lock().unwrap().unread(event);
+        lock_source_interrupting_readers(&self.source, &self.source_waker)
+            .unwrap_or_else(|_| self.source.lock().unwrap())
+            .unread(event);
     }
 
     /// A shared handle to the input source behind
@@ -624,13 +628,11 @@ where
         let mut screen = Screen::new(terminal.output(), size);
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
-        #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
             terminal,
             screen,
             source,
-            #[cfg(windows)]
             source_waker,
             state: state::State::default(),
             origin: Position::ORIGIN,
@@ -700,7 +702,7 @@ where
         // The decoder is the only thing that can act on this, and it is
         // behind the source, so the option is carried there as it is taken.
         #[cfg(windows)]
-        lock_source_for_mode_change(&self.source, &self.source_waker)?
+        lock_source_interrupting_readers(&self.source, &self.source_waker)?
             .set_decoder_flags(options.legacy_keys);
         #[cfg(not(windows))]
         self.set_decoder_flags(options.legacy_keys);
@@ -823,7 +825,7 @@ where
         let restore = {
             use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
             let source = Arc::clone(&self.source);
-            let mut source = lock_source_for_mode_change(&source, &self.source_waker);
+            let mut source = lock_source_interrupting_readers(&source, &self.source_waker);
             let restore = self.terminal.restore_with_input(|mode| {
                 if let Ok(source) = source.as_mut() {
                     source.set_vt_input(mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0);
@@ -856,7 +858,7 @@ where
         #[cfg(windows)]
         let source = Arc::clone(&self.source);
         #[cfg(windows)]
-        let mut source = lock_source_for_mode_change(&source, &self.source_waker)?;
+        let mut source = lock_source_interrupting_readers(&source, &self.source_waker)?;
         self.terminal.make_raw()?;
         #[cfg(windows)]
         source.set_vt_input(true);
@@ -880,8 +882,7 @@ where
     }
 }
 
-#[cfg(any(windows, test))]
-fn lock_source_for_mode_change<'a, I: Input>(
+fn lock_source_interrupting_readers<'a, I: Input>(
     source: &'a Mutex<EventSource<I>>,
     waker: &crate::event::Waker,
 ) -> io::Result<std::sync::MutexGuard<'a, EventSource<I>>> {

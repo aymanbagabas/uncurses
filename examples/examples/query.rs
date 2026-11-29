@@ -50,7 +50,12 @@ fn main() -> io::Result<()> {
     out.flush()?;
 
     let mut lines = Vec::new();
-    if let Some(size) = term.get_window_size()?.estimated_cell_pixel_size() {
+    // A failed size query only makes the estimate unavailable.
+    if let Some(size) = term
+        .get_window_size()
+        .ok()
+        .and_then(|size| size.estimated_cell_pixel_size())
+    {
         lines.push(format!("estimated cell size: {size} pixels"));
     } else {
         lines.push("estimated cell size: unavailable".to_string());
