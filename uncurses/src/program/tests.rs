@@ -41,6 +41,29 @@ impl Write for TestOut<'_> {
     }
 }
 
+impl<I: Input, O: Write> Program<I, O> {
+    /// Observe a cursor reply that the decoder matched to a request.
+    fn observe_matched_cursor_reply(&mut self, position: Position) {
+        self.expected_replies
+            .lock()
+            .unwrap()
+            .cursor_replies
+            .push_back((Some(self.reply_owner), position));
+        self.observe_event(&Event::CursorPosition { position, page: 0 })
+            .unwrap();
+    }
+
+    fn observe_matched_primary_da(&mut self) {
+        self.expected_replies
+            .lock()
+            .unwrap()
+            .primary_da_replies
+            .push_back((Vec::new(), Some(self.reply_owner)));
+        self.observe_event(&Event::PrimaryDeviceAttributes(vec![]))
+            .unwrap();
+    }
+}
+
 /// Everything written to `buf` so far, as a string.
 fn written(buf: &RefCell<Vec<u8>>) -> String {
     String::from_utf8_lossy(&buf.borrow()).into_owned()
@@ -51,9 +74,9 @@ fn extended_cursor_position_request_flushes() {
     let out = RefCell::new(Vec::new());
     let mut program = Program::for_test(&out, (80, 24));
     program.request_extended_cursor_position().unwrap();
-    assert_eq!(written(&out), "\x1b[?6n");
+    assert_eq!(written(&out), "\x1b[?6n\x1b[c");
     program.request_cursor_position().unwrap();
-    assert_eq!(written(&out), "\x1b[?6n\x1b[6n");
+    assert_eq!(written(&out), "\x1b[?6n\x1b[c\x1b[6n");
 }
 
 impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
@@ -81,6 +104,8 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
         let source = Arc::new(Mutex::new(crate::event::EventSource::new(input).unwrap()));
+        let expected_replies = source.lock().unwrap().expected_replies();
+        let reply_owner = next_reply_owner(&expected_replies);
         #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
@@ -98,7 +123,9 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             window_pixels: None,
             cell_pixels: None,
             origin: Position::ORIGIN,
-            origin_queries_pending: 0,
+            pending_queries: VecDeque::new(),
+            expected_replies,
+            reply_owner,
         }
     }
 }
@@ -319,6 +346,507 @@ fn backspace_mode_setter_and_lifecycle() {
 }
 
 #[test]
+fn eaw_width_query_is_default_optional_and_erases_the_probe() {
+    use crate::terminal::EnvList;
+
+    for apple in [false, true] {
+        for enabled in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let input = null_input();
+            let terminal = Terminal::from_parts(
+                &input,
+                TestOut(&buf),
+                EnvList::from_pairs([(
+                    "TERM_PROGRAM",
+                    if apple { "Apple_Terminal" } else { "xterm" },
+                )]),
+            );
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            assert!(program.options.query_eaw_width);
+            program.options.query_eaw_width = enabled;
+            program.query_capabilities(b"extra").unwrap();
+
+            let output = written(&buf);
+            let probe = "\r\u{2026}\x1b[6n\r\x1b[2X";
+            assert_eq!(output.matches(probe).count(), usize::from(enabled));
+            assert!(!output.contains("\x1b7"));
+            assert!(!output.contains("\x1b8"));
+            assert!(output.ends_with("extra\x1b[c"));
+            assert_eq!(program.options.query_eaw_width, enabled);
+            assert_eq!(program.capabilities().eaw_width(), None);
+        }
+    }
+}
+
+#[test]
+fn eaw_width_probe_requires_room_for_the_cursor_advance() {
+    for width in [1, 2, 3] {
+        let buf = RefCell::new(Vec::new());
+        let input = null_input();
+        let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (width, 1)).unwrap();
+        program.query_capabilities(&[]).unwrap();
+        assert_eq!(written(&buf).contains('\u{2026}'), width >= 3);
+    }
+}
+
+#[test]
+fn eaw_width_probe_repaints_erased_content_even_when_width_is_unchanged() {
+    let buf = RefCell::new(Vec::new());
+    let input = null_input();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 3)).unwrap();
+    program
+        .screen_mut()
+        .set_str((0, 0), "hello", crate::style::Style::default());
+    program.screen_mut().set_cursor_position((7, 1));
+    program.screen_mut().render().unwrap();
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
+    program.query_capabilities(&[]).unwrap();
+    assert_eq!(program.screen().tracked_cursor(), Some(Position::new(0, 1)));
+    program.observe_matched_cursor_reply(Position::new(1, 0));
+    buf.borrow_mut().clear();
+    program.screen_mut().render().unwrap();
+    assert!(written(&buf).contains("hello"));
+}
+
+#[cfg(unix)]
+#[test]
+fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    for width in [1, 2] {
+        for shared_reader in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let (input, mut replies) = std::io::pipe().unwrap();
+            let terminal =
+                Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            program.screen_mut().set_ambiguous_wide(width == 1);
+            program.query_capabilities(&[]).unwrap();
+            buf.borrow_mut().clear();
+            write!(replies, "\x1b\x1b[1;{}R\x1b[?1;2c\x1b[1;9R", width + 1).unwrap();
+
+            for expected in [
+                Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty())),
+                Event::CursorPosition {
+                    position: Position::new(width, 0),
+                    page: 0,
+                },
+                Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+                Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SUPER)),
+                Event::CursorPosition {
+                    position: Position::new(8, 0),
+                    page: 0,
+                },
+            ] {
+                let event = if shared_reader {
+                    let event = program.event_source().lock().unwrap().read().unwrap();
+                    program.observe_event(&event).unwrap();
+                    event
+                } else {
+                    program.read_event().unwrap()
+                };
+                assert_eq!(event, expected);
+            }
+            assert_eq!(program.capabilities().eaw_width(), Some(width as u8));
+            assert_eq!(program.screen().str_width("\u{2026}"), width);
+            assert_eq!(program.origin(), Position::ORIGIN);
+            assert!(program.pending_queries.is_empty());
+            assert!(buf.borrow().is_empty());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_reports_decoded_before_eaw_probe_do_not_answer_it() {
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    replies.write_all(b"\x1b[1;2R").unwrap();
+    assert!(program.poll_event(Some(Duration::ZERO)).unwrap());
+    program.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+
+    for expected in [
+        Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+        Event::CursorPosition {
+            position: Position::new(1, 0),
+            page: 0,
+        },
+        Event::CursorPosition {
+            position: Position::new(2, 0),
+            page: 0,
+        },
+        Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+    ] {
+        assert_eq!(program.read_event().unwrap(), expected);
+    }
+    assert_eq!(program.capabilities().eaw_width(), Some(2));
+    assert!(program.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn parent_cursor_replies_do_not_answer_child_eaw_probe() {
+    let Some((mut replies, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut parent = Program::new(terminal()).unwrap();
+    parent.init().unwrap();
+    parent.request_origin().unwrap();
+    parent.options.query_eaw_width = false;
+    parent.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;2R\x1b[?1;2c").unwrap();
+    assert!(parent.poll_event(Some(Duration::from_secs(1))).unwrap());
+    parent.pause().unwrap();
+
+    let mut child = Program::with_event_source(terminal(), parent.event_source()).unwrap();
+    child.init().unwrap();
+    child.window_cells = Some(Size::new(20, 24));
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    assert_eq!(
+        child.read_event().unwrap(),
+        Event::CursorPosition {
+            position: Position::new(1, 0),
+            page: 0,
+        }
+    );
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(
+        child.read_event().unwrap(),
+        Event::CursorPosition {
+            position: Position::new(2, 0),
+            page: 0,
+        }
+    );
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(child.capabilities().eaw_width(), Some(2));
+    assert!(child.pending_queries.is_empty());
+    child.finish().unwrap();
+
+    parent.resume().unwrap();
+    assert!(parent.pending_queries.is_empty());
+    parent.request_origin().unwrap();
+    replies.write_all(b"\x1b[1;5R").unwrap();
+    loop {
+        if matches!(parent.read_event().unwrap(), Event::CursorPosition { .. }) {
+            break;
+        }
+    }
+    assert_eq!(parent.origin(), Position::new(4, 0));
+    assert!(parent.pending_queries.is_empty());
+    parent.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unmatched_f3_cursor_does_not_consume_a_later_origin_reply() {
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    program.window_cells = Some(Size::new(20, 24));
+    program.request_extended_cursor_position().unwrap();
+    program.options.query_eaw_width = true;
+    program.query_capabilities(&[]).unwrap();
+    program.request_origin().unwrap();
+    replies
+        .write_all(b"\x1b[1;2R\x1b[?1;2c\x1b[?1;2c\x1b[5;4R")
+        .unwrap();
+    assert!(program.poll_event(Some(Duration::from_secs(1))).unwrap());
+
+    for event in [
+        Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+        Event::CursorPosition {
+            position: Position::new(1, 0),
+            page: 0,
+        },
+        Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+        Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+        Event::CursorPosition {
+            position: Position::new(3, 4),
+            page: 0,
+        },
+    ] {
+        assert_eq!(program.read_event().unwrap(), event);
+    }
+    assert_eq!(program.capabilities().eaw_width(), None);
+    assert_eq!(program.origin(), Position::new(3, 4));
+    assert!(program.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_reconciles_missing_probe_before_later_origin() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    parent.window_cells = Some(Size::new(20, 24));
+    parent.query_capabilities(&[]).unwrap();
+    parent.request_origin().unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    replies.write_all(b"\x1b[?1;2c\x1b[5;4R").unwrap();
+
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::CursorPosition { .. }
+    ));
+    parent.request_origin().unwrap();
+    assert_eq!(parent.capabilities().eaw_width(), None);
+    assert_eq!(parent.origin(), Position::new(3, 4));
+    assert_eq!(parent.pending_queries.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_reconciles_consumed_cursor_before_its_batch_boundary() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    parent.query_capabilities(&[]).unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::CursorPosition { .. }
+    ));
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(parent.capabilities().eaw_width(), Some(2));
+    assert!(parent.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn child_boundary_retires_parent_unanswered_origin() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    parent.request_origin().unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    child.options.query_eaw_width = false;
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[?1;2c").unwrap();
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+
+    parent.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::CursorPosition { .. }
+    ));
+    assert!(matches!(
+        parent.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(parent.origin(), Position::ORIGIN);
+    assert_eq!(parent.capabilities().eaw_width(), Some(2));
+    assert!(parent.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn finished_child_replies_do_not_accumulate_on_the_parent() {
+    let Some((mut replies, tty)) = crate::testutil::open_pty_pair() else {
+        return;
+    };
+    let terminal = || Terminal::new(&tty, &tty, crate::terminal::EnvList::new());
+    let mut parent = Program::new(terminal()).unwrap();
+    parent.init().unwrap();
+    parent.pause().unwrap();
+    let mut child = Program::with_event_source(terminal(), parent.event_source()).unwrap();
+    child.init().unwrap();
+    child.window_cells = Some(Size::new(20, 24));
+    child.query_capabilities(&[]).unwrap();
+    child.finish().unwrap();
+    parent.resume().unwrap();
+    parent.window_cells = Some(Size::new(20, 24));
+    parent.query_capabilities(&[]).unwrap();
+    replies
+        .write_all(b"\x1b[1;3R\x1b[?1;2c\x1b[1;2R\x1b[?1;2c")
+        .unwrap();
+    for _ in 0..4 {
+        parent.read_event().unwrap();
+    }
+    assert_eq!(parent.capabilities().eaw_width(), Some(1));
+    assert!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .is_empty()
+    );
+    parent.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_child_removes_replies_deferred_before_drop() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = || Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal(), (20, 1)).unwrap();
+    let mut child = Program::render_with_source(terminal(), (20, 1), parent.event_source());
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    parent.read_event().unwrap();
+    parent.read_event().unwrap();
+    assert_eq!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .len(),
+        2
+    );
+    drop(child);
+    assert!(
+        parent
+            .expected_replies
+            .lock()
+            .unwrap()
+            .consumed_replies
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extended_cursor_boundaries_preserve_later_standard_replies() {
+    for query_width in [false, true] {
+        for extended_reply in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let (input, mut replies) = std::io::pipe().unwrap();
+            let terminal =
+                Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            program.window_cells = Some(Size::new(20, 24));
+            program.request_extended_cursor_position().unwrap();
+            if query_width {
+                program.query_capabilities(&[]).unwrap();
+            } else {
+                program.request_origin().unwrap();
+            }
+            if extended_reply {
+                replies.write_all(b"\x1b[?1;3R").unwrap();
+                assert_eq!(
+                    program.read_event().unwrap(),
+                    Event::CursorPosition {
+                        position: Position::new(2, 0),
+                        page: 0,
+                    }
+                );
+            }
+            replies.write_all(b"\x1b[?1;2c\x1b[5;3R").unwrap();
+            assert!(matches!(
+                program.read_event().unwrap(),
+                Event::PrimaryDeviceAttributes(_)
+            ));
+            assert!(matches!(
+                program.read_event().unwrap(),
+                Event::CursorPosition { .. }
+            ));
+            if query_width {
+                assert_eq!(program.capabilities().eaw_width(), Some(2));
+            } else {
+                assert_eq!(program.origin(), Position::new(2, 4));
+            }
+        }
+    }
+}
+
+#[test]
+fn eaw_width_queries_share_cursor_reports_in_request_order() {
+    let buf = RefCell::new(Vec::new());
+    let input = null_input();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    program.window_cells = Some(Size::new(20, 24));
+    program.request_cursor_position().unwrap();
+    program.request_origin().unwrap();
+    program.query_capabilities(&[]).unwrap();
+    program.request_origin().unwrap();
+    program.query_capabilities(&[]).unwrap();
+    program.request_extended_cursor_position().unwrap();
+
+    for x in [9, 4, 2] {
+        program.observe_matched_cursor_reply(Position::new(x, 5));
+    }
+    assert_eq!(program.origin(), Position::new(4, 5));
+    assert_eq!(program.capabilities().eaw_width(), Some(2));
+    program.observe_matched_primary_da();
+    for x in [7, 1] {
+        program.observe_matched_cursor_reply(Position::new(x, 6));
+    }
+    assert_eq!(program.origin(), Position::new(7, 6));
+    assert_eq!(program.capabilities().eaw_width(), Some(1));
+    program.observe_matched_primary_da();
+    program
+        .observe_event(&Event::CursorPosition {
+            position: Position::new(2, 8),
+            page: 1,
+        })
+        .unwrap();
+    assert_eq!(program.origin(), Position::new(7, 6));
+    assert_eq!(program.capabilities().eaw_width(), Some(1));
+    program.observe_matched_primary_da();
+    assert!(program.pending_queries.is_empty());
+}
+
+#[test]
+fn invalid_or_missing_eaw_replies_do_not_capture_later_origin_reports() {
+    for width in [None, Some(0), Some(3)] {
+        let buf = RefCell::new(Vec::new());
+        let input = null_input();
+        let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+        let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+        program.window_cells = Some(Size::new(20, 24));
+        program.screen_mut().set_ambiguous_wide(true);
+        program.query_capabilities(&[]).unwrap();
+        program.request_origin().unwrap();
+        if let Some(width) = width {
+            program.observe_matched_cursor_reply(Position::new(width, 0));
+        }
+        program.observe_matched_primary_da();
+        program.observe_matched_cursor_reply(Position::new(1, 5));
+        assert_eq!(program.capabilities().eaw_width(), None);
+        assert!(program.screen().eaw_wide());
+        assert_eq!(program.origin(), Position::new(1, 5));
+        assert!(program.pending_queries.is_empty());
+    }
+}
+
+#[test]
 fn backspace_mode_query_is_optional_and_preserves_options() {
     use crate::terminal::{EnvList, Terminal};
 
@@ -386,6 +914,7 @@ fn query_options_do_not_query_during_init() {
     let output = drain(&master);
     let output = String::from_utf8_lossy(&output);
     for query in [
+        "\u{2026}",
         "\x1b[?67",
         "\x1b]10;?",
         "\x1b]11;?",
@@ -1673,16 +2202,11 @@ fn origin_captured_from_cursor_position_reply() {
     let mut program = Program::for_test(&buf, (10, 3));
     program.window_cells = Some(Size::new(10, 8));
     // Simulate an outstanding `CSI 6n` origin request.
-    program.origin_queries_pending = 1;
+    program.pending_queries.push_back(PendingQuery::Origin);
     // The reply is observed (never consumed) and captured as the origin,
     // clipped so the 3-row area stays on program in an 8-row terminal.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 7),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
+    program.observe_matched_cursor_reply(Position::new(2, 7));
+    assert!(program.pending_queries.is_empty());
     assert_eq!(program.origin(), Position::new(2, 5));
 
     // A later stray CursorPosition (no request pending) is ignored.
@@ -1703,22 +2227,12 @@ fn a_burst_of_origin_requests_keeps_the_last_reply() {
     // Two requests in flight, e.g. two resize reports during a window drag.
     program.request_origin().unwrap();
     program.request_origin().unwrap();
-    assert_eq!(program.origin_queries_pending, 2);
+    assert_eq!(program.pending_queries.len(), 2);
     // A single flag would keep the first reply and drop the second, leaving
     // the origin at the position the drag started from.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 9),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
+    program.observe_matched_cursor_reply(Position::new(0, 4));
+    program.observe_matched_cursor_reply(Position::new(0, 9));
+    assert!(program.pending_queries.is_empty());
     assert_eq!(program.origin(), Position::new(0, 9));
 }
 
@@ -1731,13 +2245,8 @@ fn an_unread_event_is_not_observed_a_second_time() {
     let mut program = Program::for_test(&buf, (10, 3));
     program.window_cells = Some(Size::new(10, 20));
     program.request_origin().unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
+    program.observe_matched_cursor_reply(Position::new(0, 4));
+    assert!(program.pending_queries.is_empty());
 
     // A second request is now in flight, and the app hands the spent reply
     // back. Reading it again must not consume that request.
@@ -1751,7 +2260,7 @@ fn an_unread_event_is_not_observed_a_second_time() {
         program.read_event().unwrap(),
         Event::CursorPosition { .. }
     ));
-    assert_eq!(program.origin_queries_pending, 1);
+    assert_eq!(program.pending_queries.len(), 1);
 }
 
 #[cfg(unix)]
@@ -1894,7 +2403,6 @@ fn a_synchronous_read_observes_without_a_second_call() {
         program.request_origin().unwrap();
 
         writer.write_all(wire).unwrap();
-        drop(writer);
 
         let ev = program.read_event().unwrap();
         assert!(
@@ -1903,11 +2411,24 @@ fn a_synchronous_read_observes_without_a_second_call() {
             "{ev:?}"
         );
         // No observe_event call here on purpose.
-        assert_eq!(
-            program.origin_queries_pending, 0,
+        assert!(
+            program.pending_queries.is_empty(),
             "the read did not observe"
         );
         assert_eq!(program.origin(), Position::new(2, 4));
+
+        writer.write_all(b"\x1b[1;2R").unwrap();
+        let next = program.read_event().unwrap();
+        let key = match &next {
+            Event::Multi(events) => events.iter().find_map(Event::as_key),
+            event => event.as_key(),
+        };
+        assert!(
+            matches!(key, Some(key)
+                if key.code == crate::event::KeyCode::F(3)
+                    && key.modifiers == crate::event::KeyModifiers::SHIFT),
+            "{next:?}"
+        );
     }
 }
 
@@ -1952,7 +2473,7 @@ fn observing_a_resize_records_the_size_without_writing() {
     program.observe_event(&Event::Resize(ws)).unwrap();
 
     assert_eq!(program.window_cells, Some(Size::new(40, 12)));
-    assert_eq!(program.origin_queries_pending, 0);
+    assert!(program.pending_queries.is_empty());
     assert!(written(&buf).is_empty(), "{:?}", written(&buf));
 }
 
@@ -1963,7 +2484,7 @@ fn enabling_the_mouse_does_not_query_the_origin() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (10, 3));
     program.enable_mouse(MouseTracking::empty()).unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
+    assert!(program.pending_queries.is_empty());
     assert!(!written(&buf).contains("\x1b[6n"), "{:?}", written(&buf));
 }
 
@@ -1976,18 +2497,13 @@ fn request_origin_parks_the_cursor_and_asks_where_it_landed() {
 
     let out = written(&buf);
     assert!(out.ends_with("\x1b[6n"), "{out:?}");
-    assert_eq!(program.origin_queries_pending, 1);
+    assert_eq!(program.pending_queries.len(), 1);
 
     // The reply is captured as the origin, and observing stays pure.
     buf.borrow_mut().clear();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 5),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(2, 5));
     assert_eq!(program.origin(), Position::new(2, 5));
-    assert_eq!(program.origin_queries_pending, 0);
+    assert!(program.pending_queries.is_empty());
     assert!(written(&buf).is_empty());
 }
 
@@ -1997,7 +2513,7 @@ fn request_origin_is_a_no_op_in_fullscreen() {
     let mut program = Program::for_test(&buf, (10, 3));
     program.screen_mut().set_fullscreen(true);
     program.request_origin().unwrap();
-    assert_eq!(program.origin_queries_pending, 0);
+    assert!(program.pending_queries.is_empty());
     assert!(written(&buf).is_empty(), "{:?}", written(&buf));
 }
 

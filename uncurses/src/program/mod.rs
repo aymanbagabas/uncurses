@@ -69,6 +69,7 @@ mod state;
 mod tests;
 
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
+use state::PendingQuery;
 pub use state::{Capabilities, State};
 
 use std::collections::VecDeque;
@@ -81,6 +82,7 @@ use bitflags::bitflags;
 use crate::ansi::{kitty::KittyKeyboardFlags, mode, progress};
 use crate::color::Profile;
 use crate::event::Input;
+use crate::event::decode::{ConsumedReply, ExpectedReplies, ExpectedReply};
 use crate::event::{DecoderFlags, Event, EventSource};
 use crate::layout::{Position, Size};
 use crate::renderer::Optimizations;
@@ -150,12 +152,27 @@ where
     /// `(0, 0)`. Refreshed by [`request_origin`](Self::request_origin), whose
     /// reply is captured in [`observe_event`](Self::observe_event).
     origin: Position,
-    /// How many origin `CSI 6n` requests are outstanding, so
-    /// [`observe_event`](Self::observe_event) knows which
-    /// [`CursorPosition`](Event::CursorPosition) replies are ours to capture.
-    /// A count rather than a flag so a burst of requests keeps the last
-    /// reply instead of the first.
-    origin_queries_pending: u16,
+    /// Ordered cursor requests and Primary DA batch boundaries. Cursor
+    /// reports carry no request ID, so origin and width probes share a queue.
+    pending_queries: VecDeque<PendingQuery>,
+    /// Decoder-side request order, advanced as bytes arrive rather than when
+    /// the application observes events. This also covers shared async readers.
+    expected_replies: ExpectedReplies,
+    /// Identifies this program's requests in a source shared by a hand-off.
+    reply_owner: u64,
+}
+
+impl<I: Input, O: Write> Drop for Program<I, O> {
+    fn drop(&mut self) {
+        let mut replies = self
+            .expected_replies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        replies.active_owners.remove(&self.reply_owner);
+        replies
+            .consumed_replies
+            .retain(|(owner, _)| *owner != self.reply_owner);
+    }
 }
 
 /// Options for session setup, capability queries, and mode preferences.
@@ -226,6 +243,13 @@ pub struct ProgramOptions {
     /// [`Program::request_kitty_keyboard`] and read the reply to adopt them.
     /// An explicit [`Program::set_kitty_keyboard`] call takes precedence.
     pub prefer_kitty_keyboard: Option<KittyKeyboardFlags>,
+    /// Measure East Asian Ambiguous width in [`Program::query_capabilities`].
+    ///
+    /// Defaults to `true`. The probe writes U+2026 at the start of the current
+    /// row, requests the cursor position, then erases the first two cells.
+    /// Call the query on a blank row before drawing, or disable this option
+    /// to preserve existing row content. The cursor stays at column zero.
+    pub query_eaw_width: bool,
     /// Include Backarrow mode (DECBKM) in [`Program::query_capabilities`].
     ///
     /// Defaults to `false`. Initialization sends no queries.
@@ -326,6 +350,7 @@ impl Default for ProgramOptions {
             prefer_in_band_resize: true,
             prefer_synchronized_output: true,
             prefer_kitty_keyboard: Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES),
+            query_eaw_width: true,
             query_backspace_mode: false,
             query_foreground_color: false,
             query_background_color: false,
@@ -731,6 +756,7 @@ where
     /// ```
     pub fn observe_event(&mut self, event: &Event) -> io::Result<()> {
         use crate::ansi::mode::Mode;
+        self.reconcile_consumed_replies();
         match *event {
             Event::ModeReport { mode, setting } => {
                 // Record every report, including "not recognized": a definite
@@ -788,6 +814,20 @@ where
                 // Stored unparsed: the attribute numbers are a terminal-author
                 // extension point, so callers test the ones they care about.
                 self.caps.primary_device_attributes = Some(attrs.clone());
+                let reply = self
+                    .expected_replies
+                    .lock()
+                    .unwrap()
+                    .primary_da_replies
+                    .pop_front();
+                if let Some((unanswered, owner)) = reply {
+                    for owner in unanswered {
+                        self.apply_or_defer_reply(owner, ConsumedReply::UnansweredCursorPosition);
+                    }
+                    if let Some(owner) = owner {
+                        self.apply_or_defer_reply(owner, ConsumedReply::PrimaryDeviceAttributes);
+                    }
+                }
             }
             Event::SecondaryDeviceAttributes(ref attrs) => {
                 self.caps.secondary_device_attributes = Some(attrs.clone());
@@ -836,12 +876,26 @@ where
             Event::CellPixelSize { width, height } => {
                 self.cell_pixels = Some(Size::new(width, height));
             }
-            // Capture the reply to our own `request_origin`. Observing never
-            // consumes, so an application that also queries the cursor still
-            // sees this event.
-            Event::CursorPosition { position, .. } if self.origin_queries_pending > 0 => {
-                self.origin_queries_pending -= 1;
-                self.origin = self.clip_origin(position);
+            Event::CursorPosition { .. } => {
+                let reply = self
+                    .expected_replies
+                    .lock()
+                    .unwrap()
+                    .cursor_replies
+                    .pop_front();
+                match reply {
+                    Some((Some(owner), position)) => {
+                        self.apply_or_defer_reply(owner, ConsumedReply::CursorPosition(position));
+                    }
+                    Some((None, _)) | None => {
+                        if matches!(
+                            self.pending_queries.front(),
+                            Some(PendingQuery::ExtendedCursorPosition)
+                        ) {
+                            self.pending_queries.pop_front();
+                        }
+                    }
+                }
             }
             Event::Termcap {
                 recognized,
@@ -868,6 +922,106 @@ where
             _ => {}
         }
         Ok(())
+    }
+
+    fn apply_cursor_position(&mut self, position: Position) {
+        let Some(index) = self.pending_queries.iter().position(|query| {
+            matches!(
+                query,
+                PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth
+            )
+        }) else {
+            return;
+        };
+        match self.pending_queries.remove(index) {
+            Some(PendingQuery::Origin) => self.origin = self.clip_origin(position),
+            Some(PendingQuery::EawWidth) => {
+                // CPR coordinates are zero-based, so x is the measured
+                // advance from the carriage return.
+                if matches!(position.x, 1 | 2) {
+                    self.caps.eaw_width = Some(position.x as u8);
+                    self.screen.set_ambiguous_wide(position.x == 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_or_defer_reply(&mut self, owner: u64, reply: ConsumedReply) {
+        if owner == self.reply_owner {
+            self.apply_consumed_reply(reply);
+        } else {
+            let mut replies = self.expected_replies.lock().unwrap();
+            if replies.active_owners.contains(&owner) {
+                replies.consumed_replies.push_back((owner, reply));
+            }
+        }
+    }
+
+    fn apply_consumed_reply(&mut self, reply: ConsumedReply) {
+        match reply {
+            ConsumedReply::CursorPosition(position) => self.apply_cursor_position(position),
+            ConsumedReply::UnansweredCursorPosition => {
+                if let Some(index) = self.pending_queries.iter().position(|query| {
+                    matches!(
+                        query,
+                        PendingQuery::CursorPosition
+                            | PendingQuery::Origin
+                            | PendingQuery::EawWidth
+                    )
+                }) {
+                    self.pending_queries.remove(index);
+                }
+            }
+            ConsumedReply::PrimaryDeviceAttributes => {
+                if let Some(end) = self
+                    .pending_queries
+                    .iter()
+                    .position(|query| *query == PendingQuery::PrimaryDeviceAttributes)
+                {
+                    self.pending_queries.drain(..=end);
+                }
+            }
+        }
+    }
+
+    fn reconcile_consumed_replies(&mut self) {
+        let consumed = {
+            let mut replies = self.expected_replies.lock().unwrap();
+            let mut consumed = Vec::new();
+            let mut index = 0;
+            while index < replies.consumed_replies.len() {
+                if replies.consumed_replies[index].0 == self.reply_owner {
+                    let (_, reply) = replies.consumed_replies.remove(index).unwrap();
+                    consumed.push(reply);
+                } else {
+                    index += 1;
+                }
+            }
+            consumed
+        };
+        for reply in consumed {
+            self.apply_consumed_reply(reply);
+        }
+    }
+
+    fn track_query(&mut self, query: PendingQuery) {
+        self.reconcile_consumed_replies();
+        let expected = match query {
+            PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth => {
+                Some(ExpectedReply::CursorPosition)
+            }
+            PendingQuery::PrimaryDeviceAttributes => Some(ExpectedReply::PrimaryDeviceAttributes),
+            PendingQuery::ExtendedCursorPosition => None,
+        };
+        if let Some(expected) = expected {
+            self.expected_replies
+                .lock()
+                .unwrap()
+                .expected
+                .push_back((expected, self.reply_owner));
+        }
+        self.pending_queries.push_back(query);
     }
 
     /// Enable [`TABS`](Optimizations::TABS) and [`BS`](Optimizations::BS),
@@ -975,6 +1129,14 @@ where
     }
 }
 
+fn next_reply_owner(expected_replies: &ExpectedReplies) -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let owner = NEXT.fetch_add(1, Ordering::Relaxed);
+    expected_replies.lock().unwrap().active_owners.insert(owner);
+    owner
+}
+
 impl<I, O> Program<I, O>
 where
     I: Input + Copy,
@@ -1000,6 +1162,8 @@ where
         screen.set_color_profile(color_profile);
         screen.set_optimizations(optimizations);
 
+        let expected_replies = source.lock().unwrap().expected_replies();
+        let reply_owner = next_reply_owner(&expected_replies);
         #[cfg(windows)]
         let source_waker = source.lock().unwrap().waker();
         Self {
@@ -1017,7 +1181,9 @@ where
             window_pixels: None,
             cell_pixels: None,
             origin: Position::ORIGIN,
-            origin_queries_pending: 0,
+            pending_queries: VecDeque::new(),
+            expected_replies,
+            reply_owner,
         }
     }
 
@@ -1025,15 +1191,28 @@ where
     ///
     /// A [`Program`] never queries the terminal on its own — call this when
     /// you want [`capabilities`](Self::capabilities) populated. It writes the
-    /// default query set (Kitty keyboard, the DECRQM modes behind
-    /// [`Capabilities`], XTVERSION, xterm modifyOtherKeys, and — when the
-    /// environment did not already imply true color — XTGETTCAP `RGB`/`Tc`),
+    /// default query set (East Asian Ambiguous width, Kitty keyboard, the
+    /// DECRQM modes behind [`Capabilities`], XTVERSION, xterm modifyOtherKeys,
+    /// and — when the environment did not already imply true color —
+    /// XTGETTCAP `RGB`/`Tc`),
     /// then the optional queries selected in [`ProgramOptions`], then `extra`,
     /// then a Primary DA request.
     ///
     /// `extra` is written verbatim, so it can carry any additional query
     /// escapes you want answered under the same Primary DA terminator. Pass
     /// `&[]` for none.
+    ///
+    /// The width probe emits `CR`, writes U+2026, requests CPR, then emits
+    /// `CR` and `ECH 2`. It erases the first two cells of the current row
+    /// and leaves the cursor at column zero. Use a blank row before drawing,
+    /// or set [`ProgramOptions::query_eaw_width`] to `false` to preserve it.
+    /// Terminals narrower than three columns skip the probe to avoid wrapping.
+    /// A width of one or two columns updates [`Capabilities::eaw_width`] and
+    /// [`Screen::set_ambiguous_wide`]. Rewrite existing text after a policy change.
+    /// Cursor reports from `extra` remain ordinary events; use the program's
+    /// cursor request methods when other cursor queries are outstanding.
+    /// While a standard cursor reply is pending, the decoder treats its
+    /// first-row sequence as CPR rather than a modified F3 key.
     ///
     /// The DECRQM, XTVERSION, and XTGETTCAP queries are skipped on Apple's
     /// `Terminal.app`, which mishandles them. Nothing is recorded in their
@@ -1090,6 +1269,17 @@ where
         // apply_color_profile; read it back to decide whether there is
         // headroom to upgrade via XTGETTCAP.
         let profile = self.screen.color_profile();
+
+        if self.options.query_eaw_width
+            && self.window_cells.unwrap_or(self.screen.size()).width >= 3
+        {
+            self.screen.write_all(b"\r\xe2\x80\xa6\x1b[6n\r\x1b[2X")?;
+            if let Some(position) = self.screen.tracked_cursor() {
+                self.screen.set_tracked_cursor(Position::new(0, position.y));
+            }
+            self.track_query(PendingQuery::EawWidth);
+            self.screen.invalidate();
+        }
 
         // Always-safe queries.
         self.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
@@ -1151,6 +1341,7 @@ where
 
         self.screen.write_all(extra)?;
         self.screen.write_all(REQUEST_PRIMARY_DA)?;
+        self.track_query(PendingQuery::PrimaryDeviceAttributes);
         self.screen.flush()
     }
 }
@@ -1340,6 +1531,7 @@ where
     /// [`BS`](Optimizations::BS) and resets the hardware tab stops, since
     /// whatever ran while paused may have disturbed both.
     pub fn resume(&mut self) -> io::Result<()> {
+        self.reconcile_consumed_replies();
         self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;

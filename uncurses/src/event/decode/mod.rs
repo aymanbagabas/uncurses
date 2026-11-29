@@ -65,8 +65,37 @@ use super::Event;
 pub use flags::DecoderFlags;
 use result::ParseResult;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 pub(crate) use util::is_c1_introducer;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpectedReply {
+    CursorPosition,
+    PrimaryDeviceAttributes,
+}
+
+pub(crate) enum ConsumedReply {
+    CursorPosition(crate::layout::Position),
+    UnansweredCursorPosition,
+    PrimaryDeviceAttributes,
+}
+
+/// Replies that programs wait for, and the cursor replies the decoder matched
+/// to them. Each entry names the program that made the request, because
+/// programs that hand off one source keep separate request queues. A program
+/// applies only its own matched positions, so a cursor report decoded before
+/// its request cannot answer that request.
+#[derive(Default)]
+pub(crate) struct ReplyTracker {
+    pub(crate) active_owners: HashSet<u64>,
+    pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
+    pub(crate) cursor_replies: VecDeque<(Option<u64>, crate::layout::Position)>,
+    pub(crate) primary_da_replies: VecDeque<(Vec<u64>, Option<u64>)>,
+    pub(crate) consumed_replies: VecDeque<(u64, ConsumedReply)>,
+}
+
+pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -86,6 +115,9 @@ pub struct Decoder {
     /// Decoder behavior flags (disambiguation toggles for legacy keys).
     pub(super) flags: DecoderFlags,
     backspace_mode: bool,
+    /// Program registers requests without taking the source lock, which a
+    /// concurrent reader can hold while it waits for the terminal's reply.
+    expected_replies: Option<ExpectedReplies>,
     /// True while we are between `Event::PasteStart` and `Event::PasteEnd`.
     pub(super) in_paste: bool,
     pub(super) in_clipboard: bool,
@@ -128,6 +160,7 @@ impl Decoder {
             buf: Vec::with_capacity(256),
             flags,
             backspace_mode: false,
+            expected_replies: None,
             in_paste: false,
             in_clipboard: false,
             waiting_for_terminator: false,
@@ -199,6 +232,10 @@ impl Decoder {
         self.backspace_mode = enabled;
     }
 
+    pub(crate) fn expected_replies(&mut self) -> ExpectedReplies {
+        Arc::clone(self.expected_replies.get_or_insert_with(Default::default))
+    }
+
     /// Enable or disable UTF-8 mouse decoding (xterm mode 1005).
     ///
     /// When enabled, X10-style `CSI M` mouse reports read their three values as
@@ -250,6 +287,7 @@ impl Decoder {
 
         match self.try_parse(data) {
             ParseResult::Event(event, consumed) => {
+                let event = self.commit_reply(event);
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
                 }
@@ -282,6 +320,65 @@ impl Decoder {
                 }
             }
         }
+    }
+
+    /// Retire replies only after the driver accepts a non-paste event.
+    /// Lookahead and paste scanning must leave the expectations intact.
+    fn commit_reply(&self, mut event: Event) -> Event {
+        let Some(expected) = &self.expected_replies else {
+            return event;
+        };
+        if matches!(event, Event::PrimaryDeviceAttributes(_)) {
+            let mut replies = expected.lock().unwrap();
+            let mut unanswered = Vec::new();
+            let owner = if let Some(end) = replies
+                .expected
+                .iter()
+                .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
+            {
+                let owner = replies.expected[end].1;
+                for (reply, owner) in replies.expected.drain(..=end) {
+                    if reply == ExpectedReply::CursorPosition {
+                        unanswered.push(owner);
+                    }
+                }
+                Some(owner)
+            } else {
+                None
+            };
+            replies.primary_da_replies.push_back((unanswered, owner));
+        } else if matches!(event, Event::CursorPosition { .. }) {
+            let mut replies = expected.lock().unwrap();
+            let owner =
+                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
+                    replies.expected.pop_front();
+                    Some(owner)
+                } else {
+                    None
+                };
+            if let Event::CursorPosition { position, .. } = &event {
+                replies.cursor_replies.push_back((owner, *position));
+            }
+        } else if matches!(event, Event::Multi(_)) {
+            let mut replies = expected.lock().unwrap();
+            if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
+                replies.expected.pop_front();
+                if let Event::Multi(mut events) = event {
+                    // The recognizer places CPR after its ambiguous F3.
+                    event = events.pop().unwrap();
+                }
+                if let Event::CursorPosition { position, .. } = event {
+                    replies.cursor_replies.push_back((Some(owner), position));
+                }
+            } else if let Event::Multi(ref events) = event {
+                for event in events {
+                    if let Event::CursorPosition { position, .. } = event {
+                        replies.cursor_replies.push_back((None, *position));
+                    }
+                }
+            }
+        }
+        event
     }
 
     /// `true` while the decoder is between `PasteStart` and `PasteEnd`.
@@ -447,6 +544,7 @@ impl Decoder {
 
             match self.try_parse(&self.buf) {
                 ParseResult::Event(event, consumed) => {
+                    let event = self.commit_reply(event);
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
                     // Flatten `Event::Multi` into individual events so callers
@@ -677,6 +775,144 @@ mod tests {
             Event::CursorPosition { position, page: 0 }
                 if position == crate::layout::Position::new(8, 0)
         ));
+    }
+
+    #[test]
+    fn cursor_reply_expectations_follow_decoding_and_primary_da_boundaries() {
+        use crate::event::{KeyCode, KeyModifiers};
+        use crate::layout::Position;
+
+        // Private replies in both CSI forms precede the first standard reply.
+        // The second request goes unanswered, and F3 follows the final batch.
+        let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
+        for split in 0..=wire.len() {
+            let mut decoder = Decoder::default();
+            decoder.expected_replies().lock().unwrap().expected.extend(
+                [
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                ]
+                .map(|reply| (reply, 0)),
+            );
+            let mut events = decoder.parse(&wire[..split]);
+            events.extend(decoder.parse(&wire[split..]));
+            assert_eq!(
+                events,
+                [
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+                    Event::CursorPosition {
+                        position: Position::new(2, 0),
+                        page: 0,
+                    },
+                    Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+                    Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                ],
+                "split {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn cursor_reply_expectations_survive_lookahead_and_paste() {
+        use crate::layout::Position;
+
+        for (prefix, prefix_events) in [
+            (
+                b"\x1b".as_slice(),
+                vec![Event::KeyPress(Key::new(
+                    KeyCode::Escape,
+                    KeyModifiers::empty(),
+                ))],
+            ),
+            (
+                b"\x1b[200~\x1b[1;2R\x1b[201~",
+                vec![
+                    Event::PasteStart,
+                    Event::PasteChunk(b"\x1b[1;2R".to_vec()),
+                    Event::PasteEnd { complete: true },
+                ],
+            ),
+            (
+                b"\x1b[200~\x1b[?1;2c\x1b[201~",
+                vec![
+                    Event::PasteStart,
+                    Event::PasteChunk(b"\x1b[?1;2c".to_vec()),
+                    Event::PasteEnd { complete: true },
+                ],
+            ),
+        ] {
+            let wire = [prefix, b"\x1b[1;2R\x1b[?1;2c\x1b[1;9R"].concat();
+            let mut expected = prefix_events;
+            expected.extend([
+                Event::CursorPosition {
+                    position: Position::new(1, 0),
+                    page: 0,
+                },
+                Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+                Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SUPER)),
+                Event::CursorPosition {
+                    position: Position::new(8, 0),
+                    page: 0,
+                },
+            ]);
+            for split in 0..=wire.len() {
+                let mut decoder = Decoder::default();
+                decoder.expected_replies().lock().unwrap().expected.extend(
+                    [
+                        ExpectedReply::CursorPosition,
+                        ExpectedReply::PrimaryDeviceAttributes,
+                    ]
+                    .map(|reply| (reply, 0)),
+                );
+                let mut pending = Vec::new();
+                let mut events = Vec::new();
+                for chunk in [&wire[..split], &wire[split..]] {
+                    pending.extend_from_slice(chunk);
+                    loop {
+                        let (consumed, event) = decoder.parse_one(&pending);
+                        if consumed == 0 && event.is_none() {
+                            break;
+                        }
+                        pending.drain(..consumed);
+                        if let Some(event) = event {
+                            events.push(event);
+                        }
+                    }
+                }
+                assert_eq!(events, expected, "prefix {prefix:?}, split {split}");
+                assert!(pending.is_empty());
+                assert!(
+                    decoder
+                        .expected_replies()
+                        .lock()
+                        .unwrap()
+                        .expected
+                        .is_empty()
+                );
+            }
+        }
     }
 
     #[test]
