@@ -49,7 +49,8 @@ use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
 use super::decode::{Decoder, DecoderFlags};
 use super::source::{
     DEFAULT_BUFFER_CAPACITY, DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT,
-    DEFAULT_PASTE_IDLE_TIMEOUT, EventSource, Input, READY_INPUT, READY_SLOTS, READY_WAKE, Waker,
+    DEFAULT_PASTE_IDLE_TIMEOUT, DEFAULT_STRING_IDLE_TIMEOUT, EventSource, Input, READY_INPUT,
+    READY_SLOTS, READY_WAKE, Waker,
 };
 
 const READ_BATCH: usize = 64;
@@ -112,9 +113,11 @@ where
     /// handle, so no separate signal or resize pipe is needed.
     ///
     /// Timeouts start at [`DEFAULT_ESC_TIMEOUT`], [`DEFAULT_PASTE_IDLE_TIMEOUT`],
-    /// and [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`]. Override them with
+    /// [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`], and [`DEFAULT_STRING_IDLE_TIMEOUT`].
+    /// Override them with
     /// [`EventSource::with_esc_timeout`], [`EventSource::with_paste_idle_timeout`],
-    /// and [`EventSource::with_clipboard_idle_timeout`].
+    /// [`EventSource::with_clipboard_idle_timeout`], and
+    /// [`EventSource::with_string_idle_timeout`].
     ///
     /// Native console key serialization is the default. Call
     /// [`Self::set_vt_input`] with `true` when the console uses
@@ -153,6 +156,8 @@ where
             paste_deadline: None,
             clipboard_idle_timeout: Some(DEFAULT_CLIPBOARD_IDLE_TIMEOUT),
             clipboard_deadline: None,
+            string_idle_timeout: Some(DEFAULT_STRING_IDLE_TIMEOUT),
+            string_deadline: None,
             #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
             queue: VecDeque::with_capacity(16),

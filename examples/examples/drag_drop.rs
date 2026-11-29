@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use uncurses::ansi::drag_drop::{REQUEST_DRAG_DROP, write_drag_drop};
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, Key, SequenceKind};
 use uncurses::program::{Probe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -278,7 +278,10 @@ fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> 
                 demo.message(program.screen_mut(), options, payload)?;
                 program.screen_mut().flush()?;
             }
-            Event::UnknownOsc(bytes) if bytes.starts_with(b"72;") => {
+            Event::Unknown {
+                kind: SequenceKind::Osc,
+                bytes,
+            } if bytes.starts_with(b"72;") => {
                 return Err(invalid("malformed or incomplete OSC 72 message"));
             }
             _ => {}
