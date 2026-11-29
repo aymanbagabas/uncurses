@@ -855,41 +855,33 @@ where
             Event::CellPixelSize { width, height } => {
                 self.cell_pixels = Some(Size::new(width, height));
             }
-            Event::CursorPosition { .. } => match self.pending_queries.front() {
-                Some(PendingQuery::ExtendedCursorPosition) => {
-                    self.pending_queries.pop_front();
-                }
-                Some(
-                    PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth,
-                ) => {
-                    // Apply the decoder's matched reply, not this event: a
-                    // report decoded before the request can reach this point
-                    // first, and must not answer the request.
-                    let mut replies = self.expected_replies.lock().unwrap();
-                    let Some(index) = replies
-                        .cursor_replies
-                        .iter()
-                        .position(|(owner, _)| *owner == self.reply_owner)
-                    else {
-                        return Ok(());
-                    };
-                    let (_, position) = replies.cursor_replies.remove(index).unwrap();
-                    drop(replies);
-                    match self.pending_queries.pop_front() {
-                        Some(PendingQuery::Origin) => self.origin = self.clip_origin(position),
-                        Some(PendingQuery::EawWidth) => {
-                            // CPR coordinates are zero-based, so x is the measured
-                            // advance from the carriage return.
-                            if matches!(position.x, 1 | 2) {
-                                self.caps.eaw_width = Some(position.x as u8);
-                                self.screen.set_ambiguous_wide(position.x == 2);
-                            }
+            Event::CursorPosition { .. } => {
+                let reply = self
+                    .expected_replies
+                    .lock()
+                    .unwrap()
+                    .cursor_replies
+                    .pop_front();
+                match reply {
+                    Some((Some(owner), position)) if owner == self.reply_owner => {
+                        self.apply_cursor_position(position);
+                    }
+                    Some((Some(owner), position)) => self
+                        .expected_replies
+                        .lock()
+                        .unwrap()
+                        .consumed_cursor_replies
+                        .push_back((owner, position)),
+                    Some((None, _)) | None => {
+                        if matches!(
+                            self.pending_queries.front(),
+                            Some(PendingQuery::ExtendedCursorPosition)
+                        ) {
+                            self.pending_queries.pop_front();
                         }
-                        _ => {}
                     }
                 }
-                _ => {}
-            },
+            }
             Event::Termcap {
                 recognized,
                 ref entries,
@@ -917,7 +909,51 @@ where
         Ok(())
     }
 
+    fn apply_cursor_position(&mut self, position: Position) {
+        let Some(index) = self.pending_queries.iter().position(|query| {
+            matches!(
+                query,
+                PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth
+            )
+        }) else {
+            return;
+        };
+        match self.pending_queries.remove(index) {
+            Some(PendingQuery::Origin) => self.origin = self.clip_origin(position),
+            Some(PendingQuery::EawWidth) => {
+                // CPR coordinates are zero-based, so x is the measured
+                // advance from the carriage return.
+                if matches!(position.x, 1 | 2) {
+                    self.caps.eaw_width = Some(position.x as u8);
+                    self.screen.set_ambiguous_wide(position.x == 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reconcile_consumed_cursor_replies(&mut self) {
+        let positions = {
+            let mut replies = self.expected_replies.lock().unwrap();
+            let mut positions = Vec::new();
+            let mut index = 0;
+            while index < replies.consumed_cursor_replies.len() {
+                if replies.consumed_cursor_replies[index].0 == self.reply_owner {
+                    let (_, position) = replies.consumed_cursor_replies.remove(index).unwrap();
+                    positions.push(position);
+                } else {
+                    index += 1;
+                }
+            }
+            positions
+        };
+        for position in positions {
+            self.apply_cursor_position(position);
+        }
+    }
+
     fn track_query(&mut self, query: PendingQuery) {
+        self.reconcile_consumed_cursor_replies();
         let expected = match query {
             PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth => {
                 Some(ExpectedReply::CursorPosition)
@@ -1439,6 +1475,7 @@ where
     /// [`BS`](Optimizations::BS) and resets the hardware tab stops, since
     /// whatever ran while paused may have disturbed both.
     pub fn resume(&mut self) -> io::Result<()> {
+        self.reconcile_consumed_cursor_replies();
         self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
