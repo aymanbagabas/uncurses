@@ -41,6 +41,19 @@ impl Write for TestOut<'_> {
     }
 }
 
+impl<I: Input, O: Write> Program<I, O> {
+    /// Observe a cursor reply that the decoder matched to a request.
+    fn observe_matched_cursor_reply(&mut self, position: Position) {
+        self.expected_replies
+            .lock()
+            .unwrap()
+            .cursor_replies
+            .push_back(position);
+        self.observe_event(&Event::CursorPosition { position, page: 0 })
+            .unwrap();
+    }
+}
+
 /// Everything written to `buf` so far, as a string.
 fn written(buf: &RefCell<Vec<u8>>) -> String {
     String::from_utf8_lossy(&buf.borrow()).into_owned()
@@ -379,12 +392,7 @@ fn eaw_width_probe_repaints_erased_content_even_when_width_is_unchanged() {
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
     program.query_capabilities(&[]).unwrap();
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(0, 1)));
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(1, 0),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(1, 0));
     buf.borrow_mut().clear();
     program.screen_mut().render().unwrap();
     assert!(written(&buf).contains("hello"));
@@ -436,6 +444,38 @@ fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
             assert!(buf.borrow().is_empty());
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_reports_decoded_before_eaw_probe_do_not_answer_it() {
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    replies.write_all(b"\x1b[1;2R").unwrap();
+    assert!(program.poll_event(Some(Duration::ZERO)).unwrap());
+    program.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+
+    for expected in [
+        Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+        Event::CursorPosition {
+            position: Position::new(1, 0),
+            page: 0,
+        },
+        Event::CursorPosition {
+            position: Position::new(2, 0),
+            page: 0,
+        },
+        Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
+    ] {
+        assert_eq!(program.read_event().unwrap(), expected);
+    }
+    assert_eq!(program.capabilities().eaw_width(), Some(2));
+    assert!(program.pending_queries.is_empty());
 }
 
 #[cfg(unix)]
@@ -498,12 +538,7 @@ fn eaw_width_queries_share_cursor_reports_in_request_order() {
     program.request_extended_cursor_position().unwrap();
 
     for x in [9, 4, 2] {
-        program
-            .observe_event(&Event::CursorPosition {
-                position: Position::new(x, 5),
-                page: 0,
-            })
-            .unwrap();
+        program.observe_matched_cursor_reply(Position::new(x, 5));
     }
     assert_eq!(program.origin(), Position::new(4, 5));
     assert_eq!(program.capabilities().eaw_width(), Some(2));
@@ -511,12 +546,7 @@ fn eaw_width_queries_share_cursor_reports_in_request_order() {
         .observe_event(&Event::PrimaryDeviceAttributes(vec![]))
         .unwrap();
     for x in [7, 1] {
-        program
-            .observe_event(&Event::CursorPosition {
-                position: Position::new(x, 6),
-                page: 0,
-            })
-            .unwrap();
+        program.observe_matched_cursor_reply(Position::new(x, 6));
     }
     assert_eq!(program.origin(), Position::new(7, 6));
     assert_eq!(program.capabilities().eaw_width(), Some(1));
@@ -549,22 +579,12 @@ fn invalid_or_missing_eaw_replies_do_not_capture_later_origin_reports() {
         program.query_capabilities(&[]).unwrap();
         program.request_origin().unwrap();
         if let Some(width) = width {
-            program
-                .observe_event(&Event::CursorPosition {
-                    position: Position::new(width, 0),
-                    page: 0,
-                })
-                .unwrap();
+            program.observe_matched_cursor_reply(Position::new(width, 0));
         }
         program
             .observe_event(&Event::PrimaryDeviceAttributes(vec![]))
             .unwrap();
-        program
-            .observe_event(&Event::CursorPosition {
-                position: Position::new(1, 5),
-                page: 0,
-            })
-            .unwrap();
+        program.observe_matched_cursor_reply(Position::new(1, 5));
         assert_eq!(program.capabilities().eaw_width(), None);
         assert!(program.screen().eaw_wide());
         assert_eq!(program.origin(), Position::new(1, 5));
@@ -1931,12 +1951,7 @@ fn origin_captured_from_cursor_position_reply() {
     program.pending_queries.push_back(PendingQuery::Origin);
     // The reply is observed (never consumed) and captured as the origin,
     // clipped so the 3-row area stays on program in an 8-row terminal.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 7),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(2, 7));
     assert!(program.pending_queries.is_empty());
     assert_eq!(program.origin(), Position::new(2, 5));
 
@@ -1961,18 +1976,8 @@ fn a_burst_of_origin_requests_keeps_the_last_reply() {
     assert_eq!(program.pending_queries.len(), 2);
     // A single flag would keep the first reply and drop the second, leaving
     // the origin at the position the drag started from.
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 9),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(0, 4));
+    program.observe_matched_cursor_reply(Position::new(0, 9));
     assert!(program.pending_queries.is_empty());
     assert_eq!(program.origin(), Position::new(0, 9));
 }
@@ -1986,12 +1991,7 @@ fn an_unread_event_is_not_observed_a_second_time() {
     let mut program = Program::for_test(&buf, (10, 3));
     program.window_cells = Some(Size::new(10, 20));
     program.request_origin().unwrap();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(0, 4),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(0, 4));
     assert!(program.pending_queries.is_empty());
 
     // A second request is now in flight, and the app hands the spent reply
@@ -2243,12 +2243,7 @@ fn request_origin_parks_the_cursor_and_asks_where_it_landed() {
 
     // The reply is captured as the origin, and observing stays pure.
     buf.borrow_mut().clear();
-    program
-        .observe_event(&Event::CursorPosition {
-            position: Position::new(2, 5),
-            page: 0,
-        })
-        .unwrap();
+    program.observe_matched_cursor_reply(Position::new(2, 5));
     assert_eq!(program.origin(), Position::new(2, 5));
     assert!(program.pending_queries.is_empty());
     assert!(written(&buf).is_empty());

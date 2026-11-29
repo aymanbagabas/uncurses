@@ -845,22 +845,37 @@ where
             Event::CellPixelSize { width, height } => {
                 self.cell_pixels = Some(Size::new(width, height));
             }
-            Event::CursorPosition { position, .. } => match self.pending_queries.front() {
-                Some(PendingQuery::Origin) => {
+            Event::CursorPosition { .. } => match self.pending_queries.front() {
+                Some(PendingQuery::ExtendedCursorPosition) => {
                     self.pending_queries.pop_front();
-                    self.origin = self.clip_origin(position);
                 }
-                Some(PendingQuery::EawWidth) => {
-                    self.pending_queries.pop_front();
-                    // CPR coordinates are zero-based, so x is the measured
-                    // advance from the carriage return.
-                    if matches!(position.x, 1 | 2) {
-                        self.caps.eaw_width = Some(position.x as u8);
-                        self.screen.set_ambiguous_wide(position.x == 2);
+                Some(
+                    PendingQuery::CursorPosition | PendingQuery::Origin | PendingQuery::EawWidth,
+                ) => {
+                    // Apply the decoder's matched reply, not this event: a
+                    // report decoded before the request can reach this point
+                    // first, and must not answer the request.
+                    let Some(position) = self
+                        .expected_replies
+                        .lock()
+                        .unwrap()
+                        .cursor_replies
+                        .pop_front()
+                    else {
+                        return Ok(());
+                    };
+                    match self.pending_queries.pop_front() {
+                        Some(PendingQuery::Origin) => self.origin = self.clip_origin(position),
+                        Some(PendingQuery::EawWidth) => {
+                            // CPR coordinates are zero-based, so x is the measured
+                            // advance from the carriage return.
+                            if matches!(position.x, 1 | 2) {
+                                self.caps.eaw_width = Some(position.x as u8);
+                                self.screen.set_ambiguous_wide(position.x == 2);
+                            }
+                        }
+                        _ => {}
                     }
-                }
-                Some(PendingQuery::CursorPosition | PendingQuery::ExtendedCursorPosition) => {
-                    self.pending_queries.pop_front();
                 }
                 _ => {}
             },
@@ -900,7 +915,11 @@ where
             PendingQuery::ExtendedCursorPosition => None,
         };
         if let Some(expected) = expected {
-            self.expected_replies.lock().unwrap().push_back(expected);
+            self.expected_replies
+                .lock()
+                .unwrap()
+                .expected
+                .push_back(expected);
         }
         self.pending_queries.push_back(query);
     }
