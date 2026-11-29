@@ -48,7 +48,7 @@ impl<I: Input, O: Write> Program<I, O> {
             .lock()
             .unwrap()
             .cursor_replies
-            .push_back(position);
+            .push_back((self.reply_owner, position));
         self.observe_event(&Event::CursorPosition { position, page: 0 })
             .unwrap();
     }
@@ -114,6 +114,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             origin: Position::ORIGIN,
             pending_queries: VecDeque::new(),
             expected_replies,
+            reply_owner: next_reply_owner(),
         }
     }
 }
@@ -476,6 +477,39 @@ fn cursor_reports_decoded_before_eaw_probe_do_not_answer_it() {
     }
     assert_eq!(program.capabilities().eaw_width(), Some(2));
     assert!(program.pending_queries.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn parent_cursor_replies_do_not_answer_child_eaw_probe() {
+    let buf = RefCell::new(Vec::new());
+    let (input, mut replies) = std::io::pipe().unwrap();
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut parent = Program::with_render(terminal, (20, 1)).unwrap();
+    parent.window_cells = Some(Size::new(20, 24));
+    parent.request_origin().unwrap();
+    replies.write_all(b"\x1b[1;2R").unwrap();
+    assert!(parent.poll_event(Some(Duration::ZERO)).unwrap());
+
+    let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
+    let mut child = Program::render_with_source(terminal, (20, 1), parent.event_source());
+    child.query_capabilities(&[]).unwrap();
+    replies.write_all(b"\x1b[1;3R\x1b[?1;2c").unwrap();
+    for x in [1, 2] {
+        assert_eq!(
+            child.read_event().unwrap(),
+            Event::CursorPosition {
+                position: Position::new(x, 0),
+                page: 0,
+            }
+        );
+    }
+    assert!(matches!(
+        child.read_event().unwrap(),
+        Event::PrimaryDeviceAttributes(_)
+    ));
+    assert_eq!(child.capabilities().eaw_width(), Some(2));
+    assert!(child.pending_queries.is_empty());
 }
 
 #[cfg(unix)]

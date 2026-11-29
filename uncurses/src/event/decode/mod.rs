@@ -75,13 +75,15 @@ pub(crate) enum ExpectedReply {
     PrimaryDeviceAttributes,
 }
 
-/// Replies the program waits for, and the positions of cursor replies the
-/// decoder matched to them. Program applies only matched positions, so a
-/// cursor report decoded before its request cannot answer that request.
+/// Replies that programs wait for, and the cursor replies the decoder matched
+/// to them. Each entry names the program that made the request, because
+/// programs that hand off one source keep separate request queues. A program
+/// applies only its own matched positions, so a cursor report decoded before
+/// its request cannot answer that request.
 #[derive(Default)]
 pub(crate) struct ReplyTracker {
-    pub(crate) expected: VecDeque<ExpectedReply>,
-    pub(crate) cursor_replies: VecDeque<crate::layout::Position>,
+    pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
+    pub(crate) cursor_replies: VecDeque<(u64, crate::layout::Position)>,
 }
 
 pub(crate) type ExpectedReplies = Arc<Mutex<ReplyTracker>>;
@@ -526,7 +528,7 @@ impl Decoder {
                 if let Some(end) = replies
                     .expected
                     .iter()
-                    .position(|reply| *reply == ExpectedReply::PrimaryDeviceAttributes)
+                    .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
                 {
                     replies.expected.drain(..=end);
                 }
@@ -534,18 +536,18 @@ impl Decoder {
             }
             ParseResult::Event(event @ Event::CursorPosition { position, .. }, consumed) => {
                 let mut replies = expected.lock().unwrap();
-                if replies.expected.front() == Some(&ExpectedReply::CursorPosition) {
+                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
                     replies.expected.pop_front();
-                    replies.cursor_replies.push_back(position);
+                    replies.cursor_replies.push_back((owner, position));
                 }
                 ParseResult::Event(event, consumed)
             }
             ParseResult::Pair(first, second, consumed) => {
                 let mut replies = expected.lock().unwrap();
-                if replies.expected.front() == Some(&ExpectedReply::CursorPosition) {
+                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
                     replies.expected.pop_front();
                     if let Event::CursorPosition { position, .. } = second {
-                        replies.cursor_replies.push_back(position);
+                        replies.cursor_replies.push_back((owner, position));
                     }
                     ParseResult::Event(second, consumed)
                 } else {
@@ -741,14 +743,17 @@ mod tests {
         let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
         for split in 0..=wire.len() {
             let mut decoder = Decoder::default();
-            decoder.expected_replies().lock().unwrap().expected.extend([
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-            ]);
+            decoder.expected_replies().lock().unwrap().expected.extend(
+                [
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                ]
+                .map(|reply| (reply, 0)),
+            );
             let mut events = decoder.parse(&wire[..split]);
             events.extend(decoder.parse(&wire[split..]));
             assert_eq!(
@@ -815,11 +820,14 @@ mod tests {
         for parse_one in [false, true] {
             let mut decoder = Decoder::default();
             let replies = decoder.expected_replies();
-            replies.lock().unwrap().expected.extend([
-                ExpectedReply::CursorPosition,
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-            ]);
+            replies.lock().unwrap().expected.extend(
+                [
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                ]
+                .map(|reply| (reply, 0)),
+            );
 
             assert_eq!(
                 consume(&mut decoder, b"\x1b\x1b[1;2R", parse_one),
@@ -831,10 +839,18 @@ mod tests {
                     },
                 ]
             );
-            assert!(replies.lock().unwrap().expected.iter().copied().eq([
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-            ]));
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .expected
+                    .iter()
+                    .map(|(reply, _)| *reply)
+                    .eq([
+                        ExpectedReply::CursorPosition,
+                        ExpectedReply::PrimaryDeviceAttributes,
+                    ])
+            );
 
             assert_eq!(
                 consume(&mut decoder, &paste, parse_one),
@@ -844,10 +860,18 @@ mod tests {
                     Event::PasteEnd { complete: true },
                 ]
             );
-            assert!(replies.lock().unwrap().expected.iter().copied().eq([
-                ExpectedReply::CursorPosition,
-                ExpectedReply::PrimaryDeviceAttributes,
-            ]));
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .expected
+                    .iter()
+                    .map(|(reply, _)| *reply)
+                    .eq([
+                        ExpectedReply::CursorPosition,
+                        ExpectedReply::PrimaryDeviceAttributes,
+                    ])
+            );
 
             assert_eq!(
                 consume(&mut decoder, b"\x1b[1;2R", parse_one),
@@ -862,7 +886,7 @@ mod tests {
                     .unwrap()
                     .expected
                     .iter()
-                    .copied()
+                    .map(|(reply, _)| *reply)
                     .eq([ExpectedReply::PrimaryDeviceAttributes,])
             );
 
