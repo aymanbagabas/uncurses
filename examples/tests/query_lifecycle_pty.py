@@ -1,6 +1,6 @@
-"""Check capability-query cleanup in the one-shot examples.
+"""Check capability-query cleanup in the examples.
 
-Run after building the eaw_width and ratatui_inline examples:
+Run after building the eaw_width, ratatui_inline, and async_screen examples:
 python3 examples/tests/query_lifecycle_pty.py
 """
 
@@ -49,6 +49,16 @@ class Example:
         if self.process.returncode:
             raise AssertionError(f"Exit {self.process.returncode}: {bytes(self.output)!r}")
 
+    def assert_input_drained(self):
+        attrs = termios.tcgetattr(self.slave)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        attrs[6][termios.VMIN] = 0
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(self.slave, termios.TCSANOW, attrs)
+        remaining = os.read(self.slave, 65536)
+        if remaining:
+            raise AssertionError(f"Terminal replies remain unread: {remaining!r}")
+
     def close(self):
         if self.process.poll() is None:
             self.process.terminate()
@@ -84,5 +94,28 @@ try:
         raise AssertionError("The inline example adopted capabilities while exiting")
 finally:
     inline.close()
+
+async_screen = Example("async_screen")
+try:
+    async_screen.until(b"\x1b[c")
+    os.write(async_screen.master, b"q")
+    time.sleep(0.1)
+    if async_screen.process.poll() is not None:
+        raise AssertionError("The async example exited before the capability reply")
+    os.write(async_screen.master, b"\x1b[?2048;2$y\x1b[?1;2c")
+    async_screen.finish()
+    async_screen.assert_input_drained()
+    if MODE_2048_SET in async_screen.output:
+        raise AssertionError("The async example adopted capabilities while exiting")
+finally:
+    async_screen.close()
+
+silent = Example("async_screen")
+try:
+    silent.until(b"\x1b[c")
+    os.write(silent.master, b"q")
+    silent.finish()
+finally:
+    silent.close()
 
 print("Verified capability replies are drained before the examples exit.")
