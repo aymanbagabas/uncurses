@@ -139,9 +139,9 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, t
     screen.set_str(
         (0, 0),
         &format!("async Screen + EventStream • frame {frames} • last key: {last_key}"),
-        hud.clone(),
+        hud,
     );
-    screen.set_str((0, 1), &format!("terminal: {terminal}"), hud.clone());
+    screen.set_str((0, 1), &format!("terminal: {terminal}"), hud);
     screen.set_str((0, h.saturating_sub(1)), "q / Esc / Ctrl-C: quit", hud);
 
     if w >= 1 && h >= 1 {

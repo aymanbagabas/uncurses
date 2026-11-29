@@ -55,8 +55,8 @@
 //!
 //! [`init`](Program::init) uses [`ProgramOptions::default`];
 //! [`init_with`](Program::init_with) takes an explicit [`ProgramOptions`] to
-//! choose whether to enable bracketed paste and mouse tracking at startup.
-//! Those take effect immediately at init.
+//! choose whether to enable bracketed paste and mouse tracking at startup,
+//! and which initial color profile to use. Those take effect immediately.
 //!
 //! A [`Probe`] selects the capability queries and the modes to adopt from
 //! the replies: grapheme-cluster mode, in-band resize, and synchronized
@@ -142,6 +142,13 @@ pub struct ProgramOptions {
     /// terminals ignore modes they do not support and degrade gracefully.
     /// Defaults to `None` (mouse tracking off).
     pub mouse: Option<MouseTracking>,
+    /// Select the initial renderer color profile.
+    ///
+    /// `None` detects the profile from the environment and output terminal.
+    /// `Some(profile)` uses the supplied profile, including for redirected output.
+    /// [`apply_capabilities`](Program::apply_capabilities) can later upgrade it
+    /// to truecolor when the terminal reports direct-color support.
+    pub color_profile: Option<Profile>,
     /// How to read the ambiguous legacy keys.
     ///
     /// Defaults to [`empty`](DecoderFlags::empty). LF reads as Ctrl+J;
@@ -209,6 +216,7 @@ impl Default for ProgramOptions {
         Self {
             bracketed_paste: true,
             mouse: None,
+            color_profile: None,
             legacy_keys: DecoderFlags::empty(),
         }
     }
@@ -537,13 +545,9 @@ where
         raw.split('.').next()?.trim().parse().ok()
     }
 
-    /// Detect the environment-derived color profile and apply it to the
-    /// screen, clamping to no color when the output half is not a terminal
-    /// (e.g. redirected to a file or pipe). `is_tty` is the output's
-    /// terminal status; the caller supplies it since the platform handle
-    /// bounds live on `init_with`.
-    fn apply_env_color_profile(&mut self, is_tty: bool) {
-        let profile = Profile::detect_from(self.terminal.env(), is_tty);
+    /// Apply the explicit profile or detect one from the environment.
+    fn apply_color_profile(&mut self, profile: Option<Profile>, is_tty: bool) {
+        let profile = profile.unwrap_or_else(|| Profile::detect_from(self.terminal.env(), is_tty));
         self.screen.set_color_profile(profile);
     }
 
@@ -622,7 +626,7 @@ where
     ) -> Self {
         let env = terminal.env();
         // Provisional profile; init_with reapplies it with the real
-        // output-is-tty signal via apply_env_color_profile.
+        // output-is-tty signal via apply_color_profile.
         let color_profile = Profile::detect_from(env, true);
         let optimizations = Optimizations::from_env(env);
         let mut screen = Screen::new(terminal.output(), size);
@@ -712,9 +716,9 @@ where
         self.autoresize()?;
         // Apply the env color profile on every path so output downsamples
         // correctly even when capability queries are skipped. Disable color
-        // when the output is not a terminal (redirected to a file or pipe).
+        // when the output is not a terminal unless an explicit profile is set.
         let is_tty = self.terminal.is_terminal().1;
-        self.apply_env_color_profile(is_tty);
+        self.apply_color_profile(options.color_profile, is_tty);
         self.reset_tab_stops()?;
         if options.bracketed_paste {
             self.enable_bracketed_paste()?;

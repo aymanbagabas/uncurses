@@ -62,6 +62,7 @@ fn crossable_under_every_policy(content: &str, want: usize) -> bool {
 pub(in crate::renderer) fn overwrite_cost_with_link(
     line: &[crate::cell::Cell],
     style: &crate::style::Style,
+    link: Option<&std::sync::Arc<crate::style::Link>>,
     from: u16,
     to: u16,
 ) -> Option<usize> {
@@ -87,7 +88,7 @@ pub(in crate::renderer) fn overwrite_cost_with_link(
     while i < to {
         let cell = &line[i];
         if !cell.is_continuation() {
-            if !cell.matches_style(style) {
+            if !cell.matches_style(style, link) {
                 return None;
             }
             let content = cell.content();
@@ -160,6 +161,7 @@ pub(in crate::renderer) fn collect_overwrite_bytes(
     out: &mut Vec<u8>,
     line: &[Cell],
     style: &Style,
+    link: Option<&std::sync::Arc<crate::style::Link>>,
     from_x: u16,
     to_x: u16,
 ) -> bool {
@@ -186,7 +188,7 @@ pub(in crate::renderer) fn collect_overwrite_bytes(
     while i < to {
         let cell = &line[i];
         if !cell.is_continuation() {
-            if !cell.matches_style(style) {
+            if !cell.matches_style(style, link) {
                 return false;
             }
             // Matches the cost pass, which prices this move in bytes and so
@@ -252,22 +254,15 @@ mod tests {
 
         let style = Style::default();
         assert_eq!(
-            overwrite_cost_with_link(
-                &[
-                    Cell::new(dot, 1, Style::EMPTY),
-                    Cell::new("a", 1, Style::EMPTY)
-                ],
-                &style,
-                0,
-                2
-            ),
+            overwrite_cost_with_link(&[Cell::new(dot, 1), Cell::new("a", 1)], &style, None, 0, 2),
             None,
             "ambiguous width draws two columns in a CJK locale"
         );
         assert_eq!(
             overwrite_cost_with_link(
-                &[Cell::new(flag, 2, Style::EMPTY), Cell::CONTINUATION],
+                &[Cell::new(flag, 2), Cell::CONTINUATION],
                 &style,
+                None,
                 0,
                 2
             ),
@@ -276,16 +271,8 @@ mod tests {
         );
         // A cell every policy agrees on is still crossable.
         assert!(
-            overwrite_cost_with_link(
-                &[
-                    Cell::new("a", 1, Style::EMPTY),
-                    Cell::new("b", 1, Style::EMPTY)
-                ],
-                &style,
-                0,
-                2
-            )
-            .is_some(),
+            overwrite_cost_with_link(&[Cell::new("a", 1), Cell::new("b", 1)], &style, None, 0, 2)
+                .is_some(),
             "plain ASCII must remain crossable"
         );
     }
@@ -297,20 +284,20 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, should_panic)]
     fn out_of_bounds_range_refuses_candidate() {
-        let line = vec![Cell::new("a", 1, Style::EMPTY); 4];
+        let line = vec![Cell::new("a", 1); 4];
         let style = Style::default();
         let mut out = Vec::new();
-        let accepted = collect_overwrite_bytes(&mut out, &line, &style, 0, 8);
+        let accepted = collect_overwrite_bytes(&mut out, &line, &style, None, 0, 8);
         assert!(!accepted, "OOB range must return false in release");
         assert!(out.is_empty());
     }
 
     #[test]
     fn in_bounds_pen_match_writes_bytes() {
-        let line = vec![Cell::new("x", 1, Style::EMPTY); 3];
+        let line = vec![Cell::new("x", 1); 3];
         let style = Style::default();
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &line, &style, 0, 3));
+        assert!(collect_overwrite_bytes(&mut out, &line, &style, None, 0, 3));
         assert_eq!(out, b"xxx");
     }
 }
@@ -324,7 +311,7 @@ mod cluster_bounds_tests {
     fn wide_line() -> Vec<Cell> {
         let mut line = Vec::new();
         for _ in 0..5 {
-            line.push(Cell::new("\u{4e16}", 2, Style::EMPTY));
+            line.push(Cell::new("\u{4e16}", 2));
             line.push(Cell::CONTINUATION);
         }
         line
@@ -343,6 +330,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             1,
             6
         ));
@@ -359,6 +347,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             0,
             5
         ));
@@ -373,6 +362,7 @@ mod cluster_bounds_tests {
             &mut out,
             &line,
             &Style::default(),
+            None,
             0,
             6
         ));
@@ -390,24 +380,24 @@ mod passes_agree {
     /// continuation, and clusters of several code points.
     fn cells() -> Vec<Cell> {
         vec![
-            Cell::new("a", 1, Style::EMPTY),
-            Cell::new("\u{4e16}", 2, Style::EMPTY),
+            Cell::new("a", 1),
+            Cell::new("\u{4e16}", 2),
             Cell::CONTINUATION,
-            Cell::new("b", 1, Style::EMPTY),
-            Cell::new("\u{1f1ef}\u{1f1f5}", 2, Style::EMPTY),
+            Cell::new("b", 1),
+            Cell::new("\u{1f1ef}\u{1f1f5}", 2),
             Cell::CONTINUATION,
-            Cell::new("e\u{301}", 1, Style::EMPTY),
-            Cell::new("\u{1f468}\u{200d}\u{1f469}", 2, Style::EMPTY),
+            Cell::new("e\u{301}", 1),
+            Cell::new("\u{1f468}\u{200d}\u{1f469}", 2),
             Cell::CONTINUATION,
-            Cell::new("c", 1, Style::EMPTY),
+            Cell::new("c", 1),
             // Cells whose content draws a different number of columns than
             // the row credits them with. Each would let the walk arrive
             // somewhere the planner did not record.
-            Cell::new("", 1, Style::EMPTY),
-            Cell::new("\u{301}", 1, Style::EMPTY),
-            Cell::new("\u{8}", 1, Style::EMPTY),
-            Cell::new("\u{4e16}", 1, Style::EMPTY),
-            Cell::new("a", 2, Style::EMPTY),
+            Cell::new("", 1),
+            Cell::new("\u{301}", 1),
+            Cell::new("\u{8}", 1),
+            Cell::new("\u{4e16}", 1),
+            Cell::new("a", 2),
         ]
     }
 
@@ -421,10 +411,10 @@ mod passes_agree {
         for from in 0..=line.len() {
             for to in from..=line.len() {
                 let priced =
-                    overwrite_cost_with_link(&line, &style, from as u16, to as u16).is_some();
+                    overwrite_cost_with_link(&line, &style, None, from as u16, to as u16).is_some();
                 let mut out = Vec::new();
                 let emitted =
-                    collect_overwrite_bytes(&mut out, &line, &style, from as u16, to as u16);
+                    collect_overwrite_bytes(&mut out, &line, &style, None, from as u16, to as u16);
                 assert_eq!(
                     priced, emitted,
                     "range {from}..{to}: the cost pass says {priced} and the emit pass says {emitted}"
@@ -442,7 +432,7 @@ mod passes_agree {
         for from in 0..=line.len() {
             for to in from..=line.len() {
                 let mut out = Vec::new();
-                if !collect_overwrite_bytes(&mut out, &line, &style, from as u16, to as u16) {
+                if !collect_overwrite_bytes(&mut out, &line, &style, None, from as u16, to as u16) {
                     continue;
                 }
                 let drawn: usize = String::from_utf8_lossy(&out)
@@ -471,22 +461,22 @@ mod still_useful {
     #[test]
     fn a_range_over_whole_wide_clusters_is_still_offered() {
         let line = vec![
-            Cell::new("\u{4e16}", 2, Style::EMPTY),
+            Cell::new("\u{4e16}", 2),
             Cell::CONTINUATION,
-            Cell::new("\u{754c}", 2, Style::EMPTY),
+            Cell::new("\u{754c}", 2),
             Cell::CONTINUATION,
-            Cell::new("a", 1, Style::EMPTY),
+            Cell::new("a", 1),
         ];
         let style = Style::default();
 
         // Both clusters plus the narrow cell.
-        assert_eq!(overwrite_cost_with_link(&line, &style, 0, 5), Some(7));
+        assert_eq!(overwrite_cost_with_link(&line, &style, None, 0, 5), Some(7));
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &line, &style, 0, 5));
+        assert!(collect_overwrite_bytes(&mut out, &line, &style, None, 0, 5));
         assert_eq!(String::from_utf8_lossy(&out), "\u{4e16}\u{754c}a");
 
         // And a single cluster on its own.
-        assert_eq!(overwrite_cost_with_link(&line, &style, 0, 2), Some(3));
+        assert_eq!(overwrite_cost_with_link(&line, &style, None, 0, 2), Some(3));
     }
 }
 
@@ -505,22 +495,22 @@ mod width_honesty {
     fn a_cell_that_draws_a_width_it_does_not_claim_is_refused() {
         let style = Style::default();
         for cell in [
-            Cell::new("\u{301}", 1, Style::EMPTY),
-            Cell::new("\u{8}", 1, Style::EMPTY),
-            Cell::new("\u{4e16}", 1, Style::EMPTY),
-            Cell::new("a", 2, Style::EMPTY),
-            Cell::new("", 1, Style::EMPTY),
+            Cell::new("\u{301}", 1),
+            Cell::new("\u{8}", 1),
+            Cell::new("\u{4e16}", 1),
+            Cell::new("a", 2),
+            Cell::new("", 1),
         ] {
-            let line = vec![cell.clone(), Cell::new("z", 1, Style::EMPTY)];
+            let line = vec![cell.clone(), Cell::new("z", 1)];
             let mut out = Vec::new();
             assert_eq!(
-                overwrite_cost_with_link(&line, &style, 0, 1),
+                overwrite_cost_with_link(&line, &style, None, 0, 1),
                 None,
                 "priced a move over {:?}",
                 cell.content()
             );
             assert!(
-                !collect_overwrite_bytes(&mut out, &line, &style, 0, 1),
+                !collect_overwrite_bytes(&mut out, &line, &style, None, 0, 1),
                 "emitted a move over {:?}",
                 cell.content()
             );
@@ -541,16 +531,23 @@ mod unowned_continuation {
     #[test]
     fn a_range_holding_an_unowned_continuation_is_refused() {
         let style = Style::default();
-        let line = vec![Cell::new("a", 1, Style::EMPTY), Cell::CONTINUATION];
-        assert_eq!(overwrite_cost_with_link(&line, &style, 0, 2), None);
+        let line = vec![Cell::new("a", 1), Cell::CONTINUATION];
+        assert_eq!(overwrite_cost_with_link(&line, &style, None, 0, 2), None);
         let mut out = Vec::new();
-        assert!(!collect_overwrite_bytes(&mut out, &line, &style, 0, 2));
+        assert!(!collect_overwrite_bytes(
+            &mut out, &line, &style, None, 0, 2
+        ));
 
         // The same columns with an owner are still offered, and draw both.
-        let owned = vec![Cell::new("\u{4e16}", 2, Style::EMPTY), Cell::CONTINUATION];
-        assert_eq!(overwrite_cost_with_link(&owned, &style, 0, 2), Some(3));
+        let owned = vec![Cell::new("\u{4e16}", 2), Cell::CONTINUATION];
+        assert_eq!(
+            overwrite_cost_with_link(&owned, &style, None, 0, 2),
+            Some(3)
+        );
         let mut out = Vec::new();
-        assert!(collect_overwrite_bytes(&mut out, &owned, &style, 0, 2));
+        assert!(collect_overwrite_bytes(
+            &mut out, &owned, &style, None, 0, 2
+        ));
         assert_eq!(String::from_utf8_lossy(&out), "\u{4e16}");
     }
 }
