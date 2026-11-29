@@ -158,6 +158,8 @@ where
     /// Decoder-side request order, advanced as bytes arrive rather than when
     /// the application observes events. This also covers shared async readers.
     expected_replies: ExpectedReplies,
+    /// Identifies this program's requests in a source shared by a hand-off.
+    reply_owner: u64,
 }
 
 /// Options for session setup, capability queries, and mode preferences.
@@ -855,15 +857,16 @@ where
                     // Apply the decoder's matched reply, not this event: a
                     // report decoded before the request can reach this point
                     // first, and must not answer the request.
-                    let Some(position) = self
-                        .expected_replies
-                        .lock()
-                        .unwrap()
+                    let mut replies = self.expected_replies.lock().unwrap();
+                    let Some(index) = replies
                         .cursor_replies
-                        .pop_front()
+                        .iter()
+                        .position(|(owner, _)| *owner == self.reply_owner)
                     else {
                         return Ok(());
                     };
+                    let (_, position) = replies.cursor_replies.remove(index).unwrap();
+                    drop(replies);
                     match self.pending_queries.pop_front() {
                         Some(PendingQuery::Origin) => self.origin = self.clip_origin(position),
                         Some(PendingQuery::EawWidth) => {
@@ -919,7 +922,7 @@ where
                 .lock()
                 .unwrap()
                 .expected
-                .push_back(expected);
+                .push_back((expected, self.reply_owner));
         }
         self.pending_queries.push_back(query);
     }
@@ -1028,6 +1031,12 @@ where
     }
 }
 
+fn next_reply_owner() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl<I, O> Program<I, O>
 where
     I: Input + Copy,
@@ -1073,6 +1082,7 @@ where
             origin: Position::ORIGIN,
             pending_queries: VecDeque::new(),
             expected_replies,
+            reply_owner: next_reply_owner(),
         }
     }
 
