@@ -65,7 +65,7 @@ use super::Event;
 pub use flags::DecoderFlags;
 use result::ParseResult;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 pub(crate) use util::is_c1_introducer;
 
@@ -77,6 +77,7 @@ pub(crate) enum ExpectedReply {
 
 pub(crate) enum ConsumedReply {
     CursorPosition(crate::layout::Position),
+    UnansweredCursorPosition,
     PrimaryDeviceAttributes,
 }
 
@@ -87,9 +88,10 @@ pub(crate) enum ConsumedReply {
 /// its request cannot answer that request.
 #[derive(Default)]
 pub(crate) struct ReplyTracker {
+    pub(crate) active_owners: HashSet<u64>,
     pub(crate) expected: VecDeque<(ExpectedReply, u64)>,
     pub(crate) cursor_replies: VecDeque<(Option<u64>, crate::layout::Position)>,
-    pub(crate) primary_da_replies: VecDeque<Option<u64>>,
+    pub(crate) primary_da_replies: VecDeque<(Vec<u64>, Option<u64>)>,
     pub(crate) consumed_replies: VecDeque<(u64, ConsumedReply)>,
 }
 
@@ -532,18 +534,23 @@ impl Decoder {
         match result {
             ParseResult::Event(event @ Event::PrimaryDeviceAttributes(_), consumed) => {
                 let mut replies = expected.lock().unwrap();
+                let mut unanswered = Vec::new();
                 let owner = if let Some(end) = replies
                     .expected
                     .iter()
                     .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
                 {
                     let owner = replies.expected[end].1;
-                    replies.expected.drain(..=end);
+                    for (reply, owner) in replies.expected.drain(..=end) {
+                        if reply == ExpectedReply::CursorPosition {
+                            unanswered.push(owner);
+                        }
+                    }
                     Some(owner)
                 } else {
                     None
                 };
-                replies.primary_da_replies.push_back(owner);
+                replies.primary_da_replies.push_back((unanswered, owner));
                 ParseResult::Event(event, consumed)
             }
             ParseResult::Event(event @ Event::CursorPosition { position, .. }, consumed) => {
