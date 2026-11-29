@@ -274,8 +274,8 @@ fn main() -> std::io::Result<()> {
     loop {
         match program.read_event()? {
             // The reply to the only DECRQSS we sent, so it answers "m".
-            Event::SettingReport(SettingReport::Raw(body)) => sgr = Some(body),
-            Event::SettingReport(SettingReport::Refused) => break,
+            Event::SettingReport(SettingReport::Sgr(report)) => sgr = Some(report.style()),
+            Event::SettingReport(SettingReport::Unrecognized) => break,
             Event::PrimaryDeviceAttributes(_) => break,
             _ => {}
         }
@@ -286,13 +286,9 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-This is the one reply the program does not record for you. Every other answer
-says what it is about, so it can be filed on its own: a mode report carries its
-mode, an XTGETTCAP reply its capability names. A DECRPSS reply carries neither.
-A refusal is a bare `Refused` that names nothing at all, and a success is a
-`Raw` holding the whole CSI sequence with the control function and its
-parameters run together, so `">4;2m"` cannot be told apart from an SGR reply by
-inspection alone.
+The SGR reply uses a typed `Sgr` value. Its `style()` method returns the current
+text style. A refusal uses `Unrecognized`, and `Raw` preserves a setting that
+the library does not decode.
 
 What the reply is about lives in the request, and the request is yours. Send one
 DECRQSS at a time, or track the order you sent them in, and match the replies

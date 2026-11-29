@@ -115,9 +115,6 @@ pub struct Decoder {
     /// Decoder behavior flags (disambiguation toggles for legacy keys).
     pub(super) flags: DecoderFlags,
     backspace_mode: bool,
-    /// Program registers requests without taking the source lock, which a
-    /// concurrent reader can hold while it waits for the terminal's reply.
-    expected_replies: Option<ExpectedReplies>,
     /// True while we are between `Event::PasteStart` and `Event::PasteEnd`.
     pub(super) in_paste: bool,
     pub(super) in_clipboard: bool,
@@ -133,6 +130,7 @@ pub struct Decoder {
     /// (e.g. a win32-input-mode key with `wRepeatCount > 1`). These are
     /// drained before consuming any new bytes.
     pub(super) pending: RefCell<VecDeque<Event>>,
+    expected_replies: Option<ExpectedReplies>,
     /// Last-seen control-key state from the win32-input-mode stream. Used
     /// to recover left/right modifier identity on key-release records.
     pub(super) win32_last_cks: Cell<u32>,
@@ -160,13 +158,13 @@ impl Decoder {
             buf: Vec::with_capacity(256),
             flags,
             backspace_mode: false,
-            expected_replies: None,
             in_paste: false,
             in_clipboard: false,
             waiting_for_terminator: false,
             utf8_mouse: false,
             expired: false,
             pending: RefCell::new(VecDeque::new()),
+            expected_replies: None,
             win32_last_cks: Cell::new(0),
             win32_high_surrogate: Cell::new([None, None]),
         }
@@ -285,26 +283,19 @@ impl Decoder {
             return self.parse_clipboard_chunk(data);
         }
 
-        match self.try_parse(data) {
+        match self.accept_expected_reply(self.try_parse(data)) {
             ParseResult::Event(event, consumed) => {
-                let event = self.commit_reply(event);
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
                 }
                 if matches!(event, Event::ClipboardStart { .. }) {
                     self.in_clipboard = true;
                 }
-                match event {
-                    Event::Multi(group) => {
-                        let mut it = group.into_iter();
-                        let first = it.next();
-                        for e in it {
-                            self.pending.borrow_mut().push_back(e);
-                        }
-                        (consumed, first)
-                    }
-                    other => (consumed, Some(other)),
-                }
+                (consumed, Some(event))
+            }
+            ParseResult::Pair(first, second, consumed) => {
+                self.pending.borrow_mut().push_back(second);
+                (consumed, Some(first))
             }
             ParseResult::Incomplete => (0, None),
             ParseResult::IncompleteString => {
@@ -320,65 +311,6 @@ impl Decoder {
                 }
             }
         }
-    }
-
-    /// Retire replies only after the driver accepts a non-paste event.
-    /// Lookahead and paste scanning must leave the expectations intact.
-    fn commit_reply(&self, mut event: Event) -> Event {
-        let Some(expected) = &self.expected_replies else {
-            return event;
-        };
-        if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-            let mut replies = expected.lock().unwrap();
-            let mut unanswered = Vec::new();
-            let owner = if let Some(end) = replies
-                .expected
-                .iter()
-                .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
-            {
-                let owner = replies.expected[end].1;
-                for (reply, owner) in replies.expected.drain(..=end) {
-                    if reply == ExpectedReply::CursorPosition {
-                        unanswered.push(owner);
-                    }
-                }
-                Some(owner)
-            } else {
-                None
-            };
-            replies.primary_da_replies.push_back((unanswered, owner));
-        } else if matches!(event, Event::CursorPosition { .. }) {
-            let mut replies = expected.lock().unwrap();
-            let owner =
-                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
-                    replies.expected.pop_front();
-                    Some(owner)
-                } else {
-                    None
-                };
-            if let Event::CursorPosition { position, .. } = &event {
-                replies.cursor_replies.push_back((owner, *position));
-            }
-        } else if matches!(event, Event::Multi(_)) {
-            let mut replies = expected.lock().unwrap();
-            if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
-                replies.expected.pop_front();
-                if let Event::Multi(mut events) = event {
-                    // The recognizer places CPR after its ambiguous F3.
-                    event = events.pop().unwrap();
-                }
-                if let Event::CursorPosition { position, .. } = event {
-                    replies.cursor_replies.push_back((Some(owner), position));
-                }
-            } else if let Event::Multi(ref events) = event {
-                for event in events {
-                    if let Event::CursorPosition { position, .. } = event {
-                        replies.cursor_replies.push_back((None, *position));
-                    }
-                }
-            }
-        }
-        event
     }
 
     /// `true` while the decoder is between `PasteStart` and `PasteEnd`.
@@ -511,7 +443,7 @@ impl Decoder {
                             hold_from = Some(scan);
                             break;
                         }
-                        ParseResult::Event(_, consumed) => {
+                        ParseResult::Event(_, consumed) | ParseResult::Pair(_, _, consumed) => {
                             scan += consumed.max(1);
                         }
                         ParseResult::None(consumed) => {
@@ -542,25 +474,20 @@ impl Decoder {
                 break;
             }
 
-            match self.try_parse(&self.buf) {
+            let result = self.try_parse(&self.buf);
+            match self.accept_expected_reply(result) {
                 ParseResult::Event(event, consumed) => {
-                    let event = self.commit_reply(event);
                     let is_paste_start = matches!(event, Event::PasteStart);
                     self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
-                    // Flatten `Event::Multi` into individual events so callers
-                    // that match by enum variant don't miss anything.
-                    match event {
-                        Event::Multi(group) => {
-                            for e in group {
-                                events.push(e);
-                            }
-                        }
-                        other => events.push(other),
-                    }
+                    events.push(event);
                     self.buf.drain(..consumed);
                     if is_paste_start {
                         self.in_paste = true;
                     }
+                }
+                ParseResult::Pair(first, second, consumed) => {
+                    events.extend([first, second]);
+                    self.buf.drain(..consumed);
                 }
                 ParseResult::Incomplete => {
                     if self.expired {
@@ -598,6 +525,64 @@ impl Decoder {
         }
 
         events
+    }
+
+    fn accept_expected_reply(&self, result: ParseResult) -> ParseResult {
+        let Some(expected) = &self.expected_replies else {
+            return result;
+        };
+        match result {
+            ParseResult::Event(event @ Event::PrimaryDeviceAttributes(_), consumed) => {
+                let mut replies = expected.lock().unwrap();
+                let mut unanswered = Vec::new();
+                let owner = if let Some(end) = replies
+                    .expected
+                    .iter()
+                    .position(|(reply, _)| *reply == ExpectedReply::PrimaryDeviceAttributes)
+                {
+                    let owner = replies.expected[end].1;
+                    for (reply, owner) in replies.expected.drain(..=end) {
+                        if reply == ExpectedReply::CursorPosition {
+                            unanswered.push(owner);
+                        }
+                    }
+                    Some(owner)
+                } else {
+                    None
+                };
+                replies.primary_da_replies.push_back((unanswered, owner));
+                ParseResult::Event(event, consumed)
+            }
+            ParseResult::Event(event @ Event::CursorPosition { position, .. }, consumed) => {
+                let mut replies = expected.lock().unwrap();
+                let owner = if let Some(&(ExpectedReply::CursorPosition, owner)) =
+                    replies.expected.front()
+                {
+                    replies.expected.pop_front();
+                    Some(owner)
+                } else {
+                    None
+                };
+                replies.cursor_replies.push_back((owner, position));
+                ParseResult::Event(event, consumed)
+            }
+            ParseResult::Pair(first, second, consumed) => {
+                let mut replies = expected.lock().unwrap();
+                if let Some(&(ExpectedReply::CursorPosition, owner)) = replies.expected.front() {
+                    replies.expected.pop_front();
+                    if let Event::CursorPosition { position, .. } = second {
+                        replies.cursor_replies.push_back((Some(owner), position));
+                    }
+                    ParseResult::Event(second, consumed)
+                } else {
+                    if let Event::CursorPosition { position, .. } = &second {
+                        replies.cursor_replies.push_back((None, *position));
+                    }
+                    ParseResult::Pair(first, second, consumed)
+                }
+            }
+            other => other,
+        }
     }
 
     fn try_parse(&self, buf: &[u8]) -> ParseResult {
@@ -782,8 +767,6 @@ mod tests {
         use crate::event::{KeyCode, KeyModifiers};
         use crate::layout::Position;
 
-        // Private replies in both CSI forms precede the first standard reply.
-        // The second request goes unanswered, and F3 follows the final batch.
         let wire = b"\x1b[?1;2R\x9b?1;2R\x9b1;2R\x1b[?1;2c\x1b[?1;2c\x1b[1;3R\x1b[?1;2c\x1b[1;2R";
         for split in 0..=wire.len() {
             let mut decoder = Decoder::default();
@@ -835,10 +818,136 @@ mod tests {
     }
 
     #[test]
-    fn cursor_reply_expectations_survive_lookahead_and_paste() {
+    fn reply_expectations_survive_escape_lookahead_and_paste_scanning() {
         use crate::layout::Position;
 
-        for (prefix, prefix_events) in [
+        let consume = |decoder: &mut Decoder, input: &[u8], parse_one: bool| {
+            if !parse_one {
+                return decoder.parse(input);
+            }
+
+            let mut pending = input.to_vec();
+            let mut events = Vec::new();
+            loop {
+                let (consumed, event) = decoder.parse_one(&pending);
+                if consumed == 0 && event.is_none() {
+                    break;
+                }
+                pending.drain(..consumed);
+                if let Some(event) = event {
+                    events.push(event);
+                }
+            }
+            assert!(pending.is_empty());
+            events
+        };
+        let paste_body = b"\x1b[1;2R\x1b[?1;2R\x9b?1;2R\x1b[?1;2c\x9b?1;2c";
+        let paste = [b"\x1b[200~".as_slice(), paste_body, b"\x1b[201~".as_slice()].concat();
+
+        for parse_one in [false, true] {
+            let mut decoder = Decoder::default();
+            let replies = decoder.expected_replies();
+            replies.lock().unwrap().expected.extend(
+                [
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::CursorPosition,
+                    ExpectedReply::PrimaryDeviceAttributes,
+                ]
+                .map(|reply| (reply, 0)),
+            );
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b\x1b[1;2R", parse_one),
+                [
+                    Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty())),
+                    Event::CursorPosition {
+                        position: Position::new(1, 0),
+                        page: 0,
+                    },
+                ]
+            );
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .expected
+                    .iter()
+                    .map(|(reply, _)| *reply)
+                    .eq([
+                        ExpectedReply::CursorPosition,
+                        ExpectedReply::PrimaryDeviceAttributes,
+                    ])
+            );
+
+            assert_eq!(
+                consume(&mut decoder, &paste, parse_one),
+                [
+                    Event::PasteStart,
+                    Event::PasteChunk(paste_body.to_vec()),
+                    Event::PasteEnd { complete: true },
+                ]
+            );
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .expected
+                    .iter()
+                    .map(|(reply, _)| *reply)
+                    .eq([
+                        ExpectedReply::CursorPosition,
+                        ExpectedReply::PrimaryDeviceAttributes,
+                    ])
+            );
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b[1;2R", parse_one),
+                [Event::CursorPosition {
+                    position: Position::new(1, 0),
+                    page: 0,
+                }]
+            );
+            assert!(
+                replies
+                    .lock()
+                    .unwrap()
+                    .expected
+                    .iter()
+                    .map(|(reply, _)| *reply)
+                    .eq([ExpectedReply::PrimaryDeviceAttributes,])
+            );
+
+            assert_eq!(
+                consume(&mut decoder, b"\x1b[?1;2c", parse_one),
+                [Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)])]
+            );
+            assert!(replies.lock().unwrap().expected.is_empty());
+        }
+    }
+
+    #[test]
+    fn ambiguous_cursor_reports_emit_f3_then_report_through_lookahead_and_paste() {
+        use crate::layout::Position;
+
+        let report = |x, y| Event::CursorPosition {
+            position: Position::new(x, y),
+            page: 0,
+        };
+        // The ambiguous report leads, so the Escape lookahead and the paste
+        // scan both see it. DECXCPR in both CSI forms and a report off row 1
+        // stay unambiguous.
+        let body: &[u8] = b"\x1b[1;2R\x1b[?1;2R\x9b?1;2R\x1b[2;2R\x9b1;9R";
+        let body_events = [
+            Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SHIFT)),
+            report(1, 0),
+            report(1, 0),
+            report(1, 0),
+            report(1, 1),
+            Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SUPER)),
+            report(8, 0),
+        ];
+        for (prefix, mut expected) in [
+            (b"".as_slice(), vec![]),
             (
                 b"\x1b".as_slice(),
                 vec![Event::KeyPress(Key::new(
@@ -854,38 +963,16 @@ mod tests {
                     Event::PasteEnd { complete: true },
                 ],
             ),
-            (
-                b"\x1b[200~\x1b[?1;2c\x1b[201~",
-                vec![
-                    Event::PasteStart,
-                    Event::PasteChunk(b"\x1b[?1;2c".to_vec()),
-                    Event::PasteEnd { complete: true },
-                ],
-            ),
         ] {
-            let wire = [prefix, b"\x1b[1;2R\x1b[?1;2c\x1b[1;9R"].concat();
-            let mut expected = prefix_events;
-            expected.extend([
-                Event::CursorPosition {
-                    position: Position::new(1, 0),
-                    page: 0,
-                },
-                Event::PrimaryDeviceAttributes(vec![Some(1), Some(2)]),
-                Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::SUPER)),
-                Event::CursorPosition {
-                    position: Position::new(8, 0),
-                    page: 0,
-                },
-            ]);
+            let wire = [prefix, body].concat();
+            expected.extend(body_events.iter().cloned());
             for split in 0..=wire.len() {
                 let mut decoder = Decoder::default();
-                decoder.expected_replies().lock().unwrap().expected.extend(
-                    [
-                        ExpectedReply::CursorPosition,
-                        ExpectedReply::PrimaryDeviceAttributes,
-                    ]
-                    .map(|reply| (reply, 0)),
-                );
+                let mut events = decoder.parse(&wire[..split]);
+                events.extend(decoder.parse(&wire[split..]));
+                assert_eq!(events, expected, "parse, prefix {prefix:?}, split {split}");
+
+                let mut decoder = Decoder::default();
                 let mut pending = Vec::new();
                 let mut events = Vec::new();
                 for chunk in [&wire[..split], &wire[split..]] {
@@ -901,16 +988,11 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(events, expected, "prefix {prefix:?}, split {split}");
-                assert!(pending.is_empty());
-                assert!(
-                    decoder
-                        .expected_replies()
-                        .lock()
-                        .unwrap()
-                        .expected
-                        .is_empty()
+                assert_eq!(
+                    events, expected,
+                    "parse_one, prefix {prefix:?}, split {split}"
                 );
+                assert!(pending.is_empty());
             }
         }
     }
@@ -2537,14 +2619,16 @@ mod tests {
     }
 
     #[test]
-    fn test_dcs_decrqss_reports_the_body_verbatim() {
+    fn test_dcs_decrqss_reports_settings() {
         let mut p = Decoder::new(DecoderFlags::empty());
         // SGR report.
         let evs = p.parse(b"\x1bP1$r0;1m\x1b\\");
         assert_eq!(evs.len(), 1);
         assert_eq!(
             evs[0],
-            Event::SettingReport(SettingReport::Raw("0;1m".to_string()))
+            Event::SettingReport(SettingReport::Sgr(crate::ansi::sgr::Sgr {
+                params: vec![vec![0], vec![1]],
+            }))
         );
         // DECSCUSR is decoded rather than handed back as a string.
         let evs = p.parse(b"\x1bP1$r2 q\x1b\\");
@@ -2561,6 +2645,57 @@ mod tests {
         // The unrecognized form carries no data at all.
         let evs = p.parse(b"\x1bP0$r\x1b\\");
         assert_eq!(evs[0], Event::SettingReport(SettingReport::Unrecognized));
+    }
+
+    #[test]
+    fn test_dcs_decrqss_sgr_params() {
+        use crate::ansi::sgr::Sgr;
+
+        for (body, params) in [
+            ("m", vec![]),
+            (
+                ";1;38:2::10:20:30m",
+                vec![vec![0], vec![1], vec![38, 2, 0, 10, 20, 30]],
+            ),
+            (
+                "4:3;48;5;200;65535m",
+                vec![vec![4, 3], vec![48], vec![5], vec![200], vec![65535]],
+            ),
+        ] {
+            for (intro, terminator) in [
+                (b"\x1bP".as_slice(), b"\x1b\\".as_slice()),
+                (b"\x90".as_slice(), b"\x9c".as_slice()),
+            ] {
+                let bytes = [intro, b"1$r", body.as_bytes(), terminator].concat();
+                for split in 0..=bytes.len() {
+                    let mut decoder = Decoder::default();
+                    let mut events = decoder.parse(&bytes[..split]);
+                    events.extend(decoder.parse(&bytes[split..]));
+                    assert_eq!(
+                        events,
+                        vec![Event::SettingReport(SettingReport::Sgr(Sgr {
+                            params: params.clone()
+                        }))],
+                        "{body:?}, split {split}",
+                    );
+                }
+            }
+        }
+
+        for body in [
+            "65536m",
+            "4294967296m",
+            "38:2:65536:1:2m",
+            ">4;2m",
+            "1mtrailing",
+        ] {
+            let mut decoder = Decoder::default();
+            let bytes = format!("\x1bP1$r{body}\x1b\\");
+            assert_eq!(
+                decoder.parse(bytes.as_bytes()),
+                vec![Event::SettingReport(SettingReport::Raw(body.into()))],
+            );
+        }
     }
 
     #[test]

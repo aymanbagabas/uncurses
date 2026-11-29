@@ -50,7 +50,7 @@ impl Decoder {
                 }
             }
         }
-        parse_string(buf, true, finalize_osc)
+        parse_string(buf, true, recognize)
     }
 
     pub(super) fn parse_clipboard_chunk(&mut self, data: &[u8]) -> (usize, Option<Event>) {
@@ -86,22 +86,23 @@ impl Decoder {
     }
 }
 
-/// Resolve an OSC payload: the builtin recogniser, then
-/// [`Event::UnknownOsc`] as a last resort.
-fn finalize_osc(payload: &[u8]) -> Event {
-    recognize(payload).unwrap_or_else(|| Event::UnknownOsc(payload.to_vec()))
-}
-
-/// Builtin OSC recogniser. Returns `None` for unrecognised payloads so the
-/// caller can decide the fallback.
-fn recognize(payload: &[u8]) -> Option<Event> {
+/// Builtin OSC recogniser: colors, drag and drop, and program status, then
+/// [`Event::UnknownOsc`].
+fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
+    let unknown = || ParseResult::Event(Event::UnknownOsc(payload.to_vec()), consumed);
     // Split the leading numeric command from the rest.
-    let semi = payload.iter().position(|&b| b == b';')?;
-    let cmd_bytes = &payload[..semi];
+    let Some(semi) = payload.iter().position(|&b| b == b';') else {
+        return unknown();
+    };
     let rest = &payload[semi + 1..];
-    let cmd: u32 = std::str::from_utf8(cmd_bytes).ok()?.parse().ok()?;
+    let Some(cmd) = std::str::from_utf8(&payload[..semi])
+        .ok()
+        .and_then(|cmd| cmd.parse::<u32>().ok())
+    else {
+        return unknown();
+    };
 
-    match cmd {
+    let event = match cmd {
         4 => parse_osc_palette_color(rest),
         10 => parse_osc_color(rest).map(Event::ForegroundColor),
         11 => parse_osc_color(rest).map(Event::BackgroundColor),
@@ -109,7 +110,8 @@ fn recognize(payload: &[u8]) -> Option<Event> {
         72 => parse_drag_drop(rest),
         7501 => parse_osc_program_status(rest),
         _ => None,
-    }
+    };
+    event.map_or_else(unknown, |event| ParseResult::Event(event, consumed))
 }
 
 fn parse_drag_drop(rest: &[u8]) -> Option<Event> {

@@ -2419,12 +2419,8 @@ fn a_synchronous_read_observes_without_a_second_call() {
 
         writer.write_all(b"\x1b[1;2R").unwrap();
         let next = program.read_event().unwrap();
-        let key = match &next {
-            Event::Multi(events) => events.iter().find_map(Event::as_key),
-            event => event.as_key(),
-        };
         assert!(
-            matches!(key, Some(key)
+            matches!(&next, Event::KeyPress(key)
                 if key.code == crate::event::KeyCode::F(3)
                     && key.modifiers == crate::event::KeyModifiers::SHIFT),
             "{next:?}"

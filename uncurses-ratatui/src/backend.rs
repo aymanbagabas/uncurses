@@ -47,17 +47,12 @@ impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
 /// responsive on terminals that never answer.
 const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// Extract a cursor-position report from a reply event. The report is the
-/// [`Event::CursorPosition`] variant, but at terminal row 1 the wire form
-/// collides with a modified-F3 key and is decoded as an [`Event::Multi`]
-/// carrying both; unwrap that case too.
+/// Extract a cursor-position report from a reply event. The decoder emits the
+/// modified-F3 key and cursor report as separate events when their wire forms
+/// overlap.
 fn cursor_position_report(ev: &Event) -> Option<Position> {
     match ev {
         Event::CursorPosition { position, .. } => Some(*position),
-        Event::Multi(events) => events.iter().find_map(|e| match e {
-            Event::CursorPosition { position, .. } => Some(*position),
-            _ => None,
-        }),
         _ => None,
     }
 }
@@ -1025,24 +1020,20 @@ mod tests {
     }
 
     #[test]
-    fn report_unwraps_multi_for_row1_f3_ambiguity() {
-        // At terminal row 1 the CPR wire form collides with modified-F3, so
-        // the decoder emits both inside a Multi; the report is still found.
-        let ev = Event::Multi(vec![
-            Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::empty())),
-            Event::CursorPosition {
-                position: Position::new(2, 0),
-                page: 0,
-            },
-        ]);
-        assert_eq!(cursor_position_report(&ev), Some(Position::new(2, 0)));
+    fn report_uses_separate_event_for_row1_f3_ambiguity() {
+        let key = Event::KeyPress(Key::new(KeyCode::F(3), KeyModifiers::empty()));
+        assert_eq!(cursor_position_report(&key), None);
+        let report = Event::CursorPosition {
+            position: Position::new(2, 0),
+            page: 0,
+        };
+        assert_eq!(cursor_position_report(&report), Some(Position::new(2, 0)));
     }
 
     #[test]
     fn report_ignores_unrelated_events() {
         let ev = Event::KeyPress(Key::new(KeyCode::Char('x'), KeyModifiers::empty()));
         assert_eq!(cursor_position_report(&ev), None);
-        let multi = Event::Multi(vec![Event::FocusIn, Event::FocusOut]);
-        assert_eq!(cursor_position_report(&multi), None);
+        assert_eq!(cursor_position_report(&Event::FocusIn), None);
     }
 }

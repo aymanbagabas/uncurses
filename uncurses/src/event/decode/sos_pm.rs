@@ -22,9 +22,12 @@ use crate::event::Event;
 
 impl Decoder {
     pub(super) fn parse_sos_pm_apc(&self, buf: &[u8], kind: u8) -> ParseResult {
-        parse_string(buf, false, |payload| match kind {
-            b'X' => Event::UnknownSos(payload.to_vec()),
-            _ => Event::UnknownPm(payload.to_vec()),
+        parse_string(buf, false, |payload, consumed| {
+            let event = match kind {
+                b'X' => Event::UnknownSos(payload.to_vec()),
+                _ => Event::UnknownPm(payload.to_vec()),
+            };
+            ParseResult::Event(event, consumed)
         })
     }
 }
