@@ -1092,10 +1092,14 @@ mod tests {
         second.set_cell((1, 1), first.cell((1, 1).into()).unwrap());
         assert!(second.render().is_err());
         assert!(second.writer().is_empty());
-        let mut empty = Screen::new(Vec::new(), (20, 5));
-        empty.set_cell((1, 1), &Cell::new("\0p2:unknown", 1));
-        assert!(empty.render().is_err());
-        assert!(empty.writer().is_empty());
+    }
+
+    #[test]
+    fn unregistered_markers_are_text_without_placements() {
+        let mut text = Screen::new(Vec::new(), (20, 5));
+        text.set_cell((12, 4), &Cell::new("\0p2:unknown", 1));
+        text.render().unwrap();
+        assert!(String::from_utf8_lossy(text.writer()).contains("\0p2:unknown"));
     }
 
     #[test]

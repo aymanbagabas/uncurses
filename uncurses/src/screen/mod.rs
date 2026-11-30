@@ -254,7 +254,7 @@ impl<W: Write> Screen<W> {
         if self.renderer.has_placement_work() {
             return self.render_frame(false);
         }
-        let changed = self.renderer.sync_front_text(&mut self.front_buf)?;
+        let changed = self.renderer.sync_front_text(&mut self.front_buf);
         let start = self.out_buf.len();
         if (changed || self.cursor_move_pending())
             && let Err(error) = self.write_frame()
