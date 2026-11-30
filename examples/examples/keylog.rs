@@ -11,6 +11,7 @@
 //! bracketed paste, focus changes, and window resizes.
 //! Kitty keyboard preferences enable distinct modified keys, repeats, and
 //! releases after the terminal answers the capability query.
+//! A Win32 key-down record with count three produces one press and two repeats.
 //!
 //! Press `q` or Ctrl-C to exit. On Unix, Ctrl-Z suspends the process and
 //! it resumes cleanly with `fg`.

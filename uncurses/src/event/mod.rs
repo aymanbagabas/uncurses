@@ -74,6 +74,7 @@ mod key;
 mod mouse;
 mod pending;
 pub(crate) mod poll;
+mod queue;
 mod sigwinch;
 mod source;
 #[cfg(unix)]

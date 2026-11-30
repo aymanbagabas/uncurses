@@ -28,10 +28,10 @@
 //!
 //! ## APIs
 //!
-//! Use [`Decoder::parse`] when the decoder should retain incomplete bytes
-//! between calls. Use [`Decoder::parse_one`] when an outer owner, such as
-//! [`EventSource`](crate::event::EventSource), owns the buffer and wants a
-//! `(consumed, event)` result for exactly one event at a time.
+//! [`EventSource`](crate::event::EventSource) owns the byte buffer and calls
+//! [`Decoder::parse_one_run`] to transfer compact repeat runs.
+//! Tests also use [`Decoder::parse`] for buffered feeds and
+//! [`Decoder::parse_one`] for individual event delivery.
 //!
 //! ## Gotchas
 //!
@@ -63,12 +63,12 @@ mod strings;
 mod utf8;
 mod util;
 mod win32;
+use super::queue::{EventQueue, EventRun};
 use super::{Event, SequenceKind};
 pub use flags::DecoderFlags;
 use result::ParseResult;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 pub(crate) use util::{STRING_BUFFER_LEN, is_c1_introducer};
+use win32::Win32State;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -100,16 +100,10 @@ pub struct Decoder {
     /// timed-out partial sequence and resolves it to best-effort events
     /// (typically a bare Escape key followed by the remaining bytes).
     expired: bool,
-    /// Events queued by sequences that expand into more than one event
-    /// (e.g. a win32-input-mode key with `wRepeatCount > 1`). These are
-    /// drained before consuming any new bytes.
-    pub(super) pending: RefCell<VecDeque<Event>>,
-    /// Last-seen control-key state from the win32-input-mode stream. Used
-    /// to recover left/right modifier identity on key-release records.
-    pub(super) win32_last_cks: Cell<u32>,
-    /// High UTF-16 surrogate buffered from a `vk == 0` win32-input-mode
-    /// record, indexed by `bKeyDown` (0 = release, 1 = press).
-    pub(super) win32_high_surrogate: Cell<[Option<u16>; 2]>,
+    /// Compact runs drained before consuming new input bytes.
+    pub(super) pending: EventQueue,
+    /// Windows modifier and surrogate state, updated only for accepted input.
+    win32: Win32State,
 }
 
 impl Default for Decoder {
@@ -136,9 +130,8 @@ impl Decoder {
             waiting_for_terminator: false,
             utf8_mouse: false,
             expired: false,
-            pending: RefCell::new(VecDeque::new()),
-            win32_last_cks: Cell::new(0),
-            win32_high_surrogate: Cell::new([None, None]),
+            pending: EventQueue::default(),
+            win32: Win32State::default(),
         }
     }
 
@@ -235,20 +228,36 @@ impl Decoder {
     /// returns `(0, None)`. The caller (typically an `EventSource`)
     /// must apply its own timeout policy and synthesise a bare
     /// [`KeyCode::Escape`] when desired.
+    #[cfg(test)]
     pub fn parse_one(&mut self, data: &[u8]) -> (usize, Option<Event>) {
+        let (consumed, run) = self.parse_one_run(data);
+        let event = run.map(|run| {
+            let (event, rest) = run.take_first();
+            if let Some(rest) = rest {
+                self.pending.push_front_run(rest);
+            }
+            event
+        });
+        (consumed, event)
+    }
+
+    /// Transfer a compact run to the source without expanding its repeats.
+    pub(super) fn parse_one_run(&mut self, data: &[u8]) -> (usize, Option<EventRun>) {
         self.waiting_for_terminator = false;
-        if let Some(evt) = self.pending.borrow_mut().pop_front() {
-            return (0, Some(evt));
+        if let Some(run) = self.pending.pop_run() {
+            return (0, Some(run));
         }
         if data.is_empty() {
             return (0, None);
         }
 
         if self.in_paste {
-            return self.parse_paste_chunk(data);
+            let (consumed, event) = self.parse_paste_chunk(data);
+            return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
         if let Some(stream) = self.stream {
-            return self.parse_stream_chunk(data, stream);
+            let (consumed, event) = self.parse_stream_chunk(data, stream);
+            return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
 
         match self.try_parse(data) {
@@ -257,12 +266,13 @@ impl Decoder {
                     self.in_paste = true;
                 }
                 self.begin_stream(&event);
-                (consumed, Some(event))
+                (consumed, Some(EventRun::new(event, 1)))
             }
             ParseResult::Pair(first, second, consumed) => {
-                self.pending.borrow_mut().push_back(second);
-                (consumed, Some(first))
+                self.pending.push_back(second);
+                (consumed, Some(EventRun::new(first, 1)))
             }
+            ParseResult::Win32(input, consumed) => (consumed, self.accept_win32(input)),
             ParseResult::Incomplete => (0, None),
             ParseResult::IncompleteString => {
                 self.waiting_for_terminator = true;
@@ -276,7 +286,7 @@ impl Decoder {
                         kind: SequenceKind::Raw,
                         bytes: data[..1].to_vec(),
                     };
-                    (1, Some(event))
+                    (1, Some(EventRun::new(event, 1)))
                 }
             }
         }
@@ -378,7 +388,7 @@ impl Decoder {
             // Drain any events queued by previously-parsed sequences (e.g. a
             // win32-input-mode key with a repeat count greater than one)
             // before consuming new bytes.
-            if let Some(evt) = self.pending.borrow_mut().pop_front() {
+            if let Some(evt) = self.pending.pop_front() {
                 events.push(evt);
                 continue;
             }
@@ -412,7 +422,9 @@ impl Decoder {
                             hold_from = Some(scan);
                             break;
                         }
-                        ParseResult::Event(_, consumed) | ParseResult::Pair(_, _, consumed) => {
+                        ParseResult::Event(_, consumed)
+                        | ParseResult::Pair(_, _, consumed)
+                        | ParseResult::Win32(_, consumed) => {
                             scan += consumed.max(1);
                         }
                         ParseResult::None(consumed) => {
@@ -455,6 +467,12 @@ impl Decoder {
                 }
                 ParseResult::Pair(first, second, consumed) => {
                     events.extend([first, second]);
+                    self.buf.drain(..consumed);
+                }
+                ParseResult::Win32(input, consumed) => {
+                    if let Some(run) = self.accept_win32(input) {
+                        self.pending.push_front_run(run);
+                    }
                     self.buf.drain(..consumed);
                 }
                 ParseResult::Incomplete => {

@@ -13,6 +13,7 @@
 //!
 //! `Incomplete` never means "invalid"; it means the caller should keep the
 //! current prefix and wait for more bytes or an explicit timeout decision.
+use super::win32::Win32Input;
 use crate::event::Event;
 
 /// What `try_parse` learned after looking at the current prefix of the
@@ -24,6 +25,8 @@ pub(super) enum ParseResult {
     /// A complete sequence that has two readings, emitted in this order.
     /// Standard cursor position reports on row 1 also spell modified F3.
     Pair(Event, Event, usize),
+    /// A recognized Win32 record with state changes deferred until acceptance.
+    Win32(Win32Input, usize),
     /// The prefix is the start of a valid sequence but the rest of the
     /// sequence hasn't arrived yet. The driver should hand more bytes
     /// to the decoder before retrying.
