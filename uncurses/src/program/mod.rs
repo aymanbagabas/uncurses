@@ -73,7 +73,6 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use crate::ansi::program_resume::ProgramResume;
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
 pub use probe::Probe;
 pub use state::{Capabilities, State};

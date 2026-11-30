@@ -244,12 +244,6 @@ For task state, progress, and child records, use the
 `examples/examples/program_status.rs`. Supporting terminals choose how to
 display reports. Check the guide before assuming that a terminal supports them.
 
-To let a terminal bring the program back after it restarts, use the
-[program-resume guide](https://uncurses.org/docs/guides/program-resume/) and
-`examples/examples/program_resume.rs`. Put the state the program needs in the
-resume command, clear the record only when the user ends the program, and remove
-`OSC7577_TOKEN` from the environment of child processes.
-
 ## Where to look next
 
 Example paths in this skill refer to the
@@ -270,7 +264,6 @@ revision before reading an example. From an uncurses checkout, run
 - **Styling:** `styles.rs`, `gradient.rs`
 - **Raw drag and drop:** `drag_drop.rs`
 - **Program status:** `program_status.rs`
-- **Program resume:** `program_resume.rs`
 
 Use public `program`, `screen`, and `event` APIs. The `renderer`,
 `event::decode`, and `event::poll` modules are internal. Check the source or

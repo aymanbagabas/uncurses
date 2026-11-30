@@ -12,8 +12,7 @@
 
 use std::io::{self, Write};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use super::clipboard::base64_encode;
 
 /// Query OSC 7501 support. The reply starts with `?` and may list accepted
 /// states and kinds.
@@ -240,11 +239,11 @@ pub fn write_program_status<W: Write>(w: &mut W, report: &ProgramStatus<'_>) -> 
     }
     if let Some(title) = report.title {
         sequence.push_str(":title=");
-        STANDARD.encode_string(title, &mut sequence);
+        sequence.push_str(&base64_encode(title.as_bytes()));
     }
     if let Some(message) = report.message {
         sequence.push_str(":msg=");
-        STANDARD.encode_string(message, &mut sequence);
+        sequence.push_str(&base64_encode(message.as_bytes()));
     }
     sequence.push_str("\x1b\\");
     if sequence.len() > 4096 {

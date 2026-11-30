@@ -68,88 +68,6 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
-    /// Return whether the terminal accepts OSC 7577 program resume reports.
-    ///
-    /// Support is present when the environment of the
-    /// [`Terminal`](crate::terminal::Terminal) has a nonempty
-    /// [`OSC7577_TOKEN`](ansi::program_resume::TOKEN_ENV). The protocol has
-    /// no query. A supporting terminal can still choose not to resume.
-    pub fn supports_program_resume(&self) -> bool {
-        self.terminal.has_env(ansi::program_resume::TOKEN_ENV)
-    }
-
-    /// Report how the terminal can resume this process (OSC 7577) and flush.
-    ///
-    /// The report names [`std::process::id`] and the current time, and
-    /// carries a hash of the terminal's token. The token itself is not
-    /// written. Without a token, this writes nothing and returns `Ok`.
-    ///
-    /// Report again when the command changes, when the working directory
-    /// in `report.cwd` changes, and after [`resume`](Self::resume). Pause,
-    /// resume, and [`finish`](Self::finish) leave the record unchanged.
-    ///
-    /// A command that the protocol cannot carry, such as one with a control
-    /// character or one that exceeds the
-    /// [limits](ansi::program_resume::write_program_resume), returns
-    /// [`io::ErrorKind::InvalidInput`]. Before it returns, this method sends
-    /// a clear report, so the terminal does not resume an earlier command.
-    /// An invalid token returns the same error and writes nothing.
-    pub fn set_program_resume(&mut self, report: &super::ProgramResume<'_>) -> io::Result<()> {
-        let Some(token) = self.program_resume_token() else {
-            return Ok(());
-        };
-        let (pid, time) = (std::process::id(), unix_time()?);
-        match ansi::program_resume::write_program_resume(
-            &mut self.screen,
-            report,
-            pid,
-            time,
-            &token,
-        ) {
-            Ok(()) => self.screen.flush(),
-            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
-                match ansi::program_resume::write_program_resume_clear(
-                    &mut self.screen,
-                    pid,
-                    time,
-                    &token,
-                ) {
-                    Ok(()) => self.screen.flush()?,
-                    Err(clear) if clear.kind() == io::ErrorKind::InvalidInput => {}
-                    Err(clear) => return Err(clear),
-                }
-                Err(err)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Remove this process's resume record (OSC 7577) and flush.
-    ///
-    /// Call it when the user ends the program. When the program exits because
-    /// of `SIGHUP`, `SIGTERM`, or the loss of its terminal, keep the record:
-    /// the terminal needs it to resume the program. Without a
-    /// token, this writes nothing and returns `Ok`. An invalid token returns
-    /// [`io::ErrorKind::InvalidInput`] and writes nothing.
-    pub fn clear_program_resume(&mut self) -> io::Result<()> {
-        let Some(token) = self.program_resume_token() else {
-            return Ok(());
-        };
-        ansi::program_resume::write_program_resume_clear(
-            &mut self.screen,
-            std::process::id(),
-            unix_time()?,
-            &token,
-        )?;
-        self.screen.flush()
-    }
-
-    fn program_resume_token(&self) -> Option<String> {
-        self.terminal
-            .get_env(ansi::program_resume::TOKEN_ENV)
-            .filter(|token| !token.is_empty())
-    }
-
     /// Set the cursor shape and blinking state (`DECSCUSR`) and flush.
     ///
     /// * `shape` — the visual cursor shape ([`Block`](CursorShape::Block),
@@ -1228,11 +1146,4 @@ impl<I: Input, O: Write> Program<I, O> {
         )?;
         self.screen.flush()
     }
-}
-
-fn unix_time() -> io::Result<u64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .map_err(io::Error::other)
 }
