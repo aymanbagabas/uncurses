@@ -102,6 +102,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             }
             Event::KeyPress(Key {
                 code: KeyCode::Char('b'),
+                repeat: false,
                 ..
             }) => {
                 if alternate {
@@ -115,6 +116,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             }
             Event::KeyPress(Key {
                 code: KeyCode::Char('r'),
+                repeat: false,
                 ..
             }) => {
                 if !waiting_for_reports {

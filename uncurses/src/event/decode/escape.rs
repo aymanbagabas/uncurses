@@ -102,11 +102,12 @@ impl Decoder {
             // `ESC` followed by any printable byte already makes.
             b if b < 0x20 || b == 0x7f => match self.try_parse(&buf[1..]) {
                 ParseResult::Event(Event::KeyPress(k), n)
-                    if !k.modifiers.contains(KeyModifiers::ALT) =>
+                    if !k.repeat && !k.modifiers.contains(KeyModifiers::ALT) =>
                 {
                     let key = Key {
                         code: k.code,
                         modifiers: k.modifiers | KeyModifiers::ALT,
+                        repeat: k.repeat,
                         text: None,
                         shifted_key: k.shifted_key,
                         base_key: k.base_key,

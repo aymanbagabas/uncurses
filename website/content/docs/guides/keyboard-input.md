@@ -3,11 +3,12 @@ title: "Keyboard input"
 weight: 4
 ---
 
-Keyboard input arrives as key events. A press is `Event::KeyPress` carrying a
-`Key`; with the kitty keyboard protocol enabled, repeats and releases arrive as
-`Event::KeyRepeat` and `Event::KeyRelease`. The `Key` fields you usually use are
-`code` (which key), `modifiers` (Ctrl, Alt, Shift, and friends), and the optional
-`text` it would produce.
+Keyboard input arrives as key events. `Event::KeyPress` carries a `Key` for
+both presses and repeats. The `repeat` field identifies repeats reported by
+the terminal. Releases arrive as `Event::KeyRelease`.
+
+The other `Key` fields you usually use are `code` (which key), `modifiers`
+(Ctrl, Alt, Shift, and friends), and the optional `text` it would produce.
 
 {{< callout type="info" >}}
 `Program` owns input and terminal modes. Draw through `program.screen_mut()`,
@@ -175,10 +176,25 @@ The example displays the decoded key and its Alt modifier.
 
 ## Presses, repeats, and releases
 
-By default a terminal reports each key once, as a press, and that is all most
-apps need. The kitty keyboard protocol can report more, but what you get depends
-on which flags you turn on with `set_kitty_keyboard`. Pass `Some(flags)` to
-enable the bits you want, or `None` to switch every enhancement back off.
+A held key can produce several `KeyPress` events. When the input protocol
+identifies an auto-repeat, `key.repeat` is `true`. A value of `false` means
+the input did not identify a repeat. Decoder-generated releases use `false`.
+
+Key equality, hashing, shortcut matching, and display use the key identity.
+Inspect `key.repeat` separately for commands that must run once per press:
+
+```rust
+use uncurses::event::Event;
+
+match program.read_event()? {
+    Event::KeyPress(key) if !key.repeat && key.matches("f1") => show_help(),
+    _ => {}
+}
+```
+
+The Kitty keyboard protocol can identify repeats and report releases.
+Select the flags with `set_kitty_keyboard`. Pass `Some(flags)` to enable
+the bits you want, or `None` to switch every enhancement back off.
 
 ```rust
 use uncurses::ansi::kitty::KittyKeyboardFlags;
@@ -189,7 +205,7 @@ program.set_kitty_keyboard(Some(
 ))?;
 
 // ... now your loop can also see, for keys sent as escape codes:
-//   Event::KeyRepeat(k)
+//   Event::KeyPress(k) with k.repeat == true
 //   Event::KeyRelease(k)
 ```
 
@@ -198,11 +214,10 @@ The flags combine, and each one enables a specific behavior:
 - `DISAMBIGUATE_ESCAPE_CODES` makes keys that the legacy encoding blurs together
   distinct: `Esc` on its own, `Ctrl+I` versus `Tab`, and `Ctrl+M` versus
   `Enter` all become unambiguous escape codes.
-- `REPORT_EVENT_TYPES` adds `KeyRepeat` and `KeyRelease`, but only for keys the
-  terminal sends as escape codes: arrows, function keys, and modified keys that
-  are not sent as text. Keys that produce text are still delivered as plain
-  UTF-8, so a held letter keeps arriving as repeated `KeyPress` events with no
-  release.
+- `REPORT_EVENT_TYPES` identifies repeats and adds `KeyRelease` for keys sent
+  as escape codes: arrows, function keys, and modified keys sent as sequences.
+  Keys that produce text still arrive as plain
+  UTF-8. A held letter produces `KeyPress` events with `repeat` set to `false`.
 - `REPORT_ALL_KEYS_AS_ESCAPE` reports every key as an escape code, including
   printable keys. Combine it with `REPORT_EVENT_TYPES` when you want repeats and
   releases for letters and digits too, for instance to track a held `w` in a

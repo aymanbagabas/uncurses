@@ -85,7 +85,7 @@ impl App {
                     modifiers,
                     ..
                 }) if modifiers.contains(KeyModifiers::CTRL) => break,
-                Event::KeyPress(key) | Event::KeyRepeat(key) => match key.code {
+                Event::KeyPress(key) => match key.code {
                     KeyCode::Up => {
                         let (nx, ny) = clamp_to_screen(
                             self.program.screen(),

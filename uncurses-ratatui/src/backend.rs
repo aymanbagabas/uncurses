@@ -684,7 +684,8 @@ where
                     // the report. It belongs to this request, so drop it.
                     if position.y == 0
                         && position.x <= 15
-                        && matches!(stash.last(), Some(Event::KeyPress(key)) if key.code == KeyCode::F(3))
+                        && matches!(stash.last(), Some(Event::KeyPress(key))
+                            if key.code == KeyCode::F(3) && !key.repeat)
                     {
                         stash.pop();
                     }
@@ -1120,5 +1121,31 @@ mod tests {
 
         backend.hide_cursor().unwrap();
         assert_eq!(out.take(), b"\x1b[?25l");
+    }
+
+    #[test]
+    fn cursor_query_keeps_repeated_f3() {
+        use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+        use uncurses::layout::Position;
+
+        let Some((mut backend, _)) = backend() else {
+            return;
+        };
+        backend.program.unread_event(Event::CursorPosition {
+            position: Position::new(0, 0),
+            page: 0,
+        });
+        let mut repeat = Key::new(KeyCode::F(3), KeyModifiers::empty());
+        repeat.repeat = true;
+        backend.program.unread_event(Event::KeyPress(repeat));
+
+        assert_eq!(
+            backend.get_cursor_position().unwrap(),
+            ratatui::layout::Position::new(0, 0)
+        );
+        assert!(matches!(
+            backend.program.try_read_event().unwrap(),
+            Some(Event::KeyPress(key)) if key.code == KeyCode::F(3) && key.repeat
+        ));
     }
 }

@@ -71,13 +71,23 @@ fn assert_split_invariant(label: &str, data: &[u8]) {
         whole, bbb,
         "{label}: byte-by-byte feed disagrees with whole-buffer feed\n  whole = {whole:?}\n  b-by-b = {bbb:?}",
     );
+    assert_eq!(repeat_flags(&whole), repeat_flags(&bbb), "{label}");
     for i in 0..=data.len() {
         let split = normalize(parse_split_at(data, i));
         assert_eq!(
             whole, split,
             "{label}: split at offset {i} disagrees with whole-buffer feed\n  whole = {whole:?}\n  split = {split:?}",
         );
+        assert_eq!(repeat_flags(&whole), repeat_flags(&split), "{label}, {i}");
     }
+}
+
+fn repeat_flags(events: &[Event]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(Event::as_key)
+        .map(|key| key.repeat)
+        .collect()
 }
 
 /// Representative terminal input cases. Each entry is
@@ -169,7 +179,9 @@ fn corpus() -> Vec<(&'static str, &'static [u8])> {
         ),
         // ----- Kitty keyboard protocol --------------------------------
         ("kitty key press u-event", b"\x1b[97;1u"),
+        ("kitty key repeat", b"\x1b[97;1:2u"),
         ("kitty key release", b"\x1b[97;1:3u"),
+        ("escape before kitty repeat", b"\x1b\x1b[97;1:2u"),
         ("kitty key with alternates", b"\x1b[97:65;1u"),
         ("kitty key astral codepoint", b"\x1b[119070;1u"),
         // ----- Recovery / edge ----------------------------------------
@@ -199,6 +211,7 @@ fn corpus_concatenated_round_trips_byte_by_byte() {
     let whole = normalize(parse_whole(&joined));
     let bbb = normalize(parse_byte_by_byte(&joined));
     assert_eq!(whole, bbb, "concatenated corpus byte-by-byte mismatch");
+    assert_eq!(repeat_flags(&whole), repeat_flags(&bbb));
 }
 
 #[test]
@@ -225,6 +238,7 @@ fn corpus_concatenated_round_trips_under_random_chunking() {
     }
     let chunked = normalize(chunked);
     assert_eq!(whole, chunked, "chunked feed disagrees with whole feed");
+    assert_eq!(repeat_flags(&whole), repeat_flags(&chunked));
 }
 
 #[test]
