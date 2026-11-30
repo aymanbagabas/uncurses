@@ -28,10 +28,10 @@
 //!
 //! ## APIs
 //!
-//! Use [`Decoder::parse`] when the decoder should retain incomplete bytes
-//! between calls. Use [`Decoder::parse_one`] when an outer owner, such as
-//! [`EventSource`](crate::event::EventSource), owns the buffer and wants a
-//! `(consumed, event)` result for exactly one event at a time.
+//! [`EventSource`](crate::event::EventSource) owns the byte buffer and calls
+//! [`Decoder::parse_one_run`] to transfer compact repeat runs.
+//! Tests also use [`Decoder::parse`] for buffered feeds and
+//! [`Decoder::parse_one`] for individual event delivery.
 //!
 //! ## Gotchas
 //!
@@ -63,12 +63,12 @@ mod strings;
 mod utf8;
 mod util;
 mod win32;
+use super::queue::{EventQueue, EventRun};
 use super::{Event, SequenceKind};
 pub use flags::DecoderFlags;
 use result::ParseResult;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 pub(crate) use util::{STRING_BUFFER_LEN, is_c1_introducer};
+use win32::Win32State;
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -100,16 +100,10 @@ pub struct Decoder {
     /// timed-out partial sequence and resolves it to best-effort events
     /// (typically a bare Escape key followed by the remaining bytes).
     expired: bool,
-    /// Events queued by sequences that expand into more than one event
-    /// (e.g. a win32-input-mode key with `wRepeatCount > 1`). These are
-    /// drained before consuming any new bytes.
-    pub(super) pending: RefCell<VecDeque<Event>>,
-    /// Last-seen control-key state from the win32-input-mode stream. Used
-    /// to recover left/right modifier identity on key-release records.
-    pub(super) win32_last_cks: Cell<u32>,
-    /// High UTF-16 surrogate buffered from a `vk == 0` win32-input-mode
-    /// record, indexed by `bKeyDown` (0 = release, 1 = press).
-    pub(super) win32_high_surrogate: Cell<[Option<u16>; 2]>,
+    /// Compact runs drained before consuming new input bytes.
+    pub(super) pending: EventQueue,
+    /// Windows modifier and surrogate state, updated only for accepted input.
+    win32: Win32State,
 }
 
 impl Default for Decoder {
@@ -136,9 +130,8 @@ impl Decoder {
             waiting_for_terminator: false,
             utf8_mouse: false,
             expired: false,
-            pending: RefCell::new(VecDeque::new()),
-            win32_last_cks: Cell::new(0),
-            win32_high_surrogate: Cell::new([None, None]),
+            pending: EventQueue::default(),
+            win32: Win32State::default(),
         }
     }
 
@@ -235,20 +228,36 @@ impl Decoder {
     /// returns `(0, None)`. The caller (typically an `EventSource`)
     /// must apply its own timeout policy and synthesise a bare
     /// [`KeyCode::Escape`] when desired.
+    #[cfg(test)]
     pub fn parse_one(&mut self, data: &[u8]) -> (usize, Option<Event>) {
+        let (consumed, run) = self.parse_one_run(data);
+        let event = run.map(|run| {
+            let (event, rest) = run.take_first();
+            if let Some(rest) = rest {
+                self.pending.push_front_run(rest);
+            }
+            event
+        });
+        (consumed, event)
+    }
+
+    /// Transfer a compact run to the source without expanding its repeats.
+    pub(super) fn parse_one_run(&mut self, data: &[u8]) -> (usize, Option<EventRun>) {
         self.waiting_for_terminator = false;
-        if let Some(evt) = self.pending.borrow_mut().pop_front() {
-            return (0, Some(evt));
+        if let Some(run) = self.pending.pop_run() {
+            return (0, Some(run));
         }
         if data.is_empty() {
             return (0, None);
         }
 
         if self.in_paste {
-            return self.parse_paste_chunk(data);
+            let (consumed, event) = self.parse_paste_chunk(data);
+            return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
         if let Some(stream) = self.stream {
-            return self.parse_stream_chunk(data, stream);
+            let (consumed, event) = self.parse_stream_chunk(data, stream);
+            return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
 
         match self.try_parse(data) {
@@ -257,12 +266,13 @@ impl Decoder {
                     self.in_paste = true;
                 }
                 self.begin_stream(&event);
-                (consumed, Some(event))
+                (consumed, Some(EventRun::new(event, 1)))
             }
             ParseResult::Pair(first, second, consumed) => {
-                self.pending.borrow_mut().push_back(second);
-                (consumed, Some(first))
+                self.pending.push_back(second);
+                (consumed, Some(EventRun::new(first, 1)))
             }
+            ParseResult::Win32(input, consumed) => (consumed, self.accept_win32(input)),
             ParseResult::Incomplete => (0, None),
             ParseResult::IncompleteString => {
                 self.waiting_for_terminator = true;
@@ -276,7 +286,7 @@ impl Decoder {
                         kind: SequenceKind::Raw,
                         bytes: data[..1].to_vec(),
                     };
-                    (1, Some(event))
+                    (1, Some(EventRun::new(event, 1)))
                 }
             }
         }
@@ -378,7 +388,7 @@ impl Decoder {
             // Drain any events queued by previously-parsed sequences (e.g. a
             // win32-input-mode key with a repeat count greater than one)
             // before consuming new bytes.
-            if let Some(evt) = self.pending.borrow_mut().pop_front() {
+            if let Some(evt) = self.pending.pop_front() {
                 events.push(evt);
                 continue;
             }
@@ -412,7 +422,9 @@ impl Decoder {
                             hold_from = Some(scan);
                             break;
                         }
-                        ParseResult::Event(_, consumed) | ParseResult::Pair(_, _, consumed) => {
+                        ParseResult::Event(_, consumed)
+                        | ParseResult::Pair(_, _, consumed)
+                        | ParseResult::Win32(_, consumed) => {
                             scan += consumed.max(1);
                         }
                         ParseResult::None(consumed) => {
@@ -455,6 +467,12 @@ impl Decoder {
                 }
                 ParseResult::Pair(first, second, consumed) => {
                     events.extend([first, second]);
+                    self.buf.drain(..consumed);
+                }
+                ParseResult::Win32(input, consumed) => {
+                    if let Some(run) = self.accept_win32(input) {
+                        self.pending.push_front_run(run);
+                    }
                     self.buf.drain(..consumed);
                 }
                 ParseResult::Incomplete => {
@@ -630,7 +648,10 @@ mod tests {
             ),
             (
                 b"13;65:2~",
-                Event::KeyRepeat(Key::new(KeyCode::F(3), KeyModifiers::CAPS_LOCK)),
+                Event::KeyPress(Key {
+                    repeat: true,
+                    ..Key::new(KeyCode::F(3), KeyModifiers::CAPS_LOCK)
+                }),
             ),
             (
                 b"1;129:3P",
@@ -661,6 +682,11 @@ mod tests {
                     assert_eq!(
                         events[0].as_key().unwrap().modifiers,
                         expected.as_key().unwrap().modifiers,
+                        "{bytes:?}, split {split}"
+                    );
+                    assert_eq!(
+                        events[0].as_key().unwrap().repeat,
+                        expected.as_key().unwrap().repeat,
                         "{bytes:?}, split {split}"
                     );
                 }
@@ -1890,10 +1916,9 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1b[1;2;3;4;5;6 _");
         assert!(
-            !events.iter().any(|e| matches!(
-                e,
-                Event::KeyPress(_) | Event::KeyRepeat(_) | Event::KeyRelease(_)
-            )),
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::KeyPress(_) | Event::KeyRelease(_))),
             "an intermediate byte decoded as a win32 input record: {events:?}"
         );
     }
@@ -2255,9 +2280,9 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1b[1;5:2A\x1b[1;5:3Q");
         assert!(
-            matches!(events.as_slice(), [Event::KeyRepeat(up), Event::KeyRelease(f2)]
-                if up.code == KeyCode::Up && up.modifiers == KeyModifiers::CTRL
-                    && f2.code == KeyCode::F(2) && f2.modifiers == KeyModifiers::CTRL),
+            matches!(events.as_slice(), [Event::KeyPress(up), Event::KeyRelease(f2)]
+                if up.code == KeyCode::Up && up.modifiers == KeyModifiers::CTRL && up.repeat
+                    && f2.code == KeyCode::F(2) && f2.modifiers == KeyModifiers::CTRL && !f2.repeat),
             "{events:?}"
         );
     }
@@ -3002,6 +3027,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_before_kitty_repeat_stays_separate() {
+        let mut p = Decoder::new(DecoderFlags::empty());
+        let events = p.parse(b"\x1b\x1b[97;1:2u");
+        match events.as_slice() {
+            [Event::KeyPress(escape), Event::KeyPress(repeat)] => {
+                assert_eq!(escape.code, KeyCode::Escape);
+                assert_eq!(escape.modifiers, KeyModifiers::empty());
+                assert!(!escape.repeat);
+                assert_eq!(repeat.code, KeyCode::Char('a'));
+                assert_eq!(repeat.modifiers, KeyModifiers::empty());
+                assert!(repeat.repeat);
+            }
+            other => panic!("expected Escape then a repeated KeyPress, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn esc_cr_is_alt_enter() {
         // The legacy spelling of Alt+Enter, and what an editor with no
         // Kitty keyboard support binds Shift+Enter to. What tells it apart
@@ -3310,7 +3352,7 @@ mod tests {
     /// Kitty keyboard event-type sub-parameter (`params[1]:1`) must
     /// be honoured for non-CSI-u keys (cursor keys, function keys
     /// CSI P/Q/S, navigation keys CSI ~). Without it, key release and
-    /// repeat collapse to ordinary press, leading to duplicate
+    /// repeat lose their event metadata, leading to duplicate
     /// shortcut handling on the host application.
     #[test]
     fn kitty_event_type_release_for_csi_tilde_navigation_key() {
@@ -3321,6 +3363,7 @@ mod tests {
             [Event::KeyRelease(k)] => {
                 assert_eq!(k.code, KeyCode::PageDown);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(!k.repeat);
             }
             other => panic!("expected single KeyRelease, got {other:?}"),
         }
@@ -3332,11 +3375,12 @@ mod tests {
         // CSI 6;6:2~  =  PageDown, mods=Ctrl+Shift, event-type=repeat
         let evs = p.parse(b"\x1b[6;6:2~");
         match evs.as_slice() {
-            [Event::KeyRepeat(k)] => {
+            [Event::KeyPress(k)] => {
                 assert_eq!(k.code, KeyCode::PageDown);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(k.repeat);
             }
-            other => panic!("expected single KeyRepeat, got {other:?}"),
+            other => panic!("expected single repeated KeyPress, got {other:?}"),
         }
     }
 
@@ -3349,6 +3393,7 @@ mod tests {
             [Event::KeyRelease(k)] => {
                 assert_eq!(k.code, KeyCode::Up);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(!k.repeat);
             }
             other => panic!("expected single KeyRelease, got {other:?}"),
         }
@@ -3360,11 +3405,12 @@ mod tests {
         // CSI 1;6:2 A  =  Up, mods=Ctrl+Shift, event-type=repeat
         let evs = p.parse(b"\x1b[1;6:2A");
         match evs.as_slice() {
-            [Event::KeyRepeat(k)] => {
+            [Event::KeyPress(k)] => {
                 assert_eq!(k.code, KeyCode::Up);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(k.repeat);
             }
-            other => panic!("expected single KeyRepeat, got {other:?}"),
+            other => panic!("expected single repeated KeyPress, got {other:?}"),
         }
     }
 
@@ -3978,14 +4024,14 @@ mod tests {
 
     #[test]
     fn cross_decoder_kitty_repeat_and_release_share_identity() {
-        // Event type changes Event variant (Press/Repeat/Release) but
-        // the underlying Key identity must stay stable.
+        // Event type changes the phase and repeat metadata, but the
+        // underlying Key identity must stay stable.
         let mut p = Decoder::new(DecoderFlags::empty());
         let press = first_press(&mut p, b"\x1b[97;1:1u");
         let mut p = Decoder::new(DecoderFlags::empty());
         let repeat = match p.parse(b"\x1b[97;1:2u").into_iter().next().unwrap() {
-            Event::KeyRepeat(k) => k,
-            other => panic!("expected KeyRepeat, got {other:?}"),
+            Event::KeyPress(k) => k,
+            other => panic!("expected KeyPress, got {other:?}"),
         };
         let mut p = Decoder::new(DecoderFlags::empty());
         let release = match p.parse(b"\x1b[97;1:3u").into_iter().next().unwrap() {
@@ -3994,6 +4040,9 @@ mod tests {
         };
         assert_eq!(press, repeat);
         assert_eq!(press, release);
+        assert!(!press.repeat);
+        assert!(repeat.repeat);
+        assert!(!release.repeat);
     }
 
     // --- Scripts beyond Latin/Cyrillic --------------------------------

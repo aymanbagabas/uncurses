@@ -59,6 +59,7 @@ impl App {
                 Event::KeyPress(Key {
                     code: KeyCode::Char('z'),
                     modifiers,
+                    repeat: false,
                     ..
                 }) if modifiers.contains(KeyModifiers::CTRL) => {
                     // suspend()/resume() preserve the alt-screen state and
@@ -69,6 +70,7 @@ impl App {
                 }
                 Event::KeyPress(Key {
                     code: KeyCode::Space,
+                    repeat: false,
                     ..
                 }) => {
                     self.alt = !self.alt;

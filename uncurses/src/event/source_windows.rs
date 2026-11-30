@@ -32,7 +32,7 @@
 //! UTF-8 to the decoder.
 #![cfg(windows)]
 
-use std::collections::VecDeque;
+use super::queue::EventQueue;
 use std::io::{self, Write};
 #[cfg(feature = "async")]
 use std::sync::Arc;
@@ -166,7 +166,7 @@ where
             string_deadline: None,
             #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
-            queue: VecDeque::with_capacity(16),
+            queue: EventQueue::with_capacity(16),
             pending_error: None,
             waker,
             handle_resize: true,

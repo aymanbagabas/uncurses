@@ -97,7 +97,7 @@ fn run(
         }
         match ev {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::KeyPress(ref k) if *k == space => state.show_box = !state.show_box,
+            Event::KeyPress(ref k) if !k.repeat && *k == space => state.show_box = !state.show_box,
             Event::MouseMove(m) => state.pointer = Some(m),
             // The first click switches from the hint bar to the inspector.
             Event::MouseClick(m) => {

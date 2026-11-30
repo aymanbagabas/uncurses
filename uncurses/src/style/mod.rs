@@ -17,6 +17,10 @@
 //! span with a single style value. The SGR reset clears to defaults rather than
 //! restoring a previously active style, so wrap each span independently:
 //!
+//! [`Link`] uses the same format syntax for OSC 8 hyperlinks:
+//! `{link}` opens the link and `{link:#}` closes it. Hyperlink controls
+//! preserve the visual style.
+//!
 //! ## Attributes and underline
 //!
 //! Boolean SGR attributes such as bold, italic, blinking, reverse video,
@@ -93,6 +97,33 @@ pub struct Link {
     /// Use an empty string for no parameters, or terminal-supported
     /// `key=value` pairs such as `id=section`.
     pub params: String,
+}
+
+/// Render this link as OSC 8 escape sequences.
+///
+/// The default form (`{link}`) writes the parameters and URL verbatim.
+/// An empty URL closes the current hyperlink.
+/// The alternate form (`{link:#}`) closes the current hyperlink with empty
+/// parameters and URL. It preserves the visual style and clears the link
+/// rather than restoring a previous one.
+///
+/// ```
+/// use uncurses::style::Link;
+///
+/// let link = Link {
+///     url: "https://example.com".into(),
+///     params: String::new(),
+/// };
+/// println!("{link}Example{link:#}");
+/// ```
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if f.alternate() {
+            f.write_str("\x1b]8;;\x1b\\")
+        } else {
+            write!(f, "\x1b]8;{};{}\x1b\\", self.params, self.url)
+        }
+    }
 }
 
 bitflags! {
@@ -468,6 +499,28 @@ impl std::fmt::Display for Style {
 mod tests {
     use super::*;
     use crate::color::Color;
+
+    #[test]
+    fn link_display_wraps_text_with_verbatim_parameters() {
+        let link = Link {
+            url: "https://example.test/?a=1;b=2".into(),
+            params: "id=docs:foo=bar".into(),
+        };
+        assert_eq!(
+            format!("{link}docs{link:#}"),
+            "\x1b]8;id=docs:foo=bar;https://example.test/?a=1;b=2\x1b\\docs\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
+    fn link_display_with_empty_url_closes_the_link() {
+        let link = Link {
+            url: String::new(),
+            params: String::new(),
+        };
+        assert_eq!(format!("{link}"), "\x1b]8;;\x1b\\");
+        assert_eq!(format!("{link:#}"), "\x1b]8;;\x1b\\");
+    }
 
     #[test]
     fn test_style_empty() {

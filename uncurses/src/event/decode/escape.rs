@@ -102,17 +102,22 @@ impl Decoder {
             // `ESC` followed by any printable byte already makes.
             b if b < 0x20 || b == 0x7f => match self.try_parse(&buf[1..]) {
                 ParseResult::Event(Event::KeyPress(k), n)
-                    if !k.modifiers.contains(KeyModifiers::ALT) =>
+                    if !k.repeat && !k.modifiers.contains(KeyModifiers::ALT) =>
                 {
                     let key = Key {
                         code: k.code,
                         modifiers: k.modifiers | KeyModifiers::ALT,
+                        repeat: k.repeat,
                         text: None,
                         shifted_key: k.shifted_key,
                         base_key: k.base_key,
                     };
                     ParseResult::Event(Event::KeyPress(key.normalized()), n + 1)
                 }
+                ParseResult::Win32(input, consumed) => match input.with_alt_prefix() {
+                    Some(input) => ParseResult::Win32(input, consumed + 1),
+                    None => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
+                },
                 ParseResult::Event(..)
                 | ParseResult::Pair(..)
                 | ParseResult::None(_)

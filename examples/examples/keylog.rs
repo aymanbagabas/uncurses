@@ -11,6 +11,7 @@
 //! bracketed paste, focus changes, and window resizes.
 //! Kitty keyboard preferences enable distinct modified keys, repeats, and
 //! releases after the terminal answers the capability query.
+//! A Win32 key-down record with count three produces one press and two repeats.
 //!
 //! Press `q` or Ctrl-C to exit. On Unix, Ctrl-Z suspends the process and
 //! it resumes cleanly with `fg`.
@@ -53,14 +54,10 @@ fn format_modifiers(m: KeyModifiers) -> String {
 
 fn format_event(ev: &Event) -> String {
     match ev {
-        Event::KeyPress(k) | Event::KeyRepeat(k) => {
+        Event::KeyPress(k) => {
             let mods = format_modifiers(k.modifiers);
             let sep = if mods.is_empty() { "" } else { "+" };
-            let kind = if matches!(ev, Event::KeyRepeat(_)) {
-                "Repeat"
-            } else {
-                "Key   "
-            };
+            let kind = if k.repeat { "Repeat" } else { "Key   " };
             format!("{} {}{}{:?}  text={:?}", kind, mods, sep, k.code, k.text)
         }
         Event::KeyRelease(k) => format!("Up    {:?}", k.code),
@@ -182,6 +179,7 @@ impl App {
                 Event::KeyPress(Key {
                     code: KeyCode::Char('z'),
                     modifiers,
+                    repeat: false,
                     ..
                 }) if modifiers.contains(KeyModifiers::CTRL) => {
                     self.program.suspend()?;
