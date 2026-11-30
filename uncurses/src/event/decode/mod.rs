@@ -630,7 +630,10 @@ mod tests {
             ),
             (
                 b"13;65:2~",
-                Event::KeyRepeat(Key::new(KeyCode::F(3), KeyModifiers::CAPS_LOCK)),
+                Event::KeyPress(Key {
+                    repeat: true,
+                    ..Key::new(KeyCode::F(3), KeyModifiers::CAPS_LOCK)
+                }),
             ),
             (
                 b"1;129:3P",
@@ -661,6 +664,11 @@ mod tests {
                     assert_eq!(
                         events[0].as_key().unwrap().modifiers,
                         expected.as_key().unwrap().modifiers,
+                        "{bytes:?}, split {split}"
+                    );
+                    assert_eq!(
+                        events[0].as_key().unwrap().repeat,
+                        expected.as_key().unwrap().repeat,
                         "{bytes:?}, split {split}"
                     );
                 }
@@ -1890,10 +1898,9 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1b[1;2;3;4;5;6 _");
         assert!(
-            !events.iter().any(|e| matches!(
-                e,
-                Event::KeyPress(_) | Event::KeyRepeat(_) | Event::KeyRelease(_)
-            )),
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::KeyPress(_) | Event::KeyRelease(_))),
             "an intermediate byte decoded as a win32 input record: {events:?}"
         );
     }
@@ -2255,9 +2262,9 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1b[1;5:2A\x1b[1;5:3Q");
         assert!(
-            matches!(events.as_slice(), [Event::KeyRepeat(up), Event::KeyRelease(f2)]
-                if up.code == KeyCode::Up && up.modifiers == KeyModifiers::CTRL
-                    && f2.code == KeyCode::F(2) && f2.modifiers == KeyModifiers::CTRL),
+            matches!(events.as_slice(), [Event::KeyPress(up), Event::KeyRelease(f2)]
+                if up.code == KeyCode::Up && up.modifiers == KeyModifiers::CTRL && up.repeat
+                    && f2.code == KeyCode::F(2) && f2.modifiers == KeyModifiers::CTRL && !f2.repeat),
             "{events:?}"
         );
     }
@@ -3002,6 +3009,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_before_kitty_repeat_stays_separate() {
+        let mut p = Decoder::new(DecoderFlags::empty());
+        let events = p.parse(b"\x1b\x1b[97;1:2u");
+        match events.as_slice() {
+            [Event::KeyPress(escape), Event::KeyPress(repeat)] => {
+                assert_eq!(escape.code, KeyCode::Escape);
+                assert_eq!(escape.modifiers, KeyModifiers::empty());
+                assert!(!escape.repeat);
+                assert_eq!(repeat.code, KeyCode::Char('a'));
+                assert_eq!(repeat.modifiers, KeyModifiers::empty());
+                assert!(repeat.repeat);
+            }
+            other => panic!("expected Escape then a repeated KeyPress, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn esc_cr_is_alt_enter() {
         // The legacy spelling of Alt+Enter, and what an editor with no
         // Kitty keyboard support binds Shift+Enter to. What tells it apart
@@ -3310,7 +3334,7 @@ mod tests {
     /// Kitty keyboard event-type sub-parameter (`params[1]:1`) must
     /// be honoured for non-CSI-u keys (cursor keys, function keys
     /// CSI P/Q/S, navigation keys CSI ~). Without it, key release and
-    /// repeat collapse to ordinary press, leading to duplicate
+    /// repeat lose their event metadata, leading to duplicate
     /// shortcut handling on the host application.
     #[test]
     fn kitty_event_type_release_for_csi_tilde_navigation_key() {
@@ -3321,6 +3345,7 @@ mod tests {
             [Event::KeyRelease(k)] => {
                 assert_eq!(k.code, KeyCode::PageDown);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(!k.repeat);
             }
             other => panic!("expected single KeyRelease, got {other:?}"),
         }
@@ -3332,11 +3357,12 @@ mod tests {
         // CSI 6;6:2~  =  PageDown, mods=Ctrl+Shift, event-type=repeat
         let evs = p.parse(b"\x1b[6;6:2~");
         match evs.as_slice() {
-            [Event::KeyRepeat(k)] => {
+            [Event::KeyPress(k)] => {
                 assert_eq!(k.code, KeyCode::PageDown);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(k.repeat);
             }
-            other => panic!("expected single KeyRepeat, got {other:?}"),
+            other => panic!("expected single repeated KeyPress, got {other:?}"),
         }
     }
 
@@ -3349,6 +3375,7 @@ mod tests {
             [Event::KeyRelease(k)] => {
                 assert_eq!(k.code, KeyCode::Up);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(!k.repeat);
             }
             other => panic!("expected single KeyRelease, got {other:?}"),
         }
@@ -3360,11 +3387,12 @@ mod tests {
         // CSI 1;6:2 A  =  Up, mods=Ctrl+Shift, event-type=repeat
         let evs = p.parse(b"\x1b[1;6:2A");
         match evs.as_slice() {
-            [Event::KeyRepeat(k)] => {
+            [Event::KeyPress(k)] => {
                 assert_eq!(k.code, KeyCode::Up);
                 assert_eq!(k.modifiers, KeyModifiers::CTRL | KeyModifiers::SHIFT);
+                assert!(k.repeat);
             }
-            other => panic!("expected single KeyRepeat, got {other:?}"),
+            other => panic!("expected single repeated KeyPress, got {other:?}"),
         }
     }
 
@@ -3978,14 +4006,14 @@ mod tests {
 
     #[test]
     fn cross_decoder_kitty_repeat_and_release_share_identity() {
-        // Event type changes Event variant (Press/Repeat/Release) but
-        // the underlying Key identity must stay stable.
+        // Event type changes the phase and repeat metadata, but the
+        // underlying Key identity must stay stable.
         let mut p = Decoder::new(DecoderFlags::empty());
         let press = first_press(&mut p, b"\x1b[97;1:1u");
         let mut p = Decoder::new(DecoderFlags::empty());
         let repeat = match p.parse(b"\x1b[97;1:2u").into_iter().next().unwrap() {
-            Event::KeyRepeat(k) => k,
-            other => panic!("expected KeyRepeat, got {other:?}"),
+            Event::KeyPress(k) => k,
+            other => panic!("expected KeyPress, got {other:?}"),
         };
         let mut p = Decoder::new(DecoderFlags::empty());
         let release = match p.parse(b"\x1b[97;1:3u").into_iter().next().unwrap() {
@@ -3994,6 +4022,9 @@ mod tests {
         };
         assert_eq!(press, repeat);
         assert_eq!(press, release);
+        assert!(!press.repeat);
+        assert!(repeat.repeat);
+        assert!(!release.repeat);
     }
 
     // --- Scripts beyond Latin/Cyrillic --------------------------------
