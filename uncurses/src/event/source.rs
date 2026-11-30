@@ -37,7 +37,8 @@
 //! [`EventSource::poll`] performs I/O and timeout handling. The effective poll
 //! wait is shortened when a partial sequence, string, or paste has an internal
 //! deadline, so a long caller timeout does not delay disambiguation.
-use std::collections::VecDeque;
+//! Win32 repeats stay compact in the queue. Each read expands one occurrence,
+//! with repeat metadata on additional key-down occurrences in the same record.
 use std::io;
 use std::io::Read;
 use std::sync::Arc;
@@ -52,6 +53,7 @@ use super::decode::{Decoder, DecoderFlags, is_c1_introducer};
 use super::pending::Pending;
 #[cfg(any(unix, windows))]
 use super::poll::Poller;
+use super::queue::EventQueue;
 #[cfg(unix)]
 use super::sigwinch as winch;
 #[cfg(unix)]
@@ -275,7 +277,7 @@ where
     pub(super) string_deadline: Option<Instant>,
     #[cfg(feature = "async")]
     pub(super) deadline_wakers: Vec<std::sync::Weak<super::stream::DeadlineWake>>,
-    pub(super) queue: VecDeque<Event>,
+    pub(super) queue: EventQueue,
     pub(super) pending_error: Option<io::Error>,
     pub(super) waker: Waker,
     /// Whether the source delivers [`Event::Resize`] from the
@@ -645,7 +647,8 @@ where
 
     /// Return the next queued event without performing I/O.
     ///
-    /// This only pops the internal queue. Call [`EventSource::poll`] first when
+    /// This takes one event from the internal queue, expanding one occurrence
+    /// of a repeat run. Call [`EventSource::poll`] first when
     /// the queue may be empty but input could be ready. Returns `None` when no
     /// event is currently queued.
     pub fn try_read(&mut self) -> Option<Event> {
@@ -778,15 +781,15 @@ where
     /// Other control strings wait for a terminator or an interrupting Escape.
     pub(super) fn drain_parser(&mut self) {
         loop {
-            let (n, ev) = self.parser.parse_one(self.pending.slice());
-            if n == 0 && ev.is_none() {
+            let (n, run) = self.parser.parse_one_run(self.pending.slice());
+            if n == 0 && run.is_none() {
                 break;
             }
             if n > 0 {
                 self.pending.consume(n);
             }
-            if let Some(ev) = ev {
-                self.emit(ev);
+            if let Some(run) = run {
+                self.queue.push_run(run);
             }
         }
 
@@ -997,6 +1000,49 @@ where
             (None, i) => i,
             (t, None) => t,
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod win32_repeat_tests {
+    use super::*;
+    use crate::event::{KeyCode, KeyModifiers};
+    use std::io::Write;
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn maximum_win32_runs_stay_compact_and_preserve_delivery() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer
+            .write_all(b"\x1b[65;30;97;1;0;65535_\x1b[66;48;98;1;0;65535_z")
+            .unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        assert!(source.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(source.queue.len(), 3);
+
+        for code in [KeyCode::Char('a'), KeyCode::Char('b')] {
+            for index in 0..65535 {
+                let Event::KeyPress(key) = source.read().unwrap() else {
+                    panic!("expected a Win32 key press");
+                };
+                assert_eq!(key.code, code);
+                assert_eq!(key.modifiers, KeyModifiers::empty());
+                assert_eq!(key.repeat, index != 0);
+                if index == 1 {
+                    source.unread(Event::KeyPress(key));
+                    assert!(matches!(source.try_read(),
+                        Some(Event::KeyPress(key)) if key.code == code && key.repeat));
+                }
+            }
+        }
+        assert!(matches!(source.read().unwrap(),
+            Event::KeyPress(key) if key.code == KeyCode::Char('z') && !key.repeat));
+        assert_eq!(
+            source.read().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }
 

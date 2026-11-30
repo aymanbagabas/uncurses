@@ -126,7 +126,7 @@ fn main() -> io::Result<()> {
         loop {
             match program.read_event()? {
                 Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
-                Event::KeyPress(key) if key.matches_any(["space", "r"]) => {
+                Event::KeyPress(key) if !key.repeat && key.matches_any(["space", "r"]) => {
                     after = if key.matches_any(["r"]) { true } else { !after };
                     draw(program.screen_mut().writer_mut(), after)?;
                 }

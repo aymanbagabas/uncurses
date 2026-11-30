@@ -74,6 +74,7 @@ mod key;
 mod mouse;
 mod pending;
 pub(crate) mod poll;
+mod queue;
 mod sigwinch;
 mod source;
 #[cfg(unix)]
@@ -204,14 +205,15 @@ pub struct ProgramStatusCapabilities {
 }
 
 /// A terminal event.
+///
+/// Key events compare their [`Key`] identities. Inspect [`Key::repeat`]
+/// separately when repeat status matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // -- Input ---------------------------------------------------------------
-    /// Key was pressed.
+    /// Key was pressed or repeated. Inspect [`Key::repeat`] for repeat status.
     KeyPress(Key),
-    /// Key auto-repeated (Kitty Keyboard Protocol).
-    KeyRepeat(Key),
-    /// Key was released (Kitty Keyboard Protocol).
+    /// Key was released. Decoder-generated releases have [`Key::repeat`] set to `false`.
     KeyRelease(Key),
     /// Mouse button was pressed.
     MouseClick(Mouse),
@@ -541,11 +543,10 @@ pub enum SettingReport {
 
 impl Event {
     /// Borrow the [`Key`] payload if this is any key event
-    /// ([`Event::KeyPress`], [`Event::KeyRepeat`], or
-    /// [`Event::KeyRelease`]).
+    /// ([`Event::KeyPress`] or [`Event::KeyRelease`]).
     pub fn as_key(&self) -> Option<&Key> {
         match self {
-            Event::KeyPress(k) | Event::KeyRepeat(k) | Event::KeyRelease(k) => Some(k),
+            Event::KeyPress(k) | Event::KeyRelease(k) => Some(k),
             _ => None,
         }
     }

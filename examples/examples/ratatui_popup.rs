@@ -32,7 +32,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         {
             match key.code {
                 KeyCode::Char('q') => break,
-                KeyCode::Char('p') => show_popup = !show_popup,
+                KeyCode::Char('p') if !key.repeat => show_popup = !show_popup,
                 _ => {}
             }
         }

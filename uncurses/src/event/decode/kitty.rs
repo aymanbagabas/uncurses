@@ -9,7 +9,7 @@
 //! ```text
 //! CSI code:shifted:base ; mods:phase ; text... u
 //!      │                    │             │
-//!      ├─ KeyCode           ├─ KeyModifiers + event variant
+//!      ├─ KeyCode           ├─ KeyModifiers + phase/repeat
 //!      └─ shifted/base      └─ produced text metadata
 //! ```
 //!
@@ -209,13 +209,13 @@ mod tests {
     #[test]
     fn test_decode_release() {
         let ev = decode(&[&[97], &[1, 3]]);
-        assert!(matches!(ev, Event::KeyRelease(_)));
+        assert!(matches!(ev, Event::KeyRelease(Key { repeat: false, .. })));
     }
 
     #[test]
     fn test_decode_repeat() {
         let ev = decode(&[&[97], &[1, 2]]);
-        assert!(matches!(ev, Event::KeyRepeat(_)));
+        assert!(matches!(ev, Event::KeyPress(Key { repeat: true, .. })));
     }
 
     #[test]

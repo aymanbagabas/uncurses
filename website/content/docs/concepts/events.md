@@ -33,7 +33,7 @@ returns whole events. You never see the half-parsed middle.
 
 Events cover everything the terminal reports, not just keys:
 
-- **Input**: `KeyPress`, `KeyRepeat`, `KeyRelease`, and the mouse family
+- **Input**: `KeyPress`, `KeyRelease`, and the mouse family
   (`MouseClick`, `MouseRelease`, `MouseWheel`, `MouseMove`).
 - **Desktop exchanges**: drag and drop messages carry offered formats and data.
   See [`Event::DragDrop`](/api/uncurses/event/enum.Event.html#variant.DragDrop).
@@ -49,6 +49,10 @@ Events cover everything the terminal reports, not just keys:
   handed back as an `Unknown` event with its sequence kind and bytes. Long
   unknown strings, such as a large OSC reply, stream through `StringStart`,
   `StringChunk`, and `StringEnd`.
+
+`KeyPress` carries both presses and repeats. Its `Key::repeat` field identifies
+repeats reported by the terminal. See [keyboard input]({{< relref
+"../guides/keyboard-input.md" >}}) for repeat filters and release reports.
 
 ## Reading through Program
 

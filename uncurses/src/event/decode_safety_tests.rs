@@ -71,13 +71,23 @@ fn assert_split_invariant(label: &str, data: &[u8]) {
         whole, bbb,
         "{label}: byte-by-byte feed disagrees with whole-buffer feed\n  whole = {whole:?}\n  b-by-b = {bbb:?}",
     );
+    assert_eq!(repeat_flags(&whole), repeat_flags(&bbb), "{label}");
     for i in 0..=data.len() {
         let split = normalize(parse_split_at(data, i));
         assert_eq!(
             whole, split,
             "{label}: split at offset {i} disagrees with whole-buffer feed\n  whole = {whole:?}\n  split = {split:?}",
         );
+        assert_eq!(repeat_flags(&whole), repeat_flags(&split), "{label}, {i}");
     }
+}
+
+fn repeat_flags(events: &[Event]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(Event::as_key)
+        .map(|key| key.repeat)
+        .collect()
 }
 
 /// Representative terminal input cases. Each entry is
@@ -169,7 +179,9 @@ fn corpus() -> Vec<(&'static str, &'static [u8])> {
         ),
         // ----- Kitty keyboard protocol --------------------------------
         ("kitty key press u-event", b"\x1b[97;1u"),
+        ("kitty key repeat", b"\x1b[97;1:2u"),
         ("kitty key release", b"\x1b[97;1:3u"),
+        ("escape before kitty repeat", b"\x1b\x1b[97;1:2u"),
         ("kitty key with alternates", b"\x1b[97:65;1u"),
         ("kitty key astral codepoint", b"\x1b[119070;1u"),
         // ----- Recovery / edge ----------------------------------------
@@ -199,6 +211,7 @@ fn corpus_concatenated_round_trips_byte_by_byte() {
     let whole = normalize(parse_whole(&joined));
     let bbb = normalize(parse_byte_by_byte(&joined));
     assert_eq!(whole, bbb, "concatenated corpus byte-by-byte mismatch");
+    assert_eq!(repeat_flags(&whole), repeat_flags(&bbb));
 }
 
 #[test]
@@ -225,9 +238,128 @@ fn corpus_concatenated_round_trips_under_random_chunking() {
     }
     let chunked = normalize(chunked);
     assert_eq!(whole, chunked, "chunked feed disagrees with whole feed");
+    assert_eq!(repeat_flags(&whole), repeat_flags(&chunked));
 }
 
 #[test]
 fn empty_input_yields_no_events() {
     assert!(parse_whole(b"").is_empty());
+}
+
+fn parse_one_chunks<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Vec<Event> {
+    let mut decoder = Decoder::default();
+    let mut pending = Vec::new();
+    let mut events = Vec::new();
+    for chunk in chunks {
+        pending.extend_from_slice(chunk);
+        loop {
+            let (consumed, event) = decoder.parse_one(&pending);
+            if consumed == 0 && event.is_none() {
+                break;
+            }
+            pending.drain(..consumed);
+            events.extend(event);
+        }
+    }
+    assert!(pending.is_empty());
+    normalize(events)
+}
+
+fn assert_win32_decoding(data: &[u8], expected: &[Event]) {
+    for split in 0..=data.len() {
+        for events in [
+            normalize(parse_split_at(data, split)),
+            parse_one_chunks([&data[..split], &data[split..]]),
+        ] {
+            assert_eq!(events, expected, "split {split}, data {data:?}");
+            assert_eq!(
+                repeat_flags(&events),
+                repeat_flags(expected),
+                "split {split}"
+            );
+        }
+    }
+    let events = parse_one_chunks(data.chunks(1));
+    assert_eq!(events, expected);
+    assert_eq!(repeat_flags(&events), repeat_flags(expected));
+}
+
+#[test]
+fn win32_repeat_phases_and_escape_prefixes_preserve_occurrences() {
+    use super::{Key, KeyCode, KeyModifiers};
+
+    for count in [0u16, 1, 3] {
+        for down in [false, true] {
+            for escape in [false, true] {
+                let mut wire = if escape { vec![0x1b] } else { Vec::new() };
+                wire.extend_from_slice(
+                    format!("\x1b[65;30;97;{};0;{count}_", u8::from(down)).as_bytes(),
+                );
+                let mut expected = Vec::new();
+                if escape && !down {
+                    expected.push(Event::KeyPress(
+                        Key::new(KeyCode::Escape, KeyModifiers::empty()).normalized(),
+                    ));
+                }
+                for index in 0..count.max(1) {
+                    let modifiers = if escape && down && index == 0 {
+                        KeyModifiers::ALT
+                    } else {
+                        KeyModifiers::empty()
+                    };
+                    let mut key = Key::new(KeyCode::Char('a'), modifiers).normalized();
+                    key.repeat = down && index != 0;
+                    expected.push(if down {
+                        Event::KeyPress(key)
+                    } else {
+                        Event::KeyRelease(key)
+                    });
+                }
+                assert_win32_decoding(&wire, &expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn win32_packets_in_paste_preserve_literal_bytes_and_decoder_state() {
+    use super::{Key, KeyCode, KeyModifiers};
+
+    for (before, inside, after, last) in [
+        (
+            b"".as_slice(),
+            b"\x1b[65;30;97;1;0;3_".as_slice(),
+            b"z".as_slice(),
+            Event::KeyPress(Key::new(KeyCode::Char('z'), KeyModifiers::empty()).normalized()),
+        ),
+        (
+            b"",
+            b"\x1b[0;0;55357;1;0;1_",
+            b"\x1b[0;0;56832;1;0;1_",
+            Event::KeyPress(
+                Key::new(KeyCode::Char('\u{fffd}'), KeyModifiers::empty()).normalized(),
+            ),
+        ),
+        (
+            b"\x1b[17;29;0;1;4;1_",
+            b"\x1b[17;29;0;1;8;1_",
+            b"\x1b[17;29;0;0;0;1_",
+            Event::KeyRelease(Key::new(KeyCode::RightCtrl, KeyModifiers::empty()).normalized()),
+        ),
+    ] {
+        let wire = [before, b"\x1b[200~", inside, b"\x1b[201~", after].concat();
+        let mut expected = Vec::new();
+        if !before.is_empty() {
+            expected.push(Event::KeyPress(
+                Key::new(KeyCode::RightCtrl, KeyModifiers::CTRL).normalized(),
+            ));
+        }
+        expected.extend([
+            Event::PasteStart,
+            Event::PasteChunk(inside.to_vec()),
+            Event::PasteEnd { complete: true },
+            last,
+        ]);
+        assert_win32_decoding(&wire, &expected);
+    }
 }
