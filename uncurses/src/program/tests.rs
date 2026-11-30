@@ -1282,6 +1282,81 @@ fn program_status_record_replaces_both_lists() {
     }
 }
 
+fn with_resume_token<'a>(
+    buf: &'a RefCell<Vec<u8>>,
+    token: &str,
+) -> Program<std::io::PipeReader, TestOut<'a>> {
+    let mut program = Program::for_test(buf, (20, 1));
+    let env =
+        crate::terminal::EnvList::from_pairs([(crate::ansi::program_resume::TOKEN_ENV, token)]);
+    program.terminal = crate::terminal::Terminal::from_parts(null_input(), TestOut(buf), env);
+    program
+}
+
+#[test]
+fn program_resume_without_a_token_writes_nothing() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = with_resume_token(&buf, "");
+    assert!(!program.supports_program_resume());
+    program
+        .set_program_resume(&ProgramResume::new(&["app", "a\nb"]))
+        .unwrap();
+    program.clear_program_resume().unwrap();
+    assert!(buf.borrow().is_empty());
+}
+
+#[test]
+fn program_resume_reports_flush_and_survive_pause_and_resume() {
+    let token = "dummy-token-replace-me";
+    let buf = RefCell::new(Vec::new());
+    let mut program = with_resume_token(&buf, token);
+    assert!(program.supports_program_resume());
+    let prefix = format!("\x1b]7577;pid={}:time=", std::process::id());
+
+    program
+        .set_program_resume(&ProgramResume::new(&["app"]))
+        .unwrap();
+    let report = written(&buf);
+    assert!(report.starts_with(&prefix), "{report:?}");
+    assert!(report.contains(":argv=YXBw:mac="), "{report:?}");
+    assert!(!report.contains(token));
+
+    buf.borrow_mut().clear();
+    program.reset().unwrap();
+    program.restore().unwrap();
+    program.teardown().unwrap();
+    assert!(!written(&buf).contains("7577"));
+
+    buf.borrow_mut().clear();
+    program.clear_program_resume().unwrap();
+    let clear = written(&buf);
+    assert!(clear.starts_with(&prefix), "{clear:?}");
+    assert!(clear.contains(":clear=1:mac="), "{clear:?}");
+}
+
+#[test]
+fn unreportable_program_resume_clears_the_record() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = with_resume_token(&buf, "dummy-token-replace-me");
+    let err = program
+        .set_program_resume(&ProgramResume::new(&["app", "a\nb"]))
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    let clear = written(&buf);
+    assert!(clear.contains(":clear=1:mac="), "{clear:?}");
+    assert!(!clear.contains("argv"));
+
+    let buf = RefCell::new(Vec::new());
+    let mut program = with_resume_token(&buf, "short");
+    for result in [
+        program.set_program_resume(&ProgramResume::new(&["app"])),
+        program.clear_program_resume(),
+    ] {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    assert!(buf.borrow().is_empty());
+}
+
 #[test]
 fn invalid_program_status_emits_nothing() {
     let buf = RefCell::new(Vec::new());
