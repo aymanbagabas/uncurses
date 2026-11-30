@@ -18,7 +18,7 @@ impl Renderer {
     /// Run the pre-diff phase. Returns whether the surface size
     /// changed this frame so [`Renderer::finalize_frame`] knows
     /// whether to snap the cursor back to the inline bottom-left.
-    pub(in crate::renderer) fn prepare_frame(
+    pub(in crate::renderer) fn prepare_frame<const PLACEMENTS: bool>(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &mut RenderBuffer,
@@ -26,7 +26,7 @@ impl Renderer {
         height: u16,
     ) -> io::Result<bool> {
         self.resolve_unknown_pen(out);
-        let has_placements = self.placements.is_some();
+        let has_placements = PLACEMENTS && self.placements.is_some();
         if has_placements {
             self.erase_placements(out, crate::layout::Size::new(width, height))?;
         }
