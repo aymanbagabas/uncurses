@@ -32,10 +32,11 @@ fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
     let result = (|| {
         program.init()?;
-        let probe = Probe {
+        let mut probe = Probe {
             eaw_width: false,
             ..Probe::default()
         };
+        probe.modes.push(Mode::MOUSE_SGR_PIXEL);
         let mut caps = probe.query_capabilities(&mut program, &[])?;
         let deadline = Instant::now() + Duration::from_millis(300);
         'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {

@@ -61,6 +61,7 @@ reads the reply, and uses only what is actually there.
 - Window title and icon name (OSC 0/1/2)
 - [Taskbar progress](https://conemu.github.io/en/AnsiEscapeCodes.html#ConEmu_specific_OSC) (OSC 9;4)
 - [Program status](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501): task states, messages, and child records
+- [Program resume](https://www.superlogical.com/rex/docs/build/program-resume) (OSC 7577): commands that bring the program back after a terminal restart
 - Typed key, mouse, paste, focus, and resize events
 
 ## Quickstart

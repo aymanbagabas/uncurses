@@ -17,7 +17,7 @@ use uncurses::buffer::{SurfaceMut, TextBuffer};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::style::{Link, Style, UnderlineStyle};
-use uncurses::text::Encode;
+use uncurses::text::{Encode, Pen, TextSurface};
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
@@ -76,7 +76,7 @@ fn main() -> io::Result<()> {
         .with_style(Style::new().underline().fg(Color::BrightBlue))
         .with_link(target.clone());
     assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
-    let mut row = TextBuffer::new(4, 1);
+    let mut row = TextBuffer::new(28, 2);
     row.set_cell((0, 0).into(), &cell);
     cell = cell.with_style(Style::new().bold().fg(Color::Green));
     assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
@@ -89,10 +89,14 @@ fn main() -> io::Result<()> {
     cell.set_link(None);
     assert!(cell.link().is_none());
     row.set_cell((3, 0).into(), &cell);
-    write!(
-        out,
-        "  Linked A, restyled linked A, link-first B, then unlinked A: "
-    )?;
+    row.set_str(
+        (0, 1),
+        "Painted by TextSurface",
+        Pen::new()
+            .with_style(Style::new().underline().fg(Color::BrightBlue))
+            .with_link(target),
+    );
+    write!(out, "  Linked cells and TextSurface paint: ")?;
     row.encode(&mut out)?;
     writeln!(out)?;
 

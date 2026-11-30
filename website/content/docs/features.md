@@ -48,3 +48,4 @@ Use [capability queries]({{< relref "guides/querying-the-terminal.md" >}}) when 
 | Set the window title and icon name. | [Program]({{< relref "concepts/program.md" >}}), [title controls API](/api/uncurses/program/struct.Program.html#method.set_window_title) |
 | Taskbar progress reports progress and activity states. | [Progress lifetime]({{< relref "guides/program-status.md#record-lifetime" >}}), [taskbar progress API](/api/uncurses/program/struct.Program.html#method.set_progress_state) |
 | Program status reports task states, messages, and child records. | [Program status]({{< relref "guides/program-status.md" >}}) |
+| Program resume reports the command that brings the program back after a terminal restart. | [Program resume]({{< relref "guides/program-resume.md" >}}), [program resume API](/api/uncurses/program/struct.Program.html#method.set_program_resume) |

@@ -292,24 +292,25 @@ impl State {
 /// into `None`; use [`termcap_reports`](Self::termcap_reports) to separate
 /// them.
 ///
-/// Everything here is what the terminal reported, never what the facade told
-/// it. The two are easy to confuse where both exist: a
+/// Capability values are what the terminal reported, not what the facade
+/// told it. The two are easy to confuse where both exist: a
 /// [`background_color`](Self::background_color) recorded here stays the
 /// terminal's own default even after
 /// [`set_background_color`](super::Program::set_background_color) overrides
 /// it.
 ///
-/// Only replies land here, so questions the environment can also answer are
-/// deliberately absent. Direct-color support is the example: `COLORTERM` and
-/// `TERM` establish it as readily as an XTGETTCAP reply does, so the answer is
-/// [`Screen::color_profile`](crate::screen::Screen::color_profile), which
-/// folds in both, and what remains here is the reply itself via
+/// Capability values come from replies, so questions the environment can
+/// also answer are deliberately absent. Direct-color support is the example:
+/// `COLORTERM` and `TERM` establish it as readily as an XTGETTCAP reply does.
+/// The answer is [`Screen::color_profile`](crate::screen::Screen::color_profile),
+/// which folds in both, and what remains here is the reply itself via
 /// [`supports_termcap`](Self::supports_termcap).
 ///
 /// The application owns this record.
 /// [`Probe::query_capabilities`](super::Probe::query_capabilities) sends the
-/// queries and returns an empty record for that batch. Pass events from your
-/// own read loop, sync or async, to [`record`](Self::record). The record keeps
+/// queries and returns a record for that batch. The record also keeps the
+/// modes queried by the probe. Pass events from your own read loop, sync or
+/// async, to [`record`](Self::record). The record keeps
 /// each reply about the terminal and returns `true` when the batch is
 /// complete. Then call
 /// [`apply_capabilities`](super::Program::apply_capabilities) to act on it.
@@ -326,6 +327,7 @@ pub struct Capabilities {
     /// The batch's width probe report has not arrived yet.
     pub(super) eaw_probe: bool,
     pub(super) eaw_width: Option<u8>,
+    pub(super) queried_modes: Vec<Mode>,
     pub(super) modes: BTreeMap<Mode, ModeSetting>,
     pub(super) primary_device_attributes: Option<Vec<Option<u32>>>,
     pub(super) secondary_device_attributes: Option<Vec<Option<u32>>>,
@@ -449,6 +451,16 @@ impl Capabilities {
         self.eaw_width
     }
 
+    /// Modes queried by the probe that created this record, in request order.
+    ///
+    /// This list includes duplicates. It excludes mode queries in the probe's
+    /// `extra` bytes and queries sent separately. Apple Terminal skips the
+    /// probe's mode queries, so its list is empty. A default record has an
+    /// empty list. Recording later replies does not change this list.
+    pub fn queried_modes(&self) -> &[Mode] {
+        &self.queried_modes
+    }
+
     /// The [`ModeSetting`] the terminal reported for `mode`, or `None` if it
     /// never reported on that mode.
     ///
@@ -484,18 +496,38 @@ impl Capabilities {
     ///
     /// The first parameter is the terminal's architectural service class, not
     /// a capability: `6` identifies a VT102 and `64` a VT420. Capability
-    /// numbers live in the parameters after it, and only for a VT220-class
-    /// terminal or later (`62`, `63`, `64`, `65`); xterm puts it as "the
-    /// VT100-style response parameters do not mean anything by themselves".
-    /// So `CSI ? 4 ; 6 c` is a VT132 identifying itself, even though `4` is
-    /// also the capability number for Sixel graphics on a VT220-class reply.
-    /// Read the class first and interpret the rest against it, rather than
-    /// searching the list for a number.
+    /// numbers live in the parameters after it in modern replies. VT100-style
+    /// replies use different meanings for those parameters. Modern terminals
+    /// may also report extensions with class `61`.
     ///
     /// The capability numbers are assigned by DEC and extended by terminal
     /// authors, so they are reported unparsed.
     pub fn primary_device_attributes(&self) -> Option<&[Option<u32>]> {
         self.primary_device_attributes.as_deref()
+    }
+
+    fn primary_da_has(&self, attribute: u32) -> bool {
+        matches!(
+            self.primary_device_attributes.as_deref(),
+            Some([Some(61..), attributes @ ..]) if attributes.contains(&Some(attribute))
+        )
+    }
+
+    /// Whether a Primary DA reply with class 61 or greater reports Sixel.
+    ///
+    /// `false` means support is unconfirmed: a terminal may support Sixel
+    /// without reporting it in Primary DA.
+    pub fn sixel(&self) -> bool {
+        self.primary_da_has(4)
+    }
+
+    /// Whether a Primary DA reply with class 61 or greater reports OSC 52 writes.
+    ///
+    /// This reports the clipboard extension for the system clipboard or an
+    /// empty selector. It does not confirm clipboard reads. `false` means
+    /// support is unconfirmed.
+    pub fn clipboard_write(&self) -> bool {
+        self.primary_da_has(52)
     }
 
     /// The raw Secondary DA (`CSI > c`) attribute list, or `None` if the
@@ -521,9 +553,8 @@ impl Capabilities {
 
     /// Whether an OSC 72 support reply has been observed.
     ///
-    /// `false` means support remains unconfirmed. Pass
-    /// [`REQUEST_DRAG_DROP`](crate::ansi::drag_drop::REQUEST_DRAG_DROP) to
-    /// [`Probe::query_capabilities`](super::Probe::query_capabilities) as `extra`.
+    /// `false` means support remains unconfirmed. Set
+    /// [`Probe::drag_drop`](super::Probe::drag_drop) to query support.
     pub fn drag_drop(&self) -> bool {
         self.drag_drop
     }

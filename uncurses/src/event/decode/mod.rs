@@ -22,8 +22,9 @@
 //!   expansions, UTF-8 mouse mode, and Windows surrogate/modifier state.
 //! * [`DecoderFlags`] selects a few ambiguous legacy interpretations such as
 //!   Tab versus `Ctrl+i` and Backspace versus Delete.
-//! * [`Event`] carries the decoded result; unknown framed strings are preserved
-//!   as `Unknown*` variants instead of being silently dropped.
+//! * [`Event`] carries the decoded result; unknown sequences are preserved as
+//!   [`Event::Unknown`], and long unknown strings stream as `String*` events,
+//!   instead of being silently dropped.
 //!
 //! ## APIs
 //!
@@ -58,15 +59,16 @@ mod paste;
 mod result;
 mod sos_pm;
 mod ss3;
+mod strings;
 mod utf8;
 mod util;
 mod win32;
-use super::Event;
+use super::{Event, SequenceKind};
 pub use flags::DecoderFlags;
 use result::ParseResult;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-pub(crate) use util::is_c1_introducer;
+pub(crate) use util::{STRING_BUFFER_LEN, is_c1_introducer};
 
 /// Stateful byte parser that produces [`Event`] values.
 ///
@@ -88,7 +90,8 @@ pub struct Decoder {
     backspace_mode: bool,
     /// True while we are between `Event::PasteStart` and `Event::PasteEnd`.
     pub(super) in_paste: bool,
-    pub(super) in_clipboard: bool,
+    /// The clipboard reply or unknown string whose body is streaming.
+    stream: Option<strings::Stream>,
     waiting_for_terminator: bool,
     /// When `true`, raw mouse coordinates after `CSI M` are decoded as UTF-8
     /// codepoints (mode 1005) instead of single bytes.
@@ -129,7 +132,7 @@ impl Decoder {
             flags,
             backspace_mode: false,
             in_paste: false,
-            in_clipboard: false,
+            stream: None,
             waiting_for_terminator: false,
             utf8_mouse: false,
             expired: false,
@@ -244,8 +247,8 @@ impl Decoder {
         if self.in_paste {
             return self.parse_paste_chunk(data);
         }
-        if self.in_clipboard {
-            return self.parse_clipboard_chunk(data);
+        if let Some(stream) = self.stream {
+            return self.parse_stream_chunk(data, stream);
         }
 
         match self.try_parse(data) {
@@ -253,9 +256,7 @@ impl Decoder {
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
                 }
-                if matches!(event, Event::ClipboardStart { .. }) {
-                    self.in_clipboard = true;
-                }
+                self.begin_stream(&event);
                 (consumed, Some(event))
             }
             ParseResult::Pair(first, second, consumed) => {
@@ -271,8 +272,11 @@ impl Decoder {
                 if consumed > 0 {
                     (consumed, None)
                 } else {
-                    let bytes = &data[..1];
-                    (1, Some(Event::Unknown(bytes.to_vec())))
+                    let event = Event::Unknown {
+                        kind: SequenceKind::Raw,
+                        bytes: data[..1].to_vec(),
+                    };
+                    (1, Some(event))
                 }
             }
         }
@@ -286,7 +290,7 @@ impl Decoder {
     }
 
     pub(crate) fn waiting_for_terminator(&self) -> bool {
-        self.waiting_for_terminator || self.in_clipboard
+        self.waiting_for_terminator || self.stream.is_some()
     }
 
     /// Force-exit bracketed paste mode. If the decoder was inside a
@@ -427,9 +431,9 @@ impl Decoder {
                 break;
             }
 
-            if self.in_clipboard {
+            if let Some(stream) = self.stream {
                 let bytes = std::mem::take(&mut self.buf);
-                let (consumed, event) = self.parse_clipboard_chunk(&bytes);
+                let (consumed, event) = self.parse_stream_chunk(&bytes, stream);
                 self.buf = bytes;
                 self.buf.drain(..consumed);
                 if let Some(event) = event {
@@ -442,7 +446,7 @@ impl Decoder {
             match self.try_parse(&self.buf) {
                 ParseResult::Event(event, consumed) => {
                     let is_paste_start = matches!(event, Event::PasteStart);
-                    self.in_clipboard = matches!(event, Event::ClipboardStart { .. });
+                    self.begin_stream(&event);
                     events.push(event);
                     self.buf.drain(..consumed);
                     if is_paste_start {
@@ -467,7 +471,10 @@ impl Decoder {
                             self.buf.drain(..1);
                             continue;
                         }
-                        events.push(Event::Unknown(self.buf.clone()));
+                        events.push(Event::Unknown {
+                            kind: SequenceKind::Raw,
+                            bytes: self.buf.clone(),
+                        });
                         self.buf.clear();
                     }
                     break;
@@ -481,7 +488,10 @@ impl Decoder {
                         self.buf.drain(..consumed);
                     } else {
                         let byte = self.buf[0];
-                        events.push(Event::Unknown(vec![byte]));
+                        events.push(Event::Unknown {
+                            kind: SequenceKind::Raw,
+                            bytes: vec![byte],
+                        });
                         self.buf.drain(..1);
                     }
                 }
@@ -569,6 +579,13 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unknown(kind: SequenceKind, bytes: &[u8]) -> Event {
+        Event::Unknown {
+            kind,
+            bytes: bytes.to_vec(),
+        }
+    }
 
     #[test]
     fn kitty_modifier_order_applies_across_csi_key_forms_and_input_splits() {
@@ -1091,10 +1108,7 @@ mod tests {
         ] {
             let mut parser = Decoder::new(DecoderFlags::empty());
             let events = parser.parse(bytes);
-            assert!(
-                matches!(events.as_slice(), [Event::UnknownCsi(raw)] if raw == bytes),
-                "{events:?}"
-            );
+            assert_eq!(events, vec![unknown(SequenceKind::Csi, &bytes[2..])]);
         }
     }
 
@@ -1380,7 +1394,7 @@ mod tests {
             })
             .collect();
         for prefix in [b"\x1b[1;".as_slice(), b"\x9b1;"] {
-            prefixes.push((prefix.to_vec(), Event::Unknown(prefix.to_vec())));
+            prefixes.push((prefix.to_vec(), unknown(SequenceKind::Raw, prefix)));
         }
         for (prefix, recovered) in prefixes {
             for next in [b"\x1b[A".as_slice(), b"\x1ba", b"\x1b\x1b[A"] {
@@ -1400,11 +1414,11 @@ mod tests {
     #[test]
     fn empty_strings_preserve_split_terminators() {
         for (intro, expected) in [
-            (b']', Event::UnknownOsc(Vec::new())),
-            (b'P', Event::UnknownDcs(Vec::new())),
-            (b'_', Event::UnknownApc(Vec::new())),
-            (b'X', Event::UnknownSos(Vec::new())),
-            (b'^', Event::UnknownPm(Vec::new())),
+            (b']', unknown(SequenceKind::Osc, b"")),
+            (b'P', unknown(SequenceKind::Dcs, b"")),
+            (b'_', unknown(SequenceKind::Apc, b"")),
+            (b'X', unknown(SequenceKind::Sos, b"")),
+            (b'^', unknown(SequenceKind::Pm, b"")),
         ] {
             let wire = [0x1b, intro, 0x1b, b'\\'];
             for split in 0..=wire.len() {
@@ -1441,7 +1455,7 @@ mod tests {
                 b"\x1ba",
                 b"\x1b]52;c;Zm9v\x1b\\",
             ] {
-                let mut expected = vec![Event::Unknown(interrupted.clone())];
+                let mut expected = vec![unknown(SequenceKind::Raw, &interrupted)];
                 expected.extend(Decoder::default().parse(next));
                 let wire = [interrupted.as_slice(), next].concat();
                 for split in 0..=wire.len() {
@@ -1466,13 +1480,13 @@ mod tests {
             (
                 [b"\x1b]".as_slice(), b"\x9d"],
                 [b"999;", text.as_slice()].concat(),
-                Event::UnknownOsc([b"999;", text.as_slice()].concat()),
+                unknown(SequenceKind::Osc, &[b"999;", text.as_slice()].concat()),
                 true,
             ),
             (
                 [b"\x1bP".as_slice(), b"\x90"],
                 [b"q", with_bel.as_slice()].concat(),
-                Event::UnknownDcs([b"q", with_bel.as_slice()].concat()),
+                unknown(SequenceKind::Dcs, &[b"q", with_bel.as_slice()].concat()),
                 false,
             ),
             (
@@ -1487,13 +1501,13 @@ mod tests {
             (
                 [b"\x1bX".as_slice(), b"\x98"],
                 with_bel.clone(),
-                Event::UnknownSos(with_bel.clone()),
+                unknown(SequenceKind::Sos, &with_bel),
                 false,
             ),
             (
                 [b"\x1b^".as_slice(), b"\x9e"],
                 with_bel.clone(),
-                Event::UnknownPm(with_bel.clone()),
+                unknown(SequenceKind::Pm, &with_bel),
                 false,
             ),
         ] {
@@ -1553,11 +1567,11 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1bXabc\x1b\\");
         assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], Event::UnknownSos(_)));
+        assert_eq!(events, vec![unknown(SequenceKind::Sos, b"abc")]);
 
         let events = parser.parse(b"\x1b^pm\x1b\\");
         assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], Event::UnknownPm(_)));
+        assert_eq!(events, vec![unknown(SequenceKind::Pm, b"pm")]);
     }
 
     #[test]
@@ -2192,7 +2206,7 @@ mod tests {
             ] {
                 let mut wire = [prefix, body.as_bytes()].concat();
                 let mut expected =
-                    expected.unwrap_or_else(|| vec![Event::UnknownCsi(wire.clone())]);
+                    expected.unwrap_or_else(|| vec![unknown(SequenceKind::Csi, body.as_bytes())]);
                 wire.push(b'x');
                 expected.push(Event::KeyPress(Key::new(
                     KeyCode::Char('x'),
@@ -2226,9 +2240,10 @@ mod tests {
                     let mut parser = Decoder::new(DecoderFlags::empty());
                     let mut events = parser.parse(&bytes[..split]);
                     events.extend(parser.parse(&bytes[split..]));
-                    assert!(
-                        matches!(events.as_slice(), [Event::UnknownCsi(raw)] if raw == &bytes),
-                        "{bytes:?}, split {split}: {events:?}"
+                    assert_eq!(
+                        events,
+                        vec![unknown(SequenceKind::Csi, &bytes[prefix.len()..])],
+                        "{bytes:?}, split {split}"
                     );
                 }
             }
@@ -2959,7 +2974,7 @@ mod tests {
         );
         assert!(!p.has_pending());
         assert!(p.drain().is_empty());
-        assert_eq!(p.parse(b"\x1b\\"), vec![Event::UnknownOsc(b"q".to_vec())]);
+        assert_eq!(p.parse(b"\x1b\\"), vec![unknown(SequenceKind::Osc, b"q")]);
     }
 
     #[test]

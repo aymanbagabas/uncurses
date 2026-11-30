@@ -35,8 +35,6 @@
 //! let mut term = Terminal::stdio();
 //! term.make_raw()?;
 //! let mut events = EventSource::new(term.input())?;
-//! #[cfg(windows)]
-//! events.set_vt_input(true);
 //!
 //! let quit: Key = "ctrl+c".parse().unwrap();
 //! loop {
@@ -89,8 +87,8 @@ pub use decode::DecoderFlags;
 pub use key::{Key, KeyCode, KeyModifiers, ParseKeyError};
 pub use mouse::{Mouse, MouseButton, mouse_pixel_to_cell};
 pub use source::{
-    DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT, EventSource,
-    Input, Waker,
+    DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT,
+    DEFAULT_STRING_IDLE_TIMEOUT, EventSource, Input, Waker,
 };
 #[cfg(feature = "async")]
 pub use stream::EventStream;
@@ -157,8 +155,8 @@ impl std::fmt::Display for ColorScheme {
 /// the terminal has positive knowledge that the view is not observable.
 /// [`Visible`](Visibility::Visible) only means it *may* be observable.
 ///
-/// Only `1` and `2` decode to a report; any other value is left as
-/// [`Event::UnknownCsi`]. Treat a terminal that reports nothing, or reports
+/// Only `1` and `2` decode to a report; any other value is left as an
+/// [`Event::Unknown`] CSI sequence. Treat a terminal that reports nothing, or reports
 /// something unrecognized, as visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
@@ -444,25 +442,76 @@ pub enum Event {
         payload: Vec<u8>,
     },
 
-    // -- Group / unknown -----------------------------------------------------
-    /// Unknown CSI sequence (parameters + intermediates + final byte).
-    UnknownCsi(Vec<u8>),
-    /// Unknown SS3 sequence.
-    UnknownSs3(Vec<u8>),
-    /// Unknown OSC sequence (payload bytes, no ESC/ST framing).
-    UnknownOsc(Vec<u8>),
-    /// Unknown DCS sequence (payload).
-    UnknownDcs(Vec<u8>),
-    /// Unknown SOS sequence (payload).
-    UnknownSos(Vec<u8>),
-    /// Unknown PM sequence (payload).
-    UnknownPm(Vec<u8>),
-    /// Unknown APC sequence (payload).
-    UnknownApc(Vec<u8>),
-    /// Catch-all for unrecognized byte sequences, including incomplete control
-    /// strings interrupted by another Escape sequence. These incomplete strings
-    /// include their introducer bytes.
-    Unknown(Vec<u8>),
+    // -- Unknown input -------------------------------------------------------
+    /// A sequence that the decoder frames but does not recognize.
+    ///
+    /// For [`SequenceKind::Csi`] and [`SequenceKind::Ss3`], `bytes` holds the
+    /// parameters, intermediates, and final byte. For the string kinds,
+    /// `bytes` holds the string body. The introducer and the terminator are
+    /// not included, in either the 7-bit or the 8-bit form.
+    ///
+    /// A string body of more than 4096 bytes arrives as
+    /// [`StringStart`](Event::StringStart), [`StringChunk`](Event::StringChunk),
+    /// and [`StringEnd`](Event::StringEnd) events instead.
+    ///
+    /// [`SequenceKind::Raw`] holds the exact input bytes, including any
+    /// introducer. The decoder uses it for a stray byte, and for a CSI
+    /// sequence or a short control string that another Escape sequence
+    /// interrupts.
+    Unknown {
+        /// The sequence family.
+        kind: SequenceKind,
+        /// The sequence bytes, as described above.
+        bytes: Vec<u8>,
+    },
+    /// Start of a control string body of more than 4096 bytes that has no
+    /// typed event.
+    ///
+    /// [`StringChunk`](Event::StringChunk) events follow with the body, then
+    /// one [`StringEnd`](Event::StringEnd). A recognized reply of up to
+    /// 4096 bytes keeps its own event. Drag and drop, XTGETTCAP, and Kitty
+    /// graphics replies keep their events up to the source buffer size.
+    StringStart {
+        /// The string family. This is never [`SequenceKind::Csi`],
+        /// [`SequenceKind::Ss3`], or [`SequenceKind::Raw`].
+        kind: SequenceKind,
+    },
+    /// Raw body bytes of a streamed control string, without the introducer
+    /// or the terminator.
+    ///
+    /// Chunk boundaries follow input availability, not text boundaries.
+    StringChunk(Vec<u8>),
+    /// End of a streamed control string.
+    ///
+    /// An interrupting Escape sequence ends the string before that sequence
+    /// is decoded. An input read failure flushes retained bytes and ends the
+    /// string before the error.
+    StringEnd {
+        /// Whether ST, or BEL for OSC, terminated the string normally.
+        complete: bool,
+    },
+}
+
+/// The family of an [`Event::Unknown`] sequence or a streamed string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SequenceKind {
+    /// Exact input bytes with no recognized framing.
+    Raw,
+    /// Control Sequence Introducer: `ESC [` or `0x9B`.
+    Csi,
+    /// Single Shift 3: `ESC O` or `0x8F`.
+    Ss3,
+    /// Operating System Command: `ESC ]` or `0x9D`.
+    Osc,
+    /// Device Control String: `ESC P` or `0x90`.
+    Dcs,
+    /// Application Program Command: `ESC _` or `0x9F`.
+    Apc,
+    /// Start of String: `ESC X` or `0x98`.
+    Sos,
+    /// Privacy Message: `ESC ^` or `0x9E`.
+    Pm,
 }
 
 /// The payload of a DECRPSS reply, [`Event::SettingReport`].
