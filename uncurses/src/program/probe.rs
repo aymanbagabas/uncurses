@@ -11,7 +11,7 @@ use crate::layout::Position;
 
 /// The capability queries to send, and the modes to adopt from the replies.
 ///
-/// [`query_capabilities`](Self::query_capabilities) sends the batch and returns an empty
+/// [`query_capabilities`](Self::query_capabilities) sends the batch and returns a
 /// [`Capabilities`] record. Your read loop fills it with
 /// [`Capabilities::record`]. Then pass the same probe and the record to
 /// [`Program::apply_capabilities`].
@@ -240,7 +240,8 @@ impl Probe {
             program.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
         }
 
-        if !program.is_apple_terminal() {
+        let query_modes = !program.is_apple_terminal();
+        if query_modes {
             for mode in &self.modes {
                 mode.request(&mut program.screen)?;
             }
@@ -285,6 +286,11 @@ impl Probe {
         Ok(Capabilities {
             batch_pending: true,
             eaw_probe,
+            queried_modes: if query_modes {
+                self.modes.clone()
+            } else {
+                Vec::new()
+            },
             ..Capabilities::default()
         })
     }

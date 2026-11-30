@@ -4,7 +4,7 @@
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
 //! `b` to switch buffers, `r` to request reports, and `q` to exit.
 //! The probe selects resize, Backarrow, and Kitty keyboard queries. The screen
-//! also shows Sixel and clipboard write support reported by Primary DA.
+//! also shows the mode queries sent and support reported by Primary DA.
 
 use std::io;
 
@@ -43,6 +43,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             format!("keyboard: {keyboard}"),
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
             format!("reported keyboard: {:?}", reports.kitty_keyboard()),
+            format!("queried modes: {:?}", reports.queried_modes()),
             format!("reported resize: {:?}", reports.mode(Mode::IN_BAND_RESIZE)),
             format!(
                 "reported Backarrow: {:?}",

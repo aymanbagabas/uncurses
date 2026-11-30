@@ -526,13 +526,15 @@ fn probe_selects_mode_queries_and_kitty_keyboard() {
                 );
                 let mut program = Program::with_render(terminal, (20, 1)).unwrap();
                 program.screen_mut().set_color_profile(Profile::TrueColor);
-                let probe = Probe {
+                let mut probe = Probe {
                     eaw_width: false,
                     modes: modes.clone(),
                     kitty_keyboard,
                     ..Probe::default()
                 };
-                probe.query_capabilities(&mut program, b"extra").unwrap();
+                let mut caps = probe
+                    .query_capabilities(&mut program, b"\x1b[?1004$p")
+                    .unwrap();
                 let output = written(&buf);
                 let keyboard = if kitty_keyboard { "\x1b[?u" } else { "" };
                 let mode_queries = if !apple && !modes.is_empty() {
@@ -543,10 +545,23 @@ fn probe_selects_mode_queries_and_kitty_keyboard() {
                 let other_queries = if apple { "" } else { "\x1b[>q\x1b[?4m" };
                 assert_eq!(
                     output,
-                    format!("{keyboard}{mode_queries}{other_queries}extra\x1b[c")
+                    format!("{keyboard}{mode_queries}{other_queries}\x1b[?1004$p\x1b[c")
                 );
                 assert_eq!(probe.modes, modes);
                 assert_eq!(probe.kitty_keyboard, kitty_keyboard);
+                let queried = if apple { &[][..] } else { modes.as_slice() };
+                assert_eq!(caps.queried_modes(), queried);
+                probe.modes.push(Mode::FOCUS);
+                caps.record(&Event::ModeReport {
+                    mode: Mode::FOCUS,
+                    setting: crate::ansi::mode::ModeSetting::Set,
+                });
+                assert_eq!(
+                    caps.mode(Mode::FOCUS),
+                    Some(crate::ansi::mode::ModeSetting::Set)
+                );
+                assert!(caps.record(&Event::PrimaryDeviceAttributes(vec![])));
+                assert_eq!(caps.queried_modes(), queried);
             }
         }
     }
@@ -2751,6 +2766,7 @@ fn capabilities_keep_the_raw_primary_da_attributes() {
 #[test]
 fn primary_device_attributes_are_none_until_the_terminal_answers() {
     let caps = Capabilities::default();
+    assert!(caps.queried_modes().is_empty());
     assert_eq!(caps.primary_device_attributes(), None);
     assert!(!caps.sixel());
     assert!(!caps.clipboard_write());

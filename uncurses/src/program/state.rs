@@ -292,24 +292,25 @@ impl State {
 /// into `None`; use [`termcap_reports`](Self::termcap_reports) to separate
 /// them.
 ///
-/// Everything here is what the terminal reported, never what the facade told
-/// it. The two are easy to confuse where both exist: a
+/// Capability values are what the terminal reported, not what the facade
+/// told it. The two are easy to confuse where both exist: a
 /// [`background_color`](Self::background_color) recorded here stays the
 /// terminal's own default even after
 /// [`set_background_color`](super::Program::set_background_color) overrides
 /// it.
 ///
-/// Only replies land here, so questions the environment can also answer are
-/// deliberately absent. Direct-color support is the example: `COLORTERM` and
-/// `TERM` establish it as readily as an XTGETTCAP reply does, so the answer is
-/// [`Screen::color_profile`](crate::screen::Screen::color_profile), which
-/// folds in both, and what remains here is the reply itself via
+/// Capability values come from replies, so questions the environment can
+/// also answer are deliberately absent. Direct-color support is the example:
+/// `COLORTERM` and `TERM` establish it as readily as an XTGETTCAP reply does.
+/// The answer is [`Screen::color_profile`](crate::screen::Screen::color_profile),
+/// which folds in both, and what remains here is the reply itself via
 /// [`supports_termcap`](Self::supports_termcap).
 ///
 /// The application owns this record.
 /// [`Probe::query_capabilities`](super::Probe::query_capabilities) sends the
-/// queries and returns an empty record for that batch. Pass events from your
-/// own read loop, sync or async, to [`record`](Self::record). The record keeps
+/// queries and returns a record for that batch. The record also keeps the
+/// modes queried by the probe. Pass events from your own read loop, sync or
+/// async, to [`record`](Self::record). The record keeps
 /// each reply about the terminal and returns `true` when the batch is
 /// complete. Then call
 /// [`apply_capabilities`](super::Program::apply_capabilities) to act on it.
@@ -326,6 +327,7 @@ pub struct Capabilities {
     /// The batch's width probe report has not arrived yet.
     pub(super) eaw_probe: bool,
     pub(super) eaw_width: Option<u8>,
+    pub(super) queried_modes: Vec<Mode>,
     pub(super) modes: BTreeMap<Mode, ModeSetting>,
     pub(super) primary_device_attributes: Option<Vec<Option<u32>>>,
     pub(super) secondary_device_attributes: Option<Vec<Option<u32>>>,
@@ -447,6 +449,16 @@ impl Capabilities {
     /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
     pub fn eaw_width(&self) -> Option<u8> {
         self.eaw_width
+    }
+
+    /// Modes queried by the probe that created this record, in request order.
+    ///
+    /// This list includes duplicates. It excludes mode queries in the probe's
+    /// `extra` bytes and queries sent separately. Apple Terminal skips the
+    /// probe's mode queries, so its list is empty. A default record has an
+    /// empty list. Recording later replies does not change this list.
+    pub fn queried_modes(&self) -> &[Mode] {
+        &self.queried_modes
     }
 
     /// The [`ModeSetting`] the terminal reported for `mode`, or `None` if it
