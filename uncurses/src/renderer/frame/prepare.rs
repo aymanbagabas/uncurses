@@ -25,12 +25,10 @@ impl Renderer {
         width: u16,
         height: u16,
     ) -> io::Result<bool> {
+        self.resolve_unknown_pen(out);
         let has_placements = self.placements.is_some();
         if has_placements {
             self.erase_placements(out, crate::layout::Size::new(width, height))?;
-        }
-        if self.pen_unknown {
-            self.reset_pen(out)?;
         }
         // Initialize current buffer if needed. Diff against the empty
         // buffer naturally — no need to force a full clear; the
