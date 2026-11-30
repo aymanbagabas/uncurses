@@ -19,9 +19,6 @@ impl Renderer {
         width: u16,
         height: u16,
     ) -> io::Result<()> {
-        if self.placements.is_some() {
-            return self.diff_placement_frame(out, new_buf, width, height);
-        }
         let non_empty = self.clear_bottom(out, new_buf)?;
         let last = width.saturating_sub(1);
         for y in 0..(non_empty as u16).min(height) {
@@ -32,8 +29,7 @@ impl Renderer {
         Ok(())
     }
 
-    #[inline(never)]
-    fn diff_placement_frame(
+    pub(super) fn diff_placement_frame(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &mut RenderBuffer,
