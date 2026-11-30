@@ -5,6 +5,7 @@
 //! [`Style`] to the SGR opener, and the alternate form
 //! `{style:#}` renders the matching closer. Both drop into an ordinary
 //! [`writeln!`] like any other value: `writeln!(out, "{style}text{style:#}")`.
+//! [`Link`] uses the same pattern for hyperlinks: `{link}text{link:#}`.
 //!
 //! Run with `cargo run --example styles`. Truecolor and fancy underlines
 //! need a capable terminal; terminals that ignore a sequence simply render
@@ -72,6 +73,7 @@ fn main() -> io::Result<()> {
         url: url.into(),
         params: String::new(),
     });
+    writeln!(out, "  {target}Formatted hyperlink{target:#}")?;
     let mut cell = Cell::new("A", 1)
         .with_style(Style::new().underline().fg(Color::BrightBlue))
         .with_link(target.clone());
