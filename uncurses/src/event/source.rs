@@ -334,6 +334,42 @@ impl<I> EventSource<I>
 where
     I: Input,
 {
+    /// Return whether VT input serialization is enabled.
+    ///
+    /// Unix input is always VT bytes, so this returns `true` on Unix.
+    pub fn vt_input(&self) -> bool {
+        #[cfg(windows)]
+        return self.vt_input;
+        #[cfg(not(windows))]
+        true
+    }
+
+    /// Select how console key records are serialized.
+    ///
+    /// On Windows, set `enabled` to match the console's
+    /// `ENABLE_VIRTUAL_TERMINAL_INPUT` bit. The default is `false`, which
+    /// serializes native console keys through the win32-input decoder. With
+    /// `true`, character records supply VT input.
+    ///
+    /// [`Terminal::make_raw`](crate::terminal::Terminal::make_raw) enables VT input.
+    /// Update this setting after a successful console mode change and before
+    /// the next read. This method changes only serialization, not console modes
+    /// or decoder flags. A change discards incomplete UTF-16 pairs.
+    ///
+    /// Unix input is always VT bytes, so this method has no effect on Unix.
+    /// Portable code can call it on every platform.
+    pub fn set_vt_input(&mut self, enabled: bool) {
+        #[cfg(windows)]
+        {
+            if self.vt_input != enabled {
+                self.pending_high_surrogate = [None, None];
+            }
+            self.vt_input = enabled;
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
+    }
+
     /// Return the configured escape-sequence timeout.
     ///
     /// This is the duration used to disambiguate a physical Escape key from an

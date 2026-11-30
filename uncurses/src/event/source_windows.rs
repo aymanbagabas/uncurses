@@ -171,28 +171,6 @@ where
         })
     }
 
-    /// Return whether VT input serialization is enabled.
-    pub fn vt_input(&self) -> bool {
-        self.vt_input
-    }
-
-    /// Select how console key records are serialized.
-    ///
-    /// Set `enabled` to match the console's `ENABLE_VIRTUAL_TERMINAL_INPUT` bit.
-    /// The default is `false`, which serializes native console keys through the
-    /// win32-input decoder. With `true`, character records supply VT input.
-    ///
-    /// [`Terminal::make_raw`](crate::terminal::Terminal::make_raw) enables VT input.
-    /// Update this setting after a successful console mode change and before
-    /// the next read. This method changes only serialization, not console modes
-    /// or decoder flags. A change discards incomplete UTF-16 pairs.
-    pub fn set_vt_input(&mut self, enabled: bool) {
-        if self.vt_input != enabled {
-            self.pending_high_surrogate = [None, None];
-        }
-        self.vt_input = enabled;
-    }
-
     #[cfg(feature = "async")]
     pub(super) fn waiter_poller(
         &self,

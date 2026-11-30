@@ -355,6 +355,20 @@ mod tests {
     }
 
     #[test]
+    fn vt_input_stays_enabled_and_decodes_vt_bytes() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx);
+        src.set_vt_input(false);
+        assert!(src.vt_input());
+        write_bytes(&tx, b"\x1b[A");
+        assert!(src.poll(Some(Duration::from_secs(1))).unwrap());
+        match src.read().unwrap() {
+            Event::KeyPress(k) => assert_eq!(k.code, KeyCode::Up),
+            other => panic!("unexpected event {:?}", other),
+        }
+    }
+
+    #[test]
     fn reads_event_from_input_fd() {
         let (rx, tx) = make_pipe();
         let mut src = new_reader(rx);
