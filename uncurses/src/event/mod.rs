@@ -35,7 +35,6 @@
 //! let mut term = Terminal::stdio();
 //! term.make_raw()?;
 //! let mut events = EventSource::new(term.input())?;
-//! #[cfg(windows)]
 //! events.set_vt_input(true);
 //!
 //! let quit: Key = "ctrl+c".parse().unwrap();

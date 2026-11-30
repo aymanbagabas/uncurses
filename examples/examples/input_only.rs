@@ -21,7 +21,6 @@ fn main() -> io::Result<()> {
     term.make_raw()?;
 
     let mut events = EventSource::new(term.input())?;
-    #[cfg(windows)]
     events.set_vt_input(true);
     let mut out = term.output();
 

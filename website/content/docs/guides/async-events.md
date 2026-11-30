@@ -208,7 +208,6 @@ async fn run() -> std::io::Result<()> {
         let quit: Key = "ctrl+c".parse().unwrap();
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut source = EventSource::new(term.input())?;
-        #[cfg(windows)]
         source.set_vt_input(true);
         let mut events = source.into_stream();
 

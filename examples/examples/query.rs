@@ -32,7 +32,6 @@ fn main() -> io::Result<()> {
     term.make_raw()?;
     let mut out = term.output();
     let mut events = EventSource::new(term.input())?;
-    #[cfg(windows)]
     events.set_vt_input(true);
 
     // Fire the requests. Primary DA goes last: its reply terminates the
