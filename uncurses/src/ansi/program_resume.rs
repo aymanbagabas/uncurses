@@ -86,6 +86,16 @@ fn validate_report(report: &ProgramResume<'_>) -> io::Result<()> {
     if report.argv.len() > MAX_ARGV {
         return Err(invalid("program resume argv exceeds 64 elements"));
     }
+    // Base64 never shrinks its input, so text longer than the whole sequence
+    // limit cannot fit. Reject it before scanning, encoding, and hashing.
+    let raw_len = report
+        .argv
+        .iter()
+        .chain(report.cwd.as_ref())
+        .map(|s| s.len());
+    if raw_len.fold(0usize, usize::saturating_add) > MAX_SEQUENCE_LEN {
+        return Err(invalid("program resume sequence exceeds 2048 bytes"));
+    }
     // A bare name is one normal component, so `.`, `..`, and Windows
     // drive-relative names such as `C:app` count as relative paths.
     let mut parts = Path::new(program).components();
