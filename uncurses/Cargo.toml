@@ -34,6 +34,7 @@ base64.workspace = true
 bitflags.workspace = true
 compact_str.workspace = true
 rustc-hash.workspace = true
+sha2.workspace = true
 futures-core = { workspace = true, optional = true }
 unicode-segmentation = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
