@@ -599,7 +599,8 @@ where
     /// When the program records a visible cursor, this delegates to
     /// [`Program::hide_cursor`], which emits the mode and flushes. Ratatui
     /// calls this on every frame without a cursor, so a cursor already
-    /// recorded as hidden returns immediately and writes nothing.
+    /// recorded as hidden emits no new mode. It flushes staged output
+    /// instead, which delivers a mode left by an earlier failed flush.
     ///
     /// ## Errors
     ///
@@ -608,7 +609,7 @@ where
         if self.program.state().cursor_visible() {
             self.program.hide_cursor()
         } else {
-            Ok(())
+            Write::flush(self.program.screen_mut())
         }
     }
 
@@ -617,14 +618,15 @@ where
     /// When the program records a hidden cursor, this delegates to
     /// [`Program::show_cursor`], which emits the mode and flushes. Ratatui
     /// calls this on every frame with a cursor, so a cursor already recorded
-    /// as visible returns immediately and writes nothing.
+    /// as visible emits no new mode. It flushes staged output instead, which
+    /// delivers a mode left by an earlier failed flush.
     ///
     /// ## Errors
     ///
     /// Returns output errors from flushing the visibility change.
     fn show_cursor(&mut self) -> io::Result<()> {
         if self.program.state().cursor_visible() {
-            Ok(())
+            Write::flush(self.program.screen_mut())
         } else {
             self.program.show_cursor()
         }
@@ -994,5 +996,129 @@ where
         _amount: u16,
     ) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ratatui::backend::Backend;
+    use uncurses::libc;
+    use uncurses::program::Program;
+    use uncurses::terminal::{EnvList, Terminal};
+
+    use super::UncursesBackend;
+
+    /// Output recorded by one test, with a switch that fails the next write.
+    struct Recorded {
+        tty: &'static File,
+        bytes: Mutex<Vec<u8>>,
+        fail_next: AtomicBool,
+    }
+
+    impl Recorded {
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut self.bytes.lock().unwrap())
+        }
+    }
+
+    /// Copyable output that records bytes and borrows the PTY for size queries.
+    #[derive(Clone, Copy)]
+    struct Recorder(&'static Recorded);
+
+    impl Write for Recorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.0.fail_next.swap(false, Ordering::Relaxed) {
+                return Err(io::Error::other("injected write failure"));
+            }
+            self.0.bytes.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl AsFd for Recorder {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.tty.as_fd()
+        }
+    }
+
+    /// Open a PTY and return its slave side, or `None` where none is usable.
+    /// Both sides stay open for the rest of the test process.
+    fn pty_slave() -> Option<&'static File> {
+        // `ptsname` returns static storage, so concurrent tests take turns.
+        static PTSNAME: Mutex<()> = Mutex::new(());
+        let _guard = PTSNAME.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            if master < 0 {
+                return None;
+            }
+            if libc::grantpt(master) != 0 || libc::unlockpt(master) != 0 {
+                libc::close(master);
+                return None;
+            }
+            let name = libc::ptsname(master);
+            let slave = if name.is_null() {
+                -1
+            } else {
+                libc::open(name, libc::O_RDWR | libc::O_NOCTTY)
+            };
+            let mut probe: libc::termios = std::mem::zeroed();
+            if slave < 0 || libc::tcgetattr(slave, &mut probe) != 0 {
+                if slave >= 0 {
+                    libc::close(slave);
+                }
+                libc::close(master);
+                return None;
+            }
+            Box::leak(Box::new(File::from_raw_fd(master)));
+            Some(Box::leak(Box::new(File::from_raw_fd(slave))))
+        }
+    }
+
+    fn backend() -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        let tty = pty_slave()?;
+        let recorded = Box::leak(Box::new(Recorded {
+            tty,
+            bytes: Mutex::new(Vec::new()),
+            fail_next: AtomicBool::new(false),
+        }));
+        let terminal = Terminal::new(tty, Recorder(recorded), EnvList::new());
+        let program = Program::new(terminal).expect("program over a PTY");
+        Some((UncursesBackend::new(program), recorded))
+    }
+
+    #[test]
+    fn repeated_cursor_visibility_writes_only_changes() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.hide_cursor().unwrap();
+        backend.hide_cursor().unwrap();
+        backend.show_cursor().unwrap();
+        backend.show_cursor().unwrap();
+        assert_eq!(out.take(), b"\x1b[?25l\x1b[?25h");
+    }
+
+    #[test]
+    fn repeated_cursor_visibility_delivers_output_left_by_a_failed_flush() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.hide_cursor().is_err());
+        assert_eq!(out.take(), b"");
+
+        backend.hide_cursor().unwrap();
+        assert_eq!(out.take(), b"\x1b[?25l");
     }
 }
