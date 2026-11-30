@@ -62,6 +62,7 @@ pub mod cwd;
 pub mod drag_drop;
 pub mod finalterm;
 pub mod focus;
+pub mod glyph;
 pub mod graphics;
 pub mod hyperlink;
 pub mod inband;

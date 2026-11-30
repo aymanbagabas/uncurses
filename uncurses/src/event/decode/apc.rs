@@ -3,8 +3,8 @@
 //! ## Purpose
 //!
 //! APC sequences carry application-defined string payloads. The decoder parses
-//! the framing, recognizes Kitty graphics replies, and preserves unrecognized
-//! payloads as [`Event::Unknown`].
+//! the framing, recognizes Kitty graphics and Glyph Protocol replies, and
+//! preserves unrecognized payloads as [`Event::Unknown`].
 //!
 //! ## Wire format
 //!
@@ -15,24 +15,32 @@
 //!
 //! Recognized graphics replies are not base64-decoded here; the options are
 //! split into key/value strings and the payload bytes are delivered unchanged.
+//!
+//! A Glyph Protocol reply with an unknown verb, invalid hex, or a malformed
+//! status stays [`Event::Unknown`], so the caller still sees its bytes.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::{parse_kitty_options, parse_string};
-use crate::event::{Event, SequenceKind};
+use crate::event::{Event, GlyphQueryTarget, GlyphReply, GlyphSupport, SequenceKind};
+
+const GLYPH_PREFIX: &[u8] = b"25a1;";
 
 impl Decoder {
     pub(super) fn parse_apc(&self, buf: &[u8]) -> ParseResult {
         parse_string(
             buf,
             SequenceKind::Apc,
-            |body| body.starts_with(b"G"),
+            |body| body.starts_with(b"G") || body.starts_with(GLYPH_PREFIX),
             recognize,
         )
     }
 }
 
-/// Builtin APC recogniser: the Kitty graphics protocol.
+/// Builtin APC recogniser: the Kitty graphics protocol and Glyph Protocol.
 fn recognize(payload: &[u8]) -> Option<Event> {
+    if let Some(body) = payload.strip_prefix(GLYPH_PREFIX) {
+        return recognize_glyph(body).map(Event::Glyph);
+    }
     // Kitty graphics: APC G <options>;<payload> ST
     let rest = payload.strip_prefix(b"G")?;
     let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
@@ -43,4 +51,74 @@ fn recognize(payload: &[u8]) -> Option<Event> {
         options: parse_kitty_options(opts_bytes),
         payload: gpayload.to_vec(),
     })
+}
+
+/// Glyph Protocol reply: `<verb> [; key=value]*`, after the `25a1;` prefix.
+fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
+    let body = std::str::from_utf8(body).ok()?;
+    let mut fields = body.split(';');
+    let verb = fields.next()?;
+    let mut codepoint = None;
+    let mut grapheme = None;
+    let mut status = None;
+    let mut reason = None;
+    let mut formats = None;
+    let mut capabilities = None;
+    for field in fields {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        match key {
+            "cp" => codepoint = Some(scalar(value)?),
+            "grapheme" => grapheme = Some(value.split(',').map(scalar).collect::<Option<_>>()?),
+            "status" => status = Some(value),
+            "reason" => reason = Some(value.to_owned()),
+            "fmt" => formats = Some(names(value)),
+            "cap" => capabilities = Some(names(value)),
+            // Future revisions may add keys; they do not change the reply.
+            _ => {}
+        }
+    }
+    Some(match verb {
+        "s" => GlyphReply::Support(GlyphSupport {
+            formats: formats.unwrap_or_default(),
+            capabilities: capabilities.unwrap_or_default(),
+        }),
+        "q" => GlyphReply::Query {
+            target: match (codepoint, grapheme) {
+                (Some(cp), None) => Some(GlyphQueryTarget::Codepoint(cp)),
+                (None, Some(cluster)) => Some(GlyphQueryTarget::Grapheme(cluster)),
+                _ => None,
+            },
+            coverage: status.map(names),
+            reason,
+        },
+        "r" => GlyphReply::Register {
+            codepoint: codepoint?,
+            status: status?.parse().ok()?,
+            reason,
+        },
+        "c" => GlyphReply::Clear {
+            codepoint,
+            status: status?.parse().ok()?,
+            reason,
+        },
+        _ => return None,
+    })
+}
+
+fn scalar(hex: &str) -> Option<char> {
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(hex, 16).ok()?)
+}
+
+/// A comma-separated name list. Clients treat it as a set.
+fn names(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

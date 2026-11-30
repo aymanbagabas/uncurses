@@ -239,6 +239,13 @@ selection, payload encoding, and transfer completion through the raw interface.
 See the [Kitty protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/) for
 terminal requirements.
 
+To draw custom vector icons without a patched font, use the
+[Glyph Protocol API](https://uncurses.org/api/uncurses/ansi/glyph/) and
+`examples/examples/glyph.rs`. Set `Probe::glyph_protocol`, and send
+registrations only after `caps.glyph_protocol()` returns a reply. Print a
+registered codepoint as ordinary text, and keep a fallback character for
+terminals without support. See the [protocol specification](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md).
+
 For task state, progress, and child records, use the
 [program-status guide](https://uncurses.org/docs/guides/program-status/) and
 `examples/examples/program_status.rs`. Supporting terminals choose how to
@@ -269,6 +276,7 @@ revision before reading an example. From an uncurses checkout, run
 - **ratatui:** `ratatui_hello_world.rs`, `ratatui_user_input.rs`, `ratatui_popup.rs`
 - **Styling:** `styles.rs`, `gradient.rs`
 - **Raw drag and drop:** `drag_drop.rs`
+- **Glyph Protocol:** `glyph.rs`
 - **Program status:** `program_status.rs`
 - **Program resume:** `program_resume.rs`
 

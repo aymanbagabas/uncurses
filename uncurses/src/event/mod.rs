@@ -204,6 +204,67 @@ pub struct ProgramStatusCapabilities {
     pub kinds: Vec<String>,
 }
 
+/// Payload formats and capabilities from a Glyph Protocol support reply.
+///
+/// Names from future protocol revisions are preserved. Compare against the
+/// names you use and ignore the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlyphSupport {
+    /// Accepted payload formats, such as `vg`, `glyf`, `colrv0`, and
+    /// `colrv1`. An empty list means every registration is rejected.
+    pub formats: Vec<String>,
+    /// Optional capabilities, such as `grapheme` for cluster queries.
+    pub capabilities: Vec<String>,
+}
+
+/// The subject of a Glyph Protocol coverage query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlyphQueryTarget {
+    /// One codepoint (`cp=`).
+    Codepoint(char),
+    /// One grapheme cluster, as its scalar values in order (`grapheme=`).
+    Grapheme(Vec<char>),
+}
+
+/// A Glyph Protocol reply (APC `25a1;` payload).
+///
+/// A `status` of `0` reports success. A nonzero `status` comes with a
+/// `reason`, such as `out_of_namespace` or `unsupported_format`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GlyphReply {
+    /// Reply to [`REQUEST_GLYPH_SUPPORT`](crate::ansi::glyph::REQUEST_GLYPH_SUPPORT).
+    Support(GlyphSupport),
+    /// Reply to a coverage query.
+    Query {
+        /// The echoed subject, when the terminal parsed one.
+        target: Option<GlyphQueryTarget>,
+        /// The sources that draw the subject, such as `system` and
+        /// `glossary`. An empty list means the subject renders as a missing
+        /// glyph. `None` means the terminal could not answer; see `reason`.
+        coverage: Option<Vec<String>>,
+        /// Why the terminal could not answer, such as `unknown`.
+        reason: Option<String>,
+    },
+    /// Reply to a registration.
+    Register {
+        /// The echoed codepoint.
+        codepoint: char,
+        /// `0` on success.
+        status: u8,
+        /// The failure reason.
+        reason: Option<String>,
+    },
+    /// Reply to a clear request.
+    Clear {
+        /// The echoed codepoint. `None` answers a request to clear every slot.
+        codepoint: Option<char>,
+        /// `0` on success.
+        status: u8,
+        /// The failure reason.
+        reason: Option<String>,
+    },
+}
+
 /// A terminal event.
 ///
 /// Key events compare their [`Key`] identities. Inspect [`Key::repeat`]
@@ -432,6 +493,10 @@ pub enum Event {
         /// Response payload bytes.
         payload: Vec<u8>,
     },
+    /// Glyph Protocol reply (APC `25a1;` payload).
+    ///
+    /// See [`crate::ansi::glyph`] for the requests.
+    Glyph(GlyphReply),
     /// One Kitty OSC 72 drag and drop message.
     ///
     /// Metadata and payload are wire values. Callers retain the first chunk's
@@ -471,8 +536,9 @@ pub enum Event {
     ///
     /// [`StringChunk`](Event::StringChunk) events follow with the body, then
     /// one [`StringEnd`](Event::StringEnd). A recognized reply of up to
-    /// 4096 bytes keeps its own event. Drag and drop, XTGETTCAP, and Kitty
-    /// graphics replies keep their events up to the source buffer size.
+    /// 4096 bytes keeps its own event. Drag and drop, XTGETTCAP, Kitty
+    /// graphics, and Glyph Protocol replies keep their events up to the source
+    /// buffer size.
     StringStart {
         /// The string family. This is never [`SequenceKind::Csi`],
         /// [`SequenceKind::Ss3`], or [`SequenceKind::Raw`].
