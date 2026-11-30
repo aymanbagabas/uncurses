@@ -169,8 +169,8 @@ impl Probe {
     /// The DECRQM, XTVERSION, and XTGETTCAP queries are skipped on Apple's
     /// `Terminal.app`, which mishandles them. Nothing is recorded in their
     /// place: the record holds only what the terminal actually said.
-    /// [`Program::apply_capabilities`] sets its known direct-color support
-    /// on the renderer's color profile.
+    /// [`Profile::detect_from`](crate::color::Profile::detect_from) uses the
+    /// environment to detect color support.
     ///
     /// # Reading the replies is yours
     ///

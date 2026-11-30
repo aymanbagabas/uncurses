@@ -3352,11 +3352,15 @@ fn reset_cursor_style_hands_the_cursor_back() {
 }
 
 #[test]
-fn apple_terminal_true_color_is_applied_from_its_version() {
+fn apple_terminal_truecolor_is_detected_before_capability_probes() {
     use crate::color::Profile;
     use crate::terminal::EnvList;
 
-    for (version, upgraded) in [("469", false), ("470.1", true)] {
+    for (version, expected) in [
+        ("469", Profile::Ansi256),
+        ("470", Profile::TrueColor),
+        ("470.1", Profile::TrueColor),
+    ] {
         let buf = RefCell::new(Vec::new());
         let input = null_input();
         let terminal = Terminal::from_parts(
@@ -3368,16 +3372,7 @@ fn apple_terminal_true_color_is_applied_from_its_version() {
                 ("TERM_PROGRAM_VERSION", version),
             ]),
         );
-        let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-        let probe = Probe::default();
-        let caps = probe.query_capabilities(&mut program, &[]).unwrap();
-        assert_eq!(program.screen().color_profile(), Profile::Ansi256);
-        program.apply_capabilities(&probe, &caps).unwrap();
-        let expected = if upgraded {
-            Profile::TrueColor
-        } else {
-            Profile::Ansi256
-        };
-        assert_eq!(program.screen().color_profile(), expected);
+        let program = Program::with_render(terminal, (20, 1)).unwrap();
+        assert_eq!(program.screen().color_profile(), expected, "{version}");
     }
 }
