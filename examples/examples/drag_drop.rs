@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use uncurses::ansi::drag_drop::{REQUEST_DRAG_DROP, write_drag_drop};
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, Key, SequenceKind};
 use uncurses::program::{Probe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -40,6 +40,8 @@ struct Demo {
     received: usize,
     preview: String,
     status: String,
+    // The command value and whether the next byte is the first command byte.
+    osc_command: Option<(u32, bool)>,
 }
 
 fn value<'a>(options: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -69,6 +71,55 @@ fn send_data(out: &mut impl Write, options: &[&str], data: &[u8]) -> io::Result<
 }
 
 impl Demo {
+    fn event(&mut self, out: &mut impl Write, event: Event) -> io::Result<()> {
+        match event {
+            Event::DragDrop { options, payload } => {
+                self.message(out, options, payload)?;
+                out.flush()
+            }
+            Event::Unknown {
+                kind: SequenceKind::Osc,
+                bytes,
+            } if bytes
+                .iter()
+                .position(|&b| b == b';')
+                .and_then(|end| std::str::from_utf8(&bytes[..end]).ok())
+                .and_then(|command| command.parse::<u32>().ok())
+                == Some(72) =>
+            {
+                Err(invalid("malformed or incomplete OSC 72 message"))
+            }
+            Event::StringStart { kind } => {
+                self.osc_command = (kind == SequenceKind::Osc).then_some((0, true));
+                Ok(())
+            }
+            Event::StringChunk(bytes) => {
+                for byte in bytes {
+                    let Some((value, first)) = self.osc_command else {
+                        break;
+                    };
+                    self.osc_command = match byte {
+                        b'+' if first => Some((0, false)),
+                        b'0'..=b'9' => value
+                            .checked_mul(10)
+                            .and_then(|n| n.checked_add(u32::from(byte - b'0')))
+                            .map(|n| (n, false)),
+                        b';' if !first && value == 72 => {
+                            return Err(invalid("malformed or incomplete OSC 72 message"));
+                        }
+                        _ => None,
+                    };
+                }
+                Ok(())
+            }
+            Event::StringEnd { .. } => {
+                self.osc_command = None;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn message(
         &mut self,
         out: &mut impl Write,
@@ -274,14 +325,9 @@ fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> 
             Event::Resize(_) => {
                 program.autoresize()?;
             }
-            Event::DragDrop { options, payload } => {
-                demo.message(program.screen_mut(), options, payload)?;
-                program.screen_mut().flush()?;
+            event => {
+                demo.event(program.screen_mut(), event)?;
             }
-            Event::UnknownOsc(bytes) if bytes.starts_with(b"72;") => {
-                return Err(invalid("malformed or incomplete OSC 72 message"));
-            }
-            _ => {}
         }
     }
 }
@@ -359,5 +405,87 @@ mod tests {
         );
         assert_eq!(out, b"\x1b]72;t=r:o=0\x1b\\");
         assert!(!demo.dropping);
+    }
+
+    #[test]
+    fn streamed_drop_is_rejected_before_it_can_be_acknowledged() {
+        let mut demo = Demo {
+            registered: true,
+            dropping: true,
+            request: "2".into(),
+            ..Demo::default()
+        };
+        let mut out = Vec::new();
+        demo.event(
+            &mut out,
+            Event::StringStart {
+                kind: SequenceKind::Osc,
+            },
+        )
+        .unwrap();
+        demo.event(&mut out, Event::StringChunk(b"7".to_vec()))
+            .unwrap();
+        let error = demo
+            .event(&mut out, Event::StringChunk(b"2;t=r:x=2;".to_vec()))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        demo.cleanup(&mut out).unwrap();
+        assert!(out.starts_with(b"\x1b]72;t=r:o=0\x1b\\"));
+    }
+
+    #[test]
+    fn unrelated_streams_are_ignored_and_command_state_is_reset() {
+        let mut demo = Demo::default();
+        let mut out = Vec::new();
+        for event in [
+            Event::StringStart {
+                kind: SequenceKind::Osc,
+            },
+            Event::StringChunk(b"007".to_vec()),
+            Event::StringEnd { complete: false },
+            Event::StringStart {
+                kind: SequenceKind::Osc,
+            },
+            Event::StringChunk(b"2;unrelated".to_vec()),
+            Event::StringEnd { complete: true },
+            Event::StringStart {
+                kind: SequenceKind::Dcs,
+            },
+            Event::StringChunk(b"72;unrelated".to_vec()),
+            Event::StringEnd { complete: true },
+        ] {
+            demo.event(&mut out, event).unwrap();
+        }
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn numeric_osc_72_commands_are_rejected() {
+        for command in [b"072;".as_slice(), b"+72;"] {
+            let mut demo = Demo::default();
+            let mut out = Vec::new();
+            let error = demo
+                .event(
+                    &mut out,
+                    Event::Unknown {
+                        kind: SequenceKind::Osc,
+                        bytes: [command, b"bad"].concat(),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+            demo.event(
+                &mut out,
+                Event::StringStart {
+                    kind: SequenceKind::Osc,
+                },
+            )
+            .unwrap();
+            let error = demo
+                .event(&mut out, Event::StringChunk(command.to_vec()))
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
     }
 }

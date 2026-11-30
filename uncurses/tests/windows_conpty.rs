@@ -826,7 +826,10 @@ fn child_wake_partial_input() {
         write_bytes(b"\x1b\\");
         assert_eq!(
             source.read().unwrap(),
-            Event::UnknownOsc(b"unfinished".to_vec())
+            Event::Unknown {
+                kind: uncurses::event::SequenceKind::Osc,
+                bytes: b"unfinished".to_vec(),
+            }
         );
     });
 }

@@ -62,10 +62,10 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
                     .screen_mut()
                     .insert_above(&format!("Key: {key:?}"))?;
             }
-            Event::Unknown(bytes) => {
+            Event::Unknown { kind, bytes } => {
                 program
                     .screen_mut()
-                    .insert_above(&format!("Unknown input: {bytes:?}"))?;
+                    .insert_above(&format!("Unknown {kind:?} input: {bytes:?}"))?;
             }
             Event::Resize(_) => program.autoresize()?,
             _ => {}

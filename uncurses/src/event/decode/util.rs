@@ -21,7 +21,7 @@
 //! Functions that need paste mode, UTF-8 mouse mode, pending event queues, or
 //! Windows surrogate state live on the decoder impls instead.
 use super::result::ParseResult;
-use crate::event::{Event, Key, KeyCode, KeyModifiers, decode::DecoderFlags};
+use crate::event::{Event, Key, KeyCode, KeyModifiers, SequenceKind, decode::DecoderFlags};
 
 pub(super) use crate::ansi::params::{ControlSequence, Params};
 
@@ -98,33 +98,72 @@ pub(super) fn sequence_fallback(data: &[u8], consumed: usize) -> ParseResult {
     let event = if data[0] == 0x1b && consumed == 2 {
         Event::KeyPress(Key::new(KeyCode::Char(data[1] as char), KeyModifiers::ALT).normalized())
     } else {
-        Event::Unknown(data[..consumed].to_vec())
+        Event::Unknown {
+            kind: SequenceKind::Raw,
+            bytes: data[..consumed].to_vec(),
+        }
     };
     ParseResult::Event(event, consumed)
 }
 
-/// Frame a control string and pass its complete body, with the number of
-/// bytes the whole string consumed, to `recognize`.
+/// Longest unrecognized string body that arrives as one [`Event::Unknown`].
+pub(super) const UNKNOWN_STRING_LEN: usize = 4096;
+
+/// Space that a known control string can use in the source buffer.
+pub(crate) const STRING_BUFFER_LEN: usize = 8192;
+
+/// Longest introducer and body that a known string can wait for.
+///
+/// A full buffer can end with at most three bytes that `scan_string` keeps
+/// out of the safe body: a partial UTF-8 character. So when the buffer is
+/// full, the introducer and the safe body are always longer than this limit,
+/// and the string streams instead of overflowing the buffer.
+const KNOWN_STRING_LEN: usize = STRING_BUFFER_LEN - 4;
+
+/// Frame a control string and pass its complete body to `recognize`.
 ///
 /// Recognizes `ESC \` and standalone `0x9C`. Only OSC enables BEL.
 /// Another Escape sequence interrupts the string and stays unconsumed.
 /// A trailing Escape waits for the next byte to distinguish these cases.
 /// Complete UTF-8 characters stay in the payload; incomplete characters wait
 /// for more input. Invalid bytes advance one byte at a time.
+///
+/// A body that `recognize` rejects becomes [`Event::Unknown`]. A body longer
+/// than [`UNKNOWN_STRING_LEN`] that has no typed event returns
+/// [`Event::StringStart`] and consumes only the introducer. The decoder then
+/// streams the body. `known` selects the headers that can wait for more
+/// bytes, up to [`KNOWN_STRING_LEN`]. Every decision depends only on the
+/// introducer and the safe body, so input splits give the same events.
 pub(super) fn parse_string(
     data: &[u8],
-    allow_bel: bool,
-    recognize: impl FnOnce(&[u8], usize) -> ParseResult,
+    kind: SequenceKind,
+    known: fn(&[u8]) -> bool,
+    recognize: impl FnOnce(&[u8]) -> Option<Event>,
 ) -> ParseResult {
     let prefix_len = intro_prefix_len(data[0]);
     if data.len() == prefix_len {
         return ParseResult::Incomplete;
     }
-    let (len, end) = scan_string(&data[prefix_len..], allow_bel);
+    let body = &data[prefix_len..];
+    let (len, end) = scan_string(body, kind == SequenceKind::Osc);
+    let stream = ParseResult::Event(Event::StringStart { kind }, prefix_len);
+    let long = len > UNKNOWN_STRING_LEN;
+    if long && (prefix_len + len > KNOWN_STRING_LEN || !known(body)) {
+        return stream;
+    }
     match end {
-        StringEnd::Terminator(n) => {
-            recognize(&data[prefix_len..prefix_len + len], prefix_len + len + n)
-        }
+        StringEnd::Terminator(n) => match recognize(&body[..len]) {
+            Some(event) => ParseResult::Event(event, prefix_len + len + n),
+            None if long => stream,
+            None => ParseResult::Event(
+                Event::Unknown {
+                    kind,
+                    bytes: body[..len].to_vec(),
+                },
+                prefix_len + len + n,
+            ),
+        },
+        StringEnd::Escape if long => stream,
         StringEnd::Escape => sequence_fallback(data, prefix_len + len),
         StringEnd::Incomplete => ParseResult::IncompleteString,
     }
