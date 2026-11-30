@@ -41,8 +41,6 @@ fn main() -> std::io::Result<()> {
     // 3. The input decoder over the terminal's input half, and an owned
     //    handle to the output half to write escapes through.
     let mut events = EventSource::new(term.input())?;
-    #[cfg(windows)]
-    events.set_vt_input(true);
     let mut out = term.output();
 
     // Switch to the alternate screen and hide the cursor by writing the mode

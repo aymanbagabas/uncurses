@@ -4,7 +4,7 @@
 //!
 //! SOS and PM use the same string framing as other C1 string controls but have
 //! no recognized public payload shapes in this library. The decoder therefore
-//! preserves their payload bytes as [`Event::UnknownSos`] or [`Event::UnknownPm`].
+//! preserves their payload bytes as [`Event::Unknown`].
 //!
 //! ## Wire format
 //!
@@ -14,20 +14,18 @@
 //! ## Gotchas
 //!
 //! The shared parser entry point receives the 7-bit kind byte (`b'X'` or
-//! `b'^'`) even for 8-bit C1 forms so the emitted unknown variant is stable.
+//! `b'^'`) even for 8-bit C1 forms so the emitted sequence kind is stable.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::parse_string;
-use crate::event::Event;
+use crate::event::SequenceKind;
 
 impl Decoder {
     pub(super) fn parse_sos_pm_apc(&self, buf: &[u8], kind: u8) -> ParseResult {
-        parse_string(buf, false, |payload, consumed| {
-            let event = match kind {
-                b'X' => Event::UnknownSos(payload.to_vec()),
-                _ => Event::UnknownPm(payload.to_vec()),
-            };
-            ParseResult::Event(event, consumed)
-        })
+        let kind = match kind {
+            b'X' => SequenceKind::Sos,
+            _ => SequenceKind::Pm,
+        };
+        parse_string(buf, kind, |_| false, |_| None)
     }
 }

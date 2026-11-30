@@ -5,7 +5,7 @@
 //! DCS sequences carry terminal-control reply strings. This decoder recognizes
 //! capability replies, DECRPSS status replies, terminal-name replies, and
 //! tertiary device attributes, while preserving unknown payloads as
-//! [`Event::UnknownDcs`].
+//! [`Event::Unknown`].
 //!
 //! ## Wire format
 //!
@@ -23,27 +23,24 @@ use super::result::ParseResult;
 use super::util::{ControlSequence, decode_termcap_payload, hex_decode, parse_string};
 use crate::ansi::cursor::CursorStyle;
 use crate::ansi::sgr::Sgr;
-use crate::event::{Event, SettingReport};
+use crate::event::{Event, SequenceKind, SettingReport};
 
 impl Decoder {
     pub(super) fn parse_dcs(&self, buf: &[u8]) -> ParseResult {
-        parse_string(buf, false, recognize)
+        parse_string(buf, SequenceKind::Dcs, is_termcap, recognize)
     }
 }
 
 /// Builtin DCS recogniser: XTGETTCAP, DECRPSS, XTVersion, tertiary DA.
 ///
 /// Reads the command section with [`ControlSequence`] and matches the known
-/// reply shapes. Anything unrecognised or malformed becomes
-/// [`Event::UnknownDcs`].
-fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
-    let emit = |event| ParseResult::Event(event, consumed);
+/// reply shapes. Anything unrecognised or malformed returns `None`.
+fn recognize(payload: &[u8]) -> Option<Event> {
+    let emit = Some;
     // A DCS carries a command section shaped exactly like a CSI body, then
     // its payload, so the same parser reads the header here and the setting
     // a DECRPSS reply spells out below.
-    let Some((seq, data)) = ControlSequence::parse(payload) else {
-        return emit(Event::UnknownDcs(payload.to_vec()));
-    };
+    let (seq, data) = ControlSequence::parse(payload)?;
     let private = seq.private();
     let params_raw = seq.params().raw();
     let intermediate = seq.intermediate();
@@ -102,7 +99,13 @@ fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
         return emit(Event::TertiaryDeviceAttributes(decoded));
     }
 
-    emit(Event::UnknownDcs(payload.to_vec()))
+    None
+}
+
+/// XTGETTCAP replies can list many capabilities, so they can wait past the
+/// unknown string limit.
+fn is_termcap(body: &[u8]) -> bool {
+    body.starts_with(b"1+r") || body.starts_with(b"0+r")
 }
 
 /// Decode the setting a valid DECRPSS reply carries.

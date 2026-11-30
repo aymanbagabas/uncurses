@@ -42,8 +42,8 @@ use super::poll::PollFd;
 use super::sigwinch as winch;
 use super::source::{
     DEFAULT_BUFFER_CAPACITY, DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT,
-    DEFAULT_PASTE_IDLE_TIMEOUT, EventSource, Input, READY_INPUT, READY_SLOTS, READY_WAKE,
-    READY_WINCH, Waker,
+    DEFAULT_PASTE_IDLE_TIMEOUT, DEFAULT_STRING_IDLE_TIMEOUT, EventSource, Input, READY_INPUT,
+    READY_SLOTS, READY_WAKE, READY_WINCH, Waker,
 };
 use crate::event::Event;
 use crate::terminal::get_window_size;
@@ -112,9 +112,11 @@ where
     /// and resize fds with the selected poll backend.
     ///
     /// Timeouts start at [`DEFAULT_ESC_TIMEOUT`], [`DEFAULT_PASTE_IDLE_TIMEOUT`],
-    /// and [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`]. Override them with
+    /// [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`], and [`DEFAULT_STRING_IDLE_TIMEOUT`].
+    /// Override them with
     /// [`EventSource::with_esc_timeout`], [`EventSource::with_paste_idle_timeout`],
-    /// and [`EventSource::with_clipboard_idle_timeout`].
+    /// [`EventSource::with_clipboard_idle_timeout`], and
+    /// [`EventSource::with_string_idle_timeout`].
     ///
     /// Resize deduplication starts from the size `input` reports here, so a
     /// `SIGWINCH` that does not actually change the size produces no
@@ -154,6 +156,8 @@ where
             paste_deadline: None,
             clipboard_idle_timeout: Some(DEFAULT_CLIPBOARD_IDLE_TIMEOUT),
             clipboard_deadline: None,
+            string_idle_timeout: Some(DEFAULT_STRING_IDLE_TIMEOUT),
+            string_deadline: None,
             #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
             queue: VecDeque::with_capacity(16),
@@ -317,6 +321,7 @@ pub(super) fn drain_pipe(fd: i32) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::event::KeyCode;
+    use crate::event::SequenceKind;
     use std::fs::File;
     use std::os::fd::FromRawFd;
     use std::thread;
@@ -347,6 +352,20 @@ mod tests {
         EventSource::new(input)
             .unwrap()
             .with_esc_timeout(Duration::from_millis(50))
+    }
+
+    #[test]
+    fn vt_input_stays_enabled_and_decodes_vt_bytes() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx);
+        src.set_vt_input(false);
+        assert!(src.vt_input());
+        write_bytes(&tx, b"\x1b[A");
+        assert!(src.poll(Some(Duration::from_secs(1))).unwrap());
+        match src.read().unwrap() {
+            Event::KeyPress(k) => assert_eq!(k.code, KeyCode::Up),
+            other => panic!("unexpected event {:?}", other),
+        }
     }
 
     #[test]
@@ -389,8 +408,12 @@ mod tests {
                 ("?1;5 R", None),
             ] {
                 let mut wire = [prefix, body.as_bytes()].concat();
-                let mut expected =
-                    expected.unwrap_or_else(|| vec![Event::UnknownCsi(wire.clone())]);
+                let mut expected = expected.unwrap_or_else(|| {
+                    vec![Event::Unknown {
+                        kind: SequenceKind::Csi,
+                        bytes: body.as_bytes().to_vec(),
+                    }]
+                });
                 wire.push(b'x');
                 expected.push(Event::KeyPress(Key::new(
                     KeyCode::Char('x'),
@@ -931,12 +954,16 @@ mod tests {
     #[test]
     fn control_string_bodies_wait_across_reads_and_timeouts() {
         for (introducer, c1, expected) in [
-            (b']', 0x9d, Event::UnknownOsc(b"qqqq".to_vec())),
-            (b'P', 0x90, Event::UnknownDcs(b"qqqq".to_vec())),
-            (b'_', 0x9f, Event::UnknownApc(b"qqqq".to_vec())),
-            (b'X', 0x98, Event::UnknownSos(b"qqqq".to_vec())),
-            (b'^', 0x9e, Event::UnknownPm(b"qqqq".to_vec())),
+            (b']', 0x9d, SequenceKind::Osc),
+            (b'P', 0x90, SequenceKind::Dcs),
+            (b'_', 0x9f, SequenceKind::Apc),
+            (b'X', 0x98, SequenceKind::Sos),
+            (b'^', 0x9e, SequenceKind::Pm),
         ] {
+            let expected = Event::Unknown {
+                kind: expected,
+                bytes: b"qqqq".to_vec(),
+            };
             for prefix in [vec![0x1b, introducer], vec![c1]] {
                 for ending in [b"\x1b\\".as_slice(), b"\x9c"] {
                     let (rx, tx) = make_pipe();
@@ -1041,6 +1068,76 @@ mod tests {
                 assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
             }
         }
+    }
+
+    #[test]
+    fn string_eof_delivers_remaining_bytes_and_incomplete_end_before_error() {
+        for tail in [b"".as_slice(), b"\x1b", b"\xf0\x9f"] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
+            let body = [&[b'q'; 4097][..], tail].concat();
+            let wire = [b"\x1bP".as_slice(), &body].concat();
+            // The pipe can hold less than the whole string.
+            let writer = thread::spawn(move || write_bytes(&tx, &wire));
+            assert_eq!(
+                src.read().unwrap(),
+                Event::StringStart {
+                    kind: SequenceKind::Dcs
+                }
+            );
+            let mut received = Vec::new();
+            loop {
+                match src.read().unwrap() {
+                    Event::StringChunk(bytes) => received.extend(bytes),
+                    Event::StringEnd { complete: false } => break,
+                    event => panic!("unexpected string event: {event:?}"),
+                }
+            }
+            writer.join().unwrap();
+            assert_eq!(received, body);
+            assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    #[test]
+    fn string_recovery_flushes_retained_bytes_before_new_keys() {
+        for manual in [false, true] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_string_idle_timeout(None);
+            let body = vec![b'q'; 4097];
+            src.feed_bytes(&[b"\x1b]".as_slice(), &body, b"\x1b"].concat());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::StringStart {
+                    kind: SequenceKind::Osc
+                })
+            );
+            assert_eq!(src.try_read(), Some(Event::StringChunk(body)));
+            assert!(src.try_read().is_none());
+            if manual {
+                src.end_string();
+            } else {
+                src.set_string_idle_timeout(Some(Duration::ZERO));
+            }
+            write_bytes(&tx, b"x");
+            assert_eq!(src.read().unwrap(), Event::StringChunk(b"\x1b".to_vec()));
+            assert_eq!(src.read().unwrap(), Event::StringEnd { complete: false });
+            assert!(matches!(src.read().unwrap(), Event::KeyPress(key)
+                if key.code == KeyCode::Char('x')));
+        }
+    }
+
+    #[test]
+    fn string_idle_deadline_bounds_a_blocking_wait() {
+        let (rx, _tx) = make_pipe();
+        let mut src = new_reader(rx).with_string_idle_timeout(Some(Duration::from_millis(40)));
+        src.feed_bytes(&[b"\x1bP".as_slice(), &[b'q'; 4097]].concat());
+        assert!(matches!(src.try_read(), Some(Event::StringStart { .. })));
+        assert!(matches!(src.try_read(), Some(Event::StringChunk(_))));
+        assert!(src.poll(Some(Duration::from_secs(1))).unwrap());
+        assert_eq!(src.try_read(), Some(Event::StringEnd { complete: false }));
+        assert!(src.try_read().is_none());
+        assert_eq!(src.effective_timeout(None), None);
     }
 
     #[test]
@@ -1190,7 +1287,13 @@ mod tests {
                             payload: b"qqqq".to_vec(),
                         },
                     ),
-                    (b"999;qqqq", Event::UnknownOsc(b"999;qqqq".to_vec())),
+                    (
+                        b"999;qqqq",
+                        Event::Unknown {
+                            kind: SequenceKind::Osc,
+                            bytes: b"999;qqqq".to_vec(),
+                        },
+                    ),
                 ] {
                     let (rx, tx) = make_pipe();
                     let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
@@ -1222,7 +1325,13 @@ mod tests {
         assert!(src.try_read().is_none());
         write_bytes(&tx, b"[A");
         src.fill(Some(Duration::ZERO)).unwrap();
-        assert_eq!(src.try_read(), Some(Event::Unknown(b"\x1b]qqqq".to_vec())));
+        assert_eq!(
+            src.try_read(),
+            Some(Event::Unknown {
+                kind: SequenceKind::Raw,
+                bytes: b"\x1b]qqqq".to_vec(),
+            })
+        );
         assert_eq!(
             src.try_read(),
             Some(Event::KeyPress(Key::new(

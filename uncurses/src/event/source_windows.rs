@@ -39,17 +39,18 @@ use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Console::{
-    FOCUS_EVENT, GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED,
-    LEFT_CTRL_PRESSED, MENU_EVENT, MOUSE_EVENT, MOUSE_HWHEELED, MOUSE_MOVED, MOUSE_WHEELED,
-    RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SHIFT_PRESSED,
-    WINDOW_BUFFER_SIZE_EVENT,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, FOCUS_EVENT, GetConsoleMode, GetNumberOfConsoleInputEvents,
+    INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MENU_EVENT, MOUSE_EVENT,
+    MOUSE_HWHEELED, MOUSE_MOVED, MOUSE_WHEELED, RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED,
+    ReadConsoleInputW, SHIFT_PRESSED, WINDOW_BUFFER_SIZE_EVENT,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
 
 use super::decode::{Decoder, DecoderFlags};
 use super::source::{
     DEFAULT_BUFFER_CAPACITY, DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT,
-    DEFAULT_PASTE_IDLE_TIMEOUT, EventSource, Input, READY_INPUT, READY_SLOTS, READY_WAKE, Waker,
+    DEFAULT_PASTE_IDLE_TIMEOUT, DEFAULT_STRING_IDLE_TIMEOUT, EventSource, Input, READY_INPUT,
+    READY_SLOTS, READY_WAKE, Waker,
 };
 
 const READ_BATCH: usize = 64;
@@ -112,14 +113,18 @@ where
     /// handle, so no separate signal or resize pipe is needed.
     ///
     /// Timeouts start at [`DEFAULT_ESC_TIMEOUT`], [`DEFAULT_PASTE_IDLE_TIMEOUT`],
-    /// and [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`]. Override them with
+    /// [`DEFAULT_CLIPBOARD_IDLE_TIMEOUT`], and [`DEFAULT_STRING_IDLE_TIMEOUT`].
+    /// Override them with
     /// [`EventSource::with_esc_timeout`], [`EventSource::with_paste_idle_timeout`],
-    /// and [`EventSource::with_clipboard_idle_timeout`].
+    /// [`EventSource::with_clipboard_idle_timeout`], and
+    /// [`EventSource::with_string_idle_timeout`].
     ///
-    /// Native console key serialization is the default. Call
-    /// [`Self::set_vt_input`] with `true` when the console uses
-    /// `ENABLE_VIRTUAL_TERMINAL_INPUT`, including after
-    /// [`Terminal::make_raw`](crate::terminal::Terminal::make_raw).
+    /// Construction reads the input console mode. VT input serialization
+    /// starts enabled when the mode has `ENABLE_VIRTUAL_TERMINAL_INPUT`, as it
+    /// does after [`Terminal::make_raw`](crate::terminal::Terminal::make_raw).
+    /// Other modes, and handles without a console mode, start with native
+    /// console key serialization. Call [`Self::set_vt_input`] after a later
+    /// console mode change.
     ///
     /// Returns any OS error from wake-event creation or poller construction. It
     /// does not read console records until [`EventSource::poll`] or
@@ -129,6 +134,10 @@ where
             use std::os::windows::io::AsRawHandle;
             input.as_handle().as_raw_handle() as HANDLE
         };
+
+        let mut mode = 0;
+        let vt_input = unsafe { GetConsoleMode(input_handle, &mut mode) } != 0
+            && mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0;
 
         let waker = Waker::new()?;
         let wake_event = waker.poll_fd();
@@ -144,7 +153,7 @@ where
 
         Ok(Self {
             input,
-            vt_input: false,
+            vt_input,
             parser: Decoder::new(DecoderFlags::empty()),
             pending: super::pending::Pending::with_capacity(DEFAULT_BUFFER_CAPACITY),
             esc_timeout: DEFAULT_ESC_TIMEOUT,
@@ -153,6 +162,8 @@ where
             paste_deadline: None,
             clipboard_idle_timeout: Some(DEFAULT_CLIPBOARD_IDLE_TIMEOUT),
             clipboard_deadline: None,
+            string_idle_timeout: Some(DEFAULT_STRING_IDLE_TIMEOUT),
+            string_deadline: None,
             #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
             queue: VecDeque::with_capacity(16),
@@ -164,28 +175,6 @@ where
             last_size: None,
             last_mouse_buttons: 0,
         })
-    }
-
-    /// Return whether VT input serialization is enabled.
-    pub fn vt_input(&self) -> bool {
-        self.vt_input
-    }
-
-    /// Select how console key records are serialized.
-    ///
-    /// Set `enabled` to match the console's `ENABLE_VIRTUAL_TERMINAL_INPUT` bit.
-    /// The default is `false`, which serializes native console keys through the
-    /// win32-input decoder. With `true`, character records supply VT input.
-    ///
-    /// [`Terminal::make_raw`](crate::terminal::Terminal::make_raw) enables VT input.
-    /// Update this setting after a successful console mode change and before
-    /// the next read. This method changes only serialization, not console modes
-    /// or decoder flags. A change discards incomplete UTF-16 pairs.
-    pub fn set_vt_input(&mut self, enabled: bool) {
-        if self.vt_input != enabled {
-            self.pending_high_surrogate = [None, None];
-        }
-        self.vt_input = enabled;
     }
 
     #[cfg(feature = "async")]
