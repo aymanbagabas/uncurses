@@ -12,7 +12,7 @@
 //!        │
 //!        ├─ key / mouse / focus reports ──▶ Event::Key* / Event::Mouse*
 //!        ├─ terminal replies ─────────────▶ Event::Resize / colors / modes
-//!        └─ unrecognized complete CSI ────▶ Event::UnknownCsi
+//!        └─ unrecognized complete CSI ────▶ Event::Unknown
 //! ```
 //!
 //! ## Wire format
@@ -40,7 +40,7 @@ use super::util::{
 use crate::event::mouse::{
     decode_sgr_mouse, decode_urxvt_mouse, decode_utf8_mouse, decode_x10_mouse,
 };
-use crate::event::{ColorScheme, Event, Key, KeyCode, KeyModifiers, Visibility};
+use crate::event::{ColorScheme, Event, Key, KeyCode, KeyModifiers, SequenceKind, Visibility};
 
 impl Decoder {
     pub(super) fn parse_csi(&self, buf: &[u8]) -> ParseResult {
@@ -106,7 +106,7 @@ impl Decoder {
             let raw = &buf[..consumed];
             let evt = lookup_legacy_key(raw, self.flags)
                 .map(Event::KeyPress)
-                .unwrap_or_else(|| Event::UnknownCsi(raw.to_vec()));
+                .unwrap_or_else(|| unknown_csi(raw));
             return ParseResult::Event(evt, consumed);
         };
         let final_byte = view.final_byte();
@@ -152,15 +152,23 @@ impl Decoder {
             return self.dispatch_win32_input(view.params(), consumed);
         }
 
-        // The builtin recogniser, which falls back to `Event::UnknownCsi`.
+        // The builtin recogniser, which falls back to `Event::Unknown`.
         // The lazy [`Params`] walker is stateless and cheap to re-create.
         let raw_with_intro = &buf[..consumed];
         recognize(&view, raw_with_intro, self.flags)
     }
 }
 
+/// An unknown CSI event with the parameters, intermediates, and final byte.
+fn unknown_csi(raw_with_intro: &[u8]) -> Event {
+    Event::Unknown {
+        kind: SequenceKind::Csi,
+        bytes: raw_with_intro[intro_prefix_len(raw_with_intro[0])..].to_vec(),
+    }
+}
+
 /// Builtin CSI recogniser. Pure: produces the parse result for a
-/// fully-parsed CSI view, with [`Event::UnknownCsi`] for a sequence this
+/// fully-parsed CSI view, with [`Event::Unknown`] for a sequence this
 /// library does not know. `raw_with_intro` is the original byte slice
 /// including the `ESC [` introducer, used by the legacy-key lookup table.
 ///
@@ -176,7 +184,7 @@ fn recognize(
 ) -> ParseResult {
     let consumed = raw_with_intro.len();
     let emit = |event| ParseResult::Event(event, consumed);
-    let unknown = || emit(Event::UnknownCsi(raw_with_intro.to_vec()));
+    let unknown = || emit(unknown_csi(raw_with_intro));
     let final_byte = view.final_byte();
     let params = view.params();
     let intermediate = view.intermediate();
@@ -439,7 +447,7 @@ fn recognize(
         }
     }
 
-    // Last resort before falling back to `Event::UnknownCsi`: the legacy
+    // Last resort before falling back to `Event::Unknown`: the legacy
     // key table for terminals (like URxvt) that use the bare sequence as
     // the identifier.
     lookup_legacy_key(raw_with_intro, flags).map_or_else(unknown, |key| emit(Event::KeyPress(key)))

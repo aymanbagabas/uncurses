@@ -4,7 +4,7 @@
 //!
 //! OSC sequences carry host/terminal data such as color replies, palette
 //! entries, and clipboard replies. The decoder recognizes the reply forms used
-//! by the public event API and preserves other payloads as [`Event::UnknownOsc`].
+//! by the public event API and preserves other payloads as [`Event::Unknown`].
 //!
 //! ## Wire format
 //!
@@ -19,9 +19,9 @@
 //! digits are scaled down to 8-bit RGB.
 use super::Decoder;
 use super::result::ParseResult;
-use super::util::{StringEnd, intro_prefix_len, parse_string, scan_string};
+use super::util::{UNKNOWN_STRING_LEN, intro_prefix_len, parse_string, scan_string};
 use crate::color::Color;
-use crate::event::{ClipboardSelection, Event, ProgramStatusCapabilities};
+use crate::event::{ClipboardSelection, Event, ProgramStatusCapabilities, SequenceKind};
 
 impl Decoder {
     pub(super) fn parse_osc(&self, buf: &[u8]) -> ParseResult {
@@ -34,7 +34,11 @@ impl Decoder {
                 == Some(52)
         {
             let rest = &body[command_end + 1..];
-            if let Some(selection_end) = rest.iter().position(|&b| b == b';') {
+            // A header past the unknown limit streams as a string in every
+            // split, so the header end must fall inside that limit too.
+            if let Some(selection_end) = rest.iter().position(|&b| b == b';')
+                && command_end + 1 + selection_end < UNKNOWN_STRING_LEN
+            {
                 let selection_bytes = &rest[..selection_end];
                 let (safe, _) = scan_string(selection_bytes, true);
                 if safe == selection_bytes.len() {
@@ -50,59 +54,30 @@ impl Decoder {
                 }
             }
         }
-        parse_string(buf, true, recognize)
-    }
-
-    pub(super) fn parse_clipboard_chunk(&mut self, data: &[u8]) -> (usize, Option<Event>) {
-        let (len, end) = scan_string(data, true);
-        if len > 0 {
-            return (len, Some(Event::ClipboardChunk(data[..len].to_vec())));
-        }
-        match end {
-            StringEnd::Terminator(n) => {
-                self.in_clipboard = false;
-                (n, Some(Event::ClipboardEnd { complete: true }))
-            }
-            StringEnd::Escape => (0, self.end_clipboard()),
-            StringEnd::Incomplete => (0, None),
-        }
-    }
-
-    /// Whether an OSC 52 reply is active.
-    pub fn in_clipboard(&self) -> bool {
-        self.in_clipboard
-    }
-
-    /// Force-exit an OSC 52 reply and return an incomplete end event.
-    ///
-    /// Returns `None` outside a reply. The caller must handle any unconsumed
-    /// payload bytes before it delivers this event.
-    pub fn end_clipboard(&mut self) -> Option<Event> {
-        if std::mem::replace(&mut self.in_clipboard, false) {
-            Some(Event::ClipboardEnd { complete: false })
-        } else {
-            None
-        }
+        parse_string(buf, SequenceKind::Osc, is_drag_drop, recognize)
     }
 }
 
-/// Builtin OSC recogniser: colors, drag and drop, and program status, then
-/// [`Event::UnknownOsc`].
-fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
-    let unknown = || ParseResult::Event(Event::UnknownOsc(payload.to_vec()), consumed);
-    // Split the leading numeric command from the rest.
-    let Some(semi) = payload.iter().position(|&b| b == b';') else {
-        return unknown();
-    };
-    let rest = &payload[semi + 1..];
-    let Some(cmd) = std::str::from_utf8(&payload[..semi])
-        .ok()
-        .and_then(|cmd| cmd.parse::<u32>().ok())
-    else {
-        return unknown();
-    };
+fn osc_command(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
 
-    let event = match cmd {
+fn is_drag_drop(body: &[u8]) -> bool {
+    // A later semicolon can arrive after streaming has already started.
+    body.iter()
+        .position(|&b| b == b';')
+        .filter(|&end| end <= UNKNOWN_STRING_LEN)
+        .is_some_and(|end| osc_command(&body[..end]) == Some(72))
+}
+
+/// Builtin OSC recogniser: colors, drag and drop, and program status.
+fn recognize(payload: &[u8]) -> Option<Event> {
+    // Split the leading numeric command from the rest.
+    let semi = payload.iter().position(|&b| b == b';')?;
+    let rest = &payload[semi + 1..];
+    let cmd = osc_command(&payload[..semi])?;
+
+    match cmd {
         4 => parse_osc_palette_color(rest),
         10 => parse_osc_color(rest).map(Event::ForegroundColor),
         11 => parse_osc_color(rest).map(Event::BackgroundColor),
@@ -110,8 +85,7 @@ fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
         72 => parse_drag_drop(rest),
         7501 => parse_osc_program_status(rest),
         _ => None,
-    };
-    event.map_or_else(unknown, |event| ParseResult::Event(event, consumed))
+    }
 }
 
 fn parse_drag_drop(rest: &[u8]) -> Option<Event> {
@@ -355,13 +329,22 @@ mod tests {
             let mut decoder = Decoder::default();
             assert_eq!(
                 decoder.parse(&[b"\x1b]".as_slice(), body, b"\x1b\\"].concat()),
-                [Event::UnknownOsc(body.to_vec())]
+                [Event::Unknown {
+                    kind: SequenceKind::Osc,
+                    bytes: body.to_vec(),
+                }]
             );
         }
         let body = [b"72;t=r;".as_slice(), &[b'A'; 4097]].concat();
         assert_eq!(
             Decoder::default().parse(&[b"\x1b]".as_slice(), &body, b"\x1b\\"].concat()),
-            [Event::UnknownOsc(body)]
+            [
+                Event::StringStart {
+                    kind: SequenceKind::Osc
+                },
+                Event::StringChunk(body),
+                Event::StringEnd { complete: true },
+            ]
         );
     }
 
@@ -461,7 +444,13 @@ mod tests {
         ] {
             let mut decoder = Decoder::new(DecoderFlags::empty());
             let wire = [b"\x1b]".as_slice(), body, b"\x1b\\"].concat();
-            assert_eq!(decoder.parse(&wire), [Event::UnknownOsc(body.to_vec())]);
+            assert_eq!(
+                decoder.parse(&wire),
+                [Event::Unknown {
+                    kind: SequenceKind::Osc,
+                    bytes: body.to_vec(),
+                }]
+            );
         }
     }
 }

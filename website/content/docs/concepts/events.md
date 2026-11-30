@@ -46,7 +46,9 @@ Events cover everything the terminal reports, not just keys:
   `probe.query_capabilities(&mut program, &[])?`; replies arrive on the same
   stream as user input.
 - **Unknown**: anything the decoder recognizes the shape of but not the meaning,
-  handed back as raw bytes rather than dropped.
+  handed back as an `Unknown` event with its sequence kind and bytes. Long
+  unknown strings, such as a large OSC reply, stream through `StringStart`,
+  `StringChunk`, and `StringEnd`.
 
 ## Reading through Program
 

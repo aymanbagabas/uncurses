@@ -72,11 +72,13 @@
 mod display;
 mod mode;
 mod painter;
+mod pen;
 mod surface;
 mod width;
 
 pub use display::{Encode, SurfaceDisplay};
 pub use mode::{WidthMode, WrapMode, grapheme_cells};
 pub use painter::Painter;
+pub use pen::Pen;
 pub use surface::TextSurface;
 pub use width::{char_width, grapheme_width};

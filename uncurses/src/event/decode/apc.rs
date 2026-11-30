@@ -4,7 +4,7 @@
 //!
 //! APC sequences carry application-defined string payloads. The decoder parses
 //! the framing, recognizes Kitty graphics replies, and preserves unrecognized
-//! payloads as [`Event::UnknownApc`].
+//! payloads as [`Event::Unknown`].
 //!
 //! ## Wire format
 //!
@@ -18,30 +18,29 @@
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::{parse_kitty_options, parse_string};
-use crate::event::Event;
+use crate::event::{Event, SequenceKind};
 
 impl Decoder {
     pub(super) fn parse_apc(&self, buf: &[u8]) -> ParseResult {
-        parse_string(buf, false, recognize)
+        parse_string(
+            buf,
+            SequenceKind::Apc,
+            |body| body.starts_with(b"G"),
+            recognize,
+        )
     }
 }
 
-/// Builtin APC recogniser: the Kitty graphics protocol, then
-/// [`Event::UnknownApc`].
-fn recognize(payload: &[u8], consumed: usize) -> ParseResult {
+/// Builtin APC recogniser: the Kitty graphics protocol.
+fn recognize(payload: &[u8]) -> Option<Event> {
     // Kitty graphics: APC G <options>;<payload> ST
-    let event = match payload.strip_prefix(b"G") {
-        Some(rest) => {
-            let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
-                Some(i) => (&rest[..i], &rest[i + 1..]),
-                None => (rest, &[][..]),
-            };
-            Event::KittyGraphics {
-                options: parse_kitty_options(opts_bytes),
-                payload: gpayload.to_vec(),
-            }
-        }
-        None => Event::UnknownApc(payload.to_vec()),
+    let rest = payload.strip_prefix(b"G")?;
+    let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, &[][..]),
     };
-    ParseResult::Event(event, consumed)
+    Some(Event::KittyGraphics {
+        options: parse_kitty_options(opts_bytes),
+        payload: gpayload.to_vec(),
+    })
 }

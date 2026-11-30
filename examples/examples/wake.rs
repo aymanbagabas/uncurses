@@ -17,8 +17,6 @@ fn main() -> io::Result<()> {
     terminal.make_raw()?;
     let result = (|| {
         let mut source = EventSource::new(terminal.input())?;
-        #[cfg(windows)]
-        source.set_vt_input(true);
         run(&mut source, &mut terminal.output())
     })();
     let restore = terminal.restore();

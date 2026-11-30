@@ -576,7 +576,10 @@ mod tests {
         write_bytes(&tx, b"\x1b\\");
         assert_eq!(
             next_blocking(&mut stream).unwrap().unwrap(),
-            Event::UnknownOsc(b"unfinished".to_vec()),
+            Event::Unknown {
+                kind: crate::event::SequenceKind::Osc,
+                bytes: b"unfinished".to_vec(),
+            },
         );
     }
 

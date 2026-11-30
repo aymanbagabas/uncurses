@@ -71,7 +71,7 @@ mod tty;
 
 pub use env::{Env, EnvList, ProcessEnv};
 pub use handle::Terminal;
-pub use raw::State;
+pub use raw::{State, has_vt_input};
 pub use size::Winsize;
 pub use stdio::{Stderr, StderrLock, Stdin, StdinLock, Stdout, StdoutLock, stderr, stdin, stdout};
 pub use tty::{TtyInput, TtyOutput};

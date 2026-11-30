@@ -65,7 +65,8 @@ fn main() -> std::io::Result<()> {
     // The replies arrive as ordinary events; the run loop records each one in
     // `caps`, and `resolve` reads `MOUSE_SGR_PIXEL` from it once the terminal
     // has answered.
-    let probe = Probe::default();
+    let mut probe = Probe::default();
+    probe.modes.push(Mode::MOUSE_SGR_PIXEL);
     let caps = probe.query_capabilities(&mut program, &[])?;
     // Seed the pixel size now, and refresh it on resize.
     program.request_window_pixel_size()?;

@@ -143,7 +143,15 @@ them as a string body. The Escape timeout then stops applying.
 OSC 52 replies stream through clipboard events with a separate idle timeout.
 See [clipboard replies]({{< relref "querying-the-terminal.md#read-a-clipboard-reply" >}})
 for recovery controls.
-Other string bodies wait for their terminator and must fit the input buffer.
+Known replies, such as drag and drop messages, wait for their terminator.
+An unknown string body of up to 4096 bytes arrives as one
+`Event::Unknown { kind, bytes }`. A longer unknown body streams through
+`StringStart { kind }`, `StringChunk(bytes)`, and `StringEnd { complete }`.
+A streamed string ends with `StringEnd { complete: false }` after two seconds
+without input. Use `EventSource::with_string_idle_timeout` or
+`set_string_idle_timeout` to change that timeout, and call
+`EventSource::end_string()` for explicit recovery.
+The `unknown_strings` example prints both forms and an idle timeout.
 
 The timeout passed to `EventSource::poll` limits the caller's wait.
 An incomplete buffered string remains available for subsequent reads.
@@ -151,7 +159,8 @@ An incomplete buffered string remains available for subsequent reads.
 A new Escape sequence also interrupts an unfinished CSI or control string.
 For buffered sequences with a body, the source reports the interrupted bytes
 as `Event::Unknown`, then decodes the new sequence.
-Clipboard streams instead emit `ClipboardEnd { complete: false }`.
+Clipboard and string streams instead emit `ClipboardEnd { complete: false }`
+or `StringEnd { complete: false }`.
 A trailing Escape in a string waits for another byte, so a split
 `ESC \` still terminates the string normally, including an empty string.
 

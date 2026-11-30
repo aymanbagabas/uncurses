@@ -123,7 +123,9 @@ cells. Once the record has the replies, it tells you which mode you got:
 use uncurses::ansi::mode::Mode;
 use uncurses::program::Probe;
 
-let mut caps = Probe::default().query_capabilities(&mut program, &[])?;
+let mut probe = Probe::default();
+probe.modes.push(Mode::MOUSE_SGR_PIXEL);
+let mut caps = probe.query_capabilities(&mut program, &[])?;
 // Later, after `caps.record(&event)` returned true in your read loop:
 let pixel_mode = caps.supports(Mode::MOUSE_SGR_PIXEL);
 ```

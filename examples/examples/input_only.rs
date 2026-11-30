@@ -12,7 +12,7 @@
 use std::io::{self, Write};
 
 use uncurses::event::{Event, EventSource, Key, KeyCode, KeyModifiers};
-use uncurses::terminal::Terminal;
+use uncurses::terminal::{Terminal, has_vt_input};
 
 fn main() -> io::Result<()> {
     // Raw mode delivers keystrokes byte-by-byte instead of line-buffered
@@ -21,13 +21,19 @@ fn main() -> io::Result<()> {
     term.make_raw()?;
 
     let mut events = EventSource::new(term.input())?;
-    #[cfg(windows)]
-    events.set_vt_input(true);
     let mut out = term.output();
 
     // In raw mode the terminal does not translate `\n` into a carriage
     // return, so every line ends with `\r\n`.
     write!(out, "Reading input. Press q or Ctrl-C to quit.\r\n")?;
+    // The source detects VT input from the console mode. Unix input is
+    // always VT bytes, so both values are true there.
+    write!(
+        out,
+        "VT input: terminal {}, source {}\r\n",
+        has_vt_input(&term.get_state()?),
+        events.vt_input()
+    )?;
     out.flush()?;
 
     let result = read_loop(&mut events, &mut out);
