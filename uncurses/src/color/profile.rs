@@ -15,7 +15,8 @@
 //! * `COLORTERM=truecolor|24bit|yes|true` upgrades to [`Profile::TrueColor`],
 //!   except inside `screen`.
 //! * `TERM_PROGRAM=Apple_Terminal` with major
-//!   `TERM_PROGRAM_VERSION >= 470` upgrades to [`Profile::TrueColor`].
+//!   `TERM_PROGRAM_VERSION >= 470` upgrades to [`Profile::TrueColor`], unless
+//!   `TERM` starts with `screen`.
 //! * `TERM=dumb` starts as [`Profile::Disabled`]; `*-256color` upgrades to
 //!   [`Profile::Ansi256`]; `*-direct` upgrades to [`Profile::TrueColor`];
 //!   selected known true-color terminal names are recognized by substring.
@@ -194,9 +195,9 @@ fn env_color_profile(env: &dyn Env, term: &str) -> Profile {
         return Profile::TrueColor;
     }
 
-    // Terminal.app added direct-color support in version 470. Profile
-    // detection applies the upgrade before TTY and NO_COLOR clamps.
-    if apple_terminal_supports_truecolor(env) {
+    // Screen can inherit these variables from its outer Terminal.app, so
+    // they do not establish whether the screen session supports true color.
+    if !term.starts_with("screen") && apple_terminal_supports_truecolor(env) {
         return Profile::TrueColor;
     }
 
@@ -223,9 +224,9 @@ fn env_color_profile(env: &dyn Env, term: &str) -> Profile {
         return Profile::TrueColor;
     }
 
-    // COLORTERM upgrades to TrueColor, except inside screen which
-    // doesn't propagate it. Modern tmux (3.2+) forwards COLORTERM to
-    // its panes, so we honour it there.
+    // Screen can inherit COLORTERM from its outer terminal, so it does not
+    // establish the screen session's color support. Modern tmux (3.2+)
+    // forwards COLORTERM to its panes.
     if colorterm_says_truecolor(env) && !term.starts_with("screen") {
         return Profile::TrueColor;
     }
@@ -376,7 +377,6 @@ mod tests {
     #[test]
     fn colorterm_does_not_upgrade_inside_screen() {
         let e = env(&[("TERM", "screen-256color"), ("COLORTERM", "truecolor")]);
-        // screen does not forward COLORTERM-derived TrueColor.
         let p = Profile::detect_from(&e, true);
         assert!(p < Profile::TrueColor);
     }
@@ -402,6 +402,22 @@ mod tests {
                 ("TERM_PROGRAM_VERSION", version),
             ]);
             assert_eq!(Profile::detect_from(&e, true), expected, "{version}");
+        }
+    }
+
+    #[test]
+    fn apple_terminal_hint_respects_screen_terminal_type() {
+        for (term, expected) in [
+            ("screen-256color", Profile::Ansi256),
+            ("screen", Profile::Ansi256),
+            ("screen-direct", Profile::TrueColor),
+        ] {
+            let e = env(&[
+                ("TERM", term),
+                ("TERM_PROGRAM", "Apple_Terminal"),
+                ("TERM_PROGRAM_VERSION", "470"),
+            ]);
+            assert_eq!(Profile::detect_from(&e, true), expected, "TERM={term}");
         }
     }
 
