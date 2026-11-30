@@ -109,7 +109,7 @@ request drops that F3. `caps.record` ignores it during a capability batch.
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
   `Ok(true)` with a read to remove the event.
 - `probe.query_capabilities(&mut program, &[])` writes requests without waiting
-  for replies and returns an empty `Capabilities` record. Pass every event from
+  for replies and returns a `Capabilities` record. Pass every event from
   the loop, sync or async, to `caps.record(&ev)`; the event stays with the
   application. `record` returns `true` at the batch's final Primary DA reply.
   Bound a dedicated wait with `poll_event`; a terminal can ignore a query. Drain
@@ -244,6 +244,12 @@ For task state, progress, and child records, use the
 `examples/examples/program_status.rs`. Supporting terminals choose how to
 display reports. Check the guide before assuming that a terminal supports them.
 
+To let a terminal bring the program back after it restarts, use the
+[program-resume guide](https://uncurses.org/docs/guides/program-resume/) and
+`examples/examples/program_resume.rs`. Put the state the program needs in the
+resume command, clear the record only when the user ends the program, and remove
+`OSC7577_TOKEN` from the environment of child processes.
+
 ## Where to look next
 
 Example paths in this skill refer to the
@@ -264,6 +270,7 @@ revision before reading an example. From an uncurses checkout, run
 - **Styling:** `styles.rs`, `gradient.rs`
 - **Raw drag and drop:** `drag_drop.rs`
 - **Program status:** `program_status.rs`
+- **Program resume:** `program_resume.rs`
 
 Use public `program`, `screen`, and `event` APIs. The `renderer`,
 `event::decode`, and `event::poll` modules are internal. Check the source or

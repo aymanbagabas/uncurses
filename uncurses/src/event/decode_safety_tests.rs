@@ -15,7 +15,7 @@
 //!
 //! ## Gotchas
 //!
-//! Adjacent paste or clipboard chunks are merged before comparison because
+//! Adjacent paste, clipboard, or string chunks are merged before comparison because
 //! chunk granularity is not semantic; reassembled bytes are.
 #![cfg(test)]
 
@@ -52,7 +52,8 @@ pub(super) fn normalize(events: Vec<Event>) -> Vec<Event> {
     for ev in events {
         match (out.last_mut(), ev) {
             (Some(Event::PasteChunk(prev)), Event::PasteChunk(bytes))
-            | (Some(Event::ClipboardChunk(prev)), Event::ClipboardChunk(bytes)) => {
+            | (Some(Event::ClipboardChunk(prev)), Event::ClipboardChunk(bytes))
+            | (Some(Event::StringChunk(prev)), Event::StringChunk(bytes)) => {
                 prev.extend(bytes);
             }
             (_, ev) => out.push(ev),

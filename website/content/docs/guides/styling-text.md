@@ -3,10 +3,9 @@ title: "Styling text"
 weight: 3
 ---
 
-Every bit of text you draw carries a `Style`: foreground and background color,
-attributes like bold and italic, and an underline shape and color.
-You build a style with chained methods and hand it to whatever
-paints the text.
+Every bit of text you draw can carry a visual `Style`: foreground and
+background color, attributes like bold and italic, and an underline shape and
+color. A `Pen` can also carry a shared OSC 8 link.
 
 ## Building a style
 
@@ -71,8 +70,8 @@ screen.set_color_profile(Profile::Ansi256);
 
 ## Painting styled text
 
-On a `Screen`, `TextBuffer`, or any other `TextSurface`, pass the style as the
-third argument to `set_str`:
+On a `Screen`, `TextBuffer`, or any other `TextSurface`, pass a `Style` or
+`Pen` value as the third argument to `set_str`:
 
 ```rust
 use uncurses::screen::Screen;
@@ -89,6 +88,9 @@ screen.set_str((2, 3), "be careful", warning);
 
 `set_str` paints the text literally: the style applies to the whole run, and any
 escape sequences in the string are drawn as visible characters, not interpreted.
+Use [`Pen`](/api/uncurses/text/struct.Pen.html) when the whole run also needs
+a hyperlink. The `styles` example shows both cell-level links and linked text
+painting.
 
 ## Inline escapes with a Painter
 
@@ -176,8 +178,14 @@ buffer.encode(&mut output).unwrap();
 `Link::params` holds the OSC 8 parameter string, usually empty.
 `id=docs` lets capable terminals group separate runs as one link.
 `Painter` parses OSC 8 in strings, as the second row shows.
-An SGR reset preserves the active link until an OSC 8 close sequence.
-Each paint call starts without a link.
+Each call starts with the link from its base `Pen`.
+An inline OSC 8 link replaces the active link, and an OSC 8 close clears it.
+An SGR reset preserves the active link.
+
+For text without inline escapes, pass a `Pen` value to `set_str` or another
+text painting method. It applies the visual style and shared link to each
+painted cell. Build it with `Pen::new().with_style(docs).with_link(link)`.
+Truncation methods accept separate pens for the main text and tail.
 
 ## Styling plain output
 

@@ -3,7 +3,8 @@
 //! Run with `cargo run -p examples --example session_state`.
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
 //! `b` to switch buffers, `r` to request reports, and `q` to exit.
-//! Reports appear as ordinary events. Unsupported queries need no reply.
+//! The probe selects resize, Backarrow, and Kitty keyboard queries. The screen
+//! also shows the mode queries sent and support reported by Primary DA.
 
 use std::io;
 
@@ -11,16 +12,26 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::{Capabilities, Probe, Program};
+use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
-    program.init()?;
+    program.init_with(ProgramOptions {
+        bracketed_paste: true,
+        ..ProgramOptions::new()
+    })?;
     program.enter_alt_screen()?;
     program.autoresize()?;
-    let probe = Probe::default();
+    let probe = Probe {
+        modes: vec![Mode::IN_BAND_RESIZE, Mode::BACKARROW_KEY],
+        kitty_keyboard: true,
+        grapheme_clusters: true,
+        in_band_resize: true,
+        synchronized_output: true,
+        ..Probe::new()
+    };
     let mut reports = Capabilities::default();
     let mut waiting_for_reports = false;
     loop {
@@ -37,7 +48,17 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             format!("keyboard: {keyboard}"),
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
             format!("reported keyboard: {:?}", reports.kitty_keyboard()),
+            format!("queried modes: {:?}", reports.queried_modes()),
             format!("reported resize: {:?}", reports.mode(Mode::IN_BAND_RESIZE)),
+            format!(
+                "reported Backarrow: {:?}",
+                reports.mode(Mode::BACKARROW_KEY)
+            ),
+            format!(
+                "DA1 reports Sixel: {}, clipboard write: {}",
+                reports.sixel(),
+                reports.clipboard_write()
+            ),
             if waiting_for_reports {
                 "reports: waiting for terminal".to_owned()
             } else {

@@ -4,8 +4,9 @@
 //! not decide how many cells a string occupies. `TextSurface` adds that policy
 //! layer. Implementors provide a [width mode](TextSurface::width_mode) and
 //! [East-Asian Ambiguous policy](TextSurface::eaw_wide); the default `set_str`
-//! family segments the input into grapheme clusters and paints each with the
-//! given style.
+//! family segments the input into grapheme clusters and paints each with a
+//! [`Pen`] value. A [`Style`](crate::style::Style) converts directly to
+//! `Pen` when text has no link.
 //!
 //! The default methods paint text **literally**: inline SGR (`CSI … m`) and
 //! OSC 8 hyperlink sequences are not interpreted, so they are segmented and
@@ -18,17 +19,15 @@
 //! accept any text-capable destination:
 //!
 //! ```rust,ignore
-//! fn label(surface: &mut impl TextSurface, at: Position, text: &str, style: Style) {
-//!     surface.set_str(at, text, style);
+//! fn label(surface: &mut impl TextSurface, at: Position, text: &str, pen: Pen) {
+//!     surface.set_str(at, text, pen);
 //! }
 //! ```
 
+use super::{Pen, WidthMode, WrapMode, grapheme_cells};
 use crate::buffer::SurfaceMut;
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, overruns};
-use crate::style::Style;
-
-use super::{WidthMode, WrapMode, grapheme_cells};
 
 /// A [`SurfaceMut`] with a text-measurement policy and string-painting helpers.
 ///
@@ -38,7 +37,7 @@ use super::{WidthMode, WrapMode, grapheme_cells};
 /// controls East-Asian Ambiguous code points.
 ///
 /// The default `set_str` family paints text literally: each grapheme cluster is
-/// drawn with the given style and inline SGR / OSC 8 escapes are not
+/// drawn with the given [`Pen`] value and inline SGR / OSC 8 escapes are not
 /// interpreted. Use [`Painter`](super::Painter), which is itself a
 /// `TextSurface`, to parse inline style and hyperlink escapes. Newline and
 /// carriage return move the paint cursor within the active clip rectangle.
@@ -63,7 +62,7 @@ pub trait TextSurface: SurfaceMut {
 
     /// Paint `s` at `pos`, clipped to the surface bounds.
     ///
-    /// Every cell painted gets `style`. This default implementation paints
+    /// Every cell painted gets `pen`. This default implementation paints
     /// *literally*: escape sequences in `s` are drawn as visible characters,
     /// not interpreted. For SGR/OSC 8-aware painting that turns inline escapes
     /// into styling, wrap the surface in a [`Painter`](super::Painter). Newline
@@ -76,7 +75,7 @@ pub trait TextSurface: SurfaceMut {
     ///
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 string to paint. Escape sequences are drawn literally.
-    /// * `style` — style applied to every cell painted in this call.
+    /// * `pen` — visual style and optional hyperlink for painted cells.
     ///
     /// # Returns
     ///
@@ -92,9 +91,10 @@ pub trait TextSurface: SurfaceMut {
     ///
     /// Use [`set_str_wrap`](Self::set_str_wrap) when text should continue on
     /// following rows instead of truncating at the right edge.
-    fn set_str(&mut self, pos: impl Into<Position>, s: &str, style: impl Into<Style>) -> Position {
+    fn set_str(&mut self, pos: impl Into<Position>, s: &str, pen: impl Into<Pen>) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let clip = self.bounds();
+        let pen = pen.into();
         paint_literal(
             self,
             pos.into(),
@@ -103,7 +103,7 @@ pub trait TextSurface: SurfaceMut {
             WrapMode::Truncate,
             mode,
             eaw,
-            &style.into(),
+            &pen,
         )
     }
 
@@ -120,7 +120,7 @@ pub trait TextSurface: SurfaceMut {
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 string to paint.
     /// * `wrap` — wrapping policy at the right edge.
-    /// * `style` — initial style for painted cells.
+    /// * `pen` — visual style and optional hyperlink for painted cells.
     ///
     /// # Returns
     ///
@@ -135,11 +135,12 @@ pub trait TextSurface: SurfaceMut {
         pos: impl Into<Position>,
         s: &str,
         wrap: WrapMode,
-        style: impl Into<Style>,
+        pen: impl Into<Pen>,
     ) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let clip = self.bounds();
-        paint_literal(self, pos.into(), clip, s, wrap, mode, eaw, &style.into())
+        let pen = pen.into();
+        paint_literal(self, pos.into(), clip, s, wrap, mode, eaw, &pen)
     }
 
     /// Paint `s` inside `rect`, clipped to the surface bounds.
@@ -154,7 +155,7 @@ pub trait TextSurface: SurfaceMut {
     ///
     /// * `rect` — clipping rectangle and starting origin.
     /// * `s` — UTF-8 string to paint.
-    /// * `style` — initial style for painted cells.
+    /// * `pen` — visual style and optional hyperlink for painted cells.
     ///
     /// # Returns
     ///
@@ -164,15 +165,11 @@ pub trait TextSurface: SurfaceMut {
     /// # Errors and panics
     ///
     /// This method does not return errors and does not intentionally panic.
-    fn set_str_rect(
-        &mut self,
-        rect: impl Into<Rect>,
-        s: &str,
-        style: impl Into<Style>,
-    ) -> Position {
+    fn set_str_rect(&mut self, rect: impl Into<Rect>, s: &str, pen: impl Into<Pen>) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let rect = rect.into();
         let clip = rect.intersection(self.bounds());
+        let pen = pen.into();
         paint_literal(
             self,
             rect.position(),
@@ -181,7 +178,7 @@ pub trait TextSurface: SurfaceMut {
             WrapMode::Truncate,
             mode,
             eaw,
-            &style.into(),
+            &pen,
         )
     }
 
@@ -196,7 +193,7 @@ pub trait TextSurface: SurfaceMut {
     /// * `rect` — clipping rectangle and starting origin.
     /// * `s` — UTF-8 string to paint.
     /// * `wrap` — wrapping policy at the rectangle's right edge.
-    /// * `style` — initial style for painted cells.
+    /// * `pen` — visual style and optional hyperlink for painted cells.
     ///
     /// # Returns
     ///
@@ -211,21 +208,13 @@ pub trait TextSurface: SurfaceMut {
         rect: impl Into<Rect>,
         s: &str,
         wrap: WrapMode,
-        style: impl Into<Style>,
+        pen: impl Into<Pen>,
     ) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let rect = rect.into();
         let clip = rect.intersection(self.bounds());
-        paint_literal(
-            self,
-            rect.position(),
-            clip,
-            s,
-            wrap,
-            mode,
-            eaw,
-            &style.into(),
-        )
+        let pen = pen.into();
+        paint_literal(self, rect.position(), clip, s, wrap, mode, eaw, &pen)
     }
 
     /// Paint `s` at `pos`, truncating with a `tail` indicator on overflow.
@@ -235,7 +224,7 @@ pub trait TextSurface: SurfaceMut {
     /// at the right edge. Painting resumes on the next row if `s` continues
     /// past a newline, so a multi-line `s` can stamp one tail per overflowing
     /// row. The tail appears only on rows that actually overflow. `tail` is
-    /// painted literally with `tail_style`; `s` uses `s_style`. Use
+    /// painted literally with `tail_pen`; `s` uses `s_pen`. Use
     /// [`Painter`](super::Painter) to interpret inline escapes in either
     /// string. A tail wider than the surface is dropped in favor of a hard
     /// truncate.
@@ -244,9 +233,9 @@ pub trait TextSurface: SurfaceMut {
     ///
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 string to paint.
-    /// * `s_style` — style for the main text.
+    /// * `s_pen` — visual style and optional hyperlink for the main text.
     /// * `tail` — truncation indicator, painted when `s` overflows.
-    /// * `tail_style` — starting style for the tail.
+    /// * `tail_pen` — visual style and optional hyperlink for the tail.
     ///
     /// # Returns
     ///
@@ -260,20 +249,22 @@ pub trait TextSurface: SurfaceMut {
         &mut self,
         pos: impl Into<Position>,
         s: &str,
-        s_style: impl Into<Style>,
+        s_pen: impl Into<Pen>,
         tail: &str,
-        tail_style: impl Into<Style>,
+        tail_pen: impl Into<Pen>,
     ) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let clip = self.bounds();
+        let s_pen = s_pen.into();
+        let tail_pen = tail_pen.into();
         paint_literal_truncate(
             self,
             pos.into(),
             clip,
             s,
-            &s_style.into(),
+            &s_pen,
             tail,
-            &tail_style.into(),
+            &tail_pen,
             mode,
             eaw,
         )
@@ -289,9 +280,9 @@ pub trait TextSurface: SurfaceMut {
     ///
     /// * `rect` — clipping rectangle and starting origin.
     /// * `s` — UTF-8 string to paint.
-    /// * `s_style` — style for the main text.
+    /// * `s_pen` — visual style and optional hyperlink for the main text.
     /// * `tail` — truncation indicator, painted when `s` overflows.
-    /// * `tail_style` — starting style for the tail.
+    /// * `tail_pen` — visual style and optional hyperlink for the tail.
     ///
     /// # Returns
     ///
@@ -305,21 +296,23 @@ pub trait TextSurface: SurfaceMut {
         &mut self,
         rect: impl Into<Rect>,
         s: &str,
-        s_style: impl Into<Style>,
+        s_pen: impl Into<Pen>,
         tail: &str,
-        tail_style: impl Into<Style>,
+        tail_pen: impl Into<Pen>,
     ) -> Position {
         let (mode, eaw) = (self.width_mode(), self.eaw_wide());
         let rect = rect.into();
         let clip = rect.intersection(self.bounds());
+        let s_pen = s_pen.into();
+        let tail_pen = tail_pen.into();
         paint_literal_truncate(
             self,
             rect.position(),
             clip,
             s,
-            &s_style.into(),
+            &s_pen,
             tail,
-            &tail_style.into(),
+            &tail_pen,
             mode,
             eaw,
         )
@@ -392,12 +385,12 @@ pub trait TextSurface: SurfaceMut {
 /// measured cell width.
 struct LiteralTail<'a> {
     text: &'a str,
-    style: &'a Style,
+    pen: &'a Pen,
     width: u16,
 }
 
 /// Paint `s` literally, clipped to `clip`, with `wrap` behavior at the right
-/// edge. Each grapheme cluster is drawn with `style`; inline escapes are not
+/// edge. Each grapheme cluster is drawn with `pen`; inline escapes are not
 /// interpreted (they are segmented and drawn like any other text). Newline and
 /// carriage return reposition within `clip`.
 #[allow(clippy::too_many_arguments)]
@@ -409,7 +402,7 @@ fn paint_literal<S: SurfaceMut + ?Sized>(
     wrap: WrapMode,
     mode: WidthMode,
     eaw_wide: bool,
-    style: &Style,
+    pen: &Pen,
 ) -> Position {
     let width = if matches!(s.as_bytes(), [b' '..=b'~']) {
         1
@@ -421,17 +414,18 @@ fn paint_literal<S: SurfaceMut + ?Sized>(
         }
     };
     if width > 0 && clip.contains(start) && !overruns(start.x, u16::from(width), clip.right()) {
-        let cell = Cell::new(s, width).with_style(style);
+        let mut cell = Cell::new(s, width).with_style(pen.style);
+        cell.set_link(pen.link.clone());
         target.set_cell(start, &cell);
         return Position::new(start.x + u16::from(width), start.y);
     }
-    paint_literal_inner(target, start, clip, s, wrap, mode, eaw_wide, style, None)
+    paint_literal_inner(target, start, clip, s, wrap, mode, eaw_wide, pen, None)
 }
 
 /// Paint `s` literally with [`WrapMode::Truncate`], stamping `tail` on overflow.
 ///
-/// The main text is drawn with `s_style`; the tail is drawn with
-/// `tail_style`. The tail is dropped (hard truncate) when it is empty or wider
+/// The main text is drawn with `s_pen`; the tail is drawn with
+/// `tail_pen`. The tail is dropped (hard truncate) when it is empty or wider
 /// than the clip.
 #[allow(clippy::too_many_arguments)]
 fn paint_literal_truncate<S: SurfaceMut + ?Sized>(
@@ -439,9 +433,9 @@ fn paint_literal_truncate<S: SurfaceMut + ?Sized>(
     start: Position,
     clip: Rect,
     s: &str,
-    s_style: &Style,
+    s_pen: &Pen,
     tail_text: &str,
-    tail_style: &Style,
+    tail_pen: &Pen,
     mode: WidthMode,
     eaw_wide: bool,
 ) -> Position {
@@ -455,7 +449,7 @@ fn paint_literal_truncate<S: SurfaceMut + ?Sized>(
     } else {
         Some(LiteralTail {
             text: tail_text,
-            style: tail_style,
+            pen: tail_pen,
             width: tail_w,
         })
     };
@@ -467,7 +461,7 @@ fn paint_literal_truncate<S: SurfaceMut + ?Sized>(
         WrapMode::Truncate,
         mode,
         eaw_wide,
-        s_style,
+        s_pen,
         tail,
     )
 }
@@ -481,7 +475,7 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
     wrap: WrapMode,
     mode: WidthMode,
     eaw_wide: bool,
-    style: &Style,
+    pen: &Pen,
     tail: Option<LiteralTail<'_>>,
 ) -> Position {
     if clip.is_empty() {
@@ -543,7 +537,8 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
             }
         }
         if clip.contains(Position::new(x, y)) {
-            let cell = Cell::new(cluster, cw).with_style(style);
+            let mut cell = Cell::new(cluster, cw).with_style(pen.style);
+            cell.set_link(pen.link.clone());
             target.set_cell(Position::new(x, y), &cell);
         }
         x += w;
@@ -571,7 +566,7 @@ fn stamp_literal_tail<S: SurfaceMut + ?Sized>(
         WrapMode::Truncate,
         mode,
         eaw_wide,
-        tail.style,
+        tail.pen,
         None,
     );
 }
@@ -581,7 +576,8 @@ mod tests {
     use super::*;
     use crate::buffer::{Buffer, Surface, TextBuffer};
     use crate::color::Color;
-    use crate::style::Style;
+    use crate::style::{Link, Style};
+    use std::sync::Arc;
 
     #[test]
     fn matching_text_creates_a_local_override_on_read_through_surfaces() {
@@ -697,7 +693,7 @@ mod tests {
                                     wrap,
                                     mode,
                                     eaw,
-                                    &style,
+                                    &Pen::from(style),
                                 );
                                 let general_end = paint_literal_inner(
                                     &mut general,
@@ -707,7 +703,7 @@ mod tests {
                                     wrap,
                                     mode,
                                     eaw,
-                                    &style,
+                                    &Pen::from(style),
                                     None,
                                 );
                                 assert_eq!(fast_end, general_end, "{text:?}, {start:?}, {mode:?}");
@@ -751,6 +747,78 @@ mod tests {
         assert_eq!(cell.content(), "x");
         assert_eq!(cell.style(), Style::EMPTY);
         assert!(cell.link().is_none());
+    }
+
+    #[test]
+    fn paint_links_wrapped_cells_and_keeps_tail_link_independent() {
+        let text_link = Arc::new(Link {
+            url: "https://example.test/text".into(),
+            params: "id=text".into(),
+        });
+        let text_paint = Pen::new()
+            .with_style(Style::new().fg(Color::Green).underline())
+            .with_link(text_link.clone());
+        let mut buffer = TextBuffer::new(3, 2);
+        buffer.set_str_wrap((0, 0), "ab界c", WrapMode::Wrap, text_paint.clone());
+
+        for pos in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 1)] {
+            assert_eq!(buffer.cell(pos.into()).unwrap().link(), Some(&text_link));
+        }
+        assert!(buffer.cell((1, 1).into()).unwrap().is_continuation());
+        assert!(Arc::ptr_eq(
+            buffer.cell((0, 1).into()).unwrap().link().unwrap(),
+            buffer.cell((1, 1).into()).unwrap().link().unwrap()
+        ));
+        assert_eq!(
+            buffer.cell((0, 1).into()).unwrap().style(),
+            text_paint.style
+        );
+
+        let tail_link = Arc::new(Link {
+            url: "https://example.test/tail".into(),
+            params: String::new(),
+        });
+        let mut buffer = TextBuffer::new(3, 1);
+        buffer.set_str_truncate(
+            (0, 0),
+            "abcdef",
+            text_paint,
+            ".",
+            Pen::new()
+                .with_style(Style::new().fg(Color::Red))
+                .with_link(tail_link.clone()),
+        );
+        assert_eq!(buffer.cell((0, 0).into()).unwrap().link(), Some(&text_link));
+        assert_eq!(buffer.cell((1, 0).into()).unwrap().link(), Some(&text_link));
+        assert_eq!(buffer.cell((2, 0).into()).unwrap().link(), Some(&tail_link));
+        assert_eq!(buffer.cell((2, 0).into()).unwrap().content(), ".");
+    }
+
+    #[test]
+    fn link_values_convert_into_text_paints() {
+        let mut buffer = TextBuffer::new(2, 1);
+        buffer.set_str(
+            (0, 0),
+            "a",
+            Link {
+                url: "https://example.test/owned".into(),
+                params: String::new(),
+            },
+        );
+        let shared_link = Arc::new(Link {
+            url: "https://example.test/shared".into(),
+            params: String::new(),
+        });
+        buffer.set_str((1, 0), "b", shared_link.clone());
+
+        assert_eq!(
+            buffer.cell((0, 0).into()).unwrap().link().unwrap().url,
+            "https://example.test/owned"
+        );
+        assert!(Arc::ptr_eq(
+            buffer.cell((1, 0).into()).unwrap().link().unwrap(),
+            &shared_link
+        ));
     }
 
     /// `right()` is exclusive and saturates at `u16::MAX`, so a row that ends

@@ -19,14 +19,14 @@
 //!
 //! ## Style and hyperlink state
 //!
-//! Each paint call takes a base [`Style`]. Inline SGR and OSC 8 sequences in
-//! the input build a separate pen as the string is scanned, and each cell is
-//! that pen inherited onto the base: the pen's own fields win, the base fills
-//! anything the pen leaves unset. An inline reset (`\x1b[0m`) clears the pen,
-//! so cells after it fall back to the base rather than to the terminal default.
-//! SGR resets preserve the active OSC 8 link. An OSC 8 close clears it.
+//! Each paint call takes a base [`Pen`]. Inline SGR sequences build a visual
+//! style as the string is scanned, and each cell inherits it onto the base
+//! style. Inline fields win, and the base fills any unset fields. An inline
+//! reset (`\x1b[0m`) clears the inline style, so later cells use the base.
+//! The base link applies until an inline OSC 8 sequence changes it. SGR resets
+//! preserve the active link, and an OSC 8 close clears it.
 //! The painter keeps no style of its own between calls: every call starts with
-//! an empty pen over the base it is given, so calls are independent.
+//! an empty inline style over the base pen, so calls are independent.
 //!
 //! ## Cells, clipping, and wrapping
 //!
@@ -69,16 +69,16 @@ use crate::cell::Cell;
 use crate::layout::{Position, Rect, overruns};
 use crate::style::{Style, read_style};
 
-use super::{TextSurface, WidthMode, WrapMode};
+use super::{Pen, TextSurface, WidthMode, WrapMode};
 
 /// Paint styled strings into a [`TextSurface`].
 ///
 /// The painter snapshots its target's [`WidthMode`] and `eaw_wide` policy at
 /// construction, both fixed for the painter's lifetime. It holds no style of
-/// its own: each paint call starts with an empty pen over the base style it is
-/// given, parses the input's inline SGR and OSC 8 sequences into that pen, and
-/// writes each cell as the pen inherited onto the base. Text is written into
-/// the borrowed target surface; dropping a painter has no side effects.
+/// its own: each paint call starts with an empty SGR pen and the base link from
+/// its [`Pen`] value. It parses inline SGR and OSC 8 sequences, then writes
+/// each cell with the inherited visual style and active link. Text is written
+/// into the borrowed target surface; dropping a painter has no side effects.
 pub struct Painter<'s, S: TextSurface + ?Sized> {
     target: &'s mut S,
     /// Width measurement policy, snapshotted from the target at construction.
@@ -121,9 +121,9 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         start: Position,
         clip: Rect,
         s: &str,
-        s_style: Style,
+        s_pen: Pen,
         tail_text: &str,
-        tail_style: Style,
+        tail_pen: Pen,
     ) -> Position {
         if clip.is_empty() {
             return start;
@@ -134,15 +134,15 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         } else {
             Some(Tail {
                 text: tail_text,
-                style: &tail_style,
+                pen: &tail_pen,
                 width: tail_w,
             })
         };
-        self.paint_inner(start, clip, s, WrapMode::Truncate, tail, s_style)
+        self.paint_inner(start, clip, s, WrapMode::Truncate, tail, &s_pen)
     }
 
     /// Stamp `tail` over the trailing `tail.width` columns of row `y`, ending
-    /// at `clip`'s right edge, painted with the tail's starting style.
+    /// at `clip`'s right edge, painted with the tail's pen.
     fn paint_tail(&mut self, tail: Tail<'_>, clip: Rect, y: u16) {
         let tail_x = clip.right().saturating_sub(tail.width);
         let sub = Rect::new(tail_x, y, tail.width, 1).intersection(clip);
@@ -152,7 +152,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
             tail.text,
             WrapMode::Truncate,
             None,
-            *tail.style,
+            tail.pen,
         );
     }
 
@@ -162,9 +162,9 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         clip: Rect,
         s: &str,
         wrap: WrapMode,
-        style: Style,
+        pen: Pen,
     ) -> Position {
-        self.paint_inner(start, clip, s, wrap, None, style)
+        self.paint_inner(start, clip, s, wrap, None, &pen)
     }
 
     fn paint_inner(
@@ -174,7 +174,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         s: &str,
         wrap: WrapMode,
         tail: Option<Tail<'_>>,
-        base: Style,
+        base: &Pen,
     ) -> Position {
         if clip.is_empty() {
             return start;
@@ -185,14 +185,13 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         }
         let mut x = start.x;
         let mut y = start.y;
-        // `pen` accumulates the inline SGR/OSC 8 state, starting empty; an
-        // inline reset clears it, so the cells after a reset fall back to
-        // `base`. `pending` is the cell currently being built: its origin,
-        // text, and width. A trailing zero-width grapheme (a combining mark)
-        // joins it instead of starting a new cell, so the cell is held until
-        // the next non-zero-width token finalizes it.
+        // `pen` accumulates inline SGR state, starting empty; an inline reset
+        // clears it, so later cells fall back to `base.style`. `link` starts
+        // from the base and changes only for inline OSC 8 sequences. `pending`
+        // holds the cell being built, including its origin, text, and width.
+        // Zero-width clusters join it before the next cell starts.
         let mut pen = Style::default();
-        let mut link = None;
+        let mut link = base.link.clone();
         let mut pending: Option<(u16, u16, String, u8)> = None;
         // Truncation is per row: once a row overflows, clusters are dropped
         // until `\n` or `\r` puts the cursor back inside the clip. Escapes
@@ -207,7 +206,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
                 && let Some((px, py, content, w)) = pending.take()
                 && clip.contains(Position::new(px, py))
             {
-                let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
+                let mut cell = Cell::new(&content, w).with_style(pen.inherit(base.style));
                 cell.set_link(link.clone());
                 self.target.set_cell(Position::new(px, py), &cell);
             }
@@ -298,7 +297,7 @@ impl<'s, S: TextSurface + ?Sized> Painter<'s, S> {
         if let Some((px, py, content, w)) = pending.take()
             && clip.contains(Position::new(px, py))
         {
-            let mut cell = Cell::new(&content, w).with_style(pen.inherit(base));
+            let mut cell = Cell::new(&content, w).with_style(pen.inherit(base.style));
             cell.set_link(link);
             self.target.set_cell(Position::new(px, py), &cell);
         }
@@ -367,10 +366,9 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
 
     /// Paint `s` starting at `pos`, clipped to the target bounds.
     ///
-    /// The painter's running [`Style`] takes precedence and inherits any unset
-    /// fields from `style`, so the running style carries across calls and
-    /// `style` only fills in what it has not set. Inline SGR and OSC 8 sequences
-    /// then update the running style as the input is processed. Newline advances
+    /// Inline SGR state inherits unset fields from `pen.style`, and the
+    /// optional link applies until an inline OSC 8 sequence changes it. Each
+    /// call starts from its own pen. Newline advances
     /// to the next row at the bounds' left edge; carriage return returns to that
     /// left edge on the current row. Right-edge behavior is
     /// [`WrapMode::Truncate`].
@@ -379,7 +377,7 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     ///
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 input string.
-    /// * `style` — base style the running style inherits unset fields from.
+    /// * `pen` — base visual style and optional link for painted cells.
     ///
     /// # Returns
     ///
@@ -389,9 +387,9 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     /// # Errors and panics
     ///
     /// This method does not return errors and does not intentionally panic.
-    fn set_str(&mut self, pos: impl Into<Position>, s: &str, style: impl Into<Style>) -> Position {
+    fn set_str(&mut self, pos: impl Into<Position>, s: &str, pen: impl Into<Pen>) -> Position {
         let clip = self.target.bounds();
-        self.paint(pos.into(), clip, s, WrapMode::default(), style.into())
+        self.paint(pos.into(), clip, s, WrapMode::default(), pen.into())
     }
 
     /// Paint `s` starting at `pos` with explicit wrapping behavior.
@@ -406,7 +404,7 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 input string.
     /// * `wrap` — right-edge behavior for non-zero-width clusters.
-    /// * `style` — initial style for this call.
+    /// * `pen` — base visual style and optional link for this call.
     ///
     /// # Returns
     ///
@@ -421,10 +419,10 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
         pos: impl Into<Position>,
         s: &str,
         wrap: WrapMode,
-        style: impl Into<Style>,
+        pen: impl Into<Pen>,
     ) -> Position {
         let clip = self.target.bounds();
-        self.paint(pos.into(), clip, s, wrap, style.into())
+        self.paint(pos.into(), clip, s, wrap, pen.into())
     }
 
     /// Paint `s` into `rect`, clipped to `rect ∩ target.bounds()`.
@@ -437,7 +435,7 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     ///
     /// * `rect` — origin and clipping rectangle.
     /// * `s` — UTF-8 input string.
-    /// * `style` — initial style for this call.
+    /// * `pen` — base visual style and optional link for this call.
     ///
     /// # Returns
     ///
@@ -447,15 +445,10 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     /// # Errors and panics
     ///
     /// This method does not return errors and does not intentionally panic.
-    fn set_str_rect(
-        &mut self,
-        rect: impl Into<Rect>,
-        s: &str,
-        style: impl Into<Style>,
-    ) -> Position {
+    fn set_str_rect(&mut self, rect: impl Into<Rect>, s: &str, pen: impl Into<Pen>) -> Position {
         let rect = rect.into();
         let clip = rect.intersection(self.target.bounds());
-        self.paint(rect.position(), clip, s, WrapMode::default(), style.into())
+        self.paint(rect.position(), clip, s, WrapMode::default(), pen.into())
     }
 
     /// Paint `s` into `rect` with explicit wrapping behavior.
@@ -469,7 +462,7 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     /// * `rect` — origin and clipping rectangle.
     /// * `s` — UTF-8 input string.
     /// * `wrap` — right-edge behavior for non-zero-width clusters.
-    /// * `style` — initial style for this call.
+    /// * `pen` — base visual style and optional link for this call.
     ///
     /// # Returns
     ///
@@ -484,11 +477,11 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
         rect: impl Into<Rect>,
         s: &str,
         wrap: WrapMode,
-        style: impl Into<Style>,
+        pen: impl Into<Pen>,
     ) -> Position {
         let rect = rect.into();
         let clip = rect.intersection(self.target.bounds());
-        self.paint(rect.position(), clip, s, wrap, style.into())
+        self.paint(rect.position(), clip, s, wrap, pen.into())
     }
 
     /// Paint `s` starting at `pos`, truncating with a `tail` indicator.
@@ -501,7 +494,7 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     /// The tail appears only on rows that actually overflow; a row that fits
     /// is left untouched.
     ///
-    /// `tail` is painted with `tail_style` as its starting style and may carry
+    /// `tail` is painted with `tail_pen` and may carry
     /// its own inline escape sequences, so it can be a single glyph (`"…"`), a
     /// word (`" more"`), or a multi-style span. If the tail is wider than the
     /// available space, it is dropped and the text is hard-truncated instead.
@@ -510,9 +503,9 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     ///
     /// * `pos` — starting cell position.
     /// * `s` — UTF-8 string to paint.
-    /// * `s_style` — starting style for the main text; inline escapes can change it.
+    /// * `s_pen` — base pen for the main text; inline escapes can change it.
     /// * `tail` — truncation indicator, painted when `s` overflows.
-    /// * `tail_style` — starting style for the tail.
+    /// * `tail_pen` — base pen for the tail.
     ///
     /// # Returns
     ///
@@ -526,12 +519,12 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
         &mut self,
         pos: impl Into<Position>,
         s: &str,
-        s_style: impl Into<Style>,
+        s_pen: impl Into<Pen>,
         tail: &str,
-        tail_style: impl Into<Style>,
+        tail_pen: impl Into<Pen>,
     ) -> Position {
         let clip = self.target.bounds();
-        self.paint_truncate(pos.into(), clip, s, s_style.into(), tail, tail_style.into())
+        self.paint_truncate(pos.into(), clip, s, s_pen.into(), tail, tail_pen.into())
     }
 
     /// Paint `s` inside `rect`, truncating with a `tail` indicator.
@@ -545,9 +538,9 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
     ///
     /// * `rect` — clipping rectangle and starting origin.
     /// * `s` — UTF-8 string to paint.
-    /// * `s_style` — starting style for the main text; inline escapes can change it.
+    /// * `s_pen` — base pen for the main text; inline escapes can change it.
     /// * `tail` — truncation indicator, painted when `s` overflows.
-    /// * `tail_style` — starting style for the tail.
+    /// * `tail_pen` — base pen for the tail.
     ///
     /// # Returns
     ///
@@ -561,9 +554,9 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
         &mut self,
         rect: impl Into<Rect>,
         s: &str,
-        s_style: impl Into<Style>,
+        s_pen: impl Into<Pen>,
         tail: &str,
-        tail_style: impl Into<Style>,
+        tail_pen: impl Into<Pen>,
     ) -> Position {
         let rect = rect.into();
         let clip = rect.intersection(self.target.bounds());
@@ -571,20 +564,20 @@ impl<'s, S: TextSurface + ?Sized> TextSurface for Painter<'s, S> {
             rect.position(),
             clip,
             s,
-            s_style.into(),
+            s_pen.into(),
             tail,
-            tail_style.into(),
+            tail_pen.into(),
         )
     }
 }
 
-/// A truncation tail: borrowed indicator text, its starting style, and its
+/// A truncation tail: borrowed indicator text, its starting pen, and its
 /// measured cell width. `Copy` so the overflow branch can hand it to
 /// [`Painter::paint_tail`] without moving out of the `Option`.
 #[derive(Clone, Copy)]
 struct Tail<'a> {
     text: &'a str,
-    style: &'a Style,
+    pen: &'a Pen,
     width: u16,
 }
 
@@ -1057,6 +1050,69 @@ mod tests {
         assert_eq!(link_of(&cell_at(&b, 1, 0)), Some(("https://x", "")));
         assert!(cell_at(&b, 1, 0).style().attrs.is_empty());
         assert_eq!(link_of(&cell_at(&b, 2, 0)), None);
+    }
+
+    #[test]
+    fn base_pen_link_yields_to_inline_links_and_close_clears_it() {
+        let mut b = buf(6, 1);
+        let base_link = std::sync::Arc::new(crate::style::Link {
+            url: "https://example.test/base".into(),
+            params: String::new(),
+        });
+        Painter::new(&mut b).set_str(
+            (0, 0),
+            "a\x1b[1mb\x1b[0mc\x1b]8;;https://example.test/inline\x1b\\d\x1b]8;;\x1b\\e",
+            Pen::new()
+                .with_style(Style::new().fg(Color::Green))
+                .with_link(base_link),
+        );
+
+        assert_eq!(
+            link_of(&cell_at(&b, 0, 0)),
+            Some(("https://example.test/base", ""))
+        );
+        assert!(cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(
+            link_of(&cell_at(&b, 1, 0)),
+            Some(("https://example.test/base", ""))
+        );
+        assert!(!cell_at(&b, 2, 0).attrs.contains(AttrFlags::BOLD));
+        assert_eq!(
+            link_of(&cell_at(&b, 2, 0)),
+            Some(("https://example.test/base", ""))
+        );
+        assert_eq!(
+            link_of(&cell_at(&b, 3, 0)),
+            Some(("https://example.test/inline", ""))
+        );
+        assert_eq!(link_of(&cell_at(&b, 4, 0)), None);
+
+        Painter::new(&mut b).set_str((5, 0), "f", Style::EMPTY);
+        assert_eq!(link_of(&cell_at(&b, 5, 0)), None);
+    }
+
+    #[test]
+    fn painter_truncation_uses_independent_base_links() {
+        let mut b = buf(3, 1);
+        let text_link = std::sync::Arc::new(crate::style::Link {
+            url: "https://example.test/text".into(),
+            params: String::new(),
+        });
+        let tail_link = std::sync::Arc::new(crate::style::Link {
+            url: "https://example.test/tail".into(),
+            params: String::new(),
+        });
+        Painter::new(&mut b).set_str_truncate(
+            (0, 0),
+            "abcdef",
+            Pen::new().with_link(text_link.clone()),
+            ".",
+            Pen::new().with_link(tail_link.clone()),
+        );
+
+        assert_eq!(cell_at(&b, 0, 0).link(), Some(&text_link));
+        assert_eq!(cell_at(&b, 1, 0).link(), Some(&text_link));
+        assert_eq!(cell_at(&b, 2, 0).link(), Some(&tail_link));
     }
 
     #[test]

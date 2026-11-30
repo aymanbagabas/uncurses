@@ -9,8 +9,7 @@
 //! ## Wire format
 //!
 //! SS3 starts with `ESC O` or the 8-bit C1 byte `0x8F`, followed by one final
-//! byte. Unknown finals are surfaced as [`Event::UnknownSs3`] with the original
-//! framed bytes.
+//! byte. Unknown finals are surfaced as [`Event::Unknown`] with the final byte.
 //!
 //! ## Gotchas
 //!
@@ -20,7 +19,7 @@ use super::Decoder;
 use super::DecoderFlags;
 use super::result::ParseResult;
 use super::util::{intro_prefix_len, lookup_legacy_key, sequence_fallback};
-use crate::event::{Event, Key, KeyCode, KeyModifiers};
+use crate::event::{Event, Key, KeyCode, KeyModifiers, SequenceKind};
 
 impl Decoder {
     pub(super) fn parse_ss3(&self, buf: &[u8]) -> ParseResult {
@@ -39,7 +38,7 @@ impl Decoder {
 }
 
 /// Builtin SS3 recogniser: the keypad / cursor-key final-byte table, the
-/// URxvt legacy-key fallback, then [`Event::UnknownSs3`].
+/// URxvt legacy-key fallback, then [`Event::Unknown`].
 fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> ParseResult {
     let consumed = raw_with_intro.len();
     let key = match final_byte {
@@ -74,7 +73,10 @@ fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> Pars
     let event = match key {
         Some(code) => Event::KeyPress(Key::new(code, KeyModifiers::empty()).normalized()),
         None => lookup_legacy_key(raw_with_intro, flags).map_or_else(
-            || Event::UnknownSs3(raw_with_intro.to_vec()),
+            || Event::Unknown {
+                kind: SequenceKind::Ss3,
+                bytes: raw_with_intro[intro_prefix_len(raw_with_intro[0])..].to_vec(),
+            },
             Event::KeyPress,
         ),
     };

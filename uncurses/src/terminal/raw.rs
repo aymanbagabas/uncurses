@@ -97,6 +97,39 @@ pub struct State {
     pub output: u32,
 }
 
+/// Return whether `state` delivers input as VT bytes.
+///
+/// On Windows, this checks `ENABLE_VIRTUAL_TERMINAL_INPUT` in the saved input
+/// console mode. Pass the result to
+/// [`EventSource::set_vt_input`](crate::event::EventSource::set_vt_input)
+/// after a console mode change. Unix input is always VT bytes, so this
+/// returns `true` on Unix.
+///
+/// ```no_run
+/// use uncurses::event::EventSource;
+/// use uncurses::terminal::{Terminal, has_vt_input};
+///
+/// # fn main() -> std::io::Result<()> {
+/// let mut term = Terminal::stdio();
+/// let mut events = EventSource::new(term.input())?;
+/// term.make_raw()?;
+/// events.set_vt_input(has_vt_input(&term.get_state()?));
+/// # term.restore()
+/// # }
+/// ```
+pub fn has_vt_input(state: &State) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
+        state.input & ENABLE_VIRTUAL_TERMINAL_INPUT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        true
+    }
+}
+
 #[cfg(windows)]
 unsafe impl Send for State {}
 #[cfg(windows)]

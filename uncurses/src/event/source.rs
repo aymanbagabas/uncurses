@@ -58,7 +58,7 @@ use super::sigwinch as winch;
 use super::source_unix::UnixWakerInner;
 #[cfg(windows)]
 use super::source_windows::WindowsWakerInner;
-use crate::event::Event;
+use crate::event::{Event, SequenceKind};
 #[cfg(unix)]
 use crate::terminal::Winsize;
 
@@ -88,9 +88,13 @@ pub trait Input: Read + AsHandle + Send {}
 #[cfg(windows)]
 impl<T: Read + AsHandle + Send> Input for T {}
 
-/// Default read buffer capacity. Paste and clipboard bodies stream through it;
-/// other sequences must fit. The buffer is allocated once at construction.
+/// Default read buffer capacity. Paste, clipboard, and long string bodies
+/// stream through it; other sequences must fit. The buffer is allocated once
+/// at construction.
 pub(super) const DEFAULT_BUFFER_CAPACITY: usize = 8192;
+
+// The decoder streams a control string before it fills this much space.
+const _: () = assert!(DEFAULT_BUFFER_CAPACITY >= super::decode::STRING_BUFFER_LEN);
 
 /// Readiness slots the platform poller reports, in fixed index order.
 /// Unix watches `[input, wake, winch]`; Windows watches `[input, wake]`
@@ -142,6 +146,12 @@ pub const DEFAULT_PASTE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// After a recognized header, two seconds without input ends the reply with
 /// `ClipboardEnd { complete: false }`. Retained bytes precede that event.
 pub const DEFAULT_CLIPBOARD_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Default idle timeout for a streamed control string.
+///
+/// After [`Event::StringStart`], two seconds without input ends the string
+/// with `StringEnd { complete: false }`. Retained bytes precede that event.
+pub const DEFAULT_STRING_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Cloneable handle that interrupts an in-progress [`EventSource::poll`] or
 /// [`EventSource::read`].
@@ -261,6 +271,8 @@ where
     pub(super) paste_deadline: Option<Instant>,
     pub(super) clipboard_idle_timeout: Option<Duration>,
     pub(super) clipboard_deadline: Option<Instant>,
+    pub(super) string_idle_timeout: Option<Duration>,
+    pub(super) string_deadline: Option<Instant>,
     #[cfg(feature = "async")]
     pub(super) deadline_wakers: Vec<std::sync::Weak<super::stream::DeadlineWake>>,
     pub(super) queue: VecDeque<Event>,
@@ -322,6 +334,43 @@ impl<I> EventSource<I>
 where
     I: Input,
 {
+    /// Return whether VT input serialization is enabled.
+    ///
+    /// Unix input is always VT bytes, so this returns `true` on Unix.
+    pub fn vt_input(&self) -> bool {
+        #[cfg(windows)]
+        return self.vt_input;
+        #[cfg(not(windows))]
+        true
+    }
+
+    /// Select how console key records are serialized.
+    ///
+    /// On Windows, set `enabled` to match the console's
+    /// `ENABLE_VIRTUAL_TERMINAL_INPUT` bit. With `false`, native console keys
+    /// go through the win32-input decoder. With `true`, character records
+    /// supply VT input. [`EventSource::new`] reads the initial value from the
+    /// console mode, and [`has_vt_input`](crate::terminal::has_vt_input)
+    /// reads it from a saved [`State`](crate::terminal::State).
+    ///
+    /// Update this setting after a successful console mode change and before
+    /// the next read. This method changes only serialization, not console modes
+    /// or decoder flags. A change discards incomplete UTF-16 pairs.
+    ///
+    /// Unix input is always VT bytes, so this method has no effect on Unix.
+    /// Portable code can call it on every platform.
+    pub fn set_vt_input(&mut self, enabled: bool) {
+        #[cfg(windows)]
+        {
+            if self.vt_input != enabled {
+                self.pending_high_surrogate = [None, None];
+            }
+            self.vt_input = enabled;
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
+    }
+
     /// Return the configured escape-sequence timeout.
     ///
     /// This is the duration used to disambiguate a physical Escape key from an
@@ -469,6 +518,40 @@ where
         }
     }
 
+    /// Set the idle timeout for a streamed control string.
+    ///
+    /// After [`Event::StringStart`], new input restarts the idle wait. Expiry
+    /// flushes retained bytes as a final [`Event::StringChunk`], then emits
+    /// [`Event::StringEnd`] with `complete: false` and decodes later input
+    /// normally. The default is `Some(`[`DEFAULT_STRING_IDLE_TIMEOUT`]`)`.
+    /// `None` disables idle recovery.
+    ///
+    /// This is a recovery heuristic: keys before expiry can become string
+    /// bytes, and delayed string bytes after expiry can become keys.
+    pub fn with_string_idle_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.set_string_idle_timeout(timeout);
+        self
+    }
+
+    /// Change the string idle timeout, restarting the wait in an active string.
+    ///
+    /// `None` disables idle recovery. Live async streams refresh their waits
+    /// when the deadline changes. See [`Self::with_string_idle_timeout`].
+    pub fn set_string_idle_timeout(&mut self, timeout: Option<Duration>) {
+        #[cfg(feature = "async")]
+        let previous = self.string_deadline;
+        self.string_idle_timeout = timeout;
+        self.string_deadline = if self.parser.in_string() {
+            timeout.map(|t| Instant::now() + t)
+        } else {
+            None
+        };
+        #[cfg(feature = "async")]
+        if self.string_deadline != previous {
+            self.wake_deadline_waiters();
+        }
+    }
+
     #[cfg(feature = "async")]
     fn wake_deadline_waiters(&mut self) {
         self.deadline_wakers.retain(|weak| {
@@ -579,7 +662,11 @@ where
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
         // Idle transfers end before new input can join their payload.
-        if self.pending.slice() == b"\x1b" || self.parser.in_paste() || self.parser.in_clipboard() {
+        if self.pending.slice() == b"\x1b"
+            || self.parser.in_paste()
+            || self.parser.in_clipboard()
+            || self.parser.in_string()
+        {
             self.expire_elapsed();
         }
         if !self.queue.is_empty() {
@@ -598,7 +685,9 @@ where
             self.handle_winch()?;
         }
 
-        if ready[READY_INPUT] && (self.parser.in_paste() || self.parser.in_clipboard()) {
+        if ready[READY_INPUT]
+            && (self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string())
+        {
             self.expire_elapsed();
         }
         if ready[READY_INPUT]
@@ -608,6 +697,7 @@ where
             self.expire_elapsed();
             self.expire_paste();
             self.expire_clipboard();
+            self.expire_string();
             self.pending_error = Some(error);
         }
         if !ready[READY_INPUT] {
@@ -705,6 +795,11 @@ where
         } else {
             None
         };
+        self.string_deadline = if self.parser.in_string() {
+            self.string_idle_timeout.map(|t| Instant::now() + t)
+        } else {
+            None
+        };
         if self.parser.in_paste() {
             // In paste: only the paste-idle timer applies. Reset on
             // every drain (input has just arrived).
@@ -752,7 +847,10 @@ where
             let ev = self
                 .parser
                 .expire_leading(b0)
-                .unwrap_or_else(|| Event::Unknown(vec![b0]));
+                .unwrap_or_else(|| Event::Unknown {
+                    kind: SequenceKind::Raw,
+                    bytes: vec![b0],
+                });
             self.pending.consume(1);
             self.emit(ev);
             self.drain_parser();
@@ -810,6 +908,18 @@ where
         }
     }
 
+    fn expire_string(&mut self) {
+        self.string_deadline = None;
+        if let Some(end) = self.parser.end_string() {
+            if !self.pending.is_empty() {
+                let bytes = self.pending.slice().to_vec();
+                self.pending.clear();
+                self.emit(Event::StringChunk(bytes));
+            }
+            self.emit(end);
+        }
+    }
+
     /// Force-exit an OSC 52 reply.
     ///
     /// Flushes retained bytes as a final [`Event::ClipboardChunk`], then queues
@@ -820,6 +930,21 @@ where
     pub fn end_clipboard(&mut self) {
         if self.parser.in_clipboard() {
             self.expire_clipboard();
+            #[cfg(feature = "async")]
+            self.wake_deadline_waiters();
+        }
+    }
+
+    /// Force-exit a streamed control string.
+    ///
+    /// Flushes retained bytes as a final [`Event::StringChunk`], then queues
+    /// [`Event::StringEnd`] with `complete: false`. Later input is decoded
+    /// normally. Use this for a size cap, cancellation, or custom recovery.
+    /// This has no effect outside a streamed string. An active async stream
+    /// wakes to deliver the queued events.
+    pub fn end_string(&mut self) {
+        if self.parser.in_string() {
+            self.expire_string();
             #[cfg(feature = "async")]
             self.wake_deadline_waiters();
         }
@@ -842,13 +967,17 @@ where
             if self.clipboard_deadline.is_some_and(|d| d <= now) {
                 self.expire_clipboard();
             }
+        } else if self.parser.in_string() {
+            if self.string_deadline.is_some_and(|d| d <= now) {
+                self.expire_string();
+            }
         } else if self.esc_deadline.is_some_and(|d| d <= now) {
             self.expire_partial();
         }
     }
 
     /// Effective wait for the next readiness poll: the caller's `timeout`
-    /// tightened to the nearest decode deadline (Escape, paste, or clipboard)
+    /// tightened to the nearest decode deadline (Escape, paste, clipboard, or string)
     /// so a buffered partial sequence resolves promptly even when the caller
     /// asked to block longer.
     pub(super) fn effective_timeout(&self, timeout: Option<Duration>) -> Option<Duration> {
@@ -857,6 +986,7 @@ where
             self.esc_deadline,
             self.paste_deadline,
             self.clipboard_deadline,
+            self.string_deadline,
         ]
         .into_iter()
         .flatten()
@@ -895,6 +1025,33 @@ mod drag_drop_tests {
                 payload,
             }
         );
+    }
+
+    #[test]
+    fn long_unknown_strings_stream_without_becoming_keys() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        let body = [b"1337;File=".as_slice(), &[b'a'; 10 * 1024]].concat();
+        let wire = [b"\x1b]".as_slice(), &body, b"\x1b\\x"].concat();
+        let writer = std::thread::spawn(move || writer.write_all(&wire));
+        assert_eq!(
+            source.read().unwrap(),
+            Event::StringStart {
+                kind: SequenceKind::Osc
+            }
+        );
+        let mut received = Vec::new();
+        loop {
+            match source.read().unwrap() {
+                Event::StringChunk(bytes) => received.extend(bytes),
+                Event::StringEnd { complete: true } => break,
+                event => panic!("unexpected string event: {event:?}"),
+            }
+        }
+        writer.join().unwrap().unwrap();
+        assert_eq!(received, body);
+        assert!(matches!(source.read().unwrap(), Event::KeyPress(key)
+            if key.code == crate::event::KeyCode::Char('x')));
     }
 
     #[test]
