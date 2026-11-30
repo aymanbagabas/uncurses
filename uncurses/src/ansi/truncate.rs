@@ -79,12 +79,13 @@ pub fn truncate_mode(
                 }
             }
             TokenKind::Text => {
+                if tail_inserted {
+                    continue;
+                }
                 let w = usize::from(tok.width);
                 if used + w > budget {
-                    if !tail_inserted {
-                        out.push_str(tail);
-                        tail_inserted = true;
-                    }
+                    out.push_str(tail);
+                    tail_inserted = true;
                     // Continue scanning to capture trailing escapes (e.g. SGR reset).
                     continue;
                 }
@@ -237,6 +238,9 @@ mod tests {
         let s = "\x1b[31mhello world\x1b[m";
         let got = truncate(s, 5, "");
         assert_eq!(got, "\x1b[31mhello\x1b[m");
+
+        let s = "\x1b[31ma世\x1b[m\u{301}b\n";
+        assert_eq!(truncate(s, 3, "…"), "\x1b[31ma…\x1b[m");
     }
 
     #[test]
@@ -244,6 +248,8 @@ mod tests {
         assert_eq!(truncate("中文测试", 4, ""), "中文");
         // Width-3 budget with 2-wide chars: only first fits.
         assert_eq!(truncate("中文", 3, ""), "中");
+        assert_eq!(truncate("a世b", 3, "…"), "a…");
+        assert_eq!(truncate("a世b", 2, ""), "a");
     }
 
     #[test]
@@ -282,5 +288,11 @@ mod tests {
         let s = "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\";
         let got = truncate(s, 4, "");
         assert_eq!(got, "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
+
+        let s = "\x1b]8;;https://example.com\x1b\\a世b\x1b]8;;\x1b\\";
+        assert_eq!(
+            truncate(s, 3, "…"),
+            "\x1b]8;;https://example.com\x1b\\a…\x1b]8;;\x1b\\"
+        );
     }
 }
