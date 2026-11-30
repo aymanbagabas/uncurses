@@ -33,7 +33,6 @@
 //! let size = term.get_window_size()?;
 //! let mut frame = TextBuffer::new(size.col, size.row);
 //! let mut source = EventSource::new(term.input())?;
-//! source.set_vt_input(true);
 //!
 //! // Paint `frame`, read events from `source`.
 //! frame.encode(&mut term.output())?;

@@ -39,10 +39,10 @@ use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Console::{
-    FOCUS_EVENT, GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED,
-    LEFT_CTRL_PRESSED, MENU_EVENT, MOUSE_EVENT, MOUSE_HWHEELED, MOUSE_MOVED, MOUSE_WHEELED,
-    RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SHIFT_PRESSED,
-    WINDOW_BUFFER_SIZE_EVENT,
+    ENABLE_VIRTUAL_TERMINAL_INPUT, FOCUS_EVENT, GetConsoleMode, GetNumberOfConsoleInputEvents,
+    INPUT_RECORD, KEY_EVENT, LEFT_ALT_PRESSED, LEFT_CTRL_PRESSED, MENU_EVENT, MOUSE_EVENT,
+    MOUSE_HWHEELED, MOUSE_MOVED, MOUSE_WHEELED, RIGHT_ALT_PRESSED, RIGHT_CTRL_PRESSED,
+    ReadConsoleInputW, SHIFT_PRESSED, WINDOW_BUFFER_SIZE_EVENT,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
 
@@ -119,10 +119,12 @@ where
     /// [`EventSource::with_clipboard_idle_timeout`], and
     /// [`EventSource::with_string_idle_timeout`].
     ///
-    /// Native console key serialization is the default. Call
-    /// [`Self::set_vt_input`] with `true` when the console uses
-    /// `ENABLE_VIRTUAL_TERMINAL_INPUT`, including after
-    /// [`Terminal::make_raw`](crate::terminal::Terminal::make_raw).
+    /// Construction reads the input console mode. VT input serialization
+    /// starts enabled when the mode has `ENABLE_VIRTUAL_TERMINAL_INPUT`, as it
+    /// does after [`Terminal::make_raw`](crate::terminal::Terminal::make_raw).
+    /// Other modes, and handles without a console mode, start with native
+    /// console key serialization. Call [`Self::set_vt_input`] after a later
+    /// console mode change.
     ///
     /// Returns any OS error from wake-event creation or poller construction. It
     /// does not read console records until [`EventSource::poll`] or
@@ -132,6 +134,10 @@ where
             use std::os::windows::io::AsRawHandle;
             input.as_handle().as_raw_handle() as HANDLE
         };
+
+        let mut mode = 0;
+        let vt_input = unsafe { GetConsoleMode(input_handle, &mut mode) } != 0
+            && mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0;
 
         let waker = Waker::new()?;
         let wake_event = waker.poll_fd();
@@ -147,7 +153,7 @@ where
 
         Ok(Self {
             input,
-            vt_input: false,
+            vt_input,
             parser: Decoder::new(DecoderFlags::empty()),
             pending: super::pending::Pending::with_capacity(DEFAULT_BUFFER_CAPACITY),
             esc_timeout: DEFAULT_ESC_TIMEOUT,
