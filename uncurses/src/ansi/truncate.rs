@@ -79,12 +79,13 @@ pub fn truncate_mode(
                 }
             }
             TokenKind::Text => {
+                if tail_inserted {
+                    continue;
+                }
                 let w = usize::from(tok.width);
                 if used + w > budget {
-                    if !tail_inserted {
-                        out.push_str(tail);
-                        tail_inserted = true;
-                    }
+                    out.push_str(tail);
+                    tail_inserted = true;
                     // Continue scanning to capture trailing escapes (e.g. SGR reset).
                     continue;
                 }
@@ -164,6 +165,7 @@ pub fn truncate_left_mode(
 
 /// Remove `left` display columns from the start and `right` display columns from the end of `s`.
 ///
+/// The result includes only whole grapheme clusters within the retained column interval.
 /// ANSI escape sequences are preserved and do not count toward either cut amount.
 pub fn cut(s: &str, left: usize, right: usize) -> String {
     cut_mode(s, left, right, WidthMode::default(), false)
@@ -184,29 +186,22 @@ pub fn cut_mode(s: &str, left: usize, right: usize, mode: WidthMode, eaw_wide: b
     if keep_end <= left {
         return String::new();
     }
-    let target = keep_end - left;
-
     let mut out = String::new();
     let mut col = 0usize;
-    let mut emitted = 0usize;
     for tok in tokenize(s.as_bytes(), mode, eaw_wide) {
         match tok.kind {
             TokenKind::Escape => out.push_str(bs(tok.bytes)),
             TokenKind::Control => {
-                if col >= left && emitted < target {
+                if col >= left && col < keep_end {
                     out.push_str(bs(tok.bytes));
                 }
             }
             TokenKind::Text => {
                 let w = usize::from(tok.width);
-                if col >= left && emitted + w <= target {
+                if col >= left && col + w <= keep_end {
                     out.push_str(bs(tok.bytes));
-                    emitted += w;
                 }
                 col += w;
-                if emitted >= target {
-                    // Continue scanning so trailing escapes still attach.
-                }
             }
         }
     }
@@ -237,6 +232,9 @@ mod tests {
         let s = "\x1b[31mhello world\x1b[m";
         let got = truncate(s, 5, "");
         assert_eq!(got, "\x1b[31mhello\x1b[m");
+
+        let s = "\x1b[31ma世\x1b[m\u{301}b\n";
+        assert_eq!(truncate(s, 3, "…"), "\x1b[31ma…\x1b[m");
     }
 
     #[test]
@@ -244,6 +242,8 @@ mod tests {
         assert_eq!(truncate("中文测试", 4, ""), "中文");
         // Width-3 budget with 2-wide chars: only first fits.
         assert_eq!(truncate("中文", 3, ""), "中");
+        assert_eq!(truncate("a世b", 3, "…"), "a…");
+        assert_eq!(truncate("a世b", 2, ""), "a");
     }
 
     #[test]
@@ -268,6 +268,39 @@ mod tests {
     }
 
     #[test]
+    fn cut_wide_chars() {
+        for mode in [WidthMode::Wc, WidthMode::Grapheme] {
+            for (s, left, right, expected) in [
+                ("a世bc", 0, 3, "a"),
+                ("世ab", 1, 1, "a"),
+                ("a世bc", 1, 2, "世"),
+                ("世a", 1, 1, ""),
+            ] {
+                assert_eq!(
+                    cut_mode(s, left, right, mode, false),
+                    expected,
+                    "s={s:?}, left={left}, right={right}, mode={mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cut_controls_follow_original_columns() {
+        assert_eq!(cut("世a\n", 1, 0), "a");
+        assert_eq!(cut("世\na", 1, 0), "\na");
+    }
+
+    #[test]
+    fn cut_preserves_ansi() {
+        let s = "\x1b]8;;https://example.com\x1b\\\x1b[31ma世bc\x1b[m\x1b]8;;\x1b\\";
+        assert_eq!(
+            cut(s, 0, 3),
+            "\x1b]8;;https://example.com\x1b\\\x1b[31ma\x1b[m\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
     fn cut_zero_zero_is_noop() {
         assert_eq!(cut("hello", 0, 0), "hello");
     }
@@ -282,5 +315,11 @@ mod tests {
         let s = "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\";
         let got = truncate(s, 4, "");
         assert_eq!(got, "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
+
+        let s = "\x1b]8;;https://example.com\x1b\\a世b\x1b]8;;\x1b\\";
+        assert_eq!(
+            truncate(s, 3, "…"),
+            "\x1b]8;;https://example.com\x1b\\a…\x1b]8;;\x1b\\"
+        );
     }
 }

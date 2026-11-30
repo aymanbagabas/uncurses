@@ -245,12 +245,12 @@ pub(super) fn csi_kitty_phase(params: Params<'_>) -> u32 {
     params.group(1).and_then(|g| g.nth(1)).unwrap_or(1)
 }
 
-/// Wrap a [`Key`] into [`Event::KeyPress`], [`Event::KeyRepeat`], or
-/// [`Event::KeyRelease`] based on a Kitty event-type code (see
-/// [`csi_kitty_phase`]). Unknown phases collapse to press.
-pub(super) fn key_event_for_phase(key: Key, phase: u32) -> Event {
+/// Set [`Key::repeat`] and wrap the key into [`Event::KeyPress`] or
+/// [`Event::KeyRelease`] based on a Kitty event-type code.
+/// Unknown phases collapse to press (see [`csi_kitty_phase`]).
+pub(super) fn key_event_for_phase(mut key: Key, phase: u32) -> Event {
+    key.repeat = phase == 2;
     match phase {
-        2 => Event::KeyRepeat(key),
         3 => Event::KeyRelease(key),
         _ => Event::KeyPress(key),
     }

@@ -61,6 +61,7 @@ impl App {
                 }) if modifiers.is_empty() => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Escape,
+                    repeat: false,
                     ..
                 }) => {
                     if self.modal_open {
@@ -77,6 +78,7 @@ impl App {
                 }) if modifiers.contains(KeyModifiers::CTRL) => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Char('m'),
+                    repeat: false,
                     ..
                 }) => {
                     self.modal_open = !self.modal_open;

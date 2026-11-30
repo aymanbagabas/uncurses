@@ -44,7 +44,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
     loop {
         match program.read_event()? {
             Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => return Ok(()),
-            Event::KeyPress(key) if key.matches("f2") => {
+            Event::KeyPress(key) if !key.repeat && key.matches("f2") => {
                 let mut flags = program.decoder_flags();
                 flags.toggle(DecoderFlags::LF_IS_ENTER);
                 program.set_decoder_flags(flags);

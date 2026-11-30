@@ -54,9 +54,7 @@ impl Decoder {
                     if scan == 0 {
                         return (consumed, Some(Event::PasteEnd { complete: true }));
                     }
-                    self.pending
-                        .borrow_mut()
-                        .push_back(Event::PasteEnd { complete: true });
+                    self.pending.push_back(Event::PasteEnd { complete: true });
                     return (
                         scan + consumed,
                         Some(Event::PasteChunk(data[..scan].to_vec())),
@@ -68,7 +66,9 @@ impl Decoder {
                     }
                     return (scan, Some(Event::PasteChunk(data[..scan].to_vec())));
                 }
-                ParseResult::Event(_, consumed) | ParseResult::Pair(_, _, consumed) => {
+                ParseResult::Event(_, consumed)
+                | ParseResult::Pair(_, _, consumed)
+                | ParseResult::Win32(_, consumed) => {
                     // Some other complete sequence inside the paste body
                     // — keep it as literal bytes in the chunk.
                     scan += consumed.max(1);

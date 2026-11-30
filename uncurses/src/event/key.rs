@@ -2,9 +2,9 @@
 //!
 //! ## Purpose
 //!
-//! This module defines the key identity used by [`Event::KeyPress`],
-//! [`Event::KeyRepeat`], and [`Event::KeyRelease`]. It normalizes the many wire
-//! encodings a terminal may use into a stable [`Key`] value suitable for
+//! This module defines the key identity used by [`Event::KeyPress`]
+//! and [`Event::KeyRelease`]. It normalizes terminal wire encodings
+//! into a stable [`Key`] value suitable for
 //! equality, hashing, display, and string-based shortcut matching.
 //!
 //! ```text
@@ -27,9 +27,9 @@
 //! ## Matching and display
 //!
 //! [`Key`] equality and hashing use only the code plus binding modifiers. Text,
-//! alternate-key metadata, and lock-state bits are ignored so bindings are
-//! stable across terminal protocols and keyboard latch states. [`Key::matches`]
-//! first checks exact produced text, then falls back to parsing the pattern as a
+//! repeat status, alternate-key metadata, and lock-state bits are ignored.
+//! Bindings stay stable across terminal protocols and keyboard latch states.
+//! [`Key::matches`] first checks exact produced text, then parses the pattern as a
 //! key string such as `"ctrl+c"`, `"shift+f1"`, or `"alt+plus"`.
 //!
 //! ## Gotchas
@@ -99,7 +99,7 @@ bitflags! {
 /// Equality and hashing intentionally consider only [`code`](Self::code)
 /// and the *binding* portion of [`modifiers`](Self::modifiers): two
 /// keys representing the same press compare equal regardless of
-/// whether informational fields ([`text`](Self::text),
+/// whether informational fields ([`repeat`](Self::repeat), [`text`](Self::text),
 /// [`shifted_key`](Self::shifted_key), [`base_key`](Self::base_key))
 /// were populated by the producing decoder, and regardless of lock
 /// state ([`CAPS_LOCK`](KeyModifiers::CAPS_LOCK),
@@ -117,6 +117,15 @@ pub struct Key {
     pub code: KeyCode,
     /// Active modifiers.
     pub modifiers: KeyModifiers,
+    /// Whether the input protocol identifies this press as an auto-repeat.
+    ///
+    /// `false` means the input did not identify a repeat. Decoder-generated
+    /// releases always use `false`. Normalization preserves this field.
+    /// Win32 records use `false` for the first occurrence and `true` for
+    /// additional key-down occurrences in the same record.
+    /// Equality, hashing, shortcut matching, and display use the key identity
+    /// independently of this field.
+    pub repeat: bool,
     /// Associated text (from Kitty protocol or composed input).
     ///
     /// Informational; ignored by `==` and `Hash`. Consulted by
@@ -158,7 +167,8 @@ impl Key {
     ///
     /// This is a transparent constructor: no canonicalization is
     /// performed. Optional fields (`text`, `shifted_key`, `base_key`)
-    /// start empty. Decoder paths populate the optional fields as
+    /// start empty, and [`repeat`](Self::repeat) starts `false`.
+    /// Decoder paths populate the optional fields as
     /// needed and then chain [`Key::normalized`] (or call
     /// [`Key::normalize`] in place) to apply the canonical identity
     /// rules (case folding, printable text auto-population).
@@ -166,6 +176,7 @@ impl Key {
         Self {
             code,
             modifiers,
+            repeat: false,
             text: None,
             shifted_key: None,
             base_key: None,
@@ -726,6 +737,7 @@ impl fmt::Display for KeyCode {
             Key {
                 code: *self,
                 modifiers: KeyModifiers::empty(),
+                repeat: false,
                 text: None,
                 shifted_key: None,
                 base_key: None,
@@ -1093,6 +1105,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::empty(),
+            repeat: false,
             text: None,
             shifted_key: Some('A'),
             base_key: None,
@@ -1103,6 +1116,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::SHIFT,
+            repeat: false,
             text: None,
             shifted_key: Some('A'),
             base_key: None,
@@ -1120,6 +1134,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('2'),
             modifiers: KeyModifiers::CAPS_LOCK,
+            repeat: false,
             text: None,
             shifted_key: Some('@'),
             base_key: None,
@@ -1131,6 +1146,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::CAPS_LOCK,
+            repeat: false,
             text: None,
             shifted_key: Some('A'),
             base_key: None,
@@ -1144,6 +1160,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('ä'),
             modifiers: KeyModifiers::CAPS_LOCK,
+            repeat: false,
             text: None,
             shifted_key: Some('Ä'),
             base_key: None,
@@ -1154,6 +1171,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('д'),
             modifiers: KeyModifiers::CAPS_LOCK,
+            repeat: false,
             text: None,
             shifted_key: Some('Д'),
             base_key: None,
@@ -1165,6 +1183,7 @@ mod tests {
         let mut k = Key {
             code: KeyCode::Char('2'),
             modifiers: KeyModifiers::SHIFT,
+            repeat: false,
             text: None,
             shifted_key: Some('@'),
             base_key: None,
@@ -1272,11 +1291,14 @@ mod tests {
     #[test]
     fn eq_ignores_informational_fields() {
         let bare = Key::new(KeyCode::Char('a'), KeyModifiers::SHIFT).normalized();
+        assert!(!bare.repeat);
         let mut decorated = Key::new(KeyCode::Char('a'), KeyModifiers::SHIFT).normalized();
+        decorated.repeat = true;
         decorated.text = Some("custom".to_string());
         decorated.shifted_key = Some('Z');
         decorated.base_key = Some('q');
         assert_eq!(bare, decorated);
+        assert!(decorated.normalized().repeat);
     }
 
     #[test]
@@ -1289,6 +1311,7 @@ mod tests {
         );
 
         let mut lookup = Key::new(KeyCode::Char('a'), KeyModifiers::CTRL).normalized();
+        lookup.repeat = true;
         lookup.text = Some("ignored".to_string());
         lookup.shifted_key = Some('X');
         assert_eq!(map.get(&lookup), Some(&"ctrl-a"));
@@ -1317,6 +1340,7 @@ mod tests {
         let k = Key {
             code: KeyCode::Char('a'),
             modifiers: mods,
+            repeat: true,
             text: None,
             shifted_key: None,
             base_key: None,
@@ -1329,6 +1353,7 @@ mod tests {
         let k = Key {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::CAPS_LOCK | KeyModifiers::NUM_LOCK | KeyModifiers::SCROLL_LOCK,
+            repeat: false,
             text: None,
             shifted_key: None,
             base_key: None,
@@ -1343,6 +1368,7 @@ mod tests {
         let k = Key {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::CTRL | KeyModifiers::CAPS_LOCK,
+            repeat: false,
             text: None,
             shifted_key: None,
             base_key: None,
@@ -1865,9 +1891,12 @@ mod tests {
 
     #[test]
     fn matches_named_key() {
-        let k = Key::new(KeyCode::F(5), KeyModifiers::SHIFT).normalized();
-        assert!(k.matches("shift+f5"));
-        assert!(!k.matches("f5"));
+        for repeat in [false, true] {
+            let mut k = Key::new(KeyCode::F(5), KeyModifiers::SHIFT).normalized();
+            k.repeat = repeat;
+            assert!(k.matches("shift+f5"));
+            assert!(!k.matches("f5"));
+        }
     }
 
     #[test]
@@ -1943,11 +1972,14 @@ mod tests {
     fn matches_text_first_layout_independent() {
         // shift+1 on a US layout produces "!". Pattern "!" should hit
         // the key by its produced text even though the code is `1`.
-        let mut shift_1 = Key::new(KeyCode::Char('1'), KeyModifiers::SHIFT).normalized();
-        shift_1.text = Some("!".to_string());
-        assert!(shift_1.matches("!"));
-        // The physical-key spelling still matches via strict equality.
-        assert!(shift_1.matches("shift+1"));
+        for repeat in [false, true] {
+            let mut shift_1 = Key::new(KeyCode::Char('1'), KeyModifiers::SHIFT).normalized();
+            shift_1.repeat = repeat;
+            shift_1.text = Some("!".to_string());
+            assert!(shift_1.matches("!"));
+            // The physical-key spelling still matches via strict equality.
+            assert!(shift_1.matches("shift+1"));
+        }
     }
 
     #[test]

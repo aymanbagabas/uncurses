@@ -23,7 +23,7 @@ fn decoder() -> Decoder {
 
 /// Drive `input` through the decoder to exhaustion, once per iteration.
 ///
-/// This walks [`Decoder::parse_one`], the entry point an `EventSource`
+/// This walks [`Decoder::parse_one_run`], the entry point an `EventSource`
 /// calls, rather than collecting into a `Vec`: the allocation would be the
 /// larger cost on a stream of short sequences and would bury what the parser
 /// itself does.
@@ -32,14 +32,14 @@ fn bench_parse(b: &mut Bencher, input: &[u8]) {
     b.iter(|| {
         let mut rest = black_box(input);
         let mut events = 0usize;
-        while !rest.is_empty() {
-            let (consumed, event) = d.parse_one(rest);
-            if consumed == 0 {
+        loop {
+            let (consumed, event) = d.parse_one_run(rest);
+            if consumed == 0 && event.is_none() {
                 break;
             }
             black_box(&event);
             rest = &rest[consumed..];
-            events += 1;
+            events += usize::from(event.is_some());
         }
         events
     });

@@ -12,8 +12,8 @@
 //!
 //! `vk` is the virtual-key code, `sc` the scan code, `ch` the Unicode scalar or
 //! UTF-16 code unit, `kd` the key-down flag, `cks` the control-key-state bitset,
-//! and `rep` the repeat count. Repeat counts greater than one queue additional
-//! events for later parse iterations.
+//! and `rep` the repeat count. Accepted records retain a compact count until
+//! the caller reads individual events.
 //!
 //! ## Gotchas
 //!
@@ -23,7 +23,40 @@
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::Params;
+use crate::event::queue::EventRun;
 use crate::event::{Event, Key, KeyCode, KeyModifiers};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Win32State {
+    last_cks: u32,
+    /// Surrogate halves are independent for release (0) and press (1).
+    high_surrogate: [Option<u16>; 2],
+}
+
+pub(super) struct Win32Input {
+    key: Option<Key>,
+    down: bool,
+    count: u16,
+    state: Win32State,
+    alt_prefix: bool,
+}
+
+impl Win32Input {
+    pub(super) fn with_alt_prefix(mut self) -> Option<Self> {
+        if self.down
+            && !self.alt_prefix
+            && self
+                .key
+                .as_ref()
+                .is_some_and(|key| !key.modifiers.contains(KeyModifiers::ALT))
+        {
+            self.alt_prefix = true;
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
 
 const WIN32_RIGHT_ALT_PRESSED: u32 = 0x0001;
 const WIN32_LEFT_ALT_PRESSED: u32 = 0x0002;
@@ -38,8 +71,8 @@ const WIN32_ENHANCED_KEY: u32 = 0x0100;
 impl Decoder {
     /// Convert a single win32-input-mode CSI sequence
     /// (`CSI vk;sc;ch;kd;cks;rep _`) into a `KeyPress` /
-    /// `KeyRelease` event. `wRepeatCount > 1` queues additional copies into `pending`
-    /// so they are emitted on subsequent `parse` iterations.
+    /// `KeyRelease` run. Recognition leaves the decoder unchanged, including
+    /// during Escape lookahead and paste scanning.
     ///
     /// `vk == 0` denotes either a UTF-16 surrogate fragment (when the
     /// console is in VT input mode) or a synthesized text-only event;
@@ -52,23 +85,35 @@ impl Decoder {
         let kd = params.get_or(3, 0) != 0;
         let cks = params.get_or(4, 0);
         let rep = params.get_or(5, 1) as u16;
+        let mut state = self.win32;
+        let result = |key, state| {
+            ParseResult::Win32(
+                Win32Input {
+                    key,
+                    down: kd,
+                    count: rep,
+                    state,
+                    alt_prefix: false,
+                },
+                consumed,
+            )
+        };
 
         let mods = win32_translate_mods(cks);
 
         // vk == 0: text-only / surrogate fragment.
         if vk == 0 {
             let kd_idx = if kd { 1 } else { 0 };
-            let mut high = self.win32_high_surrogate.get();
+            let mut high = state.high_surrogate;
             // High surrogate: buffer and consume the sequence with no event.
             if (0xd800..=0xdbff).contains(&ch) {
                 high[kd_idx] = Some(ch as u16);
-                self.win32_high_surrogate.set(high);
-                return ParseResult::None(consumed);
+                state.high_surrogate = high;
+                return result(None, state);
             }
             // Low surrogate: combine with the previously-buffered high half.
             let code = if (0xdc00..=0xdfff).contains(&ch) {
                 if let Some(hi) = high[kd_idx].take() {
-                    self.win32_high_surrogate.set(high);
                     let combined = 0x1_0000 + (((hi as u32) - 0xd800) << 10) + ((ch) - 0xdc00);
                     char::from_u32(combined).unwrap_or('\u{fffd}')
                 } else {
@@ -78,10 +123,10 @@ impl Decoder {
                 // Drop any stale high surrogate of the same direction.
                 if high[kd_idx].is_some() {
                     high[kd_idx] = None;
-                    self.win32_high_surrogate.set(high);
                 }
                 char::from_u32(ch).unwrap_or('\u{fffd}')
             };
+            state.high_surrogate = high;
 
             // Apply the same printable/AltGr rules as the vk!=0 path:
             // surface `text` only when held modifiers are consistent
@@ -107,12 +152,12 @@ impl Decoder {
                 key.text = Some(code.to_string());
             }
             key.normalize();
-            return self.emit_win32_key(key, kd, rep, consumed);
+            return result(Some(key), state);
         }
 
         // Modifier keys can lose their direction bit on release; fall back
         // to the previously-recorded control-key state to recover it.
-        let prev_cks = self.win32_last_cks.get();
+        let prev_cks = state.last_cks;
         let mut base_code = win32_vk_to_keycode(vk, cks, prev_cks);
         let mut text: Option<String> = None;
 
@@ -171,32 +216,31 @@ impl Decoder {
         }
         key.normalize();
 
-        self.win32_last_cks.set(cks);
-        self.emit_win32_key(key, kd, rep, consumed)
+        state.last_cks = cks;
+        result(Some(key), state)
     }
 
-    pub(super) fn emit_win32_key(
-        &self,
-        key: Key,
-        kd: bool,
-        rep: u16,
-        consumed: usize,
-    ) -> ParseResult {
-        let mk_event = |k: Key| -> Event {
-            if kd {
-                Event::KeyPress(k)
-            } else {
-                Event::KeyRelease(k)
+    pub(super) fn accept_win32(&mut self, input: Win32Input) -> Option<EventRun> {
+        self.win32 = input.state;
+        let mut key = input.key?;
+        if input.alt_prefix {
+            // The prefix applies to the first occurrence, not the remaining run.
+            if input.count > 1 {
+                let mut repeat = key.clone();
+                repeat.repeat = true;
+                self.pending
+                    .push_run(EventRun::new(Event::KeyPress(repeat), input.count - 1));
             }
-        };
-        let first = mk_event(key.clone());
-        if rep > 1 {
-            let mut q = self.pending.borrow_mut();
-            for _ in 1..rep {
-                q.push_back(mk_event(key.clone()));
-            }
+            key.modifiers |= KeyModifiers::ALT;
+            key.text = None;
+            return Some(EventRun::new(Event::KeyPress(key.normalized()), 1));
         }
-        ParseResult::Event(first, consumed)
+        let event = if input.down {
+            Event::KeyPress(key)
+        } else {
+            Event::KeyRelease(key)
+        };
+        Some(EventRun::new(event, input.count))
     }
 }
 

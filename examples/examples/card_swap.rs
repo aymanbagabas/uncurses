@@ -58,7 +58,7 @@ impl App {
                     modifiers,
                     ..
                 }) if modifiers.contains(KeyModifiers::CTRL) => break,
-                Event::KeyPress(_) => {
+                Event::KeyPress(Key { repeat: false, .. }) => {
                     self.flip = !self.flip;
                     dirty = true;
                 }
