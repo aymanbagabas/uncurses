@@ -451,11 +451,10 @@ where
     /// - A measured East Asian Ambiguous width updates
     ///   [`Screen::set_ambiguous_wide`]. Rewrite existing text after a change.
     /// - An `RGB` or `Tc` termcap reply upgrades the color profile to true
-    ///   color. So does Apple's `Terminal.app` from version 470, which
-    ///   answers no capability queries.
+    ///   color.
     ///
-    /// Each call sets the ambiguous width and the color profile from the
-    /// record again. Call [`Screen::set_ambiguous_wide`] or
+    /// Each call sets ambiguous width and upgrades the color profile when the
+    /// record reports `RGB` or `Tc`. Call [`Screen::set_ambiguous_wide`] or
     /// [`Screen::set_color_profile`] after it to choose your own values.
     ///
     /// Adoption happens only while the application has taken no position of
@@ -509,14 +508,6 @@ where
             self.screen
                 .set_color_profile(crate::color::Profile::TrueColor);
         }
-        // Terminal.app gained direct-color support in the build shipped with
-        // macOS Tahoe. It does not answer capability queries, so the profile
-        // is upgraded from the version alone; the record keeps only what the
-        // terminal actually said.
-        if self.is_apple_terminal() && self.apple_terminal_version().is_some_and(|v| v >= 470) {
-            self.screen
-                .set_color_profile(crate::color::Profile::TrueColor);
-        }
         Ok(())
     }
 
@@ -550,14 +541,6 @@ where
     /// most of the queried features and mishandles the queries themselves.
     fn is_apple_terminal(&self) -> bool {
         self.terminal.get_env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
-    }
-
-    /// The major version of Apple's `Terminal.app`, parsed from
-    /// `TERM_PROGRAM_VERSION` (e.g. `"470"` or `"470.1"` yield `470`).
-    /// `None` when the variable is absent or not numeric.
-    fn apple_terminal_version(&self) -> Option<u32> {
-        let raw = self.terminal.get_env("TERM_PROGRAM_VERSION")?;
-        raw.split('.').next()?.trim().parse().ok()
     }
 
     /// Apply the explicit profile or detect one from the environment.

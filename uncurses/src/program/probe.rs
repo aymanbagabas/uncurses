@@ -168,9 +168,9 @@ impl Probe {
     ///
     /// The DECRQM, XTVERSION, and XTGETTCAP queries are skipped on Apple's
     /// `Terminal.app`, which mishandles them. Nothing is recorded in their
-    /// place: the record holds only what the terminal actually said.
-    /// [`Program::apply_capabilities`] sets its known direct-color support
-    /// on the renderer's color profile.
+    /// place: the record holds only what the terminal actually said. The
+    /// color profile detects direct-color support from `Terminal.app` version
+    /// 470 and later through the environment.
     ///
     /// # Reading the replies is yours
     ///
