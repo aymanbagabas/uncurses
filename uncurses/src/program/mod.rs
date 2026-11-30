@@ -215,6 +215,20 @@ impl Default for ProgramOptions {
     fn default() -> Self {
         Self {
             bracketed_paste: true,
+            ..Self::new()
+        }
+    }
+}
+
+impl ProgramOptions {
+    /// Create options with optional modes and decoder flags disabled.
+    ///
+    /// The color profile is detected from the environment and output.
+    /// [`Program::init_with`] still enters raw mode and sets up the session.
+    /// [`Default`] also enables bracketed paste.
+    pub const fn new() -> Self {
+        Self {
+            bracketed_paste: false,
             mouse: None,
             color_profile: None,
             legacy_keys: DecoderFlags::empty(),

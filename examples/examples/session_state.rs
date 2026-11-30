@@ -12,20 +12,25 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::{Capabilities, Probe, Program};
+use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
-    program.init()?;
+    program.init_with(ProgramOptions {
+        bracketed_paste: true,
+        ..ProgramOptions::new()
+    })?;
     program.enter_alt_screen()?;
     program.autoresize()?;
     let probe = Probe {
-        eaw_width: false,
         modes: vec![Mode::IN_BAND_RESIZE, Mode::BACKARROW_KEY],
         kitty_keyboard: true,
-        ..Probe::default()
+        grapheme_clusters: true,
+        in_band_resize: true,
+        synchronized_output: true,
+        ..Probe::new()
     };
     let mut reports = Capabilities::default();
     let mut waiting_for_reports = false;

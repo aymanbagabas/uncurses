@@ -504,6 +504,24 @@ fn default_probe_requests_selected_modes_and_kitty_keyboard() {
 }
 
 #[test]
+fn new_probe_sends_only_required_queries() {
+    use crate::terminal::{EnvList, Terminal};
+
+    let buf = RefCell::new(Vec::new());
+    let input = null_input();
+    let terminal = Terminal::from_parts(
+        &input,
+        TestOut(&buf),
+        EnvList::from_pairs([("TERM_PROGRAM", "xterm")]),
+    );
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    program.screen_mut().set_color_profile(Profile::TrueColor);
+    let caps = Probe::new().query_capabilities(&mut program, &[]).unwrap();
+    assert_eq!(written(&buf), "\x1b[>q\x1b[?4m\x1b[c");
+    assert!(caps.queried_modes().is_empty());
+}
+
+#[test]
 fn probe_selects_mode_queries_and_kitty_keyboard() {
     use crate::ansi::mode::Mode;
     use crate::terminal::{EnvList, Terminal};
@@ -630,6 +648,25 @@ fn init_sends_no_capability_queries() {
     ] {
         assert!(!output.contains(query));
     }
+    program.finish().unwrap();
+}
+
+#[cfg(all(unix, not(target_os = "l4re")))]
+#[test]
+fn new_program_options_leave_optional_modes_disabled() {
+    use crate::terminal::{EnvList, Terminal};
+    use crate::testutil::{drain, open_pty_pair};
+
+    let Some((master, slave)) = open_pty_pair() else {
+        return;
+    };
+    let terminal = Terminal::new(&slave, &slave, EnvList::new());
+    let mut program = Program::new(terminal).unwrap();
+    program.init_with(ProgramOptions::new()).unwrap();
+    let output = String::from_utf8(drain(&master)).unwrap();
+    assert!(!output.contains("\x1b[?2004h"), "{output:?}");
+    assert!(!output.contains("\x1b[?1000h"), "{output:?}");
+    assert!(program.source.lock().unwrap().decoder_flags().is_empty());
     program.finish().unwrap();
 }
 
@@ -2587,16 +2624,13 @@ fn in_band_resize_enables_the_mode_when_the_terminal_reports_it() {
 fn adoption_flags_off_record_the_capability_without_emitting() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    let probe = Probe {
-        grapheme_clusters: false,
-        in_band_resize: false,
-        ..Probe::default()
-    };
+    let probe = Probe::new();
     let mut caps = Capabilities::default();
 
     for mode in [
         crate::ansi::mode::Mode::UNICODE_CORE,
         crate::ansi::mode::Mode::IN_BAND_RESIZE,
+        crate::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,
     ] {
         caps.record(&Event::ModeReport {
             mode,
@@ -2611,6 +2645,7 @@ fn adoption_flags_off_record_the_capability_without_emitting() {
     assert!(caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(!program.screen().grapheme_clusters());
     assert!(!program.state.in_band_resize);
+    assert!(!program.screen().synchronized_output());
     let out = written(&buf);
     assert!(
         !out.contains("2027h"),

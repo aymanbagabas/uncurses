@@ -38,7 +38,7 @@ Create a `Probe` and call
 `probe.query_capabilities(&mut program, &extra_bytes)?` to ask for the standard
 capability set. The probe's fields select the optional queries and the modes to
 adopt later. `query_capabilities` writes the default queries, then your extra
-bytes, then Primary Device Attributes last, and flushes. It returns an empty
+bytes, then Primary Device Attributes last, and flushes. It returns a
 `Capabilities` record for that batch.
 
 `Probe::modes` selects ANSI and DEC mode queries. Its default contains
@@ -46,7 +46,9 @@ synchronized output, Unicode core, and in-band resize. Add
 `Mode::BACKARROW_KEY` to query Backarrow mode. Requests follow the list order.
 The separate Kitty keyboard query is enabled by default. Set
 `Probe::kitty_keyboard` to `false` to skip it. Query selection does not change
-mode adoption. The record also accepts replies to queries outside the batch.
+mode adoption. `caps.queried_modes()` lists the mode queries the probe sent.
+The record also accepts replies to queries outside the batch.
+Use `Probe::new()` to start with optional queries and adoption flags disabled.
 
 The default width probe writes an ellipsis at column zero, then erases the first
 two cells on the current row. Run it on a blank row before drawing. It leaves

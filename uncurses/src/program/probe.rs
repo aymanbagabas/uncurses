@@ -108,22 +108,40 @@ impl Default for Probe {
                 Mode::IN_BAND_RESIZE,
             ],
             kitty_keyboard: true,
+            grapheme_clusters: true,
+            in_band_resize: true,
+            synchronized_output: true,
+            ..Self::new()
+        }
+    }
+}
+
+impl Probe {
+    /// Create a probe with every optional query and adoption flag disabled.
+    ///
+    /// The mode and palette lists are empty. The query still sends Primary DA
+    /// and, except on Apple Terminal, XTVERSION, modifyOtherKeys, and
+    /// conditional XTGETTCAP. [`Default`] selects the standard queries and
+    /// adoption flags.
+    pub const fn new() -> Self {
+        Self {
+            eaw_width: false,
+            modes: Vec::new(),
+            kitty_keyboard: false,
             foreground_color: false,
             background_color: false,
             cursor_color: false,
             palette_colors: Vec::new(),
             program_status: false,
             drag_drop: false,
-            grapheme_clusters: true,
-            in_band_resize: true,
-            synchronized_output: true,
+            grapheme_clusters: false,
+            in_band_resize: false,
+            synchronized_output: false,
         }
     }
-}
 
-impl Probe {
-    /// Send the capability queries, flush, and return an empty record for
-    /// their replies.
+    /// Send the capability queries, flush, and return a record for their
+    /// replies. The record includes the mode queries sent by this probe.
     ///
     /// A [`Program`] never queries the terminal on its own. This writes the
     /// selected width, Kitty keyboard, and mode queries, then XTVERSION,
