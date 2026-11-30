@@ -621,7 +621,7 @@ fn run_wake_child(check: impl FnOnce(TtyInput, &mut EventSource<TtyInput>)) {
         io::Error::last_os_error()
     );
     let mut source = EventSource::new(input).unwrap();
-    source.set_vt_input(true);
+    assert!(source.vt_input());
     check(input, &mut source);
     assert!(source.try_read().is_none());
     let timeout = Duration::from_millis(20);

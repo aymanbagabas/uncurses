@@ -34,8 +34,7 @@ async fn main() -> std::io::Result<()> {
 }
 
 async fn run(input: Stdin) -> std::io::Result<()> {
-    let mut source = EventSource::new(input)?;
-    source.set_vt_input(true);
+    let source = EventSource::new(input)?;
     let mut stream = source.into_stream();
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
     let mut ticks = 0u64;

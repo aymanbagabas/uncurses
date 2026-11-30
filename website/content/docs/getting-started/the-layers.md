@@ -174,7 +174,6 @@ fn main() -> std::io::Result<()> {
     let result = (|| {
         term.make_raw()?;
         let mut events = EventSource::new(term.input())?;
-        events.set_vt_input(true);
         if let Event::KeyPress(key) = events.read()? {
             let _ = key;
         }
