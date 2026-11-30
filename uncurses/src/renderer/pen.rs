@@ -35,6 +35,19 @@ impl Renderer {
         Ok(())
     }
 
+    /// Reset a pen that failed output left unknown.
+    ///
+    /// Output entry points call this before they draw, so per-cell pen
+    /// updates can trust the tracked pen.
+    pub(crate) fn resolve_unknown_pen(&mut self, out: &mut Vec<u8>) {
+        if self.pen_unknown {
+            out.extend_from_slice(b"\x1b]8;;\x1b\\\x1b[m");
+            self.cur.set_style(Style::default());
+            self.cur.link = None;
+            self.pen_unknown = false;
+        }
+    }
+
     /// Reset visual state and close any active hyperlink.
     pub(crate) fn reset_pen(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         self.update_pen(out, None)
@@ -93,5 +106,21 @@ mod tests {
         renderer.reset_pen(&mut out).unwrap();
         assert!(out.is_empty());
         assert!(renderer.cur.link.is_none());
+    }
+
+    #[test]
+    fn unknown_pen_reopens_the_tracked_link() {
+        let mut renderer = Renderer::new();
+        renderer.set_color_profile(Profile::TrueColor);
+        let cell = Cell::new("x", 1).with_link(test_link("https://x", "id=same"));
+        let mut out = Vec::new();
+        renderer.update_pen(&mut out, Some(&cell)).unwrap();
+        renderer.pen_unknown = true;
+        out.clear();
+
+        renderer.resolve_unknown_pen(&mut out);
+        renderer.update_pen(&mut out, Some(&cell)).unwrap();
+
+        assert_eq!(out, b"\x1b]8;;\x1b\\\x1b[m\x1b]8;id=same;https://x\x1b\\");
     }
 }

@@ -8,8 +8,7 @@
 //! Both paths mark only changed spans. The diff pass then
 //! visits only rows that genuinely changed on the wire.
 //!
-//! Only the cells inside `front_buf.touched(y)` spans are read — no
-//! full-buffer scan.
+//! Only cells inside touched spans participate in synchronization.
 
 use crate::renderer::Renderer;
 use crate::renderer::buffer::{RenderBuffer, TouchedSpan};
@@ -31,7 +30,13 @@ fn complete_clusters(cells: &[Cell]) -> bool {
 }
 
 impl Renderer {
-    fn sync_owned_span(&mut self, front: &RenderBuffer, y: u16, span: TouchedSpan) -> bool {
+    #[inline(always)]
+    fn sync_owned_span<const PLACEMENTS: bool>(
+        &mut self,
+        front: &RenderBuffer,
+        y: u16,
+        span: TouchedSpan,
+    ) -> bool {
         let start = usize::from(span.first);
         let end = (usize::from(span.last) + 1).min(usize::from(front.width()));
         if start >= end {
@@ -64,6 +69,11 @@ impl Renderer {
         {
             last += 1;
         }
+        // Placement synchronization stores markers as blanks, so equal cells
+        // hold none. Text synchronization copies markers as ordinary text.
+        if PLACEMENTS && source[first..last].iter().any(Cell::is_placement) {
+            return false;
+        }
         // Per-cell equality checks can cost more than inline clones.
         self.back_buf.line_mut(y).unwrap()[start + first..start + last]
             .clone_from_slice(&source[first..last]);
@@ -92,6 +102,16 @@ impl Renderer {
     /// independent continuation styles. Repairs missing continuation cells
     /// under retained, fully visible primaries. Clears `front`'s touched flags.
     pub(crate) fn sync_front(&mut self, front: &mut RenderBuffer) -> bool {
+        self.sync_front_impl::<true>(front)
+    }
+
+    /// Sync like [`sync_front`](Self::sync_front), but copy placement
+    /// markers unchanged as ordinary text.
+    pub(crate) fn sync_front_text(&mut self, front: &mut RenderBuffer) -> bool {
+        self.sync_front_impl::<false>(front)
+    }
+
+    fn sync_front_impl<const PLACEMENTS: bool>(&mut self, front: &mut RenderBuffer) -> bool {
         let width = front.width();
         let height = front.height();
         if self.back_buf.width() != width || self.back_buf.height() != height {
@@ -105,7 +125,7 @@ impl Renderer {
             let Some(span) = front.touched(y) else {
                 continue;
             };
-            if self.sync_owned_span(front, y, span) {
+            if self.sync_owned_span::<PLACEMENTS>(front, y, span) {
                 continue;
             }
             let mut next_primary = span.first;
@@ -139,10 +159,13 @@ impl Renderer {
                     }
                     continue;
                 }
-                // `RenderBuffer::set_cell` does a value-equality
-                // check before writing, so unchanged cells pay no
-                // clone and no touch.
-                self.back_buf.set_cell(pos, new_cell);
+                if PLACEMENTS && new_cell.is_placement() {
+                    let mut blank = Cell::BLANK;
+                    blank.copy_style_from(new_cell);
+                    self.back_buf.set_cell(pos, &blank);
+                } else {
+                    self.back_buf.set_cell(pos, new_cell);
+                }
                 next_primary = x.saturating_add(u16::from(new_cell.width()));
             }
         }
@@ -171,6 +194,23 @@ mod tests {
         for (x, ch) in content.chars().enumerate() {
             buf.set_cell((x as u16, y), &cell(&ch.to_string()));
         }
+    }
+
+    #[test]
+    fn sync_placement_preserves_style_in_backing_blank() {
+        let mut renderer = Renderer::new();
+        let mut front = RenderBuffer::new(2, 1);
+        let style = crate::style::Style::new()
+            .bold()
+            .bg(crate::color::Color::Blue);
+        let link = crate::style::test_link("https://example.com", "");
+        let mut placement = Cell::placement(1);
+        placement.set_style(style);
+        placement.set_link(Some(link.clone()));
+        front.set_cell((0, 0), &placement);
+        renderer.sync_front(&mut front);
+        let expected = Cell::BLANK.with_style(style).with_link(link);
+        assert_eq!(renderer.back_buf.cell((0, 0).into()), Some(&expected));
     }
 
     #[test]
@@ -244,6 +284,22 @@ mod tests {
         r.sync_front(&mut front);
         assert_eq!(r.back_buf.width(), 10);
         assert_eq!(r.back_buf.height(), 3);
+    }
+
+    #[test]
+    fn sync_normalizes_an_equal_wide_primary_clipped_by_resize() {
+        let mut renderer = Renderer::new();
+        let mut front = RenderBuffer::new(3, 1);
+        let style = crate::style::Style::new().bold();
+        front.set_cell((1, 0), &Cell::new("\u{754c}", 2).with_style(style));
+        renderer.sync_front(&mut front);
+
+        front.resize(2, 1);
+        renderer.sync_front(&mut front);
+        assert_eq!(
+            renderer.back_buf.cell((1, 0).into()),
+            Some(&Cell::BLANK.with_style(style))
+        );
     }
 
     #[test]
