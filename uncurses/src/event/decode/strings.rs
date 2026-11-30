@@ -206,14 +206,24 @@ mod tests {
     #[test]
     fn known_replies_wait_past_the_unknown_limit() {
         let payload = vec![b'A'; 4096];
-        let wire = [b"\x1b]72;t=r:x=1;".as_slice(), &payload, b"\x1b\\"].concat();
-        assert_eq!(
-            decode_all_ways(&wire),
-            [Event::DragDrop {
-                options: vec![("t".into(), "r".into()), ("x".into(), "1".into())],
-                payload: payload.clone(),
-            }]
-        );
+        for command in [b"72;".as_slice(), b"072;", b"+72;"] {
+            let wire = [
+                b"\x1b]".as_slice(),
+                command,
+                b"t=r:x=1;",
+                &payload,
+                b"\x1b\\",
+            ]
+            .concat();
+            assert_eq!(
+                decode_all_ways(&wire),
+                [Event::DragDrop {
+                    options: vec![("t".into(), "r".into()), ("x".into(), "1".into())],
+                    payload: payload.clone(),
+                }],
+                "{command:?}"
+            );
+        }
 
         let wire = [b"\x1b_Gi=1;".as_slice(), &payload, b"\x1b\\"].concat();
         assert_eq!(
@@ -268,6 +278,26 @@ mod tests {
                 assert!(matches!(events[..], [Event::Termcap { .. }]), "{len}");
             } else {
                 assert_eq!(events, streamed(SequenceKind::Dcs, &body, true), "{len}");
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_osc_command_waits_only_if_complete_at_the_stream_limit() {
+        for zeros in [UNKNOWN_STRING_LEN - 2, UNKNOWN_STRING_LEN - 1] {
+            let body = [vec![b'0'; zeros], b"72;t=r;".to_vec()].concat();
+            let wire = [b"\x1b]".as_slice(), &body, b"\x1b\\"].concat();
+            let events = decode_all_ways(&wire);
+            if zeros == UNKNOWN_STRING_LEN - 2 {
+                assert_eq!(
+                    events,
+                    [Event::DragDrop {
+                        options: vec![("t".into(), "r".into())],
+                        payload: vec![],
+                    }]
+                );
+            } else {
+                assert_eq!(events, streamed(SequenceKind::Osc, &body, true));
             }
         }
     }

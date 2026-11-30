@@ -54,13 +54,20 @@ impl Decoder {
                 }
             }
         }
-        parse_string(
-            buf,
-            SequenceKind::Osc,
-            |body| body.starts_with(b"72;"),
-            recognize,
-        )
+        parse_string(buf, SequenceKind::Osc, is_drag_drop, recognize)
     }
+}
+
+fn osc_command(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+fn is_drag_drop(body: &[u8]) -> bool {
+    // A later semicolon can arrive after streaming has already started.
+    body.iter()
+        .position(|&b| b == b';')
+        .filter(|&end| end <= UNKNOWN_STRING_LEN)
+        .is_some_and(|end| osc_command(&body[..end]) == Some(72))
 }
 
 /// Builtin OSC recogniser: colors, drag and drop, and program status.
@@ -68,9 +75,7 @@ fn recognize(payload: &[u8]) -> Option<Event> {
     // Split the leading numeric command from the rest.
     let semi = payload.iter().position(|&b| b == b';')?;
     let rest = &payload[semi + 1..];
-    let cmd = std::str::from_utf8(&payload[..semi])
-        .ok()
-        .and_then(|cmd| cmd.parse::<u32>().ok())?;
+    let cmd = osc_command(&payload[..semi])?;
 
     match cmd {
         4 => parse_osc_palette_color(rest),
