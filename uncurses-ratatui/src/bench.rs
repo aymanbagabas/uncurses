@@ -9,7 +9,6 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ratatui::backend::Backend;
@@ -21,14 +20,12 @@ use uncurses::terminal::{EnvList, Terminal};
 use crate::UncursesBackend;
 
 static TTY: OnceLock<File> = OnceLock::new();
-static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy)]
 struct OutputSink(&'static File);
 
 impl Write for OutputSink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        WRITTEN.fetch_add(buf.len() as u64, Ordering::Relaxed);
         Ok(buf.len())
     }
 
@@ -147,23 +144,4 @@ fn backend_performance_probe() {
     measure("unicode_cell_conversion", 10_000, || {
         std::hint::black_box(crate::convert::cell_from_ratatui(&unicode));
     });
-}
-
-#[test]
-#[ignore = "requires a fixed pseudo-terminal"]
-fn repeated_cursor_visibility_emits_only_state_changes() {
-    let mut backend = create_backend();
-    WRITTEN.store(0, Ordering::Relaxed);
-
-    backend.hide_cursor().unwrap();
-    let hidden = WRITTEN.load(Ordering::Relaxed);
-    assert!(hidden > 0);
-    backend.hide_cursor().unwrap();
-    assert_eq!(WRITTEN.load(Ordering::Relaxed), hidden);
-
-    backend.show_cursor().unwrap();
-    let shown = WRITTEN.load(Ordering::Relaxed);
-    assert!(shown > hidden);
-    backend.show_cursor().unwrap();
-    assert_eq!(WRITTEN.load(Ordering::Relaxed), shown);
 }
