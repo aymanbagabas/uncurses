@@ -178,8 +178,9 @@ buffer.encode(&mut output).unwrap();
 `Link::params` holds the OSC 8 parameter string, usually empty.
 `id=docs` lets capable terminals group separate runs as one link.
 `Painter` parses OSC 8 in strings, as the second row shows.
-An SGR reset preserves the active link until an OSC 8 close sequence.
-Each paint call starts without a link.
+Each call starts with the link from its base `Pen`.
+An inline OSC 8 link replaces the active link, and an OSC 8 close clears it.
+An SGR reset preserves the active link.
 
 For text without inline escapes, pass a `Pen` value to `set_str` or another
 text painting method. It applies the visual style and shared link to each
