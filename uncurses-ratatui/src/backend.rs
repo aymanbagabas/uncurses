@@ -596,26 +596,38 @@ where
 
     /// Hide the terminal cursor immediately.
     ///
-    /// Delegates to [`Program::hide_cursor`], which stages cursor visibility on
-    /// the buffer and flushes before returning.
+    /// When the program records a visible cursor, this delegates to
+    /// [`Program::hide_cursor`], which emits the mode and flushes. Ratatui
+    /// calls this on every frame without a cursor, so a cursor already
+    /// recorded as hidden returns immediately and writes nothing.
     ///
     /// ## Errors
     ///
     /// Returns output errors from flushing the visibility change.
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.program.hide_cursor()
+        if self.program.state().cursor_visible() {
+            self.program.hide_cursor()
+        } else {
+            Ok(())
+        }
     }
 
     /// Show the terminal cursor immediately.
     ///
-    /// Delegates to [`Program::show_cursor`], which stages cursor visibility on
-    /// the buffer and flushes before returning.
+    /// When the program records a hidden cursor, this delegates to
+    /// [`Program::show_cursor`], which emits the mode and flushes. Ratatui
+    /// calls this on every frame with a cursor, so a cursor already recorded
+    /// as visible returns immediately and writes nothing.
     ///
     /// ## Errors
     ///
     /// Returns output errors from flushing the visibility change.
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.program.show_cursor()
+        if self.program.state().cursor_visible() {
+            Ok(())
+        } else {
+            self.program.show_cursor()
+        }
     }
 
     /// Query the terminal for its current cursor position.

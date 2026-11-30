@@ -148,3 +148,22 @@ fn backend_performance_probe() {
         std::hint::black_box(crate::convert::cell_from_ratatui(&unicode));
     });
 }
+
+#[test]
+#[ignore = "requires a fixed pseudo-terminal"]
+fn repeated_cursor_visibility_emits_only_state_changes() {
+    let mut backend = create_backend();
+    WRITTEN.store(0, Ordering::Relaxed);
+
+    backend.hide_cursor().unwrap();
+    let hidden = WRITTEN.load(Ordering::Relaxed);
+    assert!(hidden > 0);
+    backend.hide_cursor().unwrap();
+    assert_eq!(WRITTEN.load(Ordering::Relaxed), hidden);
+
+    backend.show_cursor().unwrap();
+    let shown = WRITTEN.load(Ordering::Relaxed);
+    assert!(shown > hidden);
+    backend.show_cursor().unwrap();
+    assert_eq!(WRITTEN.load(Ordering::Relaxed), shown);
+}
