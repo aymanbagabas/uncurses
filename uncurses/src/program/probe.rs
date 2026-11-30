@@ -33,12 +33,6 @@ pub struct Probe {
     /// - [`Mode::SYNCHRONIZED_OUTPUT`]
     /// - [`Mode::UNICODE_CORE`]
     /// - [`Mode::IN_BAND_RESIZE`]
-    /// - [`Mode::VISIBILITY_REPORTS`]
-    /// - [`Mode::MOUSE_NORMAL`]
-    /// - [`Mode::MOUSE_BUTTON`]
-    /// - [`Mode::MOUSE_ANY`]
-    /// - [`Mode::MOUSE_SGR`]
-    /// - [`Mode::MOUSE_SGR_PIXEL`]
     ///
     /// Requests follow the supplied order, including duplicates. Apple
     /// Terminal skips these requests.
@@ -112,12 +106,6 @@ impl Default for Probe {
                 Mode::SYNCHRONIZED_OUTPUT,
                 Mode::UNICODE_CORE,
                 Mode::IN_BAND_RESIZE,
-                Mode::VISIBILITY_REPORTS,
-                Mode::MOUSE_NORMAL,
-                Mode::MOUSE_BUTTON,
-                Mode::MOUSE_ANY,
-                Mode::MOUSE_SGR,
-                Mode::MOUSE_SGR_PIXEL,
             ],
             kitty_keyboard: true,
             foreground_color: false,

@@ -42,11 +42,11 @@ bytes, then Primary Device Attributes last, and flushes. It returns an empty
 `Capabilities` record for that batch.
 
 `Probe::modes` selects ANSI and DEC mode queries. Its default contains
-synchronized output, Unicode core, in-band resize, visibility reports, and
-mouse modes. Add `Mode::BACKARROW_KEY` to query Backarrow mode. Requests follow
-the list order. Set `Probe::kitty_keyboard` to `false` to skip the separate
-Kitty keyboard query. Query selection does not change mode adoption. The record
-also accepts replies to queries outside the batch.
+synchronized output, Unicode core, and in-band resize. Add
+`Mode::BACKARROW_KEY` to query Backarrow mode. Requests follow the list order.
+The separate Kitty keyboard query is enabled by default. Set
+`Probe::kitty_keyboard` to `false` to skip it. Query selection does not change
+mode adoption. The record also accepts replies to queries outside the batch.
 
 The default width probe writes an ellipsis at column zero, then erases the first
 two cells on the current row. Run it on a blank row before drawing. It leaves

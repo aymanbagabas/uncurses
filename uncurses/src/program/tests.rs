@@ -476,7 +476,7 @@ fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
 }
 
 #[test]
-fn default_probe_requests_the_existing_modes_and_kitty_keyboard() {
+fn default_probe_requests_selected_modes_and_kitty_keyboard() {
     use crate::terminal::{EnvList, Terminal};
 
     let buf = RefCell::new(Vec::new());
@@ -497,8 +497,7 @@ fn default_probe_requests_the_existing_modes_and_kitty_keyboard() {
         written(&buf),
         concat!(
             "\x1b[?u",
-            "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?2033$p",
-            "\x1b[?1000$p\x1b[?1002$p\x1b[?1003$p\x1b[?1006$p\x1b[?1016$p",
+            "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
             "\x1b[>q\x1b[?4mextra\x1b[c",
         )
     );
@@ -3168,8 +3167,7 @@ fn request_visibility_is_a_one_shot_query() {
     assert_eq!(out, "\x1b[?998n");
 }
 
-/// Visibility support needs no capability field of its own: the mode is
-/// probed at init like any other, and `supports` answers from the report.
+/// Visibility support comes from a mode report, like any other mode.
 #[test]
 fn visibility_support_comes_from_the_generic_mode_report() {
     use crate::ansi::mode::{Mode, ModeSetting};
