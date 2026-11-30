@@ -136,6 +136,12 @@ static PIPES: [OnceLock<(OwnedFd, OwnedFd)>; MAX_SUBSCRIBERS] =
 #[cfg(unix)]
 static PIPE_PIDS: [AtomicI32; MAX_SUBSCRIBERS] = [const { AtomicI32::new(0) }; MAX_SUBSCRIBERS];
 
+/// Number of `SIGWINCH` signals the handler has received. Callers compare two
+/// reads to learn whether a resize signal arrived between them, so wrapping is
+/// harmless. A lock-free atomic add is async-signal-safe.
+#[cfg(unix)]
+static RESIZE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
 #[cfg(unix)]
 extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     // POSIX requires a handler that calls a function which may set `errno` to
@@ -147,6 +153,8 @@ extern "C" fn handler(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut li
     } else {
         unsafe { *errno }
     };
+
+    RESIZE_SIGNALS.fetch_add(1, Ordering::SeqCst);
 
     // Notify every registered subscriber. write(2) is async-signal-safe
     // (POSIX.1-2017, Sec. 2.4.3).
@@ -482,6 +490,15 @@ pub(crate) fn subscribe() -> std::io::Result<Subscription> {
     Err(std::io::Error::other("too many SIGWINCH subscribers"))
 }
 
+/// Number of resize signals received since the shared handler was installed,
+/// or `None` before the first [`subscribe`] installs it.
+#[cfg(unix)]
+pub(crate) fn resize_signal_count() -> Option<usize> {
+    INSTALLED
+        .is_completed()
+        .then(|| RESIZE_SIGNALS.load(Ordering::SeqCst))
+}
+
 #[cfg(not(unix))]
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -513,6 +530,17 @@ mod tests {
         _ctx: *mut libc::c_void,
     ) {
         THREE_ARG.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn resize_signal_count_counts_each_signal() {
+        let _subscription = subscribe().unwrap();
+        let before = resize_signal_count().expect("subscribe installs the handler");
+        assert_eq!(unsafe { libc::raise(libc::SIGWINCH) }, 0);
+        // Other tests raise SIGWINCH too, so require an increase rather than
+        // an exact count.
+        let after = resize_signal_count().unwrap();
+        assert_ne!(after, before, "the handler did not count the signal");
     }
 
     /// `dispatch` takes the handler and its arity as arguments rather than
