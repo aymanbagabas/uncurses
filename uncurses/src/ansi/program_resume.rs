@@ -306,8 +306,10 @@ mod tests {
             (&many[..], None),
         ] {
             let resume = ProgramResume { argv, cwd };
-            let err = report(&resume, PID).unwrap_err();
+            let mut bytes = Vec::new();
+            let err = write_program_resume(&mut bytes, &resume, PID, TIME, TOKEN).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{argv:?} {cwd:?}");
+            assert!(bytes.is_empty(), "{argv:?} {cwd:?}");
         }
 
         let ok = ProgramResume::new(&["app"]);
