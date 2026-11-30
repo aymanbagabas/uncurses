@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use uncurses::ansi::drag_drop::{REQUEST_DRAG_DROP, write_drag_drop};
+use uncurses::ansi::drag_drop::write_drag_drop;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, SequenceKind};
 use uncurses::program::{Probe, Program};
@@ -283,8 +283,11 @@ impl Demo {
 
 fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> {
     program.init()?;
-    let probe = Probe::default();
-    let mut caps = probe.query_capabilities(program, REQUEST_DRAG_DROP)?;
+    let probe = Probe {
+        drag_drop: true,
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(program, &[])?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
