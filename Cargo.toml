@@ -10,6 +10,7 @@ license = "MIT"
 repository = "https://github.com/aymanbagabas/uncurses"
 
 [workspace.dependencies]
+base64 = "0.23"
 bitflags = "2"
 compact_str = "0.8"
 rustc-hash = "2"
