@@ -61,20 +61,32 @@ impl Renderer {
         let width = new_buf.width();
         let height = new_buf.height();
 
-        if !self.force_clear
-            && !new_buf.has_changes()
-            && !self.size_changed(width, height)
-            && !self
-                .placements
-                .as_ref()
-                .and_then(|state| state.frame.as_ref())
-                .is_some_and(|frame| frame.has_changes())
-        {
+        if !self.force_clear && !new_buf.has_changes() && !self.size_changed(width, height) {
             return Ok(());
         }
 
-        let resized = self.prepare_frame(out, new_buf, width, height)?;
+        if self.placements.is_some() {
+            return self.render_placement_frame(out, new_buf, width, height);
+        }
+        let resized = self.prepare_frame::<false>(out, new_buf, width, height)?;
         self.diff_frame(out, new_buf, width, height)?;
+        self.finalize_frame(out, new_buf, resized, height)?;
+
+        Ok(())
+    }
+
+    // Keep placement work out of line, so text frames compile like a
+    // renderer without placements.
+    #[inline(never)]
+    fn render_placement_frame(
+        &mut self,
+        out: &mut Vec<u8>,
+        new_buf: &mut RenderBuffer,
+        width: u16,
+        height: u16,
+    ) -> io::Result<()> {
+        let resized = self.prepare_frame::<true>(out, new_buf, width, height)?;
+        self.diff_placement_frame(out, new_buf, width, height)?;
         self.finalize_frame(out, new_buf, resized, height)?;
 
         Ok(())
@@ -91,7 +103,19 @@ impl Renderer {
         // `new_buf` without aliasing `&mut self`. The placeholder
         // RenderBuffer holds no heap storage (zero rows).
         let mut back = std::mem::replace(&mut self.back_buf, RenderBuffer::new(0, 0));
-        let result = self.render(out, &mut back);
+        // Only synchronization stages placement frames, so `render` can skip
+        // this check. A staged frame can change output without cell changes.
+        let staged = self
+            .placements
+            .as_ref()
+            .and_then(|state| state.frame.as_ref())
+            .is_some_and(|frame| frame.has_changes());
+        let result = if staged {
+            let (width, height) = (back.width(), back.height());
+            self.render_placement_frame(out, &mut back, width, height)
+        } else {
+            self.render(out, &mut back)
+        };
         back.clear_touched();
         self.back_buf = back;
         result
