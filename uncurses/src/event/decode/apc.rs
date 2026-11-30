@@ -16,8 +16,8 @@
 //! Recognized graphics replies are not base64-decoded here; the options are
 //! split into key/value strings and the payload bytes are delivered unchanged.
 //!
-//! A Glyph Protocol reply with an unknown verb, invalid hex, or a malformed
-//! status stays [`Event::Unknown`], so the caller still sees its bytes.
+//! A Glyph Protocol reply with an unknown verb, invalid hex, or a missing or
+//! malformed status stays [`Event::Unknown`], so the caller still sees its bytes.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::{parse_kitty_options, parse_string};
@@ -84,6 +84,8 @@ fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
             formats: formats.unwrap_or_default(),
             capabilities: capabilities.unwrap_or_default(),
         }),
+        // An answer carries a status, or a reason when it has no answer.
+        "q" if status.is_none() && reason.is_none() => return None,
         "q" => GlyphReply::Query {
             target: match (codepoint, grapheme) {
                 (Some(cp), None) => Some(GlyphQueryTarget::Codepoint(cp)),

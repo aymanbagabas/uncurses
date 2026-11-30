@@ -1667,6 +1667,7 @@ mod tests {
             b"25a1;q;cp=+41;status=",
             b"25a1;q;cp=d800;status=",
             b"25a1;r;cp=100000",
+            b"25a1;q;cp=41",
         ] {
             let mut input = b"\x1b_".to_vec();
             input.extend_from_slice(body);
