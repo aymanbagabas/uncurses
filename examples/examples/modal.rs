@@ -78,7 +78,7 @@ impl App {
             let mut dirty = false;
             match ev {
                 Event::KeyPress(ref key) if self.quit_keys.contains(key) => break,
-                Event::KeyPress(ref key) if self.toggle_keys.contains(key) => {
+                Event::KeyPress(ref key) if !key.repeat && self.toggle_keys.contains(key) => {
                     self.modal_open = !self.modal_open;
                     dirty = true;
                 }

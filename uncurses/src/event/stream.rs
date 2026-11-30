@@ -419,6 +419,24 @@ mod tests {
     }
 
     #[test]
+    fn win32_runs_deliver_repeats_before_later_events_and_eof() {
+        let (rx, tx) = make_pipe();
+        let mut stream = EventSource::new(rx).unwrap().into_stream();
+        write_bytes(&tx, b"\x1b[65;30;97;1;0;3_z");
+        drop(tx);
+        for repeat in [false, true, true] {
+            assert!(matches!(next_blocking(&mut stream).unwrap().unwrap(),
+                Event::KeyPress(key) if key.code == KeyCode::Char('a') && key.repeat == repeat));
+        }
+        assert!(matches!(next_blocking(&mut stream).unwrap().unwrap(),
+            Event::KeyPress(key) if key.code == KeyCode::Char('z') && !key.repeat));
+        assert_eq!(
+            next_blocking(&mut stream).unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
     fn clipboard_stream_delivers_chunks_before_termination_and_reports_eof() {
         let (rx, tx) = make_pipe();
         let mut stream = EventSource::new(rx).unwrap().into_stream();

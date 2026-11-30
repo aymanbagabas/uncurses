@@ -102,6 +102,9 @@
 //! }
 //! ```
 
+#[cfg(all(uncurses_bench, test, unix))]
+mod bench;
+
 mod backend;
 mod convert;
 mod init;
