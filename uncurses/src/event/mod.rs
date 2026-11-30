@@ -97,50 +97,6 @@ use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
 use crate::terminal::Winsize;
 
-/// Return a count that changes each time the process receives `SIGWINCH`.
-///
-/// Read the count, read the window size, and keep both. A later equal read
-/// shows that no resize signal arrived in between, so the kept size still
-/// applies. A different read means the size can have changed.
-///
-/// The count starts when the first [`EventSource`] installs the shared
-/// resize handler. It covers every resize signal that reaches the process,
-/// for any terminal. A terminal sends `SIGWINCH` only to its foreground
-/// process group, so a process that reads a terminal other than its
-/// controlling terminal, or runs in the background, sees no change.
-///
-/// # Returns
-///
-/// `Some(count)` on Unix after an [`EventSource`] exists. `None` before that,
-/// and on platforms that report resizes without a signal, such as Windows.
-///
-/// ```no_run
-/// use uncurses::event::{EventSource, resize_signal_count};
-/// use uncurses::terminal::Terminal;
-///
-/// # fn main() -> std::io::Result<()> {
-/// let term = Terminal::stdio();
-/// let _events = EventSource::new(term.input())?;
-/// let count = resize_signal_count();
-/// let size = term.get_window_size()?;
-/// // Later: reuse `size` while the count still matches.
-/// if count.is_some() && resize_signal_count() == count {
-///     let _ = (size.col, size.row);
-/// }
-/// # Ok(())
-/// # }
-/// ```
-pub fn resize_signal_count() -> Option<usize> {
-    #[cfg(unix)]
-    {
-        sigwinch::resize_signal_count()
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
 /// Which system clipboard selection an OSC 52 event refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClipboardSelection {

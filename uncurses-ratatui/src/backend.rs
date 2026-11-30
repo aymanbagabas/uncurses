@@ -128,12 +128,6 @@ pub struct UncursesBackend<I: Input, O: Write> {
     /// repaints in full. Tracked behind `Cell` because `size` takes
     /// `&self`.
     last_size: std::cell::Cell<(u16, u16)>,
-    /// Size reported by the latest [`size`](Backend::size) or
-    /// [`window_size`](Backend::window_size), with the resize signal count
-    /// read before that query. [`draw`](Backend::draw) takes it and reuses the
-    /// size while the count is unchanged, which saves a second query when
-    /// Ratatui checks the size before drawing.
-    reported_size: std::cell::Cell<Option<((u16, u16), usize)>>,
     /// Set when `last_size` changes; consumed by `draw` to invalidate the
     /// screen.
     size_dirty: std::cell::Cell<bool>,
@@ -245,7 +239,6 @@ where
             viewport: Viewport::Fullscreen,
             inline_origin: 0,
             last_size: std::cell::Cell::new((0, 0)),
-            reported_size: std::cell::Cell::new(None),
             size_dirty: std::cell::Cell::new(false),
             last_cursor_row: 0,
         }
@@ -530,31 +523,6 @@ where
     }
 }
 
-impl<I, O> UncursesBackend<I, O>
-where
-    I: Input + Copy,
-    O: Output,
-{
-    /// Query the window size. Return the full report and its cell size when
-    /// both dimensions are nonzero.
-    fn query_size(&self) -> (Option<uncurses::terminal::Winsize>, Option<(u16, u16)>) {
-        let ws = self.program.get_window_size().ok();
-        let cells = ws
-            .map(|w| (w.col, w.row))
-            .filter(|&(c, r)| c != 0 && r != 0);
-        (ws, cells)
-    }
-
-    /// Query the window size for Ratatui and keep the cell size for the next
-    /// [`draw`](Backend::draw), with the resize signal count read first.
-    fn report_size(&self) -> (Option<uncurses::terminal::Winsize>, Option<(u16, u16)>) {
-        let count = uncurses::event::resize_signal_count();
-        let (ws, cells) = self.query_size();
-        self.reported_size.set(cells.zip(count));
-        (ws, cells)
-    }
-}
-
 impl<I, O> Backend for UncursesBackend<I, O>
 where
     I: Input + Copy,
@@ -592,14 +560,12 @@ where
         // the widget library's absolute rows are translated down by the viewport top;
         // otherwise it tracks the full terminal size.
         let size = self.program.screen().size();
-        // Ratatui calls `size` before most draws. Without a resize signal
-        // since then, that answer still holds. Other draws query again.
         let (full_w, full_h) = self
-            .reported_size
-            .take()
-            .filter(|&(_, count)| uncurses::event::resize_signal_count() == Some(count))
-            .map(|(reported, _)| reported)
-            .or_else(|| self.query_size().1)
+            .program
+            .get_window_size()
+            .ok()
+            .map(|s| (s.col, s.row))
+            .filter(|&(c, r)| c != 0 && r != 0)
             .unwrap_or((size.width, size.height));
         let (w, h, top) = match self.viewport {
             Viewport::Inline(height) => {
@@ -913,8 +879,13 @@ where
         // viewports and to detect resizes. Fall back to the screen's
         // buffer size if the query fails (e.g. output is not a tty).
         let size = self.program.screen().size();
-        let (_, reported) = self.report_size();
-        let (width, height) = reported.unwrap_or((size.width, size.height));
+        let (width, height) = self
+            .program
+            .get_window_size()
+            .ok()
+            .map(|s| (s.col, s.row))
+            .filter(|&(c, r)| c != 0 && r != 0)
+            .unwrap_or((size.width, size.height));
         self.note_size((width, height));
         Ok(RtSize { width, height })
     }
@@ -939,8 +910,12 @@ where
         // One query reports both cell and pixel dimensions; fall back to
         // the screen's buffer size for cells if it fails.
         let size = self.program.screen().size();
-        let (ws, reported) = self.report_size();
-        let (width, height) = reported.unwrap_or((size.width, size.height));
+        let ws = self.program.get_window_size().ok();
+        let (width, height) = ws
+            .as_ref()
+            .map(|w| (w.col, w.row))
+            .filter(|&(c, r)| c != 0 && r != 0)
+            .unwrap_or((size.width, size.height));
         self.note_size((width, height));
         Ok(WindowSize {
             columns_rows: RtSize { width, height },
@@ -1028,7 +1003,7 @@ where
 mod tests {
     use std::fs::File;
     use std::io::{self, Write};
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+    use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1037,7 +1012,7 @@ mod tests {
     use uncurses::program::Program;
     use uncurses::terminal::{EnvList, Terminal};
 
-    use super::{RtSize, UncursesBackend};
+    use super::UncursesBackend;
 
     /// Output recorded by one test, with a switch that fails the next write.
     struct Recorded {
@@ -1110,20 +1085,6 @@ mod tests {
         }
     }
 
-    /// Set the PTY size. Returns `false` where the platform rejects it.
-    fn set_size(tty: &File, col: u16, row: u16) -> bool {
-        let ws = libc::winsize {
-            ws_row: row,
-            ws_col: col,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCSWINSZ, &ws) == 0 }
-    }
-
-    /// Serializes tests that raise `SIGWINCH` or rely on its absence.
-    static RESIZE_SIGNAL: Mutex<()> = Mutex::new(());
-
     fn backend() -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
         let tty = pty_slave()?;
         let recorded = Box::leak(Box::new(Recorded {
@@ -1159,43 +1120,5 @@ mod tests {
 
         backend.hide_cursor().unwrap();
         assert_eq!(out.take(), b"\x1b[?25l");
-    }
-
-    #[test]
-    fn draw_reuses_the_reported_size_without_a_resize_signal() {
-        let _signal = RESIZE_SIGNAL.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((mut backend, out)) = backend() else {
-            return;
-        };
-        if !set_size(out.tty, 80, 24) {
-            return;
-        }
-        assert_eq!(backend.size().unwrap(), RtSize::new(80, 24));
-
-        // A PTY that is not the controlling terminal sends no SIGWINCH.
-        assert!(set_size(out.tty, 60, 24));
-        backend.draw(std::iter::empty()).unwrap();
-        assert_eq!(backend.program().screen().size().width, 80);
-
-        // The reported size serves one draw; the next one queries.
-        backend.draw(std::iter::empty()).unwrap();
-        assert_eq!(backend.program().screen().size().width, 60);
-    }
-
-    #[test]
-    fn draw_queries_the_size_after_a_resize_signal() {
-        let _signal = RESIZE_SIGNAL.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((mut backend, out)) = backend() else {
-            return;
-        };
-        if !set_size(out.tty, 80, 24) {
-            return;
-        }
-        assert_eq!(backend.size().unwrap(), RtSize::new(80, 24));
-
-        assert!(set_size(out.tty, 60, 24));
-        assert_eq!(unsafe { libc::raise(libc::SIGWINCH) }, 0);
-        backend.draw(std::iter::empty()).unwrap();
-        assert_eq!(backend.program().screen().size().width, 60);
     }
 }
