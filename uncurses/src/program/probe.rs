@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 
 use super::{Capabilities, Program};
+use crate::ansi::mode::Mode;
 use crate::color::Profile;
 use crate::event::Input;
 use crate::layout::Position;
@@ -25,12 +26,31 @@ pub struct Probe {
     /// Query on a blank row before drawing, or set this to `false` to
     /// preserve existing row content. The cursor stays at column zero.
     pub eaw_width: bool,
-    /// Include Backarrow mode (DECBKM).
+    /// Request the state of these ANSI and DEC modes.
     ///
-    /// Defaults to `false`. [`Program::apply_capabilities`] applies a
-    /// recorded reply independently of this field, including a reply to
-    /// [`Program::request_mode`].
-    pub backspace_mode: bool,
+    /// The default list contains:
+    ///
+    /// - [`Mode::SYNCHRONIZED_OUTPUT`]
+    /// - [`Mode::UNICODE_CORE`]
+    /// - [`Mode::IN_BAND_RESIZE`]
+    /// - [`Mode::VISIBILITY_REPORTS`]
+    /// - [`Mode::MOUSE_NORMAL`]
+    /// - [`Mode::MOUSE_BUTTON`]
+    /// - [`Mode::MOUSE_ANY`]
+    /// - [`Mode::MOUSE_SGR`]
+    /// - [`Mode::MOUSE_SGR_PIXEL`]
+    ///
+    /// Requests follow the supplied order, including duplicates. Apple
+    /// Terminal skips these requests.
+    ///
+    /// Add [`Mode::BACKARROW_KEY`] to query Backarrow mode (DECBKM).
+    /// [`Program::apply_capabilities`] applies a recorded Backarrow reply
+    /// independently of this list, including a reply to [`Program::request_mode`].
+    pub modes: Vec<Mode>,
+    /// Query the active Kitty keyboard enhancements. Defaults to `true`.
+    ///
+    /// A reply records the active flags; it does not enable enhancements.
+    pub kitty_keyboard: bool,
     /// Include the default foreground color. Defaults to `false`.
     pub foreground_color: bool,
     /// Include the default background color. Defaults to `false`.
@@ -46,6 +66,11 @@ pub struct Probe {
     /// Defaults to `false`. [`Capabilities::record`] records support replies
     /// regardless of this field.
     pub program_status: bool,
+    /// Include Kitty drag-and-drop support (OSC 72). Defaults to `false`.
+    ///
+    /// [`Capabilities::record`] records support replies independently of
+    /// this field.
+    pub drag_drop: bool,
     /// Enable grapheme-cluster mode (DEC mode 2027) when a record reports it
     /// as available, so the terminal and the [`Screen`] measure text the same
     /// way. Defaults to `true`.
@@ -83,12 +108,24 @@ impl Default for Probe {
     fn default() -> Self {
         Self {
             eaw_width: true,
-            backspace_mode: false,
+            modes: vec![
+                Mode::SYNCHRONIZED_OUTPUT,
+                Mode::UNICODE_CORE,
+                Mode::IN_BAND_RESIZE,
+                Mode::VISIBILITY_REPORTS,
+                Mode::MOUSE_NORMAL,
+                Mode::MOUSE_BUTTON,
+                Mode::MOUSE_ANY,
+                Mode::MOUSE_SGR,
+                Mode::MOUSE_SGR_PIXEL,
+            ],
+            kitty_keyboard: true,
             foreground_color: false,
             background_color: false,
             cursor_color: false,
             palette_colors: Vec::new(),
             program_status: false,
+            drag_drop: false,
             grapheme_clusters: true,
             in_band_resize: true,
             synchronized_output: true,
@@ -101,11 +138,11 @@ impl Probe {
     /// their replies.
     ///
     /// A [`Program`] never queries the terminal on its own. This writes the
-    /// default query set (East Asian Ambiguous width, Kitty keyboard, the
-    /// DECRQM modes behind [`Capabilities`], XTVERSION, xterm modifyOtherKeys,
-    /// and, when the environment did not already imply true color, XTGETTCAP
-    /// `RGB`/`Tc`), then the optional queries selected in this probe,
-    /// then `extra`, then a Primary DA request.
+    /// selected width, Kitty keyboard, and mode queries, then XTVERSION,
+    /// xterm modifyOtherKeys, and, when the environment did not already imply
+    /// true color, XTGETTCAP `RGB`/`Tc`. It writes the selected color,
+    /// program-status, and drag-and-drop queries next, then `extra`, then a
+    /// Primary DA request.
     ///
     /// `extra` is written verbatim, so it can carry any additional query
     /// escapes you want answered under the same Primary DA terminator. Pass
@@ -190,7 +227,6 @@ impl Probe {
         use crate::ansi::color;
         use crate::ansi::ctrl::{REQUEST_PRIMARY_DA, REQUEST_XTVERSION};
         use crate::ansi::kitty::REQUEST_KITTY_KEYBOARD;
-        use crate::ansi::mode::Mode;
         use crate::ansi::termcap::write_xtgettcap;
 
         // The env-derived profile is already applied by init_with; read it
@@ -212,24 +248,13 @@ impl Probe {
         }
 
         // Always-safe queries.
-        program.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
+        if self.kitty_keyboard {
+            program.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
+        }
 
         if !program.is_apple_terminal() {
-            for mode in [
-                Mode::SYNCHRONIZED_OUTPUT,
-                Mode::UNICODE_CORE,
-                Mode::IN_BAND_RESIZE,
-                Mode::VISIBILITY_REPORTS,
-                Mode::MOUSE_NORMAL,
-                Mode::MOUSE_BUTTON,
-                Mode::MOUSE_ANY,
-                Mode::MOUSE_SGR,
-                Mode::MOUSE_SGR_PIXEL,
-            ] {
+            for mode in &self.modes {
                 mode.request(&mut program.screen)?;
-            }
-            if self.backspace_mode {
-                Mode::BACKARROW_KEY.request(&mut program.screen)?;
             }
             program.screen.write_all(REQUEST_XTVERSION)?;
             program
@@ -259,6 +284,11 @@ impl Probe {
             program
                 .screen
                 .write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
+        }
+        if self.drag_drop {
+            program
+                .screen
+                .write_all(crate::ansi::drag_drop::REQUEST_DRAG_DROP)?;
         }
 
         program.screen.write_all(extra)?;

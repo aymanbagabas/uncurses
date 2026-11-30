@@ -3,7 +3,8 @@
 //! Run with `cargo run -p examples --example session_state`.
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
 //! `b` to switch buffers, `r` to request reports, and `q` to exit.
-//! Reports appear as ordinary events. Unsupported queries need no reply.
+//! The probe selects resize, Backarrow, and Kitty keyboard queries. The screen
+//! also shows Sixel and clipboard write support reported by Primary DA.
 
 use std::io;
 
@@ -20,7 +21,12 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     program.autoresize()?;
-    let probe = Probe::default();
+    let probe = Probe {
+        eaw_width: false,
+        modes: vec![Mode::IN_BAND_RESIZE, Mode::BACKARROW_KEY],
+        kitty_keyboard: true,
+        ..Probe::default()
+    };
     let mut reports = Capabilities::default();
     let mut waiting_for_reports = false;
     loop {
@@ -38,6 +44,15 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
             format!("reported keyboard: {:?}", reports.kitty_keyboard()),
             format!("reported resize: {:?}", reports.mode(Mode::IN_BAND_RESIZE)),
+            format!(
+                "reported Backarrow: {:?}",
+                reports.mode(Mode::BACKARROW_KEY)
+            ),
+            format!(
+                "DA1 reports Sixel: {}, clipboard write: {}",
+                reports.sixel(),
+                reports.clipboard_write()
+            ),
             if waiting_for_reports {
                 "reports: waiting for terminal".to_owned()
             } else {

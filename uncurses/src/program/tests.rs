@@ -476,11 +476,89 @@ fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
 }
 
 #[test]
-fn backspace_mode_query_is_optional() {
+fn default_probe_requests_the_existing_modes_and_kitty_keyboard() {
+    use crate::terminal::{EnvList, Terminal};
+
+    let buf = RefCell::new(Vec::new());
+    let input = null_input();
+    let terminal = Terminal::from_parts(
+        &input,
+        TestOut(&buf),
+        EnvList::from_pairs([("TERM_PROGRAM", "xterm")]),
+    );
+    let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+    program.screen_mut().set_color_profile(Profile::TrueColor);
+    let probe = Probe {
+        eaw_width: false,
+        ..Probe::default()
+    };
+    probe.query_capabilities(&mut program, b"extra").unwrap();
+    assert_eq!(
+        written(&buf),
+        concat!(
+            "\x1b[?u",
+            "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?2033$p",
+            "\x1b[?1000$p\x1b[?1002$p\x1b[?1003$p\x1b[?1006$p\x1b[?1016$p",
+            "\x1b[>q\x1b[?4mextra\x1b[c",
+        )
+    );
+}
+
+#[test]
+fn probe_selects_mode_queries_and_kitty_keyboard() {
+    use crate::ansi::mode::Mode;
     use crate::terminal::{EnvList, Terminal};
 
     for apple in [false, true] {
-        for query in [false, true] {
+        for kitty_keyboard in [false, true] {
+            for modes in [
+                vec![],
+                vec![Mode::BACKARROW_KEY, Mode::INSERT, Mode::BACKARROW_KEY],
+            ] {
+                let buf = RefCell::new(Vec::new());
+                let input = null_input();
+                let terminal = Terminal::from_parts(
+                    &input,
+                    TestOut(&buf),
+                    EnvList::from_pairs([(
+                        "TERM_PROGRAM",
+                        if apple { "Apple_Terminal" } else { "xterm" },
+                    )]),
+                );
+                let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+                program.screen_mut().set_color_profile(Profile::TrueColor);
+                let probe = Probe {
+                    eaw_width: false,
+                    modes: modes.clone(),
+                    kitty_keyboard,
+                    ..Probe::default()
+                };
+                probe.query_capabilities(&mut program, b"extra").unwrap();
+                let output = written(&buf);
+                let keyboard = if kitty_keyboard { "\x1b[?u" } else { "" };
+                let mode_queries = if !apple && !modes.is_empty() {
+                    "\x1b[?67$p\x1b[4$p\x1b[?67$p"
+                } else {
+                    ""
+                };
+                let other_queries = if apple { "" } else { "\x1b[>q\x1b[?4m" };
+                assert_eq!(
+                    output,
+                    format!("{keyboard}{mode_queries}{other_queries}extra\x1b[c")
+                );
+                assert_eq!(probe.modes, modes);
+                assert_eq!(probe.kitty_keyboard, kitty_keyboard);
+            }
+        }
+    }
+}
+
+#[test]
+fn drag_drop_probe_is_optional() {
+    use crate::terminal::{EnvList, Terminal};
+
+    for apple in [false, true] {
+        for drag_drop in [false, true] {
             let buf = RefCell::new(Vec::new());
             let input = null_input();
             let terminal = Terminal::from_parts(
@@ -493,18 +571,16 @@ fn backspace_mode_query_is_optional() {
             );
             let mut program = Program::with_render(terminal, (20, 1)).unwrap();
             let probe = Probe {
-                backspace_mode: query,
+                drag_drop,
                 ..Probe::default()
             };
             probe.query_capabilities(&mut program, b"extra").unwrap();
             let output = written(&buf);
-            assert_eq!(
-                output.matches("\x1b[?67$p").count(),
-                usize::from(query && !apple)
-            );
-            assert!(output.ends_with("extra\x1b[c"));
-            assert!(!output.contains("\x1b[?67h"));
-            assert!(!output.contains("\x1b[?67l"));
+            let query = "\x1b]72;t=q\x1b\\";
+            assert_eq!(output.matches(query).count(), usize::from(drag_drop));
+            let suffix = if drag_drop { query } else { "" };
+            assert!(output.ends_with(&format!("{suffix}extra\x1b[c")));
+            assert_eq!(probe.drag_drop, drag_drop);
         }
     }
 }
@@ -2453,7 +2529,10 @@ fn restore_reapplies_the_emitted_render_coupled_modes() {
 fn grapheme_clusters_enables_the_mode_when_the_terminal_reports_it() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
-    let probe = Probe::default();
+    let probe = Probe {
+        modes: vec![],
+        ..Probe::default()
+    };
     let mut caps = Capabilities::default();
     assert!(!program.screen().grapheme_clusters());
 
@@ -2674,10 +2753,32 @@ fn capabilities_keep_the_raw_primary_da_attributes() {
 fn primary_device_attributes_are_none_until_the_terminal_answers() {
     let caps = Capabilities::default();
     assert_eq!(caps.primary_device_attributes(), None);
+    assert!(!caps.sixel());
+    assert!(!caps.clipboard_write());
     assert_eq!(caps.kitty_keyboard(), None);
     assert_eq!(caps.modify_other_keys(), None);
     assert_eq!(caps.terminal_name(), None);
     assert!(caps.termcap_reports().is_empty());
+}
+
+#[test]
+fn da1_features_use_modern_attribute_lists_and_keep_later_reports() {
+    let mut caps = Capabilities::default();
+    for (attributes, sixel, clipboard) in [
+        (vec![], false, false),
+        (vec![None, Some(4), Some(52)], false, false),
+        (vec![Some(1), Some(4), Some(52)], false, false),
+        (vec![Some(4), Some(52)], false, false),
+        (vec![Some(52), Some(4)], false, false),
+        (vec![Some(61), None, Some(52)], false, true),
+        (vec![Some(62), Some(4), None, Some(52)], true, true),
+        (vec![Some(65), Some(4)], true, false),
+        (vec![Some(64), Some(22)], false, false),
+    ] {
+        caps.record(&Event::PrimaryDeviceAttributes(attributes));
+        assert_eq!(caps.sixel(), sixel);
+        assert_eq!(caps.clipboard_write(), clipboard);
+    }
 }
 
 #[test]
@@ -2901,10 +3002,11 @@ fn drag_drop_support_is_recorded_without_consuming_the_reply() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     let terminal = Terminal::from_parts(&reader, TestOut(&buf), crate::terminal::EnvList::new());
     let mut program = Program::with_render(terminal, (10, 3)).unwrap();
-    let probe = Probe::default();
-    let mut caps = probe
-        .query_capabilities(&mut program, crate::ansi::drag_drop::REQUEST_DRAG_DROP)
-        .unwrap();
+    let probe = Probe {
+        drag_drop: true,
+        ..Probe::default()
+    };
+    let mut caps = probe.query_capabilities(&mut program, &[]).unwrap();
     assert!(!caps.drag_drop());
     writer.write_all(b"\x1b]72;t=m;x\x1b\\").unwrap();
     let event = program.read_event().unwrap();

@@ -41,6 +41,13 @@ adopt later. `query_capabilities` writes the default queries, then your extra
 bytes, then Primary Device Attributes last, and flushes. It returns an empty
 `Capabilities` record for that batch.
 
+`Probe::modes` selects ANSI and DEC mode queries. Its default contains
+synchronized output, Unicode core, in-band resize, visibility reports, and
+mouse modes. Add `Mode::BACKARROW_KEY` to query Backarrow mode. Requests follow
+the list order. Set `Probe::kitty_keyboard` to `false` to skip the separate
+Kitty keyboard query. Query selection does not change mode adoption. The record
+also accepts replies to queries outside the batch.
+
 The default width probe writes an ellipsis at column zero, then erases the first
 two cells on the current row. Run it on a blank row before drawing. It leaves
 the cursor at column zero. Set `eaw_width` to `false` to skip this probe and
@@ -62,16 +69,21 @@ Primary DA request before you call `query_capabilities`. Send no such request
 until the batch completes. A timeout does not cancel a request: the terminal
 can still answer later.
 
-Set `Probe::program_status` to `true` to include OSC 7501
-support detection in the batch. The field defaults to `false`. See the
-[program status guide]({{< relref "program-status.md" >}}) for reports and
-feature detection. Pass `ansi::drag_drop::REQUEST_DRAG_DROP` as extra bytes to
-query Kitty drag and drop support, then read `caps.drag_drop()`. See the
-[drag and drop API](/api/uncurses/ansi/drag_drop/) for the protocol interface.
+Set `Probe::program_status` to `true` to include OSC 7501 support detection.
+See the [program status guide]({{< relref "program-status.md" >}}).
+Set `Probe::drag_drop` to `true` to query Kitty drag and drop support, then
+read `caps.drag_drop()`. See the [drag and drop API](/api/uncurses/ansi/drag_drop/).
+Both fields default to `false`.
+
+`caps.sixel()` and `caps.clipboard_write()` report Primary DA attributes.
+The clipboard attribute reports writes to the system clipboard or an empty
+selector; clipboard reads require a separate request. A `false` result means
+the record does not confirm support, not that the terminal lacks the feature.
 
 ```rust
 use std::time::{Duration, Instant};
 
+use uncurses::ansi::mode::Mode;
 use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
@@ -80,6 +92,8 @@ fn main() -> std::io::Result<()> {
         program.init()?;
         let probe = Probe {
             eaw_width: false,
+            modes: vec![Mode::SYNCHRONIZED_OUTPUT, Mode::BACKARROW_KEY],
+            kitty_keyboard: false,
             ..Probe::default()
         };
         let mut caps = probe.query_capabilities(&mut program, &[])?;
@@ -98,6 +112,8 @@ fn main() -> std::io::Result<()> {
 
         program.apply_capabilities(&probe, &caps)?;
         let _name = caps.terminal_name();
+        let _sixel = caps.sixel();
+        let _clipboard_write = caps.clipboard_write();
         Ok(())
     })();
 
