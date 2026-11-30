@@ -26,3 +26,6 @@ async = ["uncurses/async"]
 uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["underline-color", "scrolling-regions"] }
 unicode-width = "0.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(uncurses_bench)'] }
