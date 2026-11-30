@@ -181,7 +181,7 @@ impl State {
                 (record.area.y..record.area.bottom()).any(|row| front.touched(row).is_some())
             })
         {
-            return renderer.sync_front_text(front);
+            return Ok(renderer.sync_front_text(front));
         }
 
         let width = front.width();
@@ -615,12 +615,12 @@ impl Renderer {
         release: bool,
     ) -> io::Result<bool> {
         let Some(mut placements) = self.placements.take() else {
-            return self.sync_front_text(front);
+            return Ok(self.sync_front_text(front));
         };
         let result = if placements.has_work() {
             placements.prepare(self, front, epoch, release)
         } else {
-            self.sync_front_text(front)
+            Ok(self.sync_front_text(front))
         };
         self.placements = Some(placements);
         if result.is_err() {

@@ -115,6 +115,7 @@ impl Renderer {
         y: u16,
         x: u16,
     ) -> io::Result<()> {
+        self.resolve_unknown_pen(out);
         if self.walk_to_uncertain(out, buf, y, x)? {
             Ok(())
         } else {
