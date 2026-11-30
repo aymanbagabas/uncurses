@@ -10,12 +10,6 @@ use crate::style::diff::{write_link_diff, write_style_diff};
 impl Renderer {
     /// Apply the cell's presentation. `None` resets both pen states.
     pub(crate) fn update_pen(&mut self, out: &mut Vec<u8>, cell: Option<&Cell>) -> io::Result<()> {
-        if self.pen_unknown {
-            out.extend_from_slice(b"\x1b]8;;\x1b\\\x1b[m");
-            self.cur.set_style(Style::default());
-            self.cur.link = None;
-            self.pen_unknown = false;
-        }
         // Compare raw state before color conversion or shared-handle copies.
         if cell.map_or_else(
             || self.cur.style().is_empty() && self.cur.link.is_none(),
@@ -39,6 +33,19 @@ impl Renderer {
         }
         self.cur.set_style(target_style);
         Ok(())
+    }
+
+    /// Reset a pen that failed output left unknown.
+    ///
+    /// Output entry points call this before they draw, so per-cell pen
+    /// updates can trust the tracked pen.
+    pub(crate) fn resolve_unknown_pen(&mut self, out: &mut Vec<u8>) {
+        if self.pen_unknown {
+            out.extend_from_slice(b"\x1b]8;;\x1b\\\x1b[m");
+            self.cur.set_style(Style::default());
+            self.cur.link = None;
+            self.pen_unknown = false;
+        }
     }
 
     /// Reset visual state and close any active hyperlink.
@@ -111,6 +118,7 @@ mod tests {
         renderer.pen_unknown = true;
         out.clear();
 
+        renderer.resolve_unknown_pen(&mut out);
         renderer.update_pen(&mut out, Some(&cell)).unwrap();
 
         assert_eq!(out, b"\x1b]8;;\x1b\\\x1b[m\x1b]8;id=same;https://x\x1b\\");

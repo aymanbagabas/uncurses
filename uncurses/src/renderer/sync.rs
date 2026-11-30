@@ -19,9 +19,6 @@ use crate::cell::Cell;
 fn complete_clusters(cells: &[Cell]) -> bool {
     let mut remaining = 0;
     for cell in cells {
-        if cell.is_placement() {
-            return false;
-        }
         match (remaining, cell.width()) {
             (0, 0) => return false,
             (0, width) => remaining = width - 1,
@@ -33,7 +30,13 @@ fn complete_clusters(cells: &[Cell]) -> bool {
 }
 
 impl Renderer {
-    fn sync_owned_span(&mut self, front: &RenderBuffer, y: u16, span: TouchedSpan) -> bool {
+    #[inline(always)]
+    fn sync_owned_span<const PLACEMENTS: bool>(
+        &mut self,
+        front: &RenderBuffer,
+        y: u16,
+        span: TouchedSpan,
+    ) -> bool {
         let start = usize::from(span.first);
         let end = (usize::from(span.last) + 1).min(usize::from(front.width()));
         if start >= end {
@@ -66,6 +69,11 @@ impl Renderer {
         {
             last += 1;
         }
+        // Placement synchronization stores markers as blanks, so equal cells
+        // hold none. Text synchronization copies markers as ordinary text.
+        if PLACEMENTS && source[first..last].iter().any(Cell::is_placement) {
+            return false;
+        }
         // Per-cell equality checks can cost more than inline clones.
         self.back_buf.line_mut(y).unwrap()[start + first..start + last]
             .clone_from_slice(&source[first..last]);
@@ -95,17 +103,15 @@ impl Renderer {
     /// under retained, fully visible primaries. Clears `front`'s touched flags.
     pub(crate) fn sync_front(&mut self, front: &mut RenderBuffer) -> bool {
         self.sync_front_impl::<true>(front)
-            .expect("placement metadata is accepted")
     }
 
-    pub(crate) fn sync_front_text(&mut self, front: &mut RenderBuffer) -> std::io::Result<bool> {
+    /// Sync like [`sync_front`](Self::sync_front), but copy placement
+    /// markers unchanged as ordinary text.
+    pub(crate) fn sync_front_text(&mut self, front: &mut RenderBuffer) -> bool {
         self.sync_front_impl::<false>(front)
     }
 
-    fn sync_front_impl<const PLACEMENTS: bool>(
-        &mut self,
-        front: &mut RenderBuffer,
-    ) -> std::io::Result<bool> {
+    fn sync_front_impl<const PLACEMENTS: bool>(&mut self, front: &mut RenderBuffer) -> bool {
         let width = front.width();
         let height = front.height();
         if self.back_buf.width() != width || self.back_buf.height() != height {
@@ -119,7 +125,7 @@ impl Renderer {
             let Some(span) = front.touched(y) else {
                 continue;
             };
-            if self.sync_owned_span(front, y, span) {
+            if self.sync_owned_span::<PLACEMENTS>(front, y, span) {
                 continue;
             }
             let mut next_primary = span.first;
@@ -153,13 +159,7 @@ impl Renderer {
                     }
                     continue;
                 }
-                if new_cell.is_placement() {
-                    if !PLACEMENTS {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "unregistered placement cell",
-                        ));
-                    }
+                if PLACEMENTS && new_cell.is_placement() {
                     let mut blank = Cell::BLANK;
                     blank.copy_style_from(new_cell);
                     self.back_buf.set_cell(pos, &blank);
@@ -171,7 +171,7 @@ impl Renderer {
         }
         front.clear_touched();
 
-        Ok(self.force_clear || self.back_buf.has_changes() || self.size_changed(width, height))
+        self.force_clear || self.back_buf.has_changes() || self.size_changed(width, height)
     }
 
     pub(super) fn size_changed(&self, width: u16, height: u16) -> bool {
