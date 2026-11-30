@@ -121,6 +121,8 @@ pub struct Key {
     ///
     /// `false` means the input did not identify a repeat. Decoder-generated
     /// releases always use `false`. Normalization preserves this field.
+    /// Win32 records use `false` for the first occurrence and `true` for
+    /// additional key-down occurrences in the same record.
     /// Equality, hashing, shortcut matching, and display use the key identity
     /// independently of this field.
     pub repeat: bool,

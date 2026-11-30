@@ -114,6 +114,10 @@ impl Decoder {
                     };
                     ParseResult::Event(Event::KeyPress(key.normalized()), n + 1)
                 }
+                ParseResult::Win32(input, consumed) => match input.with_alt_prefix() {
+                    Some(input) => ParseResult::Win32(input, consumed + 1),
+                    None => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
+                },
                 ParseResult::Event(..)
                 | ParseResult::Pair(..)
                 | ParseResult::None(_)
