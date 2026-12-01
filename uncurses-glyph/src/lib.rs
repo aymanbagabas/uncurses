@@ -4,6 +4,9 @@
 //! [`GLYPH_BLOCK`], `U+100000` through `U+1003FF`. Both insert methods
 //! return that codepoint. Draw it into cells as ordinary text.
 //!
+//! Share one map between applications and widgets that use the same terminal
+//! session. Each new map allocates from the start of the same registration block.
+//!
 //! The map keeps local data only. It writes requests through
 //! [`uncurses::ansi::glyph`], and the terminal reports results as
 //! [`Event::Glyph`](uncurses::event::Event::Glyph). Send registrations only
@@ -11,9 +14,12 @@
 //! reports support, and only in a format that the reply lists.
 //!
 //! A terminal can bind a glyph to text when the text is printed. After you
-//! replace a registration, register it again and print its cells again.
+//! replace a registration or reuse a removed codepoint, register it again,
+//! wait for success, then call [`Screen::invalidate`](uncurses::screen::Screen::invalidate)
+//! before rendering. This forces unchanged cells to print again.
 //! Register every glyph again after [`Program::resume`](uncurses::program::Program::resume)
-//! or a terminal reset.
+//! or a terminal reset. The application tracks accepted registrations and
+//! resets that state with the terminal session.
 //!
 //! ```
 //! use uncurses::ansi::glyph::GlyphPayload;
@@ -96,6 +102,10 @@ impl<'a> GlyphMap<'a> {
 
     /// Insert `registration` at its codepoint, replace any registration
     /// there, and return the codepoint.
+    ///
+    /// Read [`get`](Self::get) before insertion to inspect the previous
+    /// registration. After the terminal accepts a replacement, invalidate
+    /// the screen so unchanged cells print again.
     pub fn insert_at(
         &mut self,
         registration: GlyphRegistration<'a>,
@@ -138,6 +148,10 @@ impl<'a> GlyphMap<'a> {
 
     /// Write every registration with [`write_glyph_register`], in ascending
     /// codepoint order.
+    ///
+    /// Check each payload's format against the support reply before this call.
+    /// The application reads registration replies and draws only accepted
+    /// codepoints. A successful write means the requests reached the writer.
     pub fn register_all<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         self.iter()
             .try_for_each(|registration| write_glyph_register(writer, registration))
