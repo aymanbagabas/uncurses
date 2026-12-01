@@ -7,6 +7,30 @@ core writers or a `GlyphMap`.
 Run `cargo run -p examples --example glyph_map -- --dump` to inspect two
 constructed icons. Run the example without `--dump` to display them in a terminal.
 
+Enable the optional `svg` feature to convert SVG documents with
+`uncurses_glyph::svg::from_str`. It returns an owned `vg::Glyph`.
+The converter supports basic shapes, paths, presentation attributes, transforms,
+linear and radial gradients, and single-path clips. It reports unsupported
+content, including stylesheets, text, images, and nested clips.
+Opacity on a single paint layer folds into its paint alpha.
+Opacity on multiple paint layers reports an error.
+The initial SVG `color` follows the terminal foreground, including gradient stops.
+Explicit color overrides and literal paints remain fixed sRGB colors.
+Metadata such as `class`, `aria-*`, `data-*`, and `xml:space` is accepted.
+Use presentation attributes for styles. DTDs report an XML error.
+References stay within the document, and image resolvers stay disabled.
+Content outside the SVG viewport receives a rectangular clip. The converter
+wraps unclipped paint runs independently and keeps existing clips whose visible
+bounds fit the viewport. It reports an error when nested clips are required
+or the result exceeds 128 layers.
+Fully transparent and wholly offscreen paint layers are omitted.
+Strokes and miter limits must fit the protocol limits; their values stay unchanged.
+The terminal checks path geometry against the protocol limits.
+
+Run `cargo run -p examples --features svg --example glyph_svg -- --dump`
+to inspect a converted SVG. Run it without `--dump` to display the icon or its
+text fallback.
+
 A codepoint map for [Glyph Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md)
 registrations, built on [`uncurses`](../uncurses/).
 
