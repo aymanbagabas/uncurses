@@ -1586,6 +1586,10 @@ mod tests {
             }
             other => panic!("expected KittyGraphics, got {:?}", other),
         }
+        for body in [&b"1Gi=1;OK"[..], b"?Gi=1;OK", b" Gi=1;OK", b"Hi=1;OK"] {
+            let wire = [b"\x1b_".as_slice(), body, b"\x1b\\"].concat();
+            assert_eq!(parser.parse(&wire), vec![unknown(SequenceKind::Apc, body)]);
+        }
     }
 
     #[test]
@@ -1668,6 +1672,13 @@ mod tests {
             b"25a1;q;cp=d800;status=",
             b"25a1;r;cp=100000",
             b"25a1;q;cp=41",
+            b"025a1;s;fmt=vg",
+            b"25;0a1;s;fmt=vg",
+            b"25:0a1;s;fmt=vg",
+            b"?25a1;s;fmt=vg",
+            b"25 a1;s;fmt=vg",
+            b"25b1;s;fmt=vg",
+            b"25a2;s;fmt=vg",
         ] {
             let mut input = b"\x1b_".to_vec();
             input.extend_from_slice(body);

@@ -11,6 +11,10 @@
 //! APC starts with `ESC _` or the 8-bit C1 byte `0x9F`, then a payload, then ST
 //! (`ESC \` or `0x9C`). BEL is not a terminator for APC.
 //!
+//! The decoder reads recognized APC headers with the same parameter parser as
+//! CSI and DCS. Kitty graphics uses final `G`. Glyph Protocol uses parameter
+//! `25`, final `a`, and the payload prefix `1;`.
+//!
 //! ## Gotchas
 //!
 //! Recognized graphics replies are not base64-decoded here; the options are
@@ -20,29 +24,44 @@
 //! malformed status stays [`Event::Unknown`], so the caller still sees its bytes.
 use super::Decoder;
 use super::result::ParseResult;
-use super::util::{parse_kitty_options, parse_string};
+use super::util::{ControlSequence, parse_kitty_options, parse_string};
 use crate::event::{Event, GlyphQueryTarget, GlyphReply, GlyphSupport, SequenceKind};
-
-const GLYPH_PREFIX: &[u8] = b"25a1;";
 
 impl Decoder {
     pub(super) fn parse_apc(&self, buf: &[u8]) -> ParseResult {
         parse_string(
             buf,
             SequenceKind::Apc,
-            |body| body.starts_with(b"G") || body.starts_with(GLYPH_PREFIX),
+            |body| header(body).is_some(),
             recognize,
         )
     }
 }
 
+#[derive(Clone, Copy)]
+enum ApcProtocol {
+    KittyGraphics,
+    Glyph,
+}
+
+fn header(body: &[u8]) -> Option<(ApcProtocol, &[u8])> {
+    let (seq, data) = ControlSequence::parse(body)?;
+    if seq.private().is_some() || seq.intermediate().is_some() {
+        return None;
+    }
+    match (seq.final_byte(), seq.params().raw()) {
+        (b'G', b"") => Some((ApcProtocol::KittyGraphics, data)),
+        (b'a', b"25") => Some((ApcProtocol::Glyph, data.strip_prefix(b"1;")?)),
+        _ => None,
+    }
+}
+
 /// Builtin APC recogniser: the Kitty graphics protocol and Glyph Protocol.
 fn recognize(payload: &[u8]) -> Option<Event> {
-    if let Some(body) = payload.strip_prefix(GLYPH_PREFIX) {
-        return recognize_glyph(body).map(Event::Glyph);
+    let (protocol, rest) = header(payload)?;
+    if matches!(protocol, ApcProtocol::Glyph) {
+        return recognize_glyph(rest).map(Event::Glyph);
     }
-    // Kitty graphics: APC G <options>;<payload> ST
-    let rest = payload.strip_prefix(b"G")?;
     let (opts_bytes, gpayload) = match rest.iter().position(|&b| b == b';') {
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, &[][..]),

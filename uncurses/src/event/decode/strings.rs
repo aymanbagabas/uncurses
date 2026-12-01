@@ -125,7 +125,7 @@ mod tests {
     use super::super::util::UNKNOWN_STRING_LEN;
     use super::*;
     use crate::event::decode_safety_tests::normalize;
-    use crate::event::{Key, KeyCode, KeyModifiers};
+    use crate::event::{GlyphReply, GlyphSupport, Key, KeyCode, KeyModifiers};
 
     /// Decode `wire` whole, byte by byte, and split at sampled offsets, and
     /// require the same merged events from each feed.
@@ -232,6 +232,20 @@ mod tests {
                 options: vec![("i".into(), "1".into())],
                 payload,
             }]
+        );
+
+        let wire = [
+            b"\x1b_25a1;s;fmt=vg;future=".as_slice(),
+            &[b'A'; 4096],
+            b"\x1b\\",
+        ]
+        .concat();
+        assert_eq!(
+            decode_all_ways(&wire),
+            [Event::Glyph(GlyphReply::Support(GlyphSupport {
+                formats: vec!["vg".into()],
+                capabilities: vec![],
+            }))]
         );
 
         let entry = b"6b66313d1b4f50;";
