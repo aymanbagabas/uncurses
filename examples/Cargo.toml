@@ -19,11 +19,16 @@ required-features = ["async"]
 name = "async_screen"
 required-features = ["async"]
 
+[[example]]
+name = "glyph_svg"
+required-features = ["svg"]
+
 [features]
 default = ["unicode-rs", "async"]
 unicode-rs = ["uncurses/unicode-rs", "uncurses-ratatui/unicode-rs", "uncurses-glyph/unicode-rs"]
 icu = ["uncurses/icu", "uncurses-ratatui/icu", "uncurses-glyph/icu"]
 async = ["uncurses/async"]
+svg = ["uncurses-glyph/svg"]
 
 [dependencies]
 base64.workspace = true

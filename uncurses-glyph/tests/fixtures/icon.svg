@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="sunset" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc371"/>
+      <stop offset="1" stop-color="#ff5f6d"/>
+    </linearGradient>
+    <clipPath id="window">
+      <rect x="2" y="2" width="20" height="20"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#window)">
+    <circle cx="12" cy="12" r="10" fill="url(#sunset)"/>
+    <path d="M5 12L10 17L19 6" fill="none" stroke="#ffffff"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

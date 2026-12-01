@@ -18,7 +18,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["unicode-rs"]
 unicode-rs = ["uncurses/unicode-rs"]
 icu = ["uncurses/icu"]
+svg = ["dep:usvg", "dep:svgtypes"]
 
 [dependencies]
 # Version must track workspace.package.version for crates.io publish
 uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }
+usvg = { version = "0.49", default-features = false, optional = true }
+svgtypes = { version = "0.16", optional = true }

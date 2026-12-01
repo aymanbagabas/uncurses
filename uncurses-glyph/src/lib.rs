@@ -41,6 +41,9 @@ use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_
 
 pub mod vg;
 
+#[cfg(feature = "svg")]
+pub mod svg;
+
 /// An insert that the map cannot complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlyphMapError {

@@ -7,6 +7,18 @@ core writers or a `GlyphMap`.
 Run `cargo run -p examples --example glyph_map -- --dump` to inspect two
 constructed icons. Run the example without `--dump` to display them in a terminal.
 
+Enable the optional `svg` feature to convert SVG documents with
+`uncurses_glyph::svg::from_str`. It returns an owned `vg::Glyph`.
+The converter supports basic shapes, paths, presentation attributes, transforms,
+linear and radial gradients, and single-path clips. It reports unsupported
+content, including stylesheets, text, images, group opacity, and nested clips.
+References stay within the document, and image resolvers stay disabled.
+The terminal checks path geometry against the protocol limits.
+
+Run `cargo run -p examples --features svg --example glyph_svg -- --dump`
+to inspect a converted SVG. Run it without `--dump` to display the icon or its
+text fallback.
+
 A codepoint map for [Glyph Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md)
 registrations, built on [`uncurses`](../uncurses/).
 
