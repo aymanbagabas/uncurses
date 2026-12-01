@@ -39,6 +39,8 @@ use std::io::{self, Write};
 
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
 
+pub mod vg;
+
 /// An insert that the map cannot complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlyphMapError {

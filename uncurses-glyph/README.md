@@ -1,5 +1,12 @@
 # uncurses-glyph
 
+The `vg` module constructs typed fills, strokes, gradients, transforms, and clips.
+`vg::Glyph` owns the encoded data. Its `as_payload()` method borrows that data for
+core writers or a `GlyphMap`.
+
+Run `cargo run -p examples --example glyph_map -- --dump` to inspect two
+constructed icons. Run the example without `--dump` to display them in a terminal.
+
 A codepoint map for [Glyph Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md)
 registrations, built on [`uncurses`](../uncurses/).
 
