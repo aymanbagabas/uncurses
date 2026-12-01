@@ -1638,6 +1638,30 @@ mod tests {
                 },
             ),
             (
+                b"\x1b_25a1;q;cp=d800;reason=malformed_query\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: None,
+                    reason: Some("malformed_query".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;q;grapheme=;reason=malformed_query\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: None,
+                    reason: Some("malformed_query".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;q;cp=+41;grapheme=41;status=\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: Some(vec![]),
+                    reason: None,
+                },
+            ),
+            (
                 b"\x1b_25a1;r;cp=100000;status=1;reason=out_of_namespace\x1b\\",
                 GlyphReply::Register {
                     codepoint: '\u{100000}',
@@ -1663,13 +1687,27 @@ mod tests {
                 input.escape_ascii()
             );
         }
+        let pipeline: Vec<_> = cases
+            .iter()
+            .flat_map(|(input, _)| input.iter().copied())
+            .collect();
+        let mut parser = Decoder::new(DecoderFlags::empty());
+        assert_eq!(
+            parser.parse(&pipeline),
+            cases
+                .iter()
+                .map(|(_, reply)| Event::Glyph(reply.clone()))
+                .collect::<Vec<_>>()
+        );
 
         // Unknown verbs, invalid hex, surrogates, and missing statuses keep
         // their bytes.
         for body in [
             &b"25a1;x;status=0"[..],
-            b"25a1;q;cp=+41;status=",
-            b"25a1;q;cp=d800;status=",
+            b"25a1;r;cp=+41;status=0",
+            b"25a1;r;cp=d800;status=0",
+            b"25a1;r;cp=100000;status=+0",
+            b"25a1;c;status=+0",
             b"25a1;r;cp=100000",
             b"25a1;q;cp=41",
             b"025a1;s;fmt=vg",
