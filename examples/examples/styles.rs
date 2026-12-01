@@ -84,9 +84,12 @@ fn main() -> io::Result<()> {
     assert!(Arc::ptr_eq(cell.link().unwrap(), &target));
     row.set_cell((1, 0).into(), &cell);
     let linked_first = Cell::new("B", 1)
-        .with_link(target.clone())
+        .with_link(Link {
+            url: url.into(),
+            params: String::new(),
+        })
         .with_style(cell.style());
-    assert!(Arc::ptr_eq(linked_first.link().unwrap(), &target));
+    assert_eq!(linked_first.link(), Some(&target));
     row.set_cell((2, 0).into(), &linked_first);
     cell.set_link(None);
     assert!(cell.link().is_none());

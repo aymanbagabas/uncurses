@@ -256,13 +256,13 @@ impl Cell {
         self
     }
 
-    /// Move a shared hyperlink into the cell and return it.
+    /// Attach an owned or shared hyperlink and return the cell.
     ///
     /// An empty URL clears the link. The cell keeps its visual style,
     /// content, and width.
     #[inline]
-    pub fn with_link(mut self, link: Arc<Link>) -> Self {
-        self.set_link(Some(link));
+    pub fn with_link(mut self, link: impl Into<Arc<Link>>) -> Self {
+        self.set_link(Some(link.into()));
         self
     }
 
@@ -621,6 +621,10 @@ mod tests {
         assert_eq!((styled_first.content(), styled_first.width()), ("中", 2));
         assert!(Arc::ptr_eq(styled_first.link().unwrap(), &shared));
         assert!(Arc::ptr_eq(linked_first.link().unwrap(), &shared));
+        let owned_link = Cell::new("中", 2)
+            .with_style(style)
+            .with_link(shared.as_ref().clone());
+        assert_eq!(owned_link, styled_first);
     }
 
     #[test]
@@ -748,7 +752,7 @@ mod tests {
             url: String::new(),
             params: "id=empty".into(),
         });
-        let builder_cleared = a.clone().with_link(empty.clone());
+        let builder_cleared = a.clone().with_link(empty.as_ref().clone());
         let mut cell = a.clone();
         cell.set_link(Some(empty));
         assert_eq!(cell, builder_cleared);
