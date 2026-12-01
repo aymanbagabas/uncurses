@@ -46,6 +46,10 @@ impl Glyph {
     ///
     /// Paths use SVG 2 path data. The terminal checks their syntax, segment
     /// count, bounds, and total path length.
+    ///
+    /// Transformed stroke widths must fit the larger view box dimension.
+    /// The terminal also checks the tighter limit for `cover` and `stretch`,
+    /// which use the smaller dimension selected by registration options.
     pub fn new(view_box: [f32; 4], layers: &[Layer<'_>]) -> Result<Self, Error> {
         let [_, _, w, h] = view_box;
         if !view_box.iter().all(|n| n.is_finite() && n.abs() <= 1e6)
@@ -61,7 +65,7 @@ impl Glyph {
         let mut text = String::new();
         let mut clip_end = 0;
         for (i, layer) in layers.iter().enumerate() {
-            if layer.path.is_empty()
+            if layer.path.trim().is_empty()
                 || !layer
                     .path
                     .bytes()
@@ -85,6 +89,14 @@ impl Glyph {
                 } => {
                     if !width.is_finite() || width <= 0.0 {
                         return Err(Error("vg stroke width must be positive and finite"));
+                    }
+                    let scale = layer
+                        .transform
+                        .map(matrix_scale)
+                        .transpose()?
+                        .unwrap_or(1.0);
+                    if f64::from(width) * scale > f64::from(w.max(h)) {
+                        return Err(Error("vg stroke width exceeds the view box size"));
                     }
                     text.push_str(&format!("stroke={width}/{}/", cap.name()));
                     match join {
@@ -408,6 +420,18 @@ fn encode_matrix(text: &mut String, matrix: Option<[f32; 6]>, prefix: &str) -> R
     let Some(matrix) = matrix else {
         return Ok(());
     };
+    matrix_scale(matrix)?;
+    text.push_str(prefix);
+    for (i, n) in matrix.iter().enumerate() {
+        if i != 0 {
+            text.push(' ');
+        }
+        text.push_str(&n.to_string());
+    }
+    Ok(())
+}
+
+fn matrix_scale(matrix: [f32; 6]) -> Result<f64, Error> {
     if !matrix.iter().all(|n| n.is_finite()) {
         return Err(Error("vg matrices must be finite"));
     }
@@ -419,14 +443,7 @@ fn encode_matrix(text: &mut String, matrix: Option<[f32; 6]>, prefix: &str) -> R
     if largest > 4096.0 || !smallest.is_finite() || smallest < 1.0 / 4096.0 {
         return Err(Error("vg matrix scale is outside 1/4096 to 4096"));
     }
-    text.push_str(prefix);
-    for (i, n) in matrix.iter().enumerate() {
-        if i != 0 {
-            text.push(' ');
-        }
-        text.push_str(&n.to_string());
-    }
-    Ok(())
+    Ok(largest)
 }
 
 #[cfg(test)]
@@ -498,6 +515,7 @@ mod tests {
         }
         for path in [
             "",
+            "   ",
             "M0 0;evil",
             "M0 0|fill=nonzero,fg:M0 0",
             "M0 0:",
@@ -550,8 +568,19 @@ mod tests {
             )
             .is_ok()
         );
-        for width in [0.0, -1.0, f32::NAN] {
+        for width in [0.0, -1.0, f32::NAN, 30.0] {
             assert!(Glyph::new(BOX, &[Layer::stroke("M0 0", width, FG)]).is_err());
+        }
+        for (transform, width, valid) in [
+            ([1.0, 0.0, 1.0, 1.0, 0.0, 0.0], 16.0, false),
+            ([2.0, 0.0, 0.0, 1.0, 0.0, 0.0], 12.0, true),
+            ([0.5, 0.0, 0.0, 0.5, 0.0, 0.0], 30.0, true),
+        ] {
+            let layer = Layer {
+                transform: Some(transform),
+                ..Layer::stroke("M0 0L1 1", width, FG)
+            };
+            assert_eq!(Glyph::new(BOX, &[layer]).is_ok(), valid);
         }
         let stops = [
             Stop {
