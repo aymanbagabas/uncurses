@@ -9,6 +9,8 @@
 //! clips as unsupported. Use presentation attributes for styles.
 //! `usvg` applies SVG error recovery to supported attribute values.
 //! Image resolvers are disabled, and references stay within the document.
+//! Content outside the SVG viewport receives a rectangular clip. Combining
+//! that clip with an existing clip, or 128 paint layers, reports an error.
 //! The terminal checks the resulting path geometry against protocol limits.
 //!
 //! ```
@@ -100,11 +102,37 @@ pub fn from_str(source: &str) -> Result<Glyph, Error> {
         .zip(&paths)
         .map(|(layer, path)| layer.as_layer(path))
         .collect();
-    Glyph::new(
-        [0.0, 0.0, tree.size().width(), tree.size().height()],
-        &layers?,
-    )
-    .map_err(Error::Vg)
+    let mut layers = layers?;
+    let width = tree.size().width();
+    let height = tree.size().height();
+    let viewport = format!("M0 0H{width}V{height}H0Z");
+    let crosses_viewport = prepared.iter().any(|layer| {
+        !matches!(layer.kind, Kind::Clip(..))
+            && !layer
+                .path
+                .stroke_bounding_box()
+                .transform(layer.transform)
+                .is_some_and(|bounds| {
+                    bounds.x() >= 0.0
+                        && bounds.y() >= 0.0
+                        && bounds.right() <= width
+                        && bounds.bottom() <= height
+                })
+    });
+    if crosses_viewport {
+        if layers.len() == 128
+            || layers
+                .iter()
+                .any(|layer| matches!(layer.operation, Operation::Clip { .. }))
+        {
+            return Err(unsupported(
+                "viewport clipping requires an additional clip layer",
+            ));
+        }
+        let count = u8::try_from(layers.len()).map_err(|_| unsupported("clip layer count"))?;
+        layers.insert(0, Layer::clip(&viewport, count));
+    }
+    Glyph::new([0.0, 0.0, width, height], &layers).map_err(Error::Vg)
 }
 
 fn unsupported(detail: impl Into<String>) -> Error {
@@ -338,13 +366,13 @@ fn collect<'a>(
                         kind,
                         stops,
                     });
+                    if output.len() > 128 {
+                        return Err(unsupported("more than 128 vg layers"));
+                    }
                 }
             }
             Node::Path(_) => {}
             Node::Image(_) | Node::Text(_) => return Err(unsupported("image or text")),
-        }
-        if output.len() > 128 {
-            return Err(unsupported("more than 128 vg layers"));
         }
     }
     if let Some(index) = clip_index {
@@ -482,6 +510,7 @@ mod tests {
         assert_eq!(
             layers(&glyph),
             concat!(
+                "clip=2,nonzero:M0 0H24V24H0Z|",
                 "stroke=2/square/miter4,#0000ffff,m 2 0 0 3 1 2:M1 1L4 1L4 4Z|",
                 "fill=nonzero,#ff000080,m 2 0 0 3 1 2:M1 1L4 1L4 4Z"
             )
@@ -492,7 +521,7 @@ mod tests {
             &GlyphRegistration::new('\u{100000}', glyph.as_payload()),
         )
         .unwrap();
-        assert!(bytes.starts_with(b"\x1b_25a1;r;cp=100000;fmt=vg;vb=0,0,24,24;stroke="));
+        assert!(bytes.starts_with(b"\x1b_25a1;r;cp=100000;fmt=vg;vb=0,0,24,24;clip=2,"));
     }
 
     #[test]
@@ -523,6 +552,24 @@ mod tests {
                 ..
             }
         ));
+        let sliced = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+            viewBox="0 0 24 48" preserveAspectRatio="xMidYMid slice">
+            <rect width="24" height="48"/></svg>"#;
+        let glyph = from_str(sliced).unwrap();
+        assert_eq!(
+            layers(&glyph),
+            concat!(
+                "clip=1,nonzero:M0 0H24V24H0Z|",
+                "fill=nonzero,#000000ff,m 1 0 0 1 0 -12:M0 0L24 0L24 48L0 48Z"
+            )
+        );
+        let clipped = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+            viewBox="0 0 24 48" preserveAspectRatio="xMidYMid slice">
+            <defs><clipPath id="c"><rect width="24" height="48"/></clipPath></defs>
+            <g clip-path="url(#c)"><rect width="24" height="48"/></g></svg>"#;
+        assert!(
+            matches!(from_str(clipped), Err(Error::Unsupported(detail)) if detail == "viewport clipping requires an additional clip layer")
+        );
     }
 
     #[test]
@@ -599,6 +646,14 @@ mod tests {
         assert!(
             matches!(from_str(&svg(&body)), Err(Error::Unsupported(detail)) if detail == "more than 128 vg layers")
         );
+        let visible = r#"<rect width="24" height="24"/>"#.repeat(128);
+        let body = format!(
+            r#"{defs}{visible}<g clip-path="url(#a)">
+            <rect width="24" height="24" visibility="hidden"/></g>"#
+        );
+        let glyph = from_str(&svg(&body)).unwrap();
+        assert_eq!(layers(&glyph).split('|').count(), 128);
+        assert!(!layers(&glyph).contains("clip="));
         let glyph = from_str(&svg("")).unwrap();
         assert_eq!(layers(&glyph), "fill=nonzero,fg@0:M0 0");
     }

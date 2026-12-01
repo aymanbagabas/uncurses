@@ -13,6 +13,8 @@ The converter supports basic shapes, paths, presentation attributes, transforms,
 linear and radial gradients, and single-path clips. It reports unsupported
 content, including stylesheets, text, images, group opacity, and nested clips.
 References stay within the document, and image resolvers stay disabled.
+Content outside the SVG viewport receives a rectangular clip. The converter
+reports an error when that clip requires nested clips or exceeds 128 layers.
 The terminal checks path geometry against the protocol limits.
 
 Run `cargo run -p examples --features svg --example glyph_svg -- --dump`
