@@ -439,6 +439,9 @@ fn collect<'a>(
             return Err(unsupported("nested clips"));
         }
         let path = single_clip_path(clip.root())?;
+        if !path.is_visible() {
+            return Ok(());
+        }
         let fill = path.fill().ok_or_else(|| unsupported("empty clip fill"))?;
         let index = output.len();
         let layer = Prepared {
@@ -956,14 +959,17 @@ mod tests {
                 "fill=nonzero,rad(10 10 0 12 12 10 reflect m 1 0 0 1 1 2 / 0 #ff000040 / 1 #0000ff80),m 1 0 0 1 3 4:M0 0L10 0L10 10L0 10Z"
             )
         );
-        let hidden = from_str(&svg(r#"<defs><clipPath id="c">
+        for body in [
+            r#"<defs><clipPath id="c">
+            <rect x="-4" y="-4" width="32" height="32" visibility="hidden"/></clipPath></defs>
+            <g clip-path="url(#c)"><rect x="-4" y="-4" width="32" height="32"/></g>"#,
+            r#"<defs><clipPath id="c">
             <rect width="20" height="20" visibility="hidden"/></clipPath></defs>
-            <g clip-path="url(#c)"><rect width="24" height="24"/></g>"#))
-        .unwrap();
-        assert_eq!(
-            layers(&hidden),
-            "clip=1,nonzero:M0 0|fill=nonzero,#000000ff:M0 0L24 0L24 24L0 24Z"
-        );
+            <g clip-path="url(#c)"><rect width="24" height="24"/></g>"#,
+        ] {
+            let hidden = from_str(&svg(body)).unwrap();
+            assert_eq!(layers(&hidden), "fill=nonzero,fg@0:M0 0");
+        }
     }
 
     #[test]
