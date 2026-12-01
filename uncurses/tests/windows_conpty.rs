@@ -227,10 +227,10 @@ fn check_input(program: &mut Program<TtyInput, TtyOutput>) {
             match program.read_event().unwrap() {
                 Event::Resize(_) => continue,
                 Event::KeyPress(key) => {
-                    assert_eq!(key.code, code);
-                    assert_eq!(key.modifiers, KeyModifiers::empty());
+                    assert_eq!(key.code(), code);
+                    assert_eq!(key.modifiers(), KeyModifiers::empty());
                     if code == KeyCode::Char('\u{1f680}') {
-                        assert_eq!(key.text.as_deref(), Some("\u{1f680}"));
+                        assert_eq!(key.text(), Some("\u{1f680}"));
                     }
                 }
                 event => panic!("expected key {code:?}, got {event:?}"),
@@ -361,7 +361,7 @@ fn check_up_key<I: Input, O: Write>(program: &Program<I, O>, input: TtyInput, vt
         );
         match source.read().unwrap() {
             Event::Resize(_) => continue,
-            Event::KeyPress(key) => assert_eq!(key.code, KeyCode::Up),
+            Event::KeyPress(key) => assert_eq!(key.code(), KeyCode::Up),
             event => panic!("expected Up key, got {event:?}"),
         }
         break;
@@ -681,7 +681,7 @@ fn child_wake_input() {
                 assert!(source.poll(Some(Duration::ZERO)).unwrap());
                 assert!(matches!(
                     source.try_read(),
-                    Some(Event::KeyPress(key)) if key.code == KeyCode::Char(expected)
+                    Some(Event::KeyPress(key)) if key.code() == KeyCode::Char(expected)
                 ));
             }
         }
@@ -691,7 +691,7 @@ fn child_wake_input() {
             source.waker().wake().unwrap();
             assert!(matches!(
                 source.read().unwrap(),
-                Event::KeyPress(key) if key.code == KeyCode::Char(expected)
+                Event::KeyPress(key) if key.code() == KeyCode::Char(expected)
             ));
         }
         assert_eq!(
@@ -721,7 +721,7 @@ fn child_wake_resize() {
             Some(Event::Resize(size)) if size.row == 40 && size.col == 100
         ));
         assert!(
-            matches!(source.read().unwrap(), Event::KeyPress(key) if key.code == KeyCode::Char('x'))
+            matches!(source.read().unwrap(), Event::KeyPress(key) if key.code() == KeyCode::Char('x'))
         );
         assert_eq!(
             source.read().unwrap_err().kind(),
@@ -765,7 +765,7 @@ fn child_batched_escape() {
                 assert!(source.poll(Some(TIMEOUT)).unwrap());
                 let event = source.read().unwrap();
                 assert!(
-                    matches!(event, Event::KeyPress(ref key) if key.code == KeyCode::Down),
+                    matches!(event, Event::KeyPress(ref key) if key.code() == KeyCode::Down),
                     "ignored={ignored_records}, index={index}, event={event:?}"
                 );
             }
@@ -782,7 +782,7 @@ fn child_batched_escape() {
             assert!(source.poll(Some(TIMEOUT)).unwrap());
             assert!(matches!(
                 source.read().unwrap(),
-                Event::KeyPress(key) if key.code == expected && key.modifiers.is_empty()
+                Event::KeyPress(key) if key.code() == expected && key.modifiers().is_empty()
             ));
         }
     });
@@ -815,7 +815,9 @@ fn child_wake_partial_input() {
         source.waker().wake().unwrap();
         assert!(!source.poll(Some(Duration::ZERO)).unwrap());
         write_bytes(b"A");
-        assert!(matches!(source.read().unwrap(), Event::KeyPress(key) if key.code == KeyCode::Up));
+        assert!(
+            matches!(source.read().unwrap(), Event::KeyPress(key) if key.code() == KeyCode::Up)
+        );
         write_bytes(b"\x1b]unfinished");
         assert!(!source.poll(Some(Duration::ZERO)).unwrap());
         source.waker().wake().unwrap();

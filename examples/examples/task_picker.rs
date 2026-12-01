@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::{Program, ProgressState};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -95,17 +95,19 @@ impl App {
             if self.program.poll_event(Some(timeout))? {
                 while let Some(ev) = self.program.try_read_event()? {
                     match ev {
-                        Event::KeyPress(Key {
-                            code: KeyCode::Char('q') | KeyCode::Escape,
-                            modifiers,
-                            ..
-                        }) if modifiers.is_empty() => break 'running,
-                        Event::KeyPress(Key {
-                            code: KeyCode::Char('c'),
-                            modifiers,
-                            ..
-                        }) if modifiers.contains(KeyModifiers::CTRL) => break 'running,
-                        Event::KeyPress(Key { code, .. }) if !self.state.chosen => match code {
+                        Event::KeyPress(key)
+                            if matches!(key.code(), KeyCode::Char('q') | KeyCode::Escape)
+                                && key.modifiers().is_empty() =>
+                        {
+                            break 'running;
+                        }
+                        Event::KeyPress(key)
+                            if key.code() == KeyCode::Char('c')
+                                && key.modifiers().contains(KeyModifiers::CTRL) =>
+                        {
+                            break 'running;
+                        }
+                        Event::KeyPress(key) if !self.state.chosen => match key.code() {
                             KeyCode::Char('j') | KeyCode::Down
                                 if self.state.choice + 1 < CHOICES.len() =>
                             {

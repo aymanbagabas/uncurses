@@ -106,6 +106,7 @@ impl Decoder {
                 {
                     let key = Key {
                         code: k.code,
+                        location: k.location,
                         modifiers: k.modifiers | KeyModifiers::ALT,
                         repeat: k.repeat,
                         text: None,

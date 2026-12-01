@@ -685,7 +685,7 @@ where
                     if position.y == 0
                         && position.x <= 15
                         && matches!(stash.last(), Some(Event::KeyPress(key))
-                            if key.code == KeyCode::F(3) && !key.repeat)
+                            if key.code() == KeyCode::F(3) && !key.is_repeat())
                     {
                         stash.pop();
                     }
@@ -1135,8 +1135,7 @@ mod tests {
             position: Position::new(0, 0),
             page: 0,
         });
-        let mut repeat = Key::new(KeyCode::F(3), KeyModifiers::empty());
-        repeat.repeat = true;
+        let repeat = Key::new(KeyCode::F(3), KeyModifiers::empty()).with_repeat(true);
         backend.program.unread_event(Event::KeyPress(repeat));
 
         assert_eq!(
@@ -1145,7 +1144,7 @@ mod tests {
         );
         assert!(matches!(
             backend.program.try_read_event().unwrap(),
-            Some(Event::KeyPress(key)) if key.code == KeyCode::F(3) && key.repeat
+            Some(Event::KeyPress(key)) if key.code() == KeyCode::F(3) && key.is_repeat()
         ));
     }
 }

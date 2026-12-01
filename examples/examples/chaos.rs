@@ -7,7 +7,7 @@ use std::time::Instant;
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -128,15 +128,13 @@ impl App {
                 }
             } {
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Escape,
-                        ..
-                    }) => quit = true,
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => quit = true,
+                    Event::KeyPress(key) if key.code() == KeyCode::Escape => quit = true,
+                    Event::KeyPress(key)
+                        if key.code() == KeyCode::Char('c')
+                            && key.modifiers().contains(KeyModifiers::CTRL) =>
+                    {
+                        quit = true
+                    }
                     Event::Resize(_) => {
                         self.program.autoresize()?;
                         self.w = self.program.screen().width();

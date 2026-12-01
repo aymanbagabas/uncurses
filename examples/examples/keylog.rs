@@ -18,7 +18,7 @@
 
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::buffer::{Bounded, SurfaceMut};
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::{MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
@@ -55,12 +55,20 @@ fn format_modifiers(m: KeyModifiers) -> String {
 fn format_event(ev: &Event) -> String {
     match ev {
         Event::KeyPress(k) => {
-            let mods = format_modifiers(k.modifiers);
+            let mods = format_modifiers(k.modifiers());
             let sep = if mods.is_empty() { "" } else { "+" };
-            let kind = if k.repeat { "Repeat" } else { "Key   " };
-            format!("{} {}{}{:?}  text={:?}", kind, mods, sep, k.code, k.text)
+            let kind = if k.is_repeat() { "Repeat" } else { "Key   " };
+            format!(
+                "{} {}{}{:?}  location={:?}  text={:?}",
+                kind,
+                mods,
+                sep,
+                k.code(),
+                k.location(),
+                k.text()
+            )
         }
-        Event::KeyRelease(k) => format!("Up    {:?}", k.code),
+        Event::KeyRelease(k) => format!("Up    {:?}  location={:?}", k.code(), k.location()),
         Event::MouseClick(m) => {
             format!("Click {:?} @ ({}, {})", m.button, m.x, m.y)
         }
@@ -165,23 +173,23 @@ impl App {
                 self.program.apply_capabilities(&probe, &reports)?;
             }
             match &ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('q') && key.modifiers().is_empty() =>
+                {
+                    break;
+                }
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('c')
+                        && key.modifiers().contains(KeyModifiers::CTRL) =>
+                {
+                    break;
+                }
                 #[cfg(unix)]
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('z'),
-                    modifiers,
-                    repeat: false,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => {
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('z')
+                        && key.modifiers().contains(KeyModifiers::CTRL)
+                        && !key.is_repeat() =>
+                {
                     self.program.suspend()?;
                     self.program.resume()?;
                     self.last = String::from("(resumed)");

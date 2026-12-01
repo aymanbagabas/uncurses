@@ -16,7 +16,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::widgets::{Paragraph, Widget};
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 
 struct Fps {
     frames: u32,
@@ -188,16 +188,17 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
                 break;
             };
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => quit = true,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => quit = true,
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('q') && key.modifiers().is_empty() =>
+                {
+                    quit = true
+                }
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('c')
+                        && key.modifiers().contains(KeyModifiers::CTRL) =>
+                {
+                    quit = true
+                }
                 Event::Resize(_) => field = Field::new(),
                 _ => {}
             }

@@ -123,16 +123,13 @@ impl App {
     /// here through the same door.
     fn on(&mut self, ev: AppEvent, program: &mut Program<Stdin, Stdout>) {
         match ev {
-            AppEvent::Term(Event::KeyPress(Key {
-                code: KeyCode::Char(c),
-                ..
-            })) => self.typed.push(c),
-            AppEvent::Term(Event::KeyPress(Key {
-                code: KeyCode::Backspace,
-                ..
-            })) => {
-                self.typed.pop();
-            }
+            AppEvent::Term(Event::KeyPress(key)) => match key.code() {
+                KeyCode::Char(c) => self.typed.push(c),
+                KeyCode::Backspace => {
+                    self.typed.pop();
+                }
+                _ => {}
+            },
             AppEvent::Term(Event::Resize(_)) => {
                 // This closure returns (), so the ioctl error cannot be
                 // propagated; failing to read the size keeps the current one.

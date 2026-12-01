@@ -9,7 +9,7 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::layout::Rect;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
@@ -54,16 +54,12 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Escape,
-                    repeat: false,
-                    ..
-                }) => {
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('q') && key.modifiers().is_empty() =>
+                {
+                    break;
+                }
+                Event::KeyPress(key) if key.code() == KeyCode::Escape && !key.is_repeat() => {
                     if self.modal_open {
                         self.modal_open = false;
                         dirty = true;
@@ -71,16 +67,13 @@ impl App {
                         break;
                     }
                 }
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('m'),
-                    repeat: false,
-                    ..
-                }) => {
+                Event::KeyPress(key)
+                    if key.code() == KeyCode::Char('c')
+                        && key.modifiers().contains(KeyModifiers::CTRL) =>
+                {
+                    break;
+                }
+                Event::KeyPress(key) if key.code() == KeyCode::Char('m') && !key.is_repeat() => {
                     self.modal_open = !self.modal_open;
                     dirty = true;
                 }

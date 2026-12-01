@@ -16,7 +16,7 @@
 //! Press `Esc` or `Ctrl-C` to exit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
@@ -223,36 +223,38 @@ impl App {
 
         while let Ok(ev) = self.program.read_event() {
             match ev {
-                Event::KeyPress(Key {
-                    code, modifiers, ..
-                }) => match code {
-                    KeyCode::Escape => break,
-                    KeyCode::Char('c') if modifiers.contains(KeyModifiers::CTRL) => break,
-                    KeyCode::Char('d')
-                        if modifiers.contains(KeyModifiers::CTRL) && !self.buffer.is_blank() =>
-                    {
-                        let text = self.buffer.as_text();
-                        self.program.screen_mut().insert_above(&text)?;
-                        self.buffer.clear();
+                Event::KeyPress(key) => {
+                    let modifiers = key.modifiers();
+                    match key.code() {
+                        KeyCode::Escape => break,
+                        KeyCode::Char('c') if modifiers.contains(KeyModifiers::CTRL) => break,
+                        KeyCode::Char('d')
+                            if modifiers.contains(KeyModifiers::CTRL)
+                                && !self.buffer.is_blank() =>
+                        {
+                            let text = self.buffer.as_text();
+                            self.program.screen_mut().insert_above(&text)?;
+                            self.buffer.clear();
+                        }
+                        KeyCode::Enter => self.buffer.insert_newline(),
+                        KeyCode::Backspace => self.buffer.backspace(),
+                        KeyCode::Left => self.buffer.move_left(),
+                        KeyCode::Right => self.buffer.move_right(),
+                        KeyCode::Up => self.buffer.move_up(),
+                        KeyCode::Down => self.buffer.move_down(),
+                        KeyCode::Space
+                            if !modifiers.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) =>
+                        {
+                            self.buffer.insert_char(' ');
+                        }
+                        KeyCode::Char(c)
+                            if !modifiers.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) =>
+                        {
+                            self.buffer.insert_char(c);
+                        }
+                        _ => {}
                     }
-                    KeyCode::Enter => self.buffer.insert_newline(),
-                    KeyCode::Backspace => self.buffer.backspace(),
-                    KeyCode::Left => self.buffer.move_left(),
-                    KeyCode::Right => self.buffer.move_right(),
-                    KeyCode::Up => self.buffer.move_up(),
-                    KeyCode::Down => self.buffer.move_down(),
-                    KeyCode::Space
-                        if !modifiers.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) =>
-                    {
-                        self.buffer.insert_char(' ');
-                    }
-                    KeyCode::Char(c)
-                        if !modifiers.intersects(KeyModifiers::CTRL | KeyModifiers::ALT) =>
-                    {
-                        self.buffer.insert_char(c);
-                    }
-                    _ => {}
-                },
+                }
                 Event::PasteStart => {
                     self.paste = Some(Vec::new());
                 }

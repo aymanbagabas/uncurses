@@ -11,7 +11,7 @@ use std::io;
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
@@ -77,34 +77,22 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             program.apply_capabilities(&probe, &reports)?;
         }
         match event {
-            Event::KeyPress(Key {
-                code: KeyCode::Char('q'),
-                ..
-            }) => return Ok(()),
-            Event::KeyPress(Key {
-                code: KeyCode::Char('c'),
-                modifiers,
-                ..
-            }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(()),
-            Event::KeyPress(Key {
-                code: KeyCode::Char('e'),
-                ..
-            }) => {
+            Event::KeyPress(key) if key.code() == KeyCode::Char('q') => return Ok(()),
+            Event::KeyPress(key)
+                if key.code() == KeyCode::Char('c')
+                    && key.modifiers().contains(KeyModifiers::CTRL) =>
+            {
+                return Ok(());
+            }
+            Event::KeyPress(key) if key.code() == KeyCode::Char('e') => {
                 program.set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))?;
                 program.enable_bracketed_paste()?;
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('d'),
-                ..
-            }) => {
+            Event::KeyPress(key) if key.code() == KeyCode::Char('d') => {
                 program.set_kitty_keyboard(None)?;
                 program.disable_bracketed_paste()?;
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('b'),
-                repeat: false,
-                ..
-            }) => {
+            Event::KeyPress(key) if key.code() == KeyCode::Char('b') && !key.is_repeat() => {
                 if alternate {
                     program.exit_alt_screen()?;
                     let width = program.screen().size().width;
@@ -114,11 +102,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                     program.autoresize()?;
                 }
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('r'),
-                repeat: false,
-                ..
-            }) => {
+            Event::KeyPress(key) if key.code() == KeyCode::Char('r') && !key.is_repeat() => {
                 if !waiting_for_reports {
                     reports = probe.query_capabilities(program, &[])?;
                     waiting_for_reports = true;

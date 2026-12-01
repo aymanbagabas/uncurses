@@ -349,7 +349,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             }
             // A report on row 1 also spells modified F3, and that key comes
             // just before the report. Drop F3 while a request is open.
-            Event::KeyPress(k) if origin_requests > 0 && k.code == KeyCode::F(3) => {}
+            Event::KeyPress(k) if origin_requests > 0 && k.code() == KeyCode::F(3) => {}
             Event::CursorPosition { position, .. } if origin_requests > 0 => {
                 origin_requests -= 1;
                 program.set_origin(position);

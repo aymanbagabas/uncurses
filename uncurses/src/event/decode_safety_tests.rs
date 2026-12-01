@@ -265,7 +265,7 @@ fn parse_one_chunks<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Vec<Event
     normalize(events)
 }
 
-fn assert_win32_decoding(data: &[u8], expected: &[Event]) {
+fn assert_key_decoding(data: &[u8], expected: &[Event]) {
     for split in 0..=data.len() {
         for events in [
             normalize(parse_split_at(data, split)),
@@ -277,6 +277,18 @@ fn assert_win32_decoding(data: &[u8], expected: &[Event]) {
                 repeat_flags(expected),
                 "split {split}"
             );
+            for (actual, expected) in events.iter().zip(expected) {
+                if let (Some(actual), Some(expected)) = (actual.as_key(), expected.as_key()) {
+                    assert_eq!(actual.modifiers(), expected.modifiers(), "split {split}");
+                    assert_eq!(actual.text(), expected.text(), "split {split}");
+                    assert_eq!(
+                        actual.shifted_key(),
+                        expected.shifted_key(),
+                        "split {split}"
+                    );
+                    assert_eq!(actual.base_key(), expected.base_key(), "split {split}");
+                }
+            }
         }
     }
     let events = parse_one_chunks(data.chunks(1));
@@ -286,36 +298,69 @@ fn assert_win32_decoding(data: &[u8], expected: &[Event]) {
 
 #[test]
 fn win32_repeat_phases_and_escape_prefixes_preserve_occurrences() {
-    use super::{Key, KeyCode, KeyModifiers};
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
 
-    for count in [0u16, 1, 3] {
-        for down in [false, true] {
-            for escape in [false, true] {
-                let mut wire = if escape { vec![0x1b] } else { Vec::new() };
-                wire.extend_from_slice(
-                    format!("\x1b[65;30;97;{};0;{count}_", u8::from(down)).as_bytes(),
-                );
-                let mut expected = Vec::new();
-                if escape && !down {
-                    expected.push(Event::KeyPress(
-                        Key::new(KeyCode::Escape, KeyModifiers::empty()).normalized(),
-                    ));
+    for (vk, scan, ch, state, code, location, locks) in [
+        (
+            65,
+            30,
+            97,
+            0,
+            KeyCode::Char('a'),
+            KeyLocation::Standard,
+            KeyModifiers::empty(),
+        ),
+        (
+            13,
+            28,
+            13,
+            256,
+            KeyCode::Enter,
+            KeyLocation::Keypad,
+            KeyModifiers::empty(),
+        ),
+        (
+            110,
+            83,
+            44,
+            32,
+            KeyCode::Char(','),
+            KeyLocation::Keypad,
+            KeyModifiers::NUM_LOCK,
+        ),
+    ] {
+        for count in [0u16, 1, 3] {
+            for down in [false, true] {
+                for escape in [false, true] {
+                    let mut wire = if escape { vec![0x1b] } else { Vec::new() };
+                    wire.extend_from_slice(
+                        format!("\x1b[{vk};{scan};{ch};{};{state};{count}_", u8::from(down))
+                            .as_bytes(),
+                    );
+                    let mut expected = Vec::new();
+                    if escape && !down {
+                        expected.push(Event::KeyPress(
+                            Key::new(KeyCode::Escape, KeyModifiers::empty()).normalized(),
+                        ));
+                    }
+                    for index in 0..count.max(1) {
+                        let modifiers = if escape && down && index == 0 {
+                            KeyModifiers::ALT
+                        } else {
+                            KeyModifiers::empty()
+                        };
+                        let mut key = Key::new(code, modifiers | locks)
+                            .with_location(location)
+                            .normalized();
+                        key.repeat = down && index != 0;
+                        expected.push(if down {
+                            Event::KeyPress(key)
+                        } else {
+                            Event::KeyRelease(key)
+                        });
+                    }
+                    assert_key_decoding(&wire, &expected);
                 }
-                for index in 0..count.max(1) {
-                    let modifiers = if escape && down && index == 0 {
-                        KeyModifiers::ALT
-                    } else {
-                        KeyModifiers::empty()
-                    };
-                    let mut key = Key::new(KeyCode::Char('a'), modifiers).normalized();
-                    key.repeat = down && index != 0;
-                    expected.push(if down {
-                        Event::KeyPress(key)
-                    } else {
-                        Event::KeyRelease(key)
-                    });
-                }
-                assert_win32_decoding(&wire, &expected);
             }
         }
     }
@@ -323,7 +368,7 @@ fn win32_repeat_phases_and_escape_prefixes_preserve_occurrences() {
 
 #[test]
 fn win32_packets_in_paste_preserve_literal_bytes_and_decoder_state() {
-    use super::{Key, KeyCode, KeyModifiers};
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
 
     for (before, inside, after, last) in [
         (
@@ -344,14 +389,20 @@ fn win32_packets_in_paste_preserve_literal_bytes_and_decoder_state() {
             b"\x1b[17;29;0;1;4;1_",
             b"\x1b[17;29;0;1;8;1_",
             b"\x1b[17;29;0;0;0;1_",
-            Event::KeyRelease(Key::new(KeyCode::RightCtrl, KeyModifiers::empty()).normalized()),
+            Event::KeyRelease(
+                Key::new(KeyCode::Ctrl, KeyModifiers::empty())
+                    .with_location(KeyLocation::Right)
+                    .normalized(),
+            ),
         ),
     ] {
         let wire = [before, b"\x1b[200~", inside, b"\x1b[201~", after].concat();
         let mut expected = Vec::new();
         if !before.is_empty() {
             expected.push(Event::KeyPress(
-                Key::new(KeyCode::RightCtrl, KeyModifiers::CTRL).normalized(),
+                Key::new(KeyCode::Ctrl, KeyModifiers::CTRL)
+                    .with_location(KeyLocation::Right)
+                    .normalized(),
             ));
         }
         expected.extend([
@@ -360,6 +411,78 @@ fn win32_packets_in_paste_preserve_literal_bytes_and_decoder_state() {
             Event::PasteEnd { complete: true },
             last,
         ]);
-        assert_win32_decoding(&wire, &expected);
+        assert_key_decoding(&wire, &expected);
     }
+}
+
+#[test]
+fn keyboard_protocols_preserve_reported_locations_across_front_doors() {
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+    for (wire, code, location) in [
+        (b"\x1bOM".as_slice(), KeyCode::Enter, KeyLocation::Keypad),
+        (b"\x8fq", KeyCode::Char('1'), KeyLocation::Keypad),
+        (b"\x1bOX", KeyCode::Char('='), KeyLocation::Keypad),
+        (b"\x8fl", KeyCode::Char(','), KeyLocation::Keypad),
+        (b"\x1bO ", KeyCode::Space, KeyLocation::Keypad),
+        (b"\x8fI", KeyCode::Tab, KeyLocation::Keypad),
+        (b"\x1bOA", KeyCode::Up, KeyLocation::Standard),
+        (b"\x1b[A", KeyCode::Up, KeyLocation::Standard),
+        (b"\r", KeyCode::Enter, KeyLocation::Standard),
+        (b"\x1b[E", KeyCode::Begin, KeyLocation::Standard),
+    ] {
+        assert_key_decoding(
+            wire,
+            &[Event::KeyPress(
+                Key::new(code, KeyModifiers::empty())
+                    .with_location(location)
+                    .normalized(),
+            )],
+        );
+    }
+    for phase in 1..=3 {
+        let wire = format!("\x1b[57409:44:46;130:{phase};233u");
+        let key = Key::new(
+            KeyCode::Char('.'),
+            KeyModifiers::SHIFT | KeyModifiers::NUM_LOCK,
+        )
+        .with_location(KeyLocation::Keypad)
+        .with_repeat(phase == 2)
+        .with_text("é")
+        .with_shifted_key(',')
+        .with_base_key('.')
+        .normalized();
+        let event = if phase == 3 {
+            Event::KeyRelease(key)
+        } else {
+            Event::KeyPress(key)
+        };
+        assert_key_decoding(wire.as_bytes(), &[event]);
+    }
+    let altgr = Key::new(KeyCode::Char('€'), KeyModifiers::NUM_LOCK)
+        .with_location(KeyLocation::Keypad)
+        .with_text("€")
+        .normalized();
+    assert_key_decoding(b"\x1b[110;83;8364;1;41;1_", &[Event::KeyPress(altgr)]);
+}
+
+#[test]
+fn win32_generic_modifier_releases_keep_the_changed_side() {
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+    let press = |location| {
+        Event::KeyPress(Key::new(KeyCode::Ctrl, KeyModifiers::CTRL).with_location(location))
+    };
+    let release = |location, modifiers| {
+        Event::KeyRelease(Key::new(KeyCode::Ctrl, modifiers).with_location(location))
+    };
+    assert_key_decoding(
+        b"\x1b[17;29;0;1;8;1_\x1b[17;29;0;1;268;1_\x1b[17;0;0;0;8;1_\x1b[17;0;0;0;0;1_",
+        &[
+            press(KeyLocation::Left),
+            press(KeyLocation::Right),
+            release(KeyLocation::Right, KeyModifiers::CTRL),
+            release(KeyLocation::Left, KeyModifiers::empty()),
+        ],
+    );
 }

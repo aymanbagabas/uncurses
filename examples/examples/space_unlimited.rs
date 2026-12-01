@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -194,16 +194,17 @@ impl App {
                     break;
                 };
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('q'),
-                        modifiers,
-                        ..
-                    }) if modifiers.is_empty() => return Ok(()),
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(()),
+                    Event::KeyPress(key)
+                        if key.code() == KeyCode::Char('q') && key.modifiers().is_empty() =>
+                    {
+                        return Ok(());
+                    }
+                    Event::KeyPress(key)
+                        if key.code() == KeyCode::Char('c')
+                            && key.modifiers().contains(KeyModifiers::CTRL) =>
+                    {
+                        return Ok(());
+                    }
                     Event::Resize(_) => {
                         self.program.autoresize()?;
                         self.field = Field::new();

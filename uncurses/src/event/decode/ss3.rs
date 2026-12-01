@@ -15,11 +15,13 @@
 //!
 //! SS3 itself does not carry xterm-style modifier parameters. Modified keys
 //! generally arrive through CSI forms unless a legacy table entry matches.
+//! Dedicated keypad forms report [`KeyLocation::Keypad`]. Application cursor
+//! forms use [`KeyLocation::Standard`] because cursor and keypad keys share them.
 use super::Decoder;
 use super::DecoderFlags;
 use super::result::ParseResult;
 use super::util::{intro_prefix_len, lookup_legacy_key, sequence_fallback};
-use crate::event::{Event, Key, KeyCode, KeyModifiers, SequenceKind};
+use crate::event::{Event, Key, KeyCode, KeyLocation, KeyModifiers, SequenceKind};
 
 impl Decoder {
     pub(super) fn parse_ss3(&self, buf: &[u8]) -> ParseResult {
@@ -52,26 +54,31 @@ fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> Pars
         b'Q' => Some(KeyCode::F(2)),
         b'R' => Some(KeyCode::F(3)),
         b'S' => Some(KeyCode::F(4)),
-        b'M' => Some(KeyCode::KpEnter),
-        b'j' => Some(KeyCode::KpMultiply),
-        b'k' => Some(KeyCode::KpAdd),
-        b'm' => Some(KeyCode::KpSubtract),
-        b'n' => Some(KeyCode::KpDecimal),
-        b'o' => Some(KeyCode::KpDivide),
-        b'p' => Some(KeyCode::Kp0),
-        b'q' => Some(KeyCode::Kp1),
-        b'r' => Some(KeyCode::Kp2),
-        b's' => Some(KeyCode::Kp3),
-        b't' => Some(KeyCode::Kp4),
-        b'u' => Some(KeyCode::Kp5),
-        b'v' => Some(KeyCode::Kp6),
-        b'w' => Some(KeyCode::Kp7),
-        b'x' => Some(KeyCode::Kp8),
-        b'y' => Some(KeyCode::Kp9),
+        b' ' => Some(KeyCode::Space),
+        b'I' => Some(KeyCode::Tab),
+        b'M' => Some(KeyCode::Enter),
+        b'X' => Some(KeyCode::Char('=')),
+        b'j' => Some(KeyCode::Char('*')),
+        b'k' => Some(KeyCode::Char('+')),
+        b'l' => Some(KeyCode::Char(',')),
+        b'm' => Some(KeyCode::Char('-')),
+        b'n' => Some(KeyCode::Char('.')),
+        b'o' => Some(KeyCode::Char('/')),
+        b'p'..=b'y' => Some(KeyCode::Char((b'0' + final_byte - b'p') as char)),
         _ => None,
     };
     let event = match key {
-        Some(code) => Event::KeyPress(Key::new(code, KeyModifiers::empty()).normalized()),
+        Some(code) => {
+            let location = match final_byte {
+                b' ' | b'I' | b'M' | b'X' | b'j'..=b'y' => KeyLocation::Keypad,
+                _ => KeyLocation::Standard,
+            };
+            Event::KeyPress(
+                Key::new(code, KeyModifiers::empty())
+                    .with_location(location)
+                    .normalized(),
+            )
+        }
         None => lookup_legacy_key(raw_with_intro, flags).map_or_else(
             || Event::Unknown {
                 kind: SequenceKind::Ss3,
@@ -81,4 +88,55 @@ fn recognize(final_byte: u8, raw_with_intro: &[u8], flags: DecoderFlags) -> Pars
         ),
     };
     ParseResult::Event(event, consumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keypad_finals_and_application_cursors_have_distinct_locations() {
+        for (final_byte, code, location) in [
+            (b' ', KeyCode::Space, KeyLocation::Keypad),
+            (b'I', KeyCode::Tab, KeyLocation::Keypad),
+            (b'M', KeyCode::Enter, KeyLocation::Keypad),
+            (b'X', KeyCode::Char('='), KeyLocation::Keypad),
+            (b'j', KeyCode::Char('*'), KeyLocation::Keypad),
+            (b'k', KeyCode::Char('+'), KeyLocation::Keypad),
+            (b'l', KeyCode::Char(','), KeyLocation::Keypad),
+            (b'm', KeyCode::Char('-'), KeyLocation::Keypad),
+            (b'n', KeyCode::Char('.'), KeyLocation::Keypad),
+            (b'o', KeyCode::Char('/'), KeyLocation::Keypad),
+            (b'p', KeyCode::Char('0'), KeyLocation::Keypad),
+            (b'q', KeyCode::Char('1'), KeyLocation::Keypad),
+            (b'r', KeyCode::Char('2'), KeyLocation::Keypad),
+            (b's', KeyCode::Char('3'), KeyLocation::Keypad),
+            (b't', KeyCode::Char('4'), KeyLocation::Keypad),
+            (b'u', KeyCode::Char('5'), KeyLocation::Keypad),
+            (b'v', KeyCode::Char('6'), KeyLocation::Keypad),
+            (b'w', KeyCode::Char('7'), KeyLocation::Keypad),
+            (b'x', KeyCode::Char('8'), KeyLocation::Keypad),
+            (b'y', KeyCode::Char('9'), KeyLocation::Keypad),
+            (b'A', KeyCode::Up, KeyLocation::Standard),
+            (b'B', KeyCode::Down, KeyLocation::Standard),
+            (b'C', KeyCode::Right, KeyLocation::Standard),
+            (b'D', KeyCode::Left, KeyLocation::Standard),
+            (b'H', KeyCode::Home, KeyLocation::Standard),
+            (b'F', KeyCode::End, KeyLocation::Standard),
+            (b'P', KeyCode::F(1), KeyLocation::Standard),
+        ] {
+            let raw = [0x1b, b'O', final_byte];
+            let ParseResult::Event(Event::KeyPress(key), consumed) =
+                recognize(final_byte, &raw, DecoderFlags::empty())
+            else {
+                panic!("expected SS3 key for {final_byte}");
+            };
+            assert_eq!(consumed, raw.len());
+            assert_eq!(key.code(), code);
+            assert_eq!(key.location(), location);
+            if let KeyCode::Char(c) = code {
+                assert_eq!(key.text(), Some(c.to_string().as_str()));
+            }
+        }
+    }
 }

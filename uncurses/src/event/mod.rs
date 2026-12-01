@@ -25,7 +25,8 @@
 //!
 //! Build an [`EventSource`] over a terminal's input half and read typed
 //! events in a loop. Keys parse from strings and compare by canonical
-//! chord, so matching a shortcut is plain equality.
+//! code, reported location, and binding modifiers. Use the [`Key`] getters
+//! to inspect identity and text metadata.
 //!
 //! ```no_run
 //! use uncurses::event::{Event, EventSource, Key};
@@ -40,7 +41,7 @@
 //! loop {
 //!     match events.read()? {
 //!         Event::KeyPress(ref k) if *k == quit => break,
-//!         Event::KeyPress(k) => { let _ = k.code; }
+//!         Event::KeyPress(k) => { let _ = k.code(); }
 //!         Event::Resize(ws) => { let _ = (ws.col, ws.row); }
 //!         _ => {}
 //!     }
@@ -85,7 +86,7 @@ mod source_windows;
 mod stream;
 
 pub use decode::DecoderFlags;
-pub use key::{Key, KeyCode, KeyModifiers, ParseKeyError};
+pub use key::{Key, KeyCode, KeyLocation, KeyModifiers, ParseKeyError};
 pub use mouse::{Mouse, MouseButton, mouse_pixel_to_cell};
 pub use source::{
     DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT,
@@ -283,14 +284,14 @@ pub enum GlyphReply {
 
 /// A terminal event.
 ///
-/// Key events compare their [`Key`] identities. Inspect [`Key::repeat`]
+/// Key events compare their [`Key`] identities. Inspect [`Key::is_repeat`]
 /// separately when repeat status matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // -- Input ---------------------------------------------------------------
-    /// Key was pressed or repeated. Inspect [`Key::repeat`] for repeat status.
+    /// Key was pressed or repeated. Inspect [`Key::is_repeat`] for repeat status.
     KeyPress(Key),
-    /// Key was released. Decoder-generated releases have [`Key::repeat`] set to `false`.
+    /// Key was released. [`Key::is_repeat`] returns `false` for decoder-generated releases.
     KeyRelease(Key),
     /// Mouse button was pressed.
     MouseClick(Mouse),

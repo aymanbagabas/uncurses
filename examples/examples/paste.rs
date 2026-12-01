@@ -44,7 +44,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         let ev = program.read_event()?;
         match ev {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::KeyPress(key) if !key.repeat && key.matches("f2") => {
+            Event::KeyPress(key) if !key.is_repeat() && key.matches("f2") => {
                 timeout_enabled = !timeout_enabled;
                 program
                     .event_source()

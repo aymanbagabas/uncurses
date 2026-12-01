@@ -102,12 +102,12 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             continue;
         };
         match app.input_mode {
-            InputMode::Normal => match key.code {
+            InputMode::Normal => match key.code() {
                 KeyCode::Char('e') => app.input_mode = InputMode::Editing,
                 KeyCode::Char('q') => break 'outer,
                 _ => {}
             },
-            InputMode::Editing => match key.code {
+            InputMode::Editing => match key.code() {
                 KeyCode::Enter => app.submit_message(),
                 KeyCode::Char(c) => app.enter_char(c),
                 KeyCode::Backspace => app.delete_char(),

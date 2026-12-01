@@ -11,7 +11,7 @@
 
 use std::io::{self, Write};
 
-use uncurses::event::{Event, EventSource, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, EventSource, KeyCode, KeyModifiers};
 use uncurses::terminal::{Terminal, has_vt_input};
 
 fn main() -> io::Result<()> {
@@ -68,9 +68,9 @@ fn read_loop(
 fn is_quit(event: &Event) -> bool {
     matches!(
         event,
-        Event::KeyPress(Key { code: KeyCode::Char('q'), modifiers, .. }) if modifiers.is_empty()
+        Event::KeyPress(key) if key.code() == KeyCode::Char('q') && key.modifiers().is_empty()
     ) || matches!(
         event,
-        Event::KeyPress(Key { code: KeyCode::Char('c'), modifiers, .. }) if modifiers.contains(KeyModifiers::CTRL)
+        Event::KeyPress(key) if key.code() == KeyCode::Char('c') && key.modifiers().contains(KeyModifiers::CTRL)
     )
 }

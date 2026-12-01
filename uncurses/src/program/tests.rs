@@ -190,7 +190,7 @@ fn shared_source_paste_timeout_can_change_during_a_paste() {
     writer.write_all(b"x").unwrap();
     assert!(matches!(
         program.read_event().unwrap(),
-        Event::KeyPress(key) if key.code == crate::event::KeyCode::Char('x')
+        Event::KeyPress(key) if key.code() == crate::event::KeyCode::Char('x')
     ));
 }
 
@@ -210,7 +210,7 @@ fn shared_source_preserves_a_partial_paste_marker_when_a_program_finishes() {
     keyboard.write_all(b"/\x1b[20").unwrap();
     assert!(matches!(
         dialog.read_event().unwrap(),
-        Event::KeyPress(key) if key.code == crate::event::KeyCode::Char('/')
+        Event::KeyPress(key) if key.code() == crate::event::KeyCode::Char('/')
     ));
     dialog.finish().unwrap();
     main.resume().unwrap();
@@ -281,7 +281,7 @@ fn runtime_decoder_flags_apply_only_to_future_decoding() {
     writer.write_all(b"\t\t").unwrap();
     assert!(program.poll_event(Some(Duration::from_secs(1))).unwrap());
     let tab = program.read_event().unwrap();
-    assert!(matches!(&tab, Event::KeyPress(key) if key.code == KeyCode::Tab));
+    assert!(matches!(&tab, Event::KeyPress(key) if key.code() == KeyCode::Tab));
     program.unread_event(tab.clone());
 
     program.set_decoder_flags(DecoderFlags::CTRL_I);
@@ -853,7 +853,7 @@ fn backspace_mode_reports_do_not_rewind_or_own_the_mode() {
     program.apply_capabilities(&probe, &caps).unwrap();
     assert!(program.backspace_mode());
     assert!(
-        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == KeyCode::Char('h')),
+        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code() == KeyCode::Char('h')),
         "already queued keys keep their decoded values"
     );
     read_and_apply(&mut program, &mut caps);
@@ -865,7 +865,7 @@ fn backspace_mode_reports_do_not_rewind_or_own_the_mode() {
     assert!(program.backspace_mode());
     writer.write_all(b"\x08").unwrap();
     assert!(
-        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code == KeyCode::Backspace)
+        matches!(program.read_event().unwrap(), Event::KeyPress(k) if k.code() == KeyCode::Backspace)
     );
     assert!(!program.state.chosen.contains(&Mode::BACKARROW_KEY));
     program.reset().unwrap();

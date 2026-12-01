@@ -89,7 +89,7 @@ fn run(
                 report(program, exe, cwd, count)?;
             }
             #[cfg(unix)]
-            Event::KeyPress(key) if !key.repeat && key == suspend => {
+            Event::KeyPress(key) if !key.is_repeat() && key == suspend => {
                 program.suspend()?;
                 program.resume()?;
                 // Another program may have replaced the record while this

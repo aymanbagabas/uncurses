@@ -30,9 +30,9 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(key) = ev
         {
-            match key.code {
+            match key.code() {
                 KeyCode::Char('q') => break,
-                KeyCode::Char('p') if !key.repeat => show_popup = !show_popup,
+                KeyCode::Char('p') if !key.is_repeat() => show_popup = !show_popup,
                 _ => {}
             }
         }

@@ -17,7 +17,7 @@ use std::process::Command;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode};
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -43,14 +43,8 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(Key {
-                code: KeyCode::Char('q'),
-                ..
-            }) => break,
-            Event::KeyPress(Key {
-                code: KeyCode::Char('e'),
-                ..
-            }) => {
+            Event::KeyPress(key) if key.code() == KeyCode::Char('q') => break,
+            Event::KeyPress(key) if key.code() == KeyCode::Char('e') => {
                 status = match edit_in_editor(program, &text) {
                     Ok(edited) => {
                         text = edited;

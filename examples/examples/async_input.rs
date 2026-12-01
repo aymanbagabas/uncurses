@@ -64,6 +64,6 @@ async fn run(input: Stdin) -> std::io::Result<()> {
 }
 
 fn is_quit(k: &Key) -> bool {
-    matches!(k.code, KeyCode::Char('q') | KeyCode::Escape)
-        || (matches!(k.code, KeyCode::Char('c')) && k.modifiers.contains(KeyModifiers::CTRL))
+    matches!(k.code(), KeyCode::Char('q') | KeyCode::Escape)
+        || (matches!(k.code(), KeyCode::Char('c')) && k.modifiers().contains(KeyModifiers::CTRL))
 }

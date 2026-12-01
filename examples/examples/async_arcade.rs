@@ -298,10 +298,10 @@ impl World {
 
     fn quit_key(&self, k: &Key) -> bool {
         matches!(
-            k.code,
+            k.code(),
             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Escape
-        ) || (matches!(k.code, KeyCode::Char('c'))
-            && k.modifiers.contains(uncurses::event::KeyModifiers::CTRL))
+        ) || (matches!(k.code(), KeyCode::Char('c'))
+            && k.modifiers().contains(uncurses::event::KeyModifiers::CTRL))
     }
 
     fn move_sel(&mut self, d: i16) {
@@ -312,7 +312,7 @@ impl World {
     /// Map a keypress to a game action. Selector moves, Space drops a player
     /// orb, Enter fires a burst on the current row.
     fn on_key(&mut self, key: &Key) {
-        match key.code {
+        match key.code() {
             KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
             KeyCode::Space => self.spawn_orb(self.selected as u8 * 40, false),

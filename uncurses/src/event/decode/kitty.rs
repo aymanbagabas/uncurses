@@ -22,7 +22,7 @@
 //! raw sequence as unknown.
 use crate::ansi::params::{Group, Params};
 use crate::event::decode::util::{csi_kitty_phase, key_event_for_phase, key_modifiers};
-use crate::event::{Event, Key, KeyCode};
+use crate::event::{Event, Key, KeyCode, KeyLocation};
 
 /// Decode a Kitty keyboard CSI u sequence into an [`Event`].
 ///
@@ -44,7 +44,7 @@ pub fn decode_kitty_key(params: Params<'_>, _intermediates: &[u8]) -> Option<Eve
     let modifiers = key_modifiers(mod_sub.first().unwrap_or(1));
     let phase = csi_kitty_phase(params);
 
-    let code = kitty_keycode_to_keycode(keycode)?;
+    let (code, location) = kitty_key_identity(keycode)?;
 
     let protocol_text: Option<String> = if !text_sub.is_empty() {
         let s: String = text_sub
@@ -56,7 +56,7 @@ pub fn decode_kitty_key(params: Params<'_>, _intermediates: &[u8]) -> Option<Eve
         None
     };
 
-    let mut key = Key::new(code, modifiers);
+    let mut key = Key::new(code, modifiers).with_location(location);
     if let Some(c) = shifted.and_then(char::from_u32) {
         key.shifted_key = Some(c);
     }
@@ -75,14 +75,14 @@ pub fn decode_kitty_key(params: Params<'_>, _intermediates: &[u8]) -> Option<Eve
     Some(key_event_for_phase(key, phase))
 }
 
-fn kitty_keycode_to_keycode(code: u32) -> Option<KeyCode> {
+fn kitty_key_identity(code: u32) -> Option<(KeyCode, KeyLocation)> {
     // Special-case codepoints that have dedicated KeyCode variants.
     match code {
-        9 => return Some(KeyCode::Tab),
-        13 => return Some(KeyCode::Enter),
-        27 => return Some(KeyCode::Escape),
-        32 => return Some(KeyCode::Space),
-        127 => return Some(KeyCode::Backspace),
+        9 => return Some((KeyCode::Tab, KeyLocation::Standard)),
+        13 => return Some((KeyCode::Enter, KeyLocation::Standard)),
+        27 => return Some((KeyCode::Escape, KeyLocation::Standard)),
+        32 => return Some((KeyCode::Space, KeyLocation::Standard)),
+        127 => return Some((KeyCode::Backspace, KeyLocation::Standard)),
         _ => {}
     }
 
@@ -111,35 +111,26 @@ fn kitty_keycode_to_keycode(code: u32) -> Option<KeyCode> {
         // F1..F35: 57364..=57398
         57364..=57398 => Some(KeyCode::F((code - 57364 + 1) as u8)),
         // Keypad numeric/operators: 57399..=57427
-        57399 => Some(KeyCode::Kp0),
-        57400 => Some(KeyCode::Kp1),
-        57401 => Some(KeyCode::Kp2),
-        57402 => Some(KeyCode::Kp3),
-        57403 => Some(KeyCode::Kp4),
-        57404 => Some(KeyCode::Kp5),
-        57405 => Some(KeyCode::Kp6),
-        57406 => Some(KeyCode::Kp7),
-        57407 => Some(KeyCode::Kp8),
-        57408 => Some(KeyCode::Kp9),
-        57409 => Some(KeyCode::KpDecimal),
-        57410 => Some(KeyCode::KpDivide),
-        57411 => Some(KeyCode::KpMultiply),
-        57412 => Some(KeyCode::KpSubtract),
-        57413 => Some(KeyCode::KpAdd),
-        57414 => Some(KeyCode::KpEnter),
-        57415 => Some(KeyCode::KpEqual),
-        57416 => Some(KeyCode::KpSeparator),
-        57417 => Some(KeyCode::KpLeft),
-        57418 => Some(KeyCode::KpRight),
-        57419 => Some(KeyCode::KpUp),
-        57420 => Some(KeyCode::KpDown),
-        57421 => Some(KeyCode::KpPageUp),
-        57422 => Some(KeyCode::KpPageDown),
-        57423 => Some(KeyCode::KpHome),
-        57424 => Some(KeyCode::KpEnd),
-        57425 => Some(KeyCode::KpInsert),
-        57426 => Some(KeyCode::KpDelete),
-        57427 => Some(KeyCode::KpBegin),
+        57399..=57408 => Some(KeyCode::Char((b'0' + (code - 57399) as u8) as char)),
+        57409 => Some(KeyCode::Char('.')),
+        57410 => Some(KeyCode::Char('/')),
+        57411 => Some(KeyCode::Char('*')),
+        57412 => Some(KeyCode::Char('-')),
+        57413 => Some(KeyCode::Char('+')),
+        57414 => Some(KeyCode::Enter),
+        57415 => Some(KeyCode::Char('=')),
+        57416 => Some(KeyCode::Char(',')),
+        57417 => Some(KeyCode::Left),
+        57418 => Some(KeyCode::Right),
+        57419 => Some(KeyCode::Up),
+        57420 => Some(KeyCode::Down),
+        57421 => Some(KeyCode::PageUp),
+        57422 => Some(KeyCode::PageDown),
+        57423 => Some(KeyCode::Home),
+        57424 => Some(KeyCode::End),
+        57425 => Some(KeyCode::Insert),
+        57426 => Some(KeyCode::Delete),
+        57427 => Some(KeyCode::Begin),
         // Media keys: 57428..=57440
         57428 => Some(KeyCode::MediaPlay),
         57429 => Some(KeyCode::MediaPause),
@@ -155,27 +146,27 @@ fn kitty_keycode_to_keycode(code: u32) -> Option<KeyCode> {
         57439 => Some(KeyCode::VolumeUp),
         57440 => Some(KeyCode::VolumeMute),
         // Modifier keys: 57441..=57454
-        57441 => Some(KeyCode::LeftShift),
-        57442 => Some(KeyCode::LeftCtrl),
-        57443 => Some(KeyCode::LeftAlt),
-        57444 => Some(KeyCode::LeftSuper),
-        57445 => Some(KeyCode::LeftHyper),
-        57446 => Some(KeyCode::LeftMeta),
-        57447 => Some(KeyCode::RightShift),
-        57448 => Some(KeyCode::RightCtrl),
-        57449 => Some(KeyCode::RightAlt),
-        57450 => Some(KeyCode::RightSuper),
-        57451 => Some(KeyCode::RightHyper),
-        57452 => Some(KeyCode::RightMeta),
+        57441 | 57447 => Some(KeyCode::Shift),
+        57442 | 57448 => Some(KeyCode::Ctrl),
+        57443 | 57449 => Some(KeyCode::Alt),
+        57444 | 57450 => Some(KeyCode::Super),
+        57445 | 57451 => Some(KeyCode::Hyper),
+        57446 | 57452 => Some(KeyCode::Meta),
         57453 => Some(KeyCode::IsoLevel3Shift),
         57454 => Some(KeyCode::IsoLevel5Shift),
         _ => None,
     } {
-        return Some(kc);
+        let location = match code {
+            57399..=57427 => KeyLocation::Keypad,
+            57441..=57446 => KeyLocation::Left,
+            57447..=57452 => KeyLocation::Right,
+            _ => KeyLocation::Standard,
+        };
+        return Some((kc, location));
     }
 
     // Printable Unicode codepoints map to Char.
-    char::from_u32(code).map(KeyCode::Char)
+    char::from_u32(code).map(|c| (KeyCode::Char(c), KeyLocation::Standard))
 }
 
 #[cfg(test)]
@@ -282,6 +273,104 @@ mod tests {
     fn test_decode_enter() {
         let ev = decode(&[&[13]]);
         assert_eq!(ev.as_key().unwrap().code, KeyCode::Enter);
+    }
+
+    #[test]
+    fn functional_codes_keep_logical_code_and_location_in_every_phase() {
+        use KeyCode::*;
+        use KeyLocation::{Keypad, Left as LeftSide, Right as RightSide, Standard};
+
+        let keypad = [
+            Char('0'),
+            Char('1'),
+            Char('2'),
+            Char('3'),
+            Char('4'),
+            Char('5'),
+            Char('6'),
+            Char('7'),
+            Char('8'),
+            Char('9'),
+            Char('.'),
+            Char('/'),
+            Char('*'),
+            Char('-'),
+            Char('+'),
+            Enter,
+            Char('='),
+            Char(','),
+            Left,
+            Right,
+            Up,
+            Down,
+            PageUp,
+            PageDown,
+            Home,
+            End,
+            Insert,
+            Delete,
+            Begin,
+        ];
+        let modifiers = [Shift, Ctrl, Alt, Super, Hyper, Meta];
+        let cases = keypad
+            .into_iter()
+            .enumerate()
+            .map(|(i, code)| (57399 + i as u32, code, Keypad))
+            .chain(
+                modifiers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, code)| (57441 + i as u32, code, LeftSide)),
+            )
+            .chain(
+                modifiers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, code)| (57447 + i as u32, code, RightSide)),
+            )
+            .chain([
+                (13, Enter, Standard),
+                (57364, F(1), Standard),
+                (57453, IsoLevel3Shift, Standard),
+                (57454, IsoLevel5Shift, Standard),
+            ]);
+        for (wire, code, location) in cases {
+            for phase in 1..=3 {
+                let event = decode(&[&[wire], &[5, phase]]);
+                let key = event.as_key().unwrap();
+                assert_eq!(key.code(), code, "{wire}");
+                assert_eq!(key.location(), location, "{wire}");
+                assert_eq!(key.modifiers(), KeyModifiers::CTRL, "{wire}");
+                assert_eq!(key.is_repeat(), phase == 2, "{wire}");
+                assert_eq!(matches!(event, Event::KeyRelease(_)), phase == 3, "{wire}");
+            }
+        }
+    }
+
+    #[test]
+    fn keypad_text_uses_normal_printable_rules_and_preserves_protocol_metadata() {
+        let digit = decode(&[&[57400], &[129]]);
+        let key = digit.as_key().unwrap();
+        assert_eq!(key.code(), KeyCode::Char('1'));
+        assert_eq!(key.location(), KeyLocation::Keypad);
+        assert_eq!(key.modifiers(), KeyModifiers::NUM_LOCK);
+        assert_eq!(key.text(), Some("1"));
+
+        for phase in 1..=3 {
+            let event = decode(&[&[57409, 44, 46], &[130, phase], &[233]]);
+            let key = event.as_key().unwrap();
+            assert_eq!(key.code(), KeyCode::Char('.'));
+            assert_eq!(key.location(), KeyLocation::Keypad);
+            assert_eq!(
+                key.modifiers(),
+                KeyModifiers::SHIFT | KeyModifiers::NUM_LOCK
+            );
+            assert_eq!(key.text(), Some("é"));
+            assert_eq!(key.shifted_key(), Some(','));
+            assert_eq!(key.base_key(), Some('.'));
+            assert_eq!(key.is_repeat(), phase == 2);
+            assert_eq!(matches!(event, Event::KeyRelease(_)), phase == 3);
+        }
     }
 
     #[test]
