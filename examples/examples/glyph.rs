@@ -6,6 +6,12 @@
 //! Terminals without support get fallback characters and a preview of the
 //! registration bytes.
 //!
+//! Use a compiled TrueType outline instead of `vg`:
+//! `cargo run -p examples --example glyph -- --glyf`.
+//! This mode uses an original, unhinted check outline and needs no font file
+//! or font encoder. It works with terminals that advertise `glyf`, including
+//! Rio 0.5.32.
+//!
 //! Convert a query target to text without a terminal:
 //! `cargo run -p examples --example glyph -- --query-text`.
 
@@ -23,7 +29,8 @@ struct Icon {
     name: &'static str,
     codepoint: char,
     fallback: char,
-    layers: &'static str,
+    payload: GlyphPayload<'static>,
+    options: &'static [(&'static str, &'static str)],
 }
 
 const ICONS: [Icon; 2] = [
@@ -31,30 +38,51 @@ const ICONS: [Icon; 2] = [
         name: "check",
         codepoint: *GLYPH_BLOCK.start(),
         fallback: '✓',
-        layers: "stroke=2.5,fg:M5 12.5L10 17.5L19 6.5",
+        payload: GlyphPayload::Vg {
+            view_box: [0.0, 0.0, 24.0, 24.0],
+            layers: "stroke=2.5,fg:M5 12.5L10 17.5L19 6.5",
+        },
+        options: &[],
     },
     Icon {
         name: "sunset",
         codepoint: '\u{100001}',
         fallback: '●',
-        layers: "fill=nonzero,lin(0 2 0 22 / 0 #ffc371 / 1 #ff5f6d):\
-                 M12 2A10 10 0 1 1 11.99 2Z",
+        payload: GlyphPayload::Vg {
+            view_box: [0.0, 0.0, 24.0, 24.0],
+            layers: "fill=nonzero,lin(0 2 0 22 / 0 #ffc371 / 1 #ff5f6d):\
+                     M12 2A10 10 0 1 1 11.99 2Z",
+        },
+        options: &[],
     },
 ];
 
+// One clockwise contour in Y-up coordinates: (100,500), (200,700),
+// (400,500), (800,900), (900,800), (400,200). All six points are on-curve.
+// The record has no instructions and uses signed 16-bit coordinate deltas.
+const CHECK_GLYF: &[u8] = &[
+    0x00, 0x01, 0x00, 0x64, 0x00, 0xc8, 0x03, 0x84, 0x03, 0x84, 0x00, 0x05, 0x00, 0x00, 0x09, 0x05,
+    0x00, 0x64, 0x00, 0x64, 0x00, 0xc8, 0x01, 0x90, 0x00, 0x64, 0xfe, 0x0c, 0x01, 0xf4, 0x00, 0xc8,
+    0xff, 0x38, 0x01, 0x90, 0xff, 0x9c, 0xfd, 0xa8,
+];
+
+const GLYF_ICONS: [Icon; 1] = [Icon {
+    name: "check",
+    codepoint: *GLYPH_BLOCK.start(),
+    fallback: '✓',
+    payload: GlyphPayload::Glyf(CHECK_GLYF),
+    options: &[("upm", "1000"), ("aw", "1000"), ("lh", "1000")],
+}];
+
 fn registration(icon: &Icon) -> GlyphRegistration<'static> {
-    GlyphRegistration::new(
-        icon.codepoint,
-        GlyphPayload::Vg {
-            view_box: [0.0, 0.0, 24.0, 24.0],
-            layers: icon.layers,
-        },
-    )
+    let mut registration = GlyphRegistration::new(icon.codepoint, icon.payload);
+    registration.options = icon.options;
+    registration
 }
 
 enum Outcome {
     Unsupported,
-    NoVg(Vec<String>),
+    UnsupportedFormat(Vec<String>),
     Registered(Vec<(char, u8, Option<String>)>),
 }
 
@@ -67,8 +95,14 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
+    let icons: &[Icon] = if std::env::args().any(|arg| arg == "--glyf") {
+        &GLYF_ICONS
+    } else {
+        &ICONS
+    };
+    let format = icons[0].payload.format();
     let mut program = Program::stdio()?;
-    let result = run(&mut program);
+    let result = run(&mut program, icons);
     let finish = program.finish();
     let outcome = result?;
     finish?;
@@ -76,7 +110,7 @@ fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
     match outcome {
         Outcome::Registered(replies) => {
-            for icon in &ICONS {
+            for icon in icons {
                 match replies.iter().find(|(cp, ..)| *cp == icon.codepoint) {
                     Some((_, 0, _)) => writeln!(
                         out,
@@ -98,24 +132,24 @@ fn main() -> io::Result<()> {
         }
         other => {
             match other {
-                Outcome::NoVg(formats) => writeln!(
+                Outcome::UnsupportedFormat(formats) => writeln!(
                     out,
-                    "Glyph Protocol supported without vg (formats: {}).",
+                    "Glyph Protocol supported without {format} (formats: {}).",
                     formats.join(", ")
                 )?,
                 _ => writeln!(out, "Glyph Protocol not supported.")?,
             }
-            let fallbacks: Vec<String> = ICONS.iter().map(|i| i.fallback.to_string()).collect();
+            let fallbacks: Vec<String> = icons.iter().map(|i| i.fallback.to_string()).collect();
             writeln!(out, "Fallback icons: {}", fallbacks.join(" "))?;
             let mut preview = Vec::new();
-            write_glyph_register(&mut preview, &registration(&ICONS[0]))?;
+            write_glyph_register(&mut preview, &registration(&icons[0]))?;
             writeln!(out, "Registration preview: {}", preview.escape_ascii())?;
         }
     }
     out.flush()
 }
 
-fn run(program: &mut StdProgram) -> io::Result<Outcome> {
+fn run(program: &mut StdProgram, icons: &[Icon]) -> io::Result<Outcome> {
     program.init()?;
     let probe = Probe {
         glyph_protocol: true,
@@ -126,11 +160,12 @@ fn run(program: &mut StdProgram) -> io::Result<Outcome> {
     let Some(support) = caps.glyph_protocol() else {
         return Ok(Outcome::Unsupported);
     };
-    if !support.formats.iter().any(|format| format == "vg") {
-        return Ok(Outcome::NoVg(support.formats.clone()));
+    let format = icons[0].payload.format();
+    if !support.formats.iter().any(|supported| supported == format) {
+        return Ok(Outcome::UnsupportedFormat(support.formats.clone()));
     }
 
-    for icon in &ICONS {
+    for icon in icons {
         write_glyph_register(program.screen_mut(), &registration(icon))?;
     }
     program.screen_mut().flush()?;
@@ -144,7 +179,7 @@ fn run(program: &mut StdProgram) -> io::Result<Outcome> {
         {
             replies.push((*codepoint, *status, reason.clone()));
         }
-        replies.len() == ICONS.len()
+        replies.len() == icons.len()
     })?;
     Ok(Outcome::Registered(replies))
 }
