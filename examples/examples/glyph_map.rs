@@ -84,6 +84,7 @@ fn run(program: &mut StdProgram, icons: &[Glyph; 2]) -> io::Result<()> {
     };
     let mut caps = probe.query_capabilities(program, &[])?;
     read_until(program, |event| caps.record(event))?;
+    program.apply_capabilities(&probe, &caps)?;
 
     let mut glyphs = GlyphMap::new();
     let mut codepoints = Vec::new();
