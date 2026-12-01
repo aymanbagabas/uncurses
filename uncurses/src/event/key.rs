@@ -31,6 +31,8 @@
 //! Bindings stay stable across terminal protocols and keyboard latch states.
 //! [`Key::matches`] first checks exact produced text, then parses the pattern as a
 //! key string such as `"ctrl+c"`, `"shift+f1"`, or `"alt+plus"`.
+//! Regular key patterns also accept their keypad equivalents. Explicit `kp`
+//! patterns select keypad keys.
 //!
 //! ## Gotchas
 //!
@@ -217,11 +219,23 @@ impl Key {
     /// 2. Otherwise, `pattern` is parsed as a [`Key`] with the same
     ///    grammar as [`FromStr`](std::str::FromStr) (for example
     ///    `"ctrl+c"`, `"shift+f1"`, `"alt+plus"`) and compared with
-    ///    [`PartialEq`]. Lock state (`CapsLock`, `NumLock`,
+    ///    [`PartialEq`], with keypad aliases as described below.
+    ///    Lock state (`CapsLock`, `NumLock`,
     ///    `ScrollLock`) is ignored by `==`, so step 2 is layout-
     ///    sensitive but lock-insensitive. Matching is otherwise
     ///    case-sensitive — `"g"` and `"G"` are distinct (`"G"` is a
     ///    synonym for `"shift+g"`).
+    ///
+    /// Regular patterns also match equivalent keypad keys with the same
+    /// binding modifiers. For example, `"enter"` accepts [`KeyCode::KpEnter`],
+    /// `"left"` accepts [`KeyCode::KpLeft`], and `"ctrl+1"` accepts Ctrl+Keypad 1.
+    /// Keypad operators match `+`, `-`, `*`, `/`, `.`, `=`, and `,` for Add,
+    /// Subtract, Multiply, Divide, Decimal, Equal, and Separator, respectively.
+    /// A keypad digit matches its digit, while a keypad navigation key matches
+    /// its navigation name. [`KeyCode::KpBegin`] matches `"kpbegin"`.
+    /// Explicit `kp` patterns select keypad keys: `"kpenter"` accepts only
+    /// [`KeyCode::KpEnter`] in this parsed comparison.
+    /// Equality, hashing, parsing, and display preserve the keypad identity.
     ///
     /// Returns `false` for any pattern that fails to parse and has
     /// no matching `text`; invalid patterns never panic.
@@ -246,7 +260,43 @@ impl Key {
         {
             return true;
         }
-        pattern.parse::<Key>().is_ok_and(|p| *self == p)
+        pattern.parse::<Key>().is_ok_and(|p| {
+            if *self == p {
+                return true;
+            }
+            let code = match self.code {
+                KeyCode::KpEnter => KeyCode::Enter,
+                KeyCode::KpAdd => KeyCode::Char('+'),
+                KeyCode::KpSubtract => KeyCode::Char('-'),
+                KeyCode::KpMultiply => KeyCode::Char('*'),
+                KeyCode::KpDivide => KeyCode::Char('/'),
+                KeyCode::KpDecimal => KeyCode::Char('.'),
+                KeyCode::KpEqual => KeyCode::Char('='),
+                KeyCode::KpSeparator => KeyCode::Char(','),
+                KeyCode::KpLeft => KeyCode::Left,
+                KeyCode::KpRight => KeyCode::Right,
+                KeyCode::KpUp => KeyCode::Up,
+                KeyCode::KpDown => KeyCode::Down,
+                KeyCode::KpPageUp => KeyCode::PageUp,
+                KeyCode::KpPageDown => KeyCode::PageDown,
+                KeyCode::KpHome => KeyCode::Home,
+                KeyCode::KpEnd => KeyCode::End,
+                KeyCode::KpInsert => KeyCode::Insert,
+                KeyCode::KpDelete => KeyCode::Delete,
+                KeyCode::Kp0 => KeyCode::Char('0'),
+                KeyCode::Kp1 => KeyCode::Char('1'),
+                KeyCode::Kp2 => KeyCode::Char('2'),
+                KeyCode::Kp3 => KeyCode::Char('3'),
+                KeyCode::Kp4 => KeyCode::Char('4'),
+                KeyCode::Kp5 => KeyCode::Char('5'),
+                KeyCode::Kp6 => KeyCode::Char('6'),
+                KeyCode::Kp7 => KeyCode::Char('7'),
+                KeyCode::Kp8 => KeyCode::Char('8'),
+                KeyCode::Kp9 => KeyCode::Char('9'),
+                _ => return false,
+            };
+            Key::new(code, self.modifiers) == p
+        })
     }
 
     /// Test whether this key matches any pattern in the iterator.
@@ -1897,6 +1947,70 @@ mod tests {
             assert!(k.matches("shift+f5"));
             assert!(!k.matches("f5"));
         }
+    }
+
+    #[test]
+    fn matches_keypad_aliases() {
+        use KeyCode::*;
+        for (code, pattern) in [
+            (KpEnter, "enter"),
+            (KpAdd, "plus"),
+            (KpSubtract, "minus"),
+            (KpMultiply, "*"),
+            (KpDivide, "/"),
+            (KpDecimal, "."),
+            (KpEqual, "equals"),
+            (KpSeparator, ","),
+            (KpLeft, "left"),
+            (KpRight, "right"),
+            (KpUp, "up"),
+            (KpDown, "down"),
+            (KpPageUp, "pageup"),
+            (KpPageDown, "pagedown"),
+            (KpHome, "home"),
+            (KpEnd, "end"),
+            (KpInsert, "insert"),
+            (KpDelete, "delete"),
+            (Kp0, "0"),
+            (Kp1, "1"),
+            (Kp2, "2"),
+            (Kp3, "3"),
+            (Kp4, "4"),
+            (Kp5, "5"),
+            (Kp6, "6"),
+            (Kp7, "7"),
+            (Kp8, "8"),
+            (Kp9, "9"),
+        ] {
+            let keypad = Key::new(code, KeyModifiers::empty()).normalized();
+            let regular: Key = pattern.parse().unwrap();
+            assert!(keypad.matches(pattern), "{code:?}: {pattern}");
+            assert!(keypad.matches(&keypad.to_string()));
+            assert!(!regular.matches(&keypad.to_string()));
+            assert_ne!(keypad, regular);
+        }
+        let begin = Key::new(KpBegin, KeyModifiers::empty()).normalized();
+        assert!(begin.matches("kpbegin"));
+        assert!(!begin.matches("5"));
+        assert!(!Key::new(Kp1, KeyModifiers::empty()).matches("end"));
+        assert!(!Key::new(KpEnd, KeyModifiers::empty()).matches("1"));
+    }
+
+    #[test]
+    fn matches_keypad_aliases_preserve_modifiers() {
+        let mut key = Key::new(
+            KeyCode::KpEnter,
+            KeyModifiers::CTRL | KeyModifiers::NUM_LOCK,
+        )
+        .normalized();
+        key.repeat = true;
+        key.text = Some("\r".into());
+        assert!(key.matches("ctrl+enter"));
+        assert!(key.matches("ctrl+kpenter"));
+        assert!(key.matches_any(["escape", "ctrl+return"]));
+        assert!(!key.matches("enter"));
+        assert!(!key.matches("alt+enter"));
+        assert!(!key.matches("ctrl+shift+enter"));
     }
 
     #[test]
