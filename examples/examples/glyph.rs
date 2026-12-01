@@ -5,12 +5,15 @@
 //! the registration block, and prints them after their replies arrive.
 //! Terminals without support get fallback characters and a preview of the
 //! registration bytes.
+//!
+//! Convert a query target to text without a terminal:
+//! `cargo run -p examples --example glyph -- --query-text`.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
-use uncurses::event::{Event, GlyphReply};
+use uncurses::event::{Event, GlyphQueryTarget, GlyphReply};
 use uncurses::program::{Probe, Program};
 use uncurses::terminal::{Stdin, Stdout};
 
@@ -56,6 +59,14 @@ enum Outcome {
 }
 
 fn main() -> io::Result<()> {
+    if std::env::args().any(|arg| arg == "--query-text") {
+        let target =
+            GlyphQueryTarget::Grapheme(vec!['\u{1f3f3}', '\u{fe0f}', '\u{200d}', '\u{1f308}']);
+        let text = target.to_string();
+        println!("Query target: {text}");
+        return Ok(());
+    }
+
     let mut program = Program::stdio()?;
     let result = run(&mut program);
     let finish = program.finish();
