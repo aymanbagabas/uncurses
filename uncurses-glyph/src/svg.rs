@@ -2,15 +2,18 @@
 //!
 //! Enable the `svg` feature. [`from_str`] accepts basic shapes, paths,
 //! presentation attributes, transforms, linear and radial gradients, and
-//! single-path clips. SVG colors resolve to fixed sRGB colors.
+//! single-path clips. The initial SVG `color` follows the terminal foreground.
+//! Explicit colors remain fixed sRGB colors.
 //!
 //! The converter reports unsupported elements and attributes before `usvg`
-//! can discard them. It reports group opacity, nested clips, and compound
-//! clips as unsupported. Use presentation attributes for styles.
+//! can discard them. It supports opacity on a single paint layer and reports
+//! multi-layer group opacity, nested clips, and compound clips as unsupported.
+//! Use presentation attributes for styles.
 //! `usvg` applies SVG error recovery to supported attribute values.
 //! Image resolvers are disabled, and references stay within the document.
-//! Content outside the SVG viewport receives a rectangular clip. Combining
-//! that clip with an existing clip, or 128 paint layers, reports an error.
+//! Visible content outside the SVG viewport receives a rectangular clip.
+//! Existing clips remain independent when their visible bounds fit the viewport.
+//! A required nested clip, or more than 128 layers, reports an error.
 //! The terminal checks the resulting path geometry against protocol limits.
 //!
 //! ```
@@ -24,9 +27,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-use usvg::tiny_skia_path::PathSegment;
+use usvg::tiny_skia_path::{PathSegment, PathStroker, Rect};
 use usvg::{Node, Transform};
 
 use crate::vg::{self, Cap, Glyph, Join, Layer, Operation, Paint, Rule, Solid, Spread, Stop};
@@ -78,6 +82,8 @@ impl std::error::Error for Error {
 pub fn from_str(source: &str) -> Result<Glyph, Error> {
     let document = usvg::roxmltree::Document::parse(source).map_err(Error::Xml)?;
     check_source(&document)?;
+    let (source, foreground) = foreground_source(source, &document)?;
+    let document = usvg::roxmltree::Document::parse(&source).map_err(Error::Xml)?;
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _| None),
@@ -86,53 +92,124 @@ pub fn from_str(source: &str) -> Result<Glyph, Error> {
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_xmltree(&document, &options).map_err(Error::Svg)?;
+    let width = tree.size().width();
+    let height = tree.size().height();
+    let viewport = Rect::from_xywh(0.0, 0.0, width, height)
+        .ok_or_else(|| unsupported("invalid viewport bounds"))?;
     let mut prepared = Vec::new();
-    collect(tree.root(), false, &mut prepared)?;
+    collect(tree.root(), None, viewport, &mut prepared)?;
     if prepared.is_empty() {
         // A moveto preserves a valid SVG that paints no visible content.
         return Glyph::new(
-            [0.0, 0.0, tree.size().width(), tree.size().height()],
+            [0.0, 0.0, width, height],
             &[Layer::fill("M0 0", Paint::Solid(Solid::Foreground(0.0)))],
         )
         .map_err(Error::Vg);
     }
+    for layer in &mut prepared {
+        layer.stops = match layer.kind {
+            Kind::Fill(fill) => stops(
+                fill.paint(),
+                fill.opacity().get() * layer.opacity,
+                foreground,
+            )?,
+            Kind::Stroke(stroke) => stops(
+                stroke.paint(),
+                stroke.opacity().get() * layer.opacity,
+                foreground,
+            )?,
+            Kind::Clip(..) => Vec::new(),
+        };
+    }
     let paths: Vec<_> = prepared.iter().map(|layer| path_data(layer.path)).collect();
-    let layers: Result<Vec<_>, _> = prepared
-        .iter()
-        .zip(&paths)
-        .map(|(layer, path)| layer.as_layer(path))
-        .collect();
-    let mut layers = layers?;
-    let width = tree.size().width();
-    let height = tree.size().height();
-    let viewport = format!("M0 0H{width}V{height}H0Z");
-    let crosses_viewport = prepared.iter().any(|layer| {
-        !matches!(layer.kind, Kind::Clip(..))
-            && !layer
-                .path
-                .stroke_bounding_box()
-                .transform(layer.transform)
-                .is_some_and(|bounds| {
-                    bounds.x() >= 0.0
-                        && bounds.y() >= 0.0
-                        && bounds.right() <= width
-                        && bounds.bottom() <= height
-                })
-    });
-    if crosses_viewport {
-        if layers.len() == 128
-            || layers
-                .iter()
-                .any(|layer| matches!(layer.operation, Operation::Clip { .. }))
-        {
-            return Err(unsupported(
-                "viewport clipping requires an additional clip layer",
-            ));
+    let viewport_path = format!("M0 0H{width}V{height}H0Z");
+    let mut layers = Vec::new();
+    let mut start = 0;
+    while start < prepared.len() {
+        let (end, clip) = match prepared[start].kind {
+            Kind::Clip(count, _) => (
+                start + usize::from(count) + 1,
+                Some(prepared[start].bounds()?),
+            ),
+            _ => (
+                (start..prepared.len())
+                    .find(|&i| matches!(prepared[i].kind, Kind::Clip(..)))
+                    .unwrap_or(prepared.len()),
+                None,
+            ),
+        };
+        let mut crosses_viewport = false;
+        for layer in &prepared[start + usize::from(clip.is_some())..end] {
+            let bounds = layer.bounds()?;
+            let bounds = match clip {
+                Some(clip) => clip.intersect(&bounds),
+                None => Some(bounds),
+            };
+            crosses_viewport |= bounds.is_some_and(|bounds| !contains(viewport, bounds));
         }
-        let count = u8::try_from(layers.len()).map_err(|_| unsupported("clip layer count"))?;
-        layers.insert(0, Layer::clip(&viewport, count));
+        if crosses_viewport {
+            if clip.is_some() {
+                return Err(unsupported(
+                    "viewport clipping requires an additional clip layer",
+                ));
+            }
+            let count = u8::try_from(end - start).map_err(|_| unsupported("clip layer count"))?;
+            layers.push(Layer::clip(&viewport_path, count));
+        }
+        for i in start..end {
+            layers.push(prepared[i].as_layer(&paths[i], foreground)?);
+        }
+        start = end;
     }
     Glyph::new([0.0, 0.0, width, height], &layers).map_err(Error::Vg)
+}
+
+fn contains(outer: Rect, inner: Rect) -> bool {
+    inner.left() >= outer.left()
+        && inner.top() >= outer.top()
+        && inner.right() <= outer.right()
+        && inner.bottom() <= outer.bottom()
+}
+
+fn foreground_source(
+    source: &str,
+    document: &usvg::roxmltree::Document<'_>,
+) -> Result<(String, usvg::Color), Error> {
+    // Reserve every literal and fallback color before choosing an internal marker.
+    // usvg resolves inheritance; only the injected initial color maps back to fg.
+    let mut colors = BTreeSet::from([0]);
+    for node in document.descendants().filter(|node| node.is_element()) {
+        for attribute in node.attributes() {
+            let color = match svgtypes::Paint::from_str(attribute.value()) {
+                Ok(svgtypes::Paint::Color(color))
+                | Ok(svgtypes::Paint::FuncIRI(_, Some(svgtypes::PaintFallback::Color(color)))) => {
+                    color
+                }
+                _ => continue,
+            };
+            colors.insert(u32::from_be_bytes([0, color.red, color.green, color.blue]));
+        }
+    }
+    let marker = (1..=0xffffff)
+        .find(|value| !colors.contains(value))
+        .ok_or_else(|| unsupported("no unused foreground marker color"))?;
+    let [_, red, green, blue] = marker.to_be_bytes();
+    let foreground = usvg::Color::new_rgb(red, green, blue);
+    let value = format!("#{marker:06x}");
+    let root = document.root_element();
+    let mut source = source.to_owned();
+    if let Some(attribute) = root.attribute_node("color") {
+        if attribute.value().parse::<svgtypes::Color>().is_err() {
+            source.replace_range(attribute.range_value(), &value);
+        }
+    } else {
+        let start = root.range().start;
+        let end = source[start..]
+            .find(|ch: char| ch.is_ascii_whitespace() || ch == '/' || ch == '>')
+            .ok_or_else(|| unsupported("invalid root element"))?;
+        source.insert_str(start + end, &format!(" color=\"{value}\""));
+    }
+    Ok((source, foreground))
 }
 
 fn unsupported(detail: impl Into<String>) -> Error {
@@ -175,6 +252,13 @@ fn check_source(document: &usvg::roxmltree::Document<'_>) -> Result<(), Error> {
         }
         for attribute in node.attributes() {
             let name = attribute.name();
+            if (attribute.namespace().is_none()
+                && (name == "class" || name.starts_with("aria-") || name.starts_with("data-")))
+                || (attribute.namespace() == Some("http://www.w3.org/XML/1998/namespace")
+                    && name == "space")
+            {
+                continue;
+            }
             if attribute
                 .namespace()
                 .is_some_and(|ns| ns != "http://www.w3.org/1999/xlink")
@@ -266,16 +350,22 @@ struct Prepared<'a> {
     path: &'a usvg::Path,
     transform: Transform,
     kind: Kind<'a>,
+    opacity: f32,
     stops: Vec<Stop>,
 }
 
 impl Prepared<'_> {
-    fn as_layer<'a>(&'a self, path: &'a str) -> Result<Layer<'a>, Error> {
+    fn as_layer<'a>(&'a self, path: &'a str, foreground: usvg::Color) -> Result<Layer<'a>, Error> {
         let operation = match self.kind {
             Kind::Clip(layers, rule) => Operation::Clip { layers, rule },
             Kind::Fill(fill) => Operation::Fill {
                 rule: rule(fill.rule()),
-                paint: paint(fill.paint(), fill.opacity().get(), &self.stops)?,
+                paint: paint(
+                    fill.paint(),
+                    fill.opacity().get() * self.opacity,
+                    &self.stops,
+                    foreground,
+                )?,
             },
             Kind::Stroke(stroke) => {
                 if stroke.dasharray().is_some() {
@@ -294,7 +384,12 @@ impl Prepared<'_> {
                         usvg::LineJoin::Miter => Join::Miter(stroke.miterlimit().get()),
                         usvg::LineJoin::MiterClip => return Err(unsupported("miter-clip join")),
                     },
-                    paint: paint(stroke.paint(), stroke.opacity().get(), &self.stops)?,
+                    paint: paint(
+                        stroke.paint(),
+                        stroke.opacity().get() * self.opacity,
+                        &self.stops,
+                        foreground,
+                    )?,
                 }
             }
         };
@@ -304,15 +399,33 @@ impl Prepared<'_> {
             transform: matrix(self.transform),
         })
     }
+
+    fn bounds(&self) -> Result<Rect, Error> {
+        let path = match self.kind {
+            Kind::Stroke(stroke) => self
+                .path
+                .data()
+                .stroke(
+                    &stroke.to_tiny_skia(),
+                    PathStroker::compute_resolution_scale(&self.transform),
+                )
+                .ok_or_else(|| unsupported("stroke outline bounds"))?,
+            _ => self.path.data().clone(),
+        };
+        path.transform(self.transform)
+            .and_then(|path| path.compute_tight_bounds())
+            .ok_or_else(|| unsupported("transformed path bounds"))
+    }
 }
 
 fn collect<'a>(
     group: &'a usvg::Group,
-    clipped: bool,
+    clip_bounds: Option<Rect>,
+    viewport: Rect,
     output: &mut Vec<Prepared<'a>>,
 ) -> Result<(), Error> {
-    if group.opacity().get() != 1.0 {
-        return Err(unsupported("group opacity"));
+    if group.opacity().get() == 0.0 {
+        return Ok(());
     }
     if group.blend_mode() != usvg::BlendMode::Normal
         || group.mask().is_some()
@@ -320,29 +433,36 @@ fn collect<'a>(
     {
         return Err(unsupported("group compositing"));
     }
-    let clip_index = if let Some(clip) = group.clip_path() {
-        if clipped || clip.clip_path().is_some() {
+    let start = output.len();
+    let (clip_index, clip_bounds) = if let Some(clip) = group.clip_path() {
+        if clip_bounds.is_some() || clip.clip_path().is_some() {
             return Err(unsupported("nested clips"));
         }
         let path = single_clip_path(clip.root())?;
         let fill = path.fill().ok_or_else(|| unsupported("empty clip fill"))?;
         let index = output.len();
-        output.push(Prepared {
+        let layer = Prepared {
             path,
             transform: group
                 .abs_transform()
                 .pre_concat(clip.transform())
                 .pre_concat(path.abs_transform()),
             kind: Kind::Clip(0, rule(fill.rule())),
+            opacity: 1.0,
             stops: Vec::new(),
-        });
-        Some(index)
+        };
+        let bounds = layer.bounds()?;
+        if bounds.intersect(&viewport).is_none() {
+            return Ok(());
+        }
+        output.push(layer);
+        (Some(index), Some(bounds))
     } else {
-        None
+        (None, clip_bounds)
     };
     for node in group.children() {
         match node {
-            Node::Group(child) => collect(child, clipped || clip_index.is_some(), output)?,
+            Node::Group(child) => collect(child, clip_bounds, viewport, output)?,
             Node::Path(path) if path.is_visible() => {
                 let mut operations = Vec::new();
                 if let Some(fill) = path.fill() {
@@ -355,17 +475,30 @@ fn collect<'a>(
                     operations.reverse();
                 }
                 for kind in operations {
-                    let stops = match kind {
-                        Kind::Fill(fill) => stops(fill.paint(), fill.opacity().get())?,
-                        Kind::Stroke(stroke) => stops(stroke.paint(), stroke.opacity().get())?,
+                    let visible = match kind {
+                        Kind::Fill(fill) => visible_paint(fill.paint(), fill.opacity().get()),
+                        Kind::Stroke(stroke) => {
+                            visible_paint(stroke.paint(), stroke.opacity().get())
+                        }
                         Kind::Clip(..) => unreachable!(),
                     };
-                    output.push(Prepared {
+                    if !visible {
+                        continue;
+                    }
+                    let layer = Prepared {
                         path,
                         transform: path.abs_transform(),
                         kind,
-                        stops,
-                    });
+                        opacity: 1.0,
+                        stops: Vec::new(),
+                    };
+                    let bounds = layer.bounds()?;
+                    if bounds.intersect(&viewport).is_none()
+                        || clip_bounds.is_some_and(|clip| clip.intersect(&bounds).is_none())
+                    {
+                        continue;
+                    }
+                    output.push(layer);
                     if output.len() > 128 {
                         return Err(unsupported("more than 128 vg layers"));
                     }
@@ -383,7 +516,35 @@ fn collect<'a>(
             *layers = u8::try_from(count).map_err(|_| unsupported("clip layer count"))?;
         }
     }
+    if group.opacity().get() != 1.0 {
+        if output[start..]
+            .iter()
+            .filter(|layer| !matches!(layer.kind, Kind::Clip(..)))
+            .count()
+            > 1
+        {
+            return Err(unsupported("group opacity"));
+        }
+        for layer in &mut output[start..] {
+            layer.opacity *= group.opacity().get();
+        }
+    }
     Ok(())
+}
+
+fn visible_paint(paint: &usvg::Paint, opacity: f32) -> bool {
+    opacity > 0.0
+        && match paint {
+            usvg::Paint::LinearGradient(gradient) => gradient
+                .stops()
+                .iter()
+                .any(|stop| stop.opacity().get() > 0.0),
+            usvg::Paint::RadialGradient(gradient) => gradient
+                .stops()
+                .iter()
+                .any(|stop| stop.opacity().get() > 0.0),
+            _ => true,
+        }
 }
 
 fn rule(rule: usvg::FillRule) -> Rule {
@@ -408,7 +569,10 @@ fn matrix(t: Transform) -> Option<[f32; 6]> {
     (!t.is_identity()).then_some([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty])
 }
 
-fn color(color: usvg::Color, opacity: f32) -> Solid {
+fn color(color: usvg::Color, opacity: f32, foreground: usvg::Color) -> Solid {
+    if color == foreground {
+        return Solid::Foreground(opacity);
+    }
     Solid::Rgba([
         color.red,
         color.green,
@@ -417,7 +581,7 @@ fn color(color: usvg::Color, opacity: f32) -> Solid {
     ])
 }
 
-fn stops(paint: &usvg::Paint, opacity: f32) -> Result<Vec<Stop>, Error> {
+fn stops(paint: &usvg::Paint, opacity: f32, foreground: usvg::Color) -> Result<Vec<Stop>, Error> {
     let gradient: &usvg::BaseGradient = match paint {
         usvg::Paint::Color(_) => return Ok(Vec::new()),
         usvg::Paint::LinearGradient(g) => g,
@@ -429,14 +593,19 @@ fn stops(paint: &usvg::Paint, opacity: f32) -> Result<Vec<Stop>, Error> {
         .iter()
         .map(|stop| Stop {
             offset: stop.offset().get(),
-            color: color(stop.color(), stop.opacity().get() * opacity),
+            color: color(stop.color(), stop.opacity().get() * opacity, foreground),
         })
         .collect())
 }
 
-fn paint<'a>(paint: &usvg::Paint, opacity: f32, stops: &'a [Stop]) -> Result<Paint<'a>, Error> {
+fn paint<'a>(
+    paint: &usvg::Paint,
+    opacity: f32,
+    stops: &'a [Stop],
+    foreground: usvg::Color,
+) -> Result<Paint<'a>, Error> {
     let gradient: &usvg::BaseGradient = match paint {
-        usvg::Paint::Color(c) => return Ok(Paint::Solid(color(*c, opacity))),
+        usvg::Paint::Color(c) => return Ok(Paint::Solid(color(*c, opacity, foreground))),
         usvg::Paint::LinearGradient(g) => g,
         usvg::Paint::RadialGradient(g) => g,
         usvg::Paint::Pattern(_) => return Err(unsupported("pattern")),
@@ -525,6 +694,102 @@ mod tests {
     }
 
     #[test]
+    fn current_color_preserves_inheritance_literals_and_gradient_stops() {
+        let glyph = from_str(&svg(r##"
+            <path d="M1 1L2 2" fill="none" stroke="currentColor"/>
+            <rect x="3" y="3" width="2" height="2" fill="#000001"/>
+            <g color="red"><rect x="6" y="6" width="2" height="2" fill="currentColor"/></g>
+            <rect x="12" y="12" width="2" height="2" fill="url(#missing) #000002"/>
+            <defs><linearGradient id="p">
+                <stop offset="0" stop-color="currentColor"/>
+                <stop offset="1" stop-color="#000000"/>
+            </linearGradient></defs>
+            <rect x="9" y="9" width="2" height="2" fill="url(#p)"/>
+        "##))
+        .unwrap();
+        let text = layers(&glyph);
+        assert!(text.contains("stroke=1/butt/miter4,fg:"), "{text}");
+        assert!(text.contains("fill=nonzero,#000001ff:"), "{text}");
+        assert!(text.contains("fill=nonzero,#ff0000ff:"), "{text}");
+        assert!(text.contains("fill=nonzero,#000002ff:"), "{text}");
+        assert!(text.contains("/ 0 fg / 1 #000000ff)"), "{text}");
+        let explicit = from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" color="blue">
+            <rect width="4" height="4" fill="currentColor"/></svg>"#,
+        )
+        .unwrap();
+        assert!(layers(&explicit).starts_with("fill=nonzero,#0000ffff:"));
+        let inherited = from_str(
+            r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" width="24" height="24" color='inherit'>
+            <s:rect width="4" height="4" fill="currentColor"/></s:svg>"#,
+        )
+        .unwrap();
+        assert!(layers(&inherited).starts_with("fill=nonzero,fg:"));
+    }
+
+    #[test]
+    fn viewport_clips_use_transformed_geometry_and_existing_clips() {
+        let defs = r#"<defs><clipPath id="c"><rect width="24" height="24"/></clipPath></defs>"#;
+        let clipped = format!(
+            r#"{defs}<g clip-path="url(#c)">
+            <circle cx="12" cy="26" r="16"/></g>"#
+        );
+        let glyph = from_str(&svg(&clipped)).unwrap();
+        assert_eq!(layers(&glyph).matches("clip=").count(), 1);
+        let rotated = format!(
+            r#"{defs}<g clip-path="url(#c)">
+            <path d="M12 2L22 12L12 22L2 12Z" transform="rotate(45 12 12)"/></g>"#
+        );
+        let glyph = from_str(&svg(&rotated)).unwrap();
+        assert_eq!(layers(&glyph).matches("clip=").count(), 1);
+        let mixed = format!(
+            r#"<rect x="-2" y="2" width="4" height="4"/>
+            {defs}<g clip-path="url(#c)"><rect width="4" height="4"/></g>"#
+        );
+        let glyph = from_str(&svg(&mixed)).unwrap();
+        assert_eq!(layers(&glyph).matches("clip=1,").count(), 2);
+    }
+
+    #[test]
+    fn invisible_paints_do_not_consume_layers_or_clip_coverage() {
+        let hidden = r#"<rect width="24" height="24" fill-opacity="0"/>"#.repeat(129);
+        let glyph = from_str(&svg(&format!(
+            r#"{hidden}
+            <rect x="-500" y="-500" width="2" height="2"/>
+            <rect width="4" height="4" fill="red"/>"#
+        )))
+        .unwrap();
+        assert_eq!(layers(&glyph), "fill=nonzero,#ff0000ff:M0 0L4 0L4 4L0 4Z");
+        let glyph = from_str(&svg(
+            r#"<path d="M-1 5L-1 10" fill="none" stroke="red" stroke-width="4"/>"#,
+        ))
+        .unwrap();
+        assert!(layers(&glyph).starts_with("clip=1,nonzero:M0 0H24V24H0Z|stroke=4/"));
+    }
+
+    #[test]
+    fn single_paint_opacity_folds_into_alpha() {
+        let glyph = from_str(&svg(
+            r#"<rect width="4" height="4" fill="red" opacity="0.5"/>"#,
+        ))
+        .unwrap();
+        assert_eq!(layers(&glyph), "fill=nonzero,#ff000080:M0 0L4 0L4 4L0 4Z");
+        let glyph = from_str(&svg(r#"<g opacity="0"><rect width="24" height="24"/>
+            <rect width="12" height="12"/></g>"#))
+        .unwrap();
+        assert_eq!(layers(&glyph), "fill=nonzero,fg@0:M0 0");
+    }
+
+    #[test]
+    fn metadata_does_not_change_paint() {
+        let bare = from_str(&svg(r#"<rect width="4" height="4"/>"#)).unwrap();
+        let annotated = from_str(&svg(r#"<rect width="4" height="4" class="lucide"
+            aria-hidden="true" data-icon="check" xml:space="preserve"/>"#))
+        .unwrap();
+        assert_eq!(annotated, bare);
+    }
+
+    #[test]
     fn convert_gradient_clip_and_viewport() {
         let glyph = from_str(include_str!("../tests/fixtures/icon.svg")).unwrap();
         let text = layers(&glyph);
@@ -537,7 +802,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.ends_with("stroke=2/round/round,#ffffffff:M5 12L10 17L19 6"),
+            text.ends_with("stroke=2/round/round,fg@0.75:M5 12L10 17L19 6"),
             "{text}"
         );
         let glyph = from_str(r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 24 24"><path d="M0 0H24V24Z"/></svg>"##).unwrap();
@@ -593,6 +858,10 @@ mod tests {
                 "attribute stroke-dasharray",
             ),
             (
+                r#"<path vector-effect="non-scaling-stroke" d="M0 0H24V24Z"/>"#,
+                "attribute vector-effect",
+            ),
+            (
                 r#"<path filter="url(#blur)" d="M0 0H24V24Z"/>"#,
                 "attribute filter",
             ),
@@ -623,6 +892,13 @@ mod tests {
             Err(Error::Path(_))
         ));
         assert!(matches!(from_str("<svg>"), Err(Error::Xml(_))));
+        assert!(matches!(
+            from_str(
+                r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"/>"#
+            ),
+            Err(Error::Xml(_))
+        ));
     }
 
     #[test]
@@ -692,6 +968,19 @@ mod tests {
 
     #[test]
     fn reject_protocol_stop_and_payload_limits() {
+        for (attributes, expected) in [
+            (
+                "stroke-width=\"100\"",
+                "vg stroke width exceeds the view box size",
+            ),
+            ("stroke-miterlimit=\"2000\"", "invalid vg miter limit"),
+        ] {
+            let body = format!(r#"<path d="M1 1L4 1L4 4" fill="none" stroke="red" {attributes}/>"#);
+            assert!(matches!(
+                from_str(&svg(&body)),
+                Err(Error::Vg(error)) if error.to_string() == expected
+            ));
+        }
         let stops: String = (0..17)
             .map(|i| format!(r#"<stop offset="{}" stop-color="red"/>"#, i as f32 / 16.0))
             .collect();
