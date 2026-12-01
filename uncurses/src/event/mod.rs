@@ -218,12 +218,28 @@ pub struct GlyphSupport {
 }
 
 /// The subject of a Glyph Protocol coverage query.
+///
+/// Use [`to_string()`](std::string::ToString::to_string) to get the query text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GlyphQueryTarget {
     /// One codepoint (`cp=`).
     Codepoint(char),
     /// One grapheme cluster, as its scalar values in order (`grapheme=`).
     Grapheme(Vec<char>),
+}
+
+impl std::fmt::Display for GlyphQueryTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Codepoint(codepoint) => write!(f, "{codepoint}"),
+            Self::Grapheme(cluster) => {
+                for codepoint in cluster {
+                    write!(f, "{codepoint}")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A Glyph Protocol reply (APC `25a1;` payload).
@@ -639,6 +655,19 @@ mod tests {
     fn color_scheme_display() {
         assert_eq!(ColorScheme::Dark.to_string(), "dark");
         assert_eq!(ColorScheme::Light.to_string(), "light");
+    }
+
+    #[test]
+    fn glyph_query_target_display() {
+        assert_eq!(
+            GlyphQueryTarget::Codepoint('\u{100000}').to_string(),
+            "\u{100000}"
+        );
+        assert_eq!(
+            GlyphQueryTarget::Grapheme(vec!['\u{1f3f3}', '\u{fe0f}', '\u{200d}', '\u{1f308}'])
+                .to_string(),
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}"
+        );
     }
 
     #[test]
