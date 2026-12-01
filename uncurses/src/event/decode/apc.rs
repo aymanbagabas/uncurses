@@ -20,8 +20,9 @@
 //! Recognized graphics replies are not base64-decoded here; the options are
 //! split into key/value strings and the payload bytes are delivered unchanged.
 //!
-//! A Glyph Protocol reply with an unknown verb, invalid hex, or a missing or
-//! malformed status stays [`Event::Unknown`], so the caller still sees its bytes.
+//! A query reply preserves its answer even when its echoed target is malformed.
+//! Other replies with invalid hex, unknown verbs, or missing or malformed
+//! statuses stay [`Event::Unknown`], so the caller still sees their bytes.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::{ControlSequence, parse_kitty_options, parse_string};
@@ -79,6 +80,7 @@ fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
     let verb = fields.next()?;
     let mut codepoint = None;
     let mut grapheme = None;
+    let mut malformed_target = false;
     let mut status = None;
     let mut reason = None;
     let mut formats = None;
@@ -88,14 +90,23 @@ fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
             continue;
         };
         match key {
-            "cp" => codepoint = Some(scalar(value)?),
-            "grapheme" => grapheme = Some(value.split(',').map(scalar).collect::<Option<_>>()?),
+            "cp" => {
+                codepoint = scalar(value);
+                malformed_target |= codepoint.is_none();
+            }
+            "grapheme" => {
+                grapheme = value.split(',').map(scalar).collect::<Option<_>>();
+                malformed_target |= grapheme.is_none();
+            }
             "status" => status = Some(value),
             "reason" => reason = Some(value.to_owned()),
             "fmt" => formats = Some(names(value)),
             "cap" => capabilities = Some(names(value)),
             // Future revisions may add keys; they do not change the reply.
             _ => {}
+        }
+        if malformed_target && verb != "q" {
+            return None;
         }
     }
     Some(match verb {
@@ -106,9 +117,9 @@ fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
         // An answer carries a status, or a reason when it has no answer.
         "q" if status.is_none() && reason.is_none() => return None,
         "q" => GlyphReply::Query {
-            target: match (codepoint, grapheme) {
-                (Some(cp), None) => Some(GlyphQueryTarget::Codepoint(cp)),
-                (None, Some(cluster)) => Some(GlyphQueryTarget::Grapheme(cluster)),
+            target: match (malformed_target, codepoint, grapheme) {
+                (false, Some(cp), None) => Some(GlyphQueryTarget::Codepoint(cp)),
+                (false, None, Some(cluster)) => Some(GlyphQueryTarget::Grapheme(cluster)),
                 _ => None,
             },
             coverage: status.map(names),
@@ -116,16 +127,23 @@ fn recognize_glyph(body: &[u8]) -> Option<GlyphReply> {
         },
         "r" => GlyphReply::Register {
             codepoint: codepoint?,
-            status: status?.parse().ok()?,
+            status: status_code(status?)?,
             reason,
         },
         "c" => GlyphReply::Clear {
             codepoint,
-            status: status?.parse().ok()?,
+            status: status_code(status?)?,
             reason,
         },
         _ => return None,
     })
+}
+
+fn status_code(value: &str) -> Option<u8> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn scalar(hex: &str) -> Option<char> {

@@ -217,8 +217,12 @@ pub fn write_glyph_query<W: Write>(w: &mut W, codepoint: char) -> io::Result<()>
 /// `ESC _ 25a1;q;grapheme=<hex>,<hex>,... ESC \`.
 ///
 /// Send this only when the support reply lists the `grapheme` capability.
-/// The terminal answers for exactly these scalar values and accepts 1 to 32.
+/// The terminal answers for exactly these scalar values. The writer returns
+/// [`io::ErrorKind::InvalidInput`] for counts outside 1 to 32, before any output.
 pub fn write_glyph_query_grapheme<W: Write>(w: &mut W, cluster: &str) -> io::Result<()> {
+    if !(1..=32).contains(&cluster.chars().count()) {
+        return Err(invalid("glyph query requires one to 32 scalar values"));
+    }
     let mut sequence = String::from("\x1b_25a1;q;grapheme=");
     for (i, ch) in cluster.chars().enumerate() {
         if i > 0 {
@@ -354,5 +358,20 @@ mod tests {
             written(|w| write_glyph_clear(w, Some('\u{100001}'), GlyphReplies::Silent)),
             "\x1b_25a1;c;cp=100001;reply=0\x1b\\"
         );
+    }
+
+    #[test]
+    fn grapheme_query_checks_scalar_count_before_output() {
+        let cluster = "\u{1f600}".repeat(32);
+        assert_eq!(
+            written(|w| write_glyph_query_grapheme(w, &cluster)),
+            format!("\x1b_25a1;q;grapheme={}1f600\x1b\\", "1f600,".repeat(31))
+        );
+        for cluster in ["".to_owned(), "a".repeat(33)] {
+            let mut out = Vec::new();
+            let error = write_glyph_query_grapheme(&mut out, &cluster).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(out.is_empty());
+        }
     }
 }
