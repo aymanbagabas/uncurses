@@ -1,0 +1,74 @@
+# uncurses-glyph
+
+A codepoint map for [Glyph Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md)
+registrations, built on [`uncurses`](../uncurses/).
+
+`GlyphMap` keys each registration by its codepoint in the registration block,
+`U+100000` through `U+1003FF`. `insert` picks the lowest free codepoint, and
+`insert_at` takes a codepoint that you choose. Both return the codepoint. A
+codepoint outside the block is an error.
+
+Share one map with all widgets that use the same terminal session.
+The map writes requests through `uncurses::ansi::glyph`.
+The application checks support and tracks accepted registrations.
+Draw a codepoint only after its successful registration reply.
+
+```rust
+use std::io::Write;
+
+use uncurses::ansi::glyph::GlyphPayload;
+use uncurses::event::GlyphReply;
+use uncurses::program::Capabilities;
+use uncurses::screen::Screen;
+use uncurses::style::Style;
+use uncurses::text::TextSurface;
+use uncurses_glyph::GlyphMap;
+
+fn register<W: Write>(
+    screen: &mut Screen<W>,
+    caps: &Capabilities,
+) -> Result<Option<char>, Box<dyn std::error::Error>> {
+    let supports_vg = caps.glyph_protocol()
+        .is_some_and(|support| support.formats.iter().any(|format| format == "vg"));
+    if !supports_vg {
+        return Ok(None);
+    }
+
+    let mut glyphs = GlyphMap::new();
+    let check = glyphs.insert(GlyphPayload::Vg {
+        view_box: [0.0, 0.0, 24.0, 24.0],
+        layers: "stroke=2.5,fg:M5 12.5L10 17.5L19 6.5",
+    })?;
+
+    glyphs.register_all(screen)?;
+    screen.flush()?;
+    Ok(Some(check))
+}
+
+fn on_reply<W: Write>(
+    screen: &mut Screen<W>,
+    check: char,
+    reply: &GlyphReply,
+) -> std::io::Result<()> {
+    if let GlyphReply::Register { codepoint, status, .. } = reply
+        && *codepoint == check
+    {
+        let text = if *status == 0 { check } else { '\u{2713}' };
+        screen.set_str((0, 0), &text.to_string(), Style::new());
+        screen.render()?;
+    }
+    Ok(())
+}
+```
+
+Pass the completed capability record to `register`.
+Use a fallback when it returns `None`.
+Pass matching `Event::Glyph` replies to `on_reply` in the application event loop.
+Use a fallback when the reply deadline passes.
+
+After replacement or codepoint reuse, wait for the successful registration reply,
+then call `Screen::invalidate()` before rendering.
+Register every glyph again after a resume or a terminal reset.
+Clear the application's acceptance record at the same time. Run the
+[`glyph_map` example](../examples/examples/glyph_map.rs) with
+`cargo run -p examples --example glyph_map`.

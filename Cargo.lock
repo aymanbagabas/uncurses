@@ -391,6 +391,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "uncurses",
+ "uncurses-glyph",
  "uncurses-ratatui",
 ]
 
@@ -1725,6 +1726,13 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "windows-sys",
+]
+
+[[package]]
+name = "uncurses-glyph"
+version = "0.0.9"
+dependencies = [
+ "uncurses",
 ]
 
 [[package]]
