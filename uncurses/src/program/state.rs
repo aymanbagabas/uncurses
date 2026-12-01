@@ -25,7 +25,9 @@ use crate::ansi::cursor::CursorStyle;
 use crate::ansi::kitty::KittyKeyboardFlags;
 use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
-use crate::event::{ColorScheme, Event, ModifyOtherKeysMode, ProgramStatusCapabilities};
+use crate::event::{
+    ColorScheme, Event, GlyphReply, GlyphSupport, ModifyOtherKeysMode, ProgramStatusCapabilities,
+};
 
 use super::MouseTracking;
 use super::ProgressState;
@@ -344,6 +346,7 @@ pub struct Capabilities {
     pub(super) kitty_graphics: bool,
     pub(super) drag_drop: bool,
     pub(super) program_status: Option<ProgramStatusCapabilities>,
+    pub(super) glyph_protocol: Option<GlyphSupport>,
 }
 
 impl Capabilities {
@@ -404,6 +407,9 @@ impl Capabilities {
                 self.drag_drop = true;
             }
             Event::ProgramStatus(ref report) => self.program_status = Some(report.clone()),
+            Event::Glyph(GlyphReply::Support(ref support)) => {
+                self.glyph_protocol = Some(support.clone());
+            }
             Event::ForegroundColor(color) => self.foreground_color = Some(color),
             Event::BackgroundColor(color) => self.background_color = Some(color),
             Event::CursorColor(color) => self.cursor_color = Some(color),
@@ -568,6 +574,16 @@ impl Capabilities {
     /// Send a query with [`Program::request_program_status`](super::Program::request_program_status).
     pub fn program_status(&self) -> Option<&ProgramStatusCapabilities> {
         self.program_status.as_ref()
+    }
+
+    /// Glyph Protocol formats and capabilities, or `None` before a support
+    /// reply.
+    ///
+    /// A reply confirms support even when both lists are empty. Set
+    /// [`Probe::glyph_protocol`](super::Probe::glyph_protocol) to query
+    /// support. Send other Glyph Protocol requests only after a reply.
+    pub fn glyph_protocol(&self) -> Option<&GlyphSupport> {
+        self.glyph_protocol.as_ref()
     }
 
     /// The Kitty keyboard enhancements the terminal reported, or `None` if it

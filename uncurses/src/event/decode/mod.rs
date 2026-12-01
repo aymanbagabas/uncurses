@@ -1586,6 +1586,144 @@ mod tests {
             }
             other => panic!("expected KittyGraphics, got {:?}", other),
         }
+        for body in [&b"1Gi=1;OK"[..], b"?Gi=1;OK", b" Gi=1;OK", b"Hi=1;OK"] {
+            let wire = [b"\x1b_".as_slice(), body, b"\x1b\\"].concat();
+            assert_eq!(parser.parse(&wire), vec![unknown(SequenceKind::Apc, body)]);
+        }
+    }
+
+    #[test]
+    fn test_parse_apc_glyph_replies() {
+        use crate::event::{GlyphQueryTarget, GlyphReply, GlyphSupport};
+
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cases: &[(&[u8], GlyphReply)] = &[
+            (
+                b"\x1b_25a1;s;fmt=vg,glyf,future;cap=grapheme\x1b\\",
+                GlyphReply::Support(GlyphSupport {
+                    formats: names(&["vg", "glyf", "future"]),
+                    capabilities: names(&["grapheme"]),
+                }),
+            ),
+            (
+                b"\x9f25a1;s;fmt=\x9c",
+                GlyphReply::Support(GlyphSupport::default()),
+            ),
+            (
+                b"\x1b_25a1;q;cp=e0a0;status=\x1b\\",
+                GlyphReply::Query {
+                    target: Some(GlyphQueryTarget::Codepoint('\u{e0a0}')),
+                    coverage: Some(vec![]),
+                    reason: None,
+                },
+            ),
+            (
+                b"\x1b_25a1;q;grapheme=1f468,200d,1f469;status=system,glossary\x1b\\",
+                GlyphReply::Query {
+                    target: Some(GlyphQueryTarget::Grapheme(vec![
+                        '\u{1f468}',
+                        '\u{200d}',
+                        '\u{1f469}',
+                    ])),
+                    coverage: Some(names(&["system", "glossary"])),
+                    reason: None,
+                },
+            ),
+            (
+                b"\x1b_25a1;q;reason=malformed_query\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: None,
+                    reason: Some("malformed_query".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;q;cp=d800;reason=malformed_query\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: None,
+                    reason: Some("malformed_query".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;q;grapheme=;reason=malformed_query\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: None,
+                    reason: Some("malformed_query".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;q;cp=+41;grapheme=41;status=\x1b\\",
+                GlyphReply::Query {
+                    target: None,
+                    coverage: Some(vec![]),
+                    reason: None,
+                },
+            ),
+            (
+                b"\x1b_25a1;r;cp=100000;status=1;reason=out_of_namespace\x1b\\",
+                GlyphReply::Register {
+                    codepoint: '\u{100000}',
+                    status: 1,
+                    reason: Some("out_of_namespace".into()),
+                },
+            ),
+            (
+                b"\x1b_25a1;c;status=0\x1b\\",
+                GlyphReply::Clear {
+                    codepoint: None,
+                    status: 0,
+                    reason: None,
+                },
+            ),
+        ];
+        for (input, reply) in cases {
+            let mut parser = Decoder::new(DecoderFlags::empty());
+            assert_eq!(
+                parser.parse(input),
+                vec![Event::Glyph(reply.clone())],
+                "{}",
+                input.escape_ascii()
+            );
+        }
+        let pipeline: Vec<_> = cases
+            .iter()
+            .flat_map(|(input, _)| input.iter().copied())
+            .collect();
+        let mut parser = Decoder::new(DecoderFlags::empty());
+        assert_eq!(
+            parser.parse(&pipeline),
+            cases
+                .iter()
+                .map(|(_, reply)| Event::Glyph(reply.clone()))
+                .collect::<Vec<_>>()
+        );
+
+        // Unknown verbs, invalid hex, surrogates, and missing statuses keep
+        // their bytes.
+        for body in [
+            &b"25a1;x;status=0"[..],
+            b"25a1;r;cp=+41;status=0",
+            b"25a1;r;cp=d800;status=0",
+            b"25a1;r;cp=100000;status=+0",
+            b"25a1;c;status=+0",
+            b"25a1;r;cp=100000",
+            b"25a1;q;cp=41",
+            b"025a1;s;fmt=vg",
+            b"25;0a1;s;fmt=vg",
+            b"25:0a1;s;fmt=vg",
+            b"?25a1;s;fmt=vg",
+            b"25 a1;s;fmt=vg",
+            b"25b1;s;fmt=vg",
+            b"25a2;s;fmt=vg",
+        ] {
+            let mut input = b"\x1b_".to_vec();
+            input.extend_from_slice(body);
+            input.extend_from_slice(b"\x1b\\");
+            let mut parser = Decoder::new(DecoderFlags::empty());
+            assert_eq!(parser.parse(&input), vec![unknown(SequenceKind::Apc, body)]);
+        }
     }
 
     #[test]

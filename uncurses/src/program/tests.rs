@@ -617,6 +617,50 @@ fn drag_drop_probe_is_optional() {
     }
 }
 
+#[test]
+fn glyph_protocol_probe_is_optional_and_skips_apple_terminal() {
+    use crate::event::{GlyphReply, GlyphSupport};
+    use crate::terminal::{EnvList, Terminal};
+
+    for apple in [false, true] {
+        for glyph_protocol in [false, true] {
+            let buf = RefCell::new(Vec::new());
+            let input = null_input();
+            let terminal = Terminal::from_parts(
+                &input,
+                TestOut(&buf),
+                EnvList::from_pairs([(
+                    "TERM_PROGRAM",
+                    if apple { "Apple_Terminal" } else { "xterm" },
+                )]),
+            );
+            let mut program = Program::with_render(terminal, (20, 1)).unwrap();
+            let probe = Probe {
+                glyph_protocol,
+                drag_drop: true,
+                ..Probe::default()
+            };
+            let mut caps = probe.query_capabilities(&mut program, b"extra").unwrap();
+            let output = written(&buf);
+            let sent = glyph_protocol && !apple;
+            assert_eq!(output.contains("\x1b_"), sent, "{output:?}");
+            let query = if sent { "\x1b_25a1;s\x1b\\" } else { "" };
+            assert!(
+                output.ends_with(&format!("\x1b]72;t=q\x1b\\{query}extra\x1b[c")),
+                "{output:?}"
+            );
+
+            assert_eq!(caps.glyph_protocol(), None);
+            let support = GlyphSupport {
+                formats: vec!["vg".into()],
+                capabilities: vec![],
+            };
+            caps.record(&Event::Glyph(GlyphReply::Support(support.clone())));
+            assert_eq!(caps.glyph_protocol(), Some(&support));
+        }
+    }
+}
+
 #[cfg(all(unix, not(target_os = "l4re")))]
 #[test]
 fn init_sends_no_capability_queries() {

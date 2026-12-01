@@ -75,7 +75,13 @@ Set `Probe::program_status` to `true` to include OSC 7501 support detection.
 See the [program status guide]({{< relref "program-status.md" >}}).
 Set `Probe::drag_drop` to `true` to query Kitty drag and drop support, then
 read `caps.drag_drop()`. See the [drag and drop API](/api/uncurses/ansi/drag_drop/).
-Both fields default to `false`.
+Set `Probe::glyph_protocol` to `true` to query Glyph Protocol support, then
+read the accepted formats from `caps.glyph_protocol()`. See the
+[Glyph Protocol API](/api/uncurses/ansi/glyph/).
+These fields default to `false`.
+
+Apple Terminal mishandles APC strings, so the probe skips the Glyph Protocol
+query there. Keep APC queries out of the `extra` bytes on Apple Terminal too.
 
 `caps.sixel()` and `caps.clipboard_write()` report Primary DA attributes.
 The clipboard attribute reports writes to the system clipboard or an empty

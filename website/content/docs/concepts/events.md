@@ -37,6 +37,8 @@ Events cover everything the terminal reports, not just keys:
   (`MouseClick`, `MouseRelease`, `MouseWheel`, `MouseMove`).
 - **Desktop exchanges**: drag and drop messages carry offered formats and data.
   See [`Event::DragDrop`](/api/uncurses/event/enum.Event.html#variant.DragDrop).
+- **Glyph registration**: Glyph Protocol replies report support, coverage, and
+  registration results. See [`Event::Glyph`](/api/uncurses/event/enum.Event.html#variant.Glyph).
 - **Lifecycle**: `Resize` when the window changes, `FocusIn` and `FocusOut`,
   `Visibility` when the view becomes observable or hidden, and
   bracketed-paste events: `PasteStart`, `PasteChunk`, and `PasteEnd`.

@@ -1,4 +1,4 @@
-//! Lazy parser for CSI and DCS parameter bodies.
+//! Lazy parser for CSI, DCS, and APC parameter bodies.
 //!
 //! ## Category
 //!
@@ -22,12 +22,12 @@
 //! ## Mode interaction
 //!
 //! Parameter defaults are sequence-specific. Callers apply defaults with
-//! [`Params::get_or`] after they know which CSI/DCS final byte and mode context
+//! [`Params::get_or`] after they know which final byte and mode context
 //! they are handling.
 
 use std::fmt;
 
-/// Borrowed view of a CSI / DCS parameter body.
+/// Borrowed view of a CSI, DCS, or APC parameter body.
 #[derive(Copy, Clone)]
 pub struct Params<'a> {
     raw: &'a [u8],
@@ -239,15 +239,12 @@ fn is_colon(b: &u8) -> bool {
     *b == b':'
 }
 
-/// A control sequence as ECMA-48 5th edition section 5.4 defines it:
-/// parameter bytes, intermediate bytes, and a final byte identifying the
-/// control function.
+/// A control sequence body that follows ECMA-48 §5.4.1.
 ///
 /// The introducer is not part of this view. Section 5.4 counts it as part of
 /// the sequence, but leaving it out is what lets one type serve every place
-/// the shape appears: a CSI body, the command section a DCS carries before
-/// its payload, and the setting a DECRPSS reply spells out with no
-/// introducer at all.
+/// the shape appears: a CSI body, a DCS or APC header before its payload, and
+/// the setting a DECRPSS reply spells out with no introducer at all.
 ///
 /// ```text
 /// ? 2 0 4 8  h          $ r          2  SP q
@@ -269,8 +266,8 @@ impl<'a> ControlSequence<'a> {
     /// follow its final byte.
     ///
     /// The tail is empty for a CSI body, which ends at the final byte, and
-    /// carries the payload for a DCS. A caller that expects nothing to follow
-    /// checks that for itself.
+    /// carries the payload for a DCS or APC. A caller that expects nothing to
+    /// follow checks that for itself.
     ///
     /// # Returns
     ///

@@ -45,6 +45,7 @@ Use [capability queries]({{< relref "guides/querying-the-terminal.md" >}}) when 
 | Color scheme updates follow changes between light and dark. | [Capability updates]({{< relref "concepts/capabilities.md#answers-that-keep-arriving" >}}), [color scheme API](/api/uncurses/program/struct.Program.html#method.enable_color_scheme_updates) |
 | Read and write the system and primary clipboards. | [Clipboard replies]({{< relref "guides/querying-the-terminal.md#read-a-clipboard-reply" >}}), [clipboard API](/api/uncurses/program/struct.Program.html#method.set_system_clipboard) |
 | Drag and drop exchanges messages, formats, and data with the desktop. | [Support detection]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}), [drag and drop API](/api/uncurses/ansi/drag_drop/) |
+| Glyph Protocol registers vector icons as ordinary characters, without a patched font. | [Support detection]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}), [Glyph Protocol API](/api/uncurses/ansi/glyph/) |
 | Set the window title and icon name. | [Program]({{< relref "concepts/program.md" >}}), [title controls API](/api/uncurses/program/struct.Program.html#method.set_window_title) |
 | Taskbar progress reports progress and activity states. | [Progress lifetime]({{< relref "guides/program-status.md#record-lifetime" >}}), [taskbar progress API](/api/uncurses/program/struct.Program.html#method.set_progress_state) |
 | Program status reports task states, messages, and child records. | [Program status]({{< relref "guides/program-status.md" >}}) |

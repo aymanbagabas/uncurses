@@ -65,6 +65,12 @@ pub struct Probe {
     /// [`Capabilities::record`] records support replies independently of
     /// this field.
     pub drag_drop: bool,
+    /// Include Glyph Protocol support detection (APC `25a1;s`). Defaults to
+    /// `false`.
+    ///
+    /// Apple Terminal skips this query. [`Capabilities::record`] records
+    /// support replies independently of this field.
+    pub glyph_protocol: bool,
     /// Enable grapheme-cluster mode (DEC mode 2027) when a record reports it
     /// as available, so the terminal and the [`Screen`] measure text the same
     /// way. Defaults to `true`.
@@ -134,6 +140,7 @@ impl Probe {
             palette_colors: Vec::new(),
             program_status: false,
             drag_drop: false,
+            glyph_protocol: false,
             grapheme_clusters: false,
             in_band_resize: false,
             synchronized_output: false,
@@ -147,12 +154,13 @@ impl Probe {
     /// selected width, Kitty keyboard, and mode queries, then XTVERSION,
     /// xterm modifyOtherKeys, and, when the environment did not already imply
     /// true color, XTGETTCAP `RGB`/`Tc`. It writes the selected color,
-    /// program-status, and drag-and-drop queries next, then `extra`, then a
-    /// Primary DA request.
+    /// program-status, drag-and-drop, and Glyph Protocol queries next, then
+    /// `extra`, then a Primary DA request.
     ///
     /// `extra` is written verbatim, so it can carry any additional query
     /// escapes you want answered under the same Primary DA terminator. Pass
-    /// `&[]` for none.
+    /// `&[]` for none. Keep APC queries out of `extra` on Apple Terminal,
+    /// which mishandles them.
     ///
     /// The width probe emits `CR`, writes U+2026, requests CPR, then emits
     /// `CR` and `ECH 2`. It erases the first two cells of the current row
@@ -166,8 +174,8 @@ impl Probe {
     /// until `record` returns `true`. Put no Primary DA request in `extra`,
     /// because its reply ends the batch early.
     ///
-    /// The DECRQM, XTVERSION, and XTGETTCAP queries are skipped on Apple's
-    /// `Terminal.app`, which mishandles them. Nothing is recorded in their
+    /// The DECRQM, XTVERSION, XTGETTCAP, and APC queries are skipped on
+    /// Apple's `Terminal.app`, which mishandles them. Nothing is recorded in their
     /// place: the record holds only what the terminal actually said.
     /// [`Profile::detect_from`](crate::color::Profile::detect_from) uses the
     /// environment to detect color support.
@@ -258,7 +266,8 @@ impl Probe {
             program.screen.write_all(REQUEST_KITTY_KEYBOARD)?;
         }
 
-        let query_modes = !program.is_apple_terminal();
+        let apple_terminal = program.is_apple_terminal();
+        let query_modes = !apple_terminal;
         if query_modes {
             for mode in &self.modes {
                 mode.request(&mut program.screen)?;
@@ -296,6 +305,13 @@ impl Probe {
             program
                 .screen
                 .write_all(crate::ansi::drag_drop::REQUEST_DRAG_DROP)?;
+        }
+
+        // Apple Terminal mishandles APC strings.
+        if self.glyph_protocol && !apple_terminal {
+            program
+                .screen
+                .write_all(crate::ansi::glyph::REQUEST_GLYPH_SUPPORT)?;
         }
 
         program.screen.write_all(extra)?;
