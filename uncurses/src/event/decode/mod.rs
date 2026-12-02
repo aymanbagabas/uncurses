@@ -597,6 +597,7 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Size;
 
     fn unknown(kind: SequenceKind, bytes: &[u8]) -> Event {
         Event::Unknown {
@@ -1825,12 +1826,10 @@ mod tests {
         // CSI 4 ; 600 ; 800 t
         let events = parser.parse(b"\x1b[4;600;800t");
         assert_eq!(events.len(), 1);
+        assert_eq!(events[0], Event::WindowPixelSize(Size::new(800, 600)));
         assert_eq!(
-            events[0],
-            Event::WindowPixelSize {
-                width: 800,
-                height: 600
-            }
+            parser.parse(b"\x1b[4;0;65535t"),
+            vec![Event::WindowPixelSize(Size::new(u16::MAX, 0))]
         );
     }
 
@@ -1839,13 +1838,41 @@ mod tests {
         let mut parser = Decoder::new(DecoderFlags::empty());
         let events = parser.parse(b"\x1b[6;16;8t");
         assert_eq!(events.len(), 1);
+        assert_eq!(events[0], Event::CellPixelSize(Size::new(8, 16)));
         assert_eq!(
-            events[0],
-            Event::CellPixelSize {
-                width: 8,
-                height: 16
-            }
+            parser.parse(b"\x1b[6;65535;0t"),
+            vec![Event::CellPixelSize(Size::new(0, u16::MAX))]
         );
+    }
+
+    #[test]
+    fn size_replies_preserve_parameter_guards() {
+        let mut parser = Decoder::new(DecoderFlags::empty());
+        for op in [4, 6, 8] {
+            for args in [vec![16], vec![16, 8, 1]] {
+                let params = args
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let wire = format!("\x1b[{op};{params}t");
+                assert_eq!(
+                    parser.parse(wire.as_bytes()),
+                    vec![Event::WindowOp {
+                        op,
+                        args: args.into_iter().map(Some).collect(),
+                    }],
+                    "{wire:?}"
+                );
+            }
+            for wire in [format!("\x1b[?{op};16;8t"), format!("\x1b[{op};16;8$t")] {
+                assert_eq!(
+                    parser.parse(wire.as_bytes()),
+                    vec![unknown(SequenceKind::Csi, &wire.as_bytes()[2..])],
+                    "{wire:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2469,13 +2496,11 @@ mod tests {
         let mut p = Decoder::new(DecoderFlags::empty());
         let evs = p.parse(b"\x1b[8;24;80t");
         assert_eq!(evs.len(), 1);
-        assert!(matches!(
-            evs[0],
-            Event::WindowCellSize {
-                width: 80,
-                height: 24
-            }
-        ));
+        assert_eq!(evs[0], Event::WindowCellSize(Size::new(80, 24)));
+        assert_eq!(
+            p.parse(b"\x1b[8;;t"),
+            vec![Event::WindowCellSize(Size::ZERO)]
+        );
     }
 
     #[test]

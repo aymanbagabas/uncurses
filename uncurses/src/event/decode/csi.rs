@@ -41,6 +41,7 @@ use crate::event::mouse::{
     decode_sgr_mouse, decode_urxvt_mouse, decode_utf8_mouse, decode_x10_mouse,
 };
 use crate::event::{ColorScheme, Event, Key, KeyCode, KeyModifiers, SequenceKind, Visibility};
+use crate::layout::Size;
 
 impl Decoder {
     pub(super) fn parse_csi(&self, buf: &[u8]) -> ParseResult {
@@ -331,10 +332,10 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 4
     {
-        return emit(Event::WindowPixelSize {
-            width: params.get_or(2, 0) as u16,
-            height: params.get_or(1, 0) as u16,
-        });
+        return emit(Event::WindowPixelSize(Size::new(
+            params.get_or(2, 0) as u16,
+            params.get_or(1, 0) as u16,
+        )));
     }
 
     // Cell size in pixels: CSI 6 ; height ; width t. No private, no
@@ -345,10 +346,10 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 6
     {
-        return emit(Event::CellPixelSize {
-            width: params.get_or(2, 0) as u16,
-            height: params.get_or(1, 0) as u16,
-        });
+        return emit(Event::CellPixelSize(Size::new(
+            params.get_or(2, 0) as u16,
+            params.get_or(1, 0) as u16,
+        )));
     }
 
     // Window size in chars: CSI 8 ; height ; width t — reply to the
@@ -361,10 +362,10 @@ fn recognize(
         && params.len() == 3
         && params.get_or(0, 0) == 8
     {
-        return emit(Event::WindowCellSize {
-            width: params.get_or(2, 0) as u16,
-            height: params.get_or(1, 0) as u16,
-        });
+        return emit(Event::WindowCellSize(Size::new(
+            params.get_or(2, 0) as u16,
+            params.get_or(1, 0) as u16,
+        )));
     }
 
     // In-band resize report (mode 2048):

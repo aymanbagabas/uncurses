@@ -1,15 +1,18 @@
-//! [`Size`] — a width and height in the cell grid.
+//! [`Size`] — a width and height with units defined by the API.
 
 use core::fmt;
 
 use super::Rect;
 
-/// A size in the cell grid (`width` columns by `height` rows).
+/// A width and height with units defined by the API that supplies or accepts it.
+///
+/// Cell-grid APIs use columns by rows. Pixel-size replies and estimates use
+/// pixel width by pixel height.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 pub struct Size {
-    /// Width in cells (columns).
+    /// Width in the API's units.
     pub width: u16,
-    /// Height in cells (rows).
+    /// Height in the API's units.
     pub height: u16,
 }
 

@@ -104,8 +104,8 @@ fn run(
                 state.pointer = Some(m);
                 state.show_box = true;
             }
-            Event::WindowPixelSize { width, height } => {
-                state.window_pixels = Some((width, height));
+            Event::WindowPixelSize(size) => {
+                state.window_pixels = Some(size.into());
             }
             Event::Resize(size) => {
                 program.autoresize()?;

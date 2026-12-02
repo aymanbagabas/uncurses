@@ -1,11 +1,13 @@
-//! Geometry primitives for the cell grid.
+//! Cell-grid geometry and a width/height value.
 //!
-//! Three `Copy`, zero-cost wrappers describe points and extents on the
-//! terminal grid:
+//! Three `Copy`, zero-cost wrappers describe points and extents:
 //!
-//! - [`Position`] - an `(x, y)` point.
-//! - [`Size`] - a `width × height` extent.
-//! - [`Rect`] - an axis-aligned rectangle, `(x, y, width, height)`.
+//! - [`Position`] - an `(x, y)` point in cells.
+//! - [`Size`] - a `width × height` extent with units defined by the API.
+//! - [`Rect`] - an axis-aligned cell rectangle, `(x, y, width, height)`.
+//!
+//! Cell-grid APIs use [`Size`] in columns by rows. Pixel-size replies and
+//! estimates use it in pixels. [`Position`] and [`Rect`] use cells.
 //!
 //! ## Coordinate system
 //!

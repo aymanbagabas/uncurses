@@ -1009,7 +1009,8 @@ impl<I: Input, O: Write> Program<I, O> {
     // (mode, kitty keyboard, colors) to a `Capabilities` record; the
     // application keeps the geometry replies it needs.
 
-    /// Request the window size in pixels (XTWINOPS `CSI 14 t`). Reply:
+    /// Request the whole-window pixel width and height (XTWINOPS `CSI 14 t`).
+    /// Reply: a [`Size`](crate::layout::Size) in pixels through
     /// [`Event::WindowPixelSize`](crate::event::Event::WindowPixelSize).
     pub fn request_window_pixel_size(&mut self) -> io::Result<()> {
         self.screen
@@ -1017,8 +1018,9 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
-    /// Request the character cell size in pixels (XTWINOPS `CSI 16 t`).
-    /// Reply: [`Event::CellPixelSize`](crate::event::Event::CellPixelSize).
+    /// Request one cell's pixel width and height (XTWINOPS `CSI 16 t`).
+    /// Reply: a [`Size`](crate::layout::Size) in pixels through
+    /// [`Event::CellPixelSize`](crate::event::Event::CellPixelSize).
     pub fn request_cell_pixel_size(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::winop::REQUEST_CELL_PIXEL_SIZE)?;
