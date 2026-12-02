@@ -41,10 +41,10 @@ pub struct Probe {
     /// [`Program::apply_capabilities`] applies a recorded Backarrow reply
     /// independently of this list, including a reply to [`Program::request_mode`].
     ///
-    /// Add [`Mode::SIXEL_DISPLAY`] and [`Mode::SIXEL_CURSOR_RIGHT`] to query
-    /// the Sixel modes. The record keeps their replies, and
-    /// [`Program::apply_capabilities`] leaves the modes unchanged. Set or
-    /// reset them with [`Mode::set`] and [`Mode::reset`] on the screen.
+    /// Add any other [`Mode`] to query its state. The record keeps each
+    /// reply. [`Program::apply_capabilities`] acts only on the modes named
+    /// above and leaves all other modes unchanged. Set or reset a mode with
+    /// [`Mode::set`] and [`Mode::reset`] on the screen.
     pub modes: Vec<Mode>,
     /// Query the active Kitty keyboard enhancements. Defaults to `true`.
     ///

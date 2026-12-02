@@ -43,10 +43,9 @@ bytes, then Primary Device Attributes last, and flushes. It returns a
 
 `Probe::modes` selects ANSI and DEC mode queries. Its default contains
 synchronized output, Unicode core, and in-band resize. Add
-`Mode::BACKARROW_KEY` to query Backarrow mode. Add `Mode::SIXEL_DISPLAY` and
-`Mode::SIXEL_CURSOR_RIGHT` to query the Sixel modes. The record keeps their
-replies, and the program leaves the modes unchanged. Requests follow the list
-order.
+`Mode::BACKARROW_KEY` to query Backarrow mode. Add any other `Mode` to query
+its state. The record keeps each reply, and the program changes only the modes
+it adopts. Requests follow the list order.
 The separate Kitty keyboard query is enabled by default. Set
 `Probe::kitty_keyboard` to `false` to skip it. Query selection does not change
 mode adoption. `caps.queried_modes()` lists the mode queries the probe sent.
