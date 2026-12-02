@@ -475,6 +475,46 @@ fn keyboard_protocols_preserve_reported_locations_across_front_doors() {
 }
 
 #[test]
+fn win32_keypad_shortcuts_do_not_fabricate_text() {
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+    for (vk, scan, ch, control, code, modifiers) in [
+        (
+            97,
+            79,
+            0,
+            40,
+            '1',
+            KeyModifiers::CTRL | KeyModifiers::NUM_LOCK,
+        ),
+        (107, 78, 43, 8, '+', KeyModifiers::CTRL),
+        (
+            110,
+            83,
+            0,
+            34,
+            '.',
+            KeyModifiers::ALT | KeyModifiers::NUM_LOCK,
+        ),
+    ] {
+        for down in [false, true] {
+            let wire = format!("\x1b[{vk};{scan};{ch};{};{control};1_", u8::from(down));
+            let key = Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::Char(code), modifiers)
+            }
+            .normalized();
+            let event = if down {
+                Event::KeyPress(key)
+            } else {
+                Event::KeyRelease(key)
+            };
+            assert_key_decoding(wire.as_bytes(), &[event]);
+        }
+    }
+}
+
+#[test]
 fn win32_ctrl_release_uses_scan_code_without_prior_state() {
     use super::{Key, KeyCode, KeyLocation, KeyModifiers};
 
