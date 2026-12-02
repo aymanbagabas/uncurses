@@ -552,11 +552,10 @@ impl KeyCode {
 /// (`ctrl+`, `alt+`, `shift+`, `super+`, `hyper+`, `meta+`) followed by the
 /// [`KeyCode`] name, for example `"ctrl+c"`, `"shift+f1"`, or `"space"`.
 ///
-/// Conventional keypad and sided modifier keys use names such as `"kpenter"`
-/// and `"rightctrl"`. Other locations use a qualifier such as `"left+enter"`
-/// or `"keypad+f1"`. Parsing accepts `"standard+"`, `"left+"`, `"right+"`,
-/// and `"keypad+"` among modifier prefixes. Each binding accepts one location;
-/// a legacy name such as `"kpenter"` already supplies it.
+/// Location prefixes attach to the key name, as in `"leftctrl"`, `"rightalt"`,
+/// `"kp0"`, and `"kpf1"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
+/// Parsing also accepts `"standard+"` to select the standard location explicitly.
+/// Each binding accepts one location; a name such as `"kpenter"` supplies it.
 ///
 /// This is the inverse of [`FromStr`](std::str::FromStr): every string it
 /// produces parses back to an equal `Key`. It renders the structural key
@@ -601,22 +600,11 @@ impl fmt::Display for Key {
         {
             return f.write_str(name);
         }
-        let sided_modifier = matches!(
-            self.code,
-            KeyCode::Shift
-                | KeyCode::Ctrl
-                | KeyCode::Alt
-                | KeyCode::Super
-                | KeyCode::Hyper
-                | KeyCode::Meta
-        );
         match self.location {
             KeyLocation::Standard => {}
-            KeyLocation::Left if sided_modifier => f.write_str("left")?,
-            KeyLocation::Right if sided_modifier => f.write_str("right")?,
-            KeyLocation::Left => f.write_str("left+")?,
-            KeyLocation::Right => f.write_str("right+")?,
-            KeyLocation::Keypad => f.write_str("keypad+")?,
+            KeyLocation::Left => f.write_str("left")?,
+            KeyLocation::Right => f.write_str("right")?,
+            KeyLocation::Keypad => f.write_str("kp")?,
         }
         self.code.fmt(f)
     }
@@ -903,14 +891,9 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeyError> {
 }
 
 fn parse_location(token: &str) -> Option<KeyLocation> {
-    [
-        ("standard", KeyLocation::Standard),
-        ("left", KeyLocation::Left),
-        ("right", KeyLocation::Right),
-        ("keypad", KeyLocation::Keypad),
-    ]
-    .into_iter()
-    .find_map(|(name, location)| token.eq_ignore_ascii_case(name).then_some(location))
+    token
+        .eq_ignore_ascii_case("standard")
+        .then_some(KeyLocation::Standard)
 }
 
 fn parse_key_identity(token: &str) -> Result<(KeyCode, Option<KeyLocation>), ParseKeyError> {
@@ -938,22 +921,7 @@ fn parse_key_identity(token: &str) -> Result<(KeyCode, Option<KeyLocation>), Par
                 parse_key_code(suffix)
             };
             if let Ok(code) = code {
-                let conventional = if location == KeyLocation::Keypad {
-                    keypad_name(code).is_some()
-                } else {
-                    matches!(
-                        code,
-                        KeyCode::Shift
-                            | KeyCode::Ctrl
-                            | KeyCode::Alt
-                            | KeyCode::Super
-                            | KeyCode::Hyper
-                            | KeyCode::Meta
-                    )
-                };
-                if conventional {
-                    return Ok((code, Some(location)));
-                }
+                return Ok((code, Some(location)));
             }
         }
     }
@@ -1451,17 +1419,30 @@ mod tests {
     }
 
     #[test]
-    fn location_qualifiers_compose_with_modifiers_and_legacy_names() {
+    fn location_names_compose_with_modifiers() {
+        for (binding, component) in [
+            ("left+ctrl", "left"),
+            ("right+alt", "right"),
+            ("keypad+0", "keypad"),
+            ("ctrl+left+alt", "left"),
+            ("keypad+kpenter", "keypad"),
+        ] {
+            assert_eq!(
+                binding.parse::<Key>(),
+                Err(ParseKeyError::UnknownModifier(component.into())),
+                "{binding}"
+            );
+        }
         for (binding, canonical) in [
             ("standard+enter", "enter"),
-            ("left+ctrl", "leftctrl"),
-            ("right+alt", "rightalt"),
-            ("keypad+1", "kp1"),
-            ("ctrl+keypad+shift+f1", "ctrl+shift+keypad+f1"),
-            ("keypad+ctrl++", "ctrl+kpadd"),
-            ("left+alt+backtab", "alt+shift+left+tab"),
-            ("right+A", "shift+right+a"),
-            ("keypad+space", "keypad+space"),
+            ("leftctrl", "leftctrl"),
+            ("rightalt", "rightalt"),
+            ("kp1", "kp1"),
+            ("shift+ctrl+kpf1", "ctrl+shift+kpf1"),
+            ("ctrl+kpadd", "ctrl+kpadd"),
+            ("shift+alt+lefttab", "alt+shift+lefttab"),
+            ("rightA", "shift+righta"),
+            ("kpspace", "kpspace"),
             ("KPDECIMAL", "kpdecimal"),
             ("kpbegin", "kpbegin"),
             ("kpseparator", "kpseparator"),
@@ -1479,12 +1460,9 @@ mod tests {
         );
         assert_eq!(parse_key("kpenter").unwrap().1, Some(KeyLocation::Keypad));
         for binding in [
-            "left+right+ctrl",
-            "left+left+ctrl",
-            "standard+keypad+1",
-            "keypad+kpenter",
+            "standard+standard+enter",
             "standard+leftctrl",
-            "right+rightalt",
+            "standard+kpenter",
         ] {
             assert_eq!(
                 binding.parse::<Key>(),
@@ -1516,9 +1494,9 @@ mod tests {
             "kpbegin",
             "leftctrl",
             "rightalt",
-            "left+enter",
+            "leftenter",
             "standard+enter",
-            "keypad+f1",
+            "kpf1",
         ] {
             assert!(name.parse::<KeyCode>().is_err(), "{name}");
         }
@@ -2004,8 +1982,8 @@ mod tests {
             "kppagedown"
         );
         // The short `kppgup`/`kppgdn` forms remain accepted on input.
-        assert_eq!(parse("kppgup"), parse("keypad+pageup"));
-        assert_eq!(parse("kppgdn"), parse("keypad+pagedown"));
+        assert_eq!(parse("kppgup"), parse("kppageup"));
+        assert_eq!(parse("kppgdn"), parse("kppagedown"));
     }
 
     #[test]
