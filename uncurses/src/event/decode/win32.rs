@@ -191,24 +191,6 @@ impl Decoder {
         let mut base_code = win32_vk_to_keycode(vk);
         let mut text: Option<String> = None;
 
-        // Numpad digits surface as their digit when NumLock-on shifted them.
-        if (vk_consts::NUMPAD0..=vk_consts::NUMPAD9).contains(&vk) {
-            let digit = (b'0' + ((vk - vk_consts::NUMPAD0) as u8)) as char;
-            text = Some(digit.to_string());
-        }
-        let arith = match vk {
-            vk_consts::MULTIPLY => Some('*'),
-            vk_consts::ADD => Some('+'),
-            vk_consts::SEPARATOR => Some(','),
-            vk_consts::SUBTRACT => Some('-'),
-            vk_consts::DECIMAL => Some('.'),
-            vk_consts::DIVIDE => Some('/'),
-            _ => None,
-        };
-        if let Some(c) = arith {
-            text = Some(c.to_string());
-        }
-
         // AltGr (left ctrl + right alt) on non-US layouts produces printable
         // text — strip the Ctrl/Alt modifiers and surface the composed glyph.
         let altgr_mask = WIN32_LEFT_CTRL_PRESSED | WIN32_RIGHT_ALT_PRESSED;
