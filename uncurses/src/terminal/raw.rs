@@ -339,10 +339,12 @@ pub(super) fn set_state_with_input<I: AsHandle, O: AsHandle>(
 /// every platform, so raw mode behaves identically everywhere rather than
 /// following each libc's own variation. Each descriptor is rawified from its
 /// own saved attributes, so a pair pointing at two different terminal devices
-/// leaves both in raw mode. On Windows the input handle has cooked input flags
-/// and quick-edit cleared and virtual-terminal/window-input flags set; the
-/// output handle has processed output, virtual-terminal processing, and
-/// newline-auto-return disabling set.
+/// leaves both in raw mode.
+///
+/// On Windows, raw mode clears cooked input, Quick Edit, and console mouse input
+/// flags. It enables virtual-terminal input and window input. The output handle
+/// has processed output, virtual-terminal processing, and newline-auto-return
+/// disabling set.
 ///
 /// # Parameters
 ///
@@ -403,9 +405,12 @@ pub fn make_raw_mode<I: AsFd, O: AsFd>(input: I, output: O) -> io::Result<State>
 #[cfg(windows)]
 /// Place the console into raw mode.
 ///
-/// The input handle has cooked input flags cleared and virtual-terminal/window
-/// input flags set; the output handle has virtual-terminal processing and
-/// newline-auto-return disabling set.
+/// The input handle has cooked input flags, quick edit, and console mouse input
+/// cleared, with virtual-terminal/window input flags set. The output handle has
+/// virtual-terminal processing and newline-auto-return disabling set.
+///
+/// Applications select mouse reporting through terminal escape sequences.
+/// Clearing console mouse input prevents ConPTY from enabling tracking itself.
 ///
 /// # Parameters
 ///
@@ -430,18 +435,21 @@ pub fn make_raw_mode<I: AsFd, O: AsFd>(input: I, output: O) -> io::Result<State>
 pub fn make_raw_mode<I: AsHandle, O: AsHandle>(input: I, output: O) -> io::Result<State> {
     use windows_sys::Win32::System::Console::{
         DISABLE_NEWLINE_AUTO_RETURN, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT,
-        ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE,
-        ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
+        ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
+        ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        ENABLE_WINDOW_INPUT,
     };
 
     let original = get_state(&input, &output)?;
     // Clearing quick-edit while setting extended-flags is how the console API
     // disables mouse selection, which would otherwise swallow mouse input.
+    // Console mouse input would make ConPTY enable tracking independently.
     let raw_input = (original.input
         & !(ENABLE_ECHO_INPUT
             | ENABLE_PROCESSED_INPUT
             | ENABLE_LINE_INPUT
-            | ENABLE_QUICK_EDIT_MODE))
+            | ENABLE_QUICK_EDIT_MODE
+            | ENABLE_MOUSE_INPUT))
         | ENABLE_VIRTUAL_TERMINAL_INPUT
         | ENABLE_EXTENDED_FLAGS
         | ENABLE_WINDOW_INPUT;

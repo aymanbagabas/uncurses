@@ -13,14 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode, KeyModifiers};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::event::{
+    DecoderFlags, Event, EventSource, Input, KeyCode, KeyModifiers, MouseButton,
+};
+use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
-    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    FlushConsoleInputBuffer, GetConsoleCP, GetConsoleMode, HPCON, INPUT_RECORD, KEY_EVENT,
-    SetConsoleCP, SetConsoleMode, SetConsoleOutputCP, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleInputW,
+    COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_EXTENDED_FLAGS, ENABLE_MOUSE_INPUT,
+    ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT, FlushConsoleInputBuffer, GetConsoleCP,
+    GetConsoleMode, HPCON, INPUT_RECORD, KEY_EVENT, SetConsoleCP, SetConsoleMode,
+    SetConsoleOutputCP, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -65,6 +68,10 @@ fn wait_for_output(output: &Receiver<Vec<u8>>, transcript: &mut Vec<u8>, marker:
 }
 
 fn run_conpty(child_test: &str, input_markers: &[&str]) {
+    run_conpty_with_input(child_test, input_markers, INPUT);
+}
+
+fn run_conpty_with_input(child_test: &str, input_markers: &[&str], input: &[u8]) -> Vec<u8> {
     let (input_read, mut input_write) = io::pipe().unwrap();
     let (mut output_read, output_write) = io::pipe().unwrap();
     let mut console = 0;
@@ -167,7 +174,7 @@ fn run_conpty(child_test: &str, input_markers: &[&str]) {
     let mut transcript = Vec::new();
     for marker in input_markers {
         wait_for_output(&output, &mut transcript, marker.as_bytes());
-        input_write.write_all(INPUT).unwrap();
+        input_write.write_all(input).unwrap();
     }
     wait_for_output(&output, &mut transcript, b"CONPTY_INPUT_PASS");
     assert_eq!(
@@ -192,6 +199,99 @@ fn run_conpty(child_test: &str, input_markers: &[&str]) {
     drop(input_write);
     drop(console);
     reader.join().unwrap().unwrap();
+    transcript
+}
+
+#[test]
+fn raw_mode_keeps_mouse_tracking_under_application_control() {
+    let transcript = run_conpty_with_input(
+        "child_mouse_modes",
+        &["CONPTY_MOUSE_READY"],
+        b"\x1b[<0;5;5M",
+    );
+    let transcript = String::from_utf8_lossy(&transcript);
+    let raw = transcript
+        .split_once("CONPTY_MOUSE_BEGIN")
+        .unwrap()
+        .1
+        .split_once("CONPTY_MOUSE_READY")
+        .unwrap()
+        .0;
+    for sequence in raw.split("\x1b[?").skip(1) {
+        let Some(end) = sequence.find(|c: char| ('@'..='~').contains(&c)) else {
+            continue;
+        };
+        if sequence.as_bytes()[end] == b'h' {
+            assert!(
+                !sequence[..end].split(';').any(|mode| mode == "1003"),
+                "unexpected any-event mouse tracking: {raw:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "fixture launched inside a ConPTY by raw_mode_keeps_mouse_tracking_under_application_control"]
+fn child_mouse_modes() {
+    let terminal = Terminal::open().unwrap();
+    let input = terminal.input();
+    let mut output = terminal.output();
+    let original_mode = input_mode(input);
+    let prepared_mode =
+        original_mode | ENABLE_MOUSE_INPUT | ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS;
+    assert_ne!(
+        unsafe { SetConsoleMode(input.as_raw_handle(), prepared_mode) },
+        0,
+        "SetConsoleMode: {}",
+        io::Error::last_os_error()
+    );
+    assert_eq!(input_mode(input), prepared_mode);
+    write!(output, "CONPTY_MOUSE_BEGIN\r\n").unwrap();
+    output.flush().unwrap();
+    let mut program = Program::open().unwrap();
+    program
+        .init_with(ProgramOptions {
+            mouse: None,
+            ..ProgramOptions::default()
+        })
+        .unwrap();
+    assert_eq!(input_mode(input) & ENABLE_MOUSE_INPUT, 0);
+    assert_ne!(input_mode(input) & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
+    program.pause().unwrap();
+    assert_eq!(input_mode(input), prepared_mode);
+    program.resume().unwrap();
+    assert_eq!(input_mode(input) & ENABLE_MOUSE_INPUT, 0);
+    program.enable_mouse(MouseTracking::empty()).unwrap();
+    write!(output, "CONPTY_MOUSE_READY\r\n").unwrap();
+    output.flush().unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        assert!(
+            program
+                .poll_event(Some(deadline.saturating_duration_since(Instant::now())))
+                .unwrap(),
+            "missing SGR mouse report"
+        );
+        match program.read_event().unwrap() {
+            Event::Resize(_) => continue,
+            Event::MouseClick(mouse) => {
+                assert_eq!(mouse.button, MouseButton::Left);
+                assert_eq!((mouse.x, mouse.y), (4, 4));
+            }
+            event => panic!("expected mouse click, got {event:?}"),
+        }
+        break;
+    }
+    program.finish().unwrap();
+    assert_eq!(input_mode(input), prepared_mode);
+    assert_ne!(
+        unsafe { SetConsoleMode(input.as_raw_handle(), original_mode) },
+        0,
+        "SetConsoleMode: {}",
+        io::Error::last_os_error()
+    );
+    write!(output, "CONPTY_INPUT_PASS\r\n").unwrap();
+    output.flush().unwrap();
 }
 
 fn input_mode(input: TtyInput) -> u32 {
