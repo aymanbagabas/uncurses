@@ -74,6 +74,29 @@ const WIN32_SCROLLLOCK_ON: u32 = 0x0040;
 const WIN32_CAPSLOCK_ON: u32 = 0x0080;
 const WIN32_ENHANCED_KEY: u32 = 0x0100;
 
+// Windows scan-code set 1 make codes identify physical modifier keys.
+// Right Ctrl and Alt add an E0 prefix to their base code.
+const WIN32_SCAN_LEFT_SHIFT: u16 = 0x2a;
+const WIN32_SCAN_RIGHT_SHIFT: u16 = 0x36;
+const WIN32_SCAN_CTRL: u16 = 0x1d;
+const WIN32_SCAN_ALT: u16 = 0x38;
+
+// Packed extended scan codes place the E0 prefix in the high byte.
+const WIN32_SCAN_E0_PREFIX: u16 = 0xe000;
+
+// These keypad positions report navigation virtual keys when Num Lock is off.
+const WIN32_SCAN_KEYPAD_7: u16 = 0x47;
+const WIN32_SCAN_KEYPAD_8: u16 = 0x48;
+const WIN32_SCAN_KEYPAD_9: u16 = 0x49;
+const WIN32_SCAN_KEYPAD_4: u16 = 0x4b;
+const WIN32_SCAN_KEYPAD_5: u16 = 0x4c;
+const WIN32_SCAN_KEYPAD_6: u16 = 0x4d;
+const WIN32_SCAN_KEYPAD_1: u16 = 0x4f;
+const WIN32_SCAN_KEYPAD_2: u16 = 0x50;
+const WIN32_SCAN_KEYPAD_3: u16 = 0x51;
+const WIN32_SCAN_KEYPAD_0: u16 = 0x52;
+const WIN32_SCAN_KEYPAD_DECIMAL: u16 = 0x53;
+
 impl Decoder {
     /// Convert a single win32-input-mode CSI sequence
     /// (`CSI vk;sc;ch;kd;cks;rep _`) into a `KeyPress` /
@@ -350,17 +373,25 @@ fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation 
         v::RSHIFT | v::RCONTROL | v::RMENU | v::RWIN => Right,
         // Shift has separate scan codes, not an enhanced-key side bit.
         v::SHIFT => match sc {
-            0x2a => Left,
-            0x36 => Right,
+            WIN32_SCAN_LEFT_SHIFT => Left,
+            WIN32_SCAN_RIGHT_SHIFT => Right,
             _ => Standard,
         },
         v::CONTROL | v::MENU => {
             let (left, right, scan) = if vk == v::CONTROL {
-                (WIN32_LEFT_CTRL_PRESSED, WIN32_RIGHT_CTRL_PRESSED, 0x1d)
+                (
+                    WIN32_LEFT_CTRL_PRESSED,
+                    WIN32_RIGHT_CTRL_PRESSED,
+                    WIN32_SCAN_CTRL,
+                )
             } else {
-                (WIN32_LEFT_ALT_PRESSED, WIN32_RIGHT_ALT_PRESSED, 0x38)
+                (
+                    WIN32_LEFT_ALT_PRESSED,
+                    WIN32_RIGHT_ALT_PRESSED,
+                    WIN32_SCAN_ALT,
+                )
             };
-            if enhanced || sc == (0xe000 | scan) {
+            if enhanced || sc == (WIN32_SCAN_E0_PREFIX | scan) {
                 return Right;
             }
             // A changed side bit also identifies releases when both sides
@@ -390,17 +421,17 @@ fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation 
         | v::DIVIDE => Keypad,
         // Dedicated navigation keys use the enhanced flag. The same scan
         // codes without that flag identify the numeric keypad.
-        v::HOME if !enhanced && sc == 0x47 => Keypad,
-        v::UP if !enhanced && sc == 0x48 => Keypad,
-        v::PRIOR if !enhanced && sc == 0x49 => Keypad,
-        v::LEFT if !enhanced && sc == 0x4b => Keypad,
-        v::CLEAR if !enhanced && sc == 0x4c => Keypad,
-        v::RIGHT if !enhanced && sc == 0x4d => Keypad,
-        v::END if !enhanced && sc == 0x4f => Keypad,
-        v::DOWN if !enhanced && sc == 0x50 => Keypad,
-        v::NEXT if !enhanced && sc == 0x51 => Keypad,
-        v::INSERT if !enhanced && sc == 0x52 => Keypad,
-        v::DELETE if !enhanced && sc == 0x53 => Keypad,
+        v::HOME if !enhanced && sc == WIN32_SCAN_KEYPAD_7 => Keypad,
+        v::UP if !enhanced && sc == WIN32_SCAN_KEYPAD_8 => Keypad,
+        v::PRIOR if !enhanced && sc == WIN32_SCAN_KEYPAD_9 => Keypad,
+        v::LEFT if !enhanced && sc == WIN32_SCAN_KEYPAD_4 => Keypad,
+        v::CLEAR if !enhanced && sc == WIN32_SCAN_KEYPAD_5 => Keypad,
+        v::RIGHT if !enhanced && sc == WIN32_SCAN_KEYPAD_6 => Keypad,
+        v::END if !enhanced && sc == WIN32_SCAN_KEYPAD_1 => Keypad,
+        v::DOWN if !enhanced && sc == WIN32_SCAN_KEYPAD_2 => Keypad,
+        v::NEXT if !enhanced && sc == WIN32_SCAN_KEYPAD_3 => Keypad,
+        v::INSERT if !enhanced && sc == WIN32_SCAN_KEYPAD_0 => Keypad,
+        v::DELETE if !enhanced && sc == WIN32_SCAN_KEYPAD_DECIMAL => Keypad,
         _ => Standard,
     }
 }
@@ -481,6 +512,7 @@ mod tests {
         use KeyLocation::{Keypad, Left, Right, Standard};
         use vk_consts as v;
 
+        // Literal packet values keep these fixtures independent of the decoder constants.
         for (vk, scan, control, ch, code, location) in [
             (v::LSHIFT, 0, 0, 0, KeyCode::Shift, Left),
             (v::RSHIFT, 0, 0, 0, KeyCode::Shift, Right),
