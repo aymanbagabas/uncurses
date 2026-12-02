@@ -116,7 +116,8 @@ The decoder records a location when the input protocol identifies it.
 
 General bindings, such as `"enter"` and `"ctrl+c"`, match at any location.
 Use `"kpenter"`, `"rightctrl"`, or a qualifier such as `"standard+enter"` to
-select a location. Qualifiers combine with modifiers, as in `"ctrl+keypad+enter"`.
+select a location. Location prefixes attach to the key name: `"leftctrl"`,
+`"rightalt"`, and `"kp0"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
 Explicit location bindings compare the key identity, even when associated text
 spells the binding.
 

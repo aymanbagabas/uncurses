@@ -228,7 +228,7 @@ impl Key {
     /// A pattern with an explicit location compares exact key identity.
     /// For example, `"kpenter"` requires keypad Enter, `"rightctrl"` requires
     /// right Ctrl, and `"standard+enter"` requires standard Enter.
-    /// Location qualifiers can combine with modifiers: `"ctrl+keypad+enter"`.
+    /// Modifier chords combine with location names: `"ctrl+kpenter"`.
     ///
     /// A pattern without an explicit location matches in two steps:
     ///
@@ -2187,7 +2187,8 @@ mod tests {
     #[test]
     fn matches_explicit_location_requires_exact_identity() {
         let keypad = parse("ctrl+kpenter");
-        assert!(keypad.matches("ctrl+keypad+enter"));
+        assert!(keypad.matches("ctrl+kpenter"));
+        assert!(!keypad.matches("ctrl+keypad+enter"));
         assert!(keypad.matches_any(["standard+enter", "ctrl+kpenter"]));
         assert!(!keypad.matches("ctrl+standard+enter"));
         assert!(!keypad.matches("kpenter"));
@@ -2196,7 +2197,8 @@ mod tests {
         assert!(!standard.matches("kpenter"));
         let right = parse("rightctrl");
         assert!(right.matches("ctrl"));
-        assert!(right.matches("right+ctrl"));
+        assert!(right.matches("rightctrl"));
+        assert!(!right.matches("right+ctrl"));
         assert!(!right.matches("leftctrl"));
 
         for mut key in [
@@ -2329,7 +2331,7 @@ mod tests {
         shift_slash.text = Some("?".to_string());
         assert!(shift_slash.matches("?"));
         assert!(shift_slash.matches("shift+/"));
-        assert!(!shift_slash.matches("keypad+?"));
+        assert!(!shift_slash.matches("kp?"));
         assert!(!shift_slash.matches("ctrl+?"));
         assert_ne!(shift_slash, parse("shift+/"));
     }
