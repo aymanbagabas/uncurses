@@ -226,8 +226,8 @@ impl Key {
     /// Test whether this key matches a string pattern.
     ///
     /// A pattern with an explicit location compares exact key identity.
-    /// For example, `"kpenter"` requires keypad Enter, `"rightctrl"` requires
-    /// right Ctrl, and `"standard+enter"` requires standard Enter.
+    /// For example, `"kpenter"` requires keypad Enter, and `"rightctrl"` requires
+    /// right Ctrl. Check [`location`](Self::location) to require a standard key.
     /// Modifier chords combine with location names: `"ctrl+kpenter"`.
     ///
     /// A pattern without an explicit location matches in two steps:
@@ -2148,11 +2148,11 @@ mod tests {
         let keypad = parse("ctrl+kpenter");
         assert!(keypad.matches("ctrl+kpenter"));
         assert!(!keypad.matches("ctrl+keypad+enter"));
-        assert!(keypad.matches_any(["standard+enter", "ctrl+kpenter"]));
+        assert!(keypad.matches_any(["rightctrl", "ctrl+kpenter"]));
         assert!(!keypad.matches("ctrl+standard+enter"));
         assert!(!keypad.matches("kpenter"));
         let standard = parse("enter");
-        assert!(standard.matches("standard+enter"));
+        assert!(!standard.matches("standard+enter"));
         assert!(!standard.matches("kpenter"));
         let right = parse("rightctrl");
         assert!(right.matches("ctrl"));

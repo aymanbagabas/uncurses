@@ -27,10 +27,6 @@ fn main() -> Result<(), uncurses::event::ParseKeyError> {
         "Standard Enter matches kpenter: {}",
         enter.matches("kpenter")
     );
-    println!(
-        "Keypad Enter matches standard+enter: {}",
-        keypad_enter.matches("standard+enter")
-    );
     let decimal = Key {
         location: KeyLocation::Keypad,
         text: Some(",".into()),

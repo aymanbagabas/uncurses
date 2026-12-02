@@ -115,11 +115,12 @@ The decoder records a location when the input protocol identifies it.
 `Standard` also covers input that leaves the location unspecified.
 
 General bindings, such as `"enter"` and `"ctrl+c"`, match at any location.
-Use `"kpenter"`, `"rightctrl"`, or a qualifier such as `"standard+enter"` to
-select a location. Location prefixes attach to the key name: `"leftctrl"`,
+Use `"kpenter"` or `"rightctrl"` to select a location.
+Location prefixes attach to the key name: `"leftctrl"`,
 `"rightalt"`, and `"kp0"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
 Explicit location bindings compare the key identity, even when associated text
 spells the binding.
+Check `key.location == KeyLocation::Standard` to select the standard location.
 
 ```rust
 use uncurses::event::{Key, KeyCode, KeyLocation, KeyModifiers};
@@ -131,7 +132,7 @@ keypad_enter.location = KeyLocation::Keypad;
 assert!(keypad_enter.matches("enter"));
 assert!(keypad_enter.matches("kpenter"));
 assert!(!enter.matches("kpenter"));
-assert!(!keypad_enter.matches("standard+enter"));
+assert_eq!(enter.location, KeyLocation::Standard);
 assert_ne!(enter, keypad_enter);
 ```
 
