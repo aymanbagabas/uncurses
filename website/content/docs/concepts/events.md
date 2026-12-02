@@ -52,8 +52,9 @@ Events cover everything the terminal reports, not just keys:
   unknown strings, such as a large OSC reply, stream through `StringStart`,
   `StringChunk`, and `StringEnd`.
 
-`KeyPress` carries both presses and repeats. Its `Key::repeat` field identifies
-repeats reported by the terminal. See [keyboard input]({{< relref
+`KeyPress` carries both presses and repeats. `Key::is_repeat()` identifies
+repeats reported by the terminal. Keys expose their logical code and reported
+location through getters. See [keyboard input]({{< relref
 "../guides/keyboard-input.md" >}}) for repeat filters and release reports.
 
 ## Reading through Program
@@ -67,17 +68,19 @@ use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-
-    loop {
-        match program.read_event()? {
-            Event::KeyPress(key) if key.code == KeyCode::Char('q') => break,
-            Event::KeyPress(key) => println!("pressed {:?}", key.code),
-            _ => {}
+    let result = (|| {
+        program.init()?;
+        loop {
+            match program.read_event()? {
+                Event::KeyPress(key) if key.code() == KeyCode::Char('q') => break,
+                Event::KeyPress(key) => println!("pressed {:?}", key.code()),
+                _ => {}
+            }
         }
-    }
-
-    program.finish()
+        Ok(())
+    })();
+    let finish = program.finish();
+    result.and(finish)
 }
 ```
 

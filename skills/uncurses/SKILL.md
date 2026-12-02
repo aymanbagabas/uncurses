@@ -166,11 +166,18 @@ request drops that F3. `caps.record` ignores it during a capability batch.
 - Match the space bar with `KeyCode::Space`. Enter, Tab, and Backspace also
   use named variants. Legacy decoder flags control ambiguous input.
 - Prefer `key.matches("ctrl+c")` or `key.matches_any(["esc", "ctrl+c"])`.
-  These check typed text first, then parsed key identity.
-  Equality and hashing use the code and modifiers, with lock modifiers excluded.
-- For text entry, read `key.text`. Display formats a key binding, such as
+  General patterns match any location and check produced text first.
+  Explicit locations, such as `"kpenter"` or `"rightctrl"`, require exact identity.
+  Equality and hashing use the code, location, and modifiers, with lock modifiers excluded.
+- Read key identity with `code()`, `location()`, and `modifiers()`.
+  Use `is_repeat()` for reported repeats. `KeyLocation::Standard` also covers
+  input with an unspecified location. A Ctrl+C event does not reveal which
+  Ctrl key supplies its modifier.
+- Construct custom keys with `Key::new` and transparent `with_*` builders.
+  Call `normalized()` explicitly to apply canonical character rules.
+- For text entry, read `key.text()`. Display formats a key binding, such as
   `"space"`. `key.char()` reads the code's character, including a space for
-  `KeyCode::Space`; use `text` for the produced glyph.
+  `KeyCode::Space`; use `text()` for the produced glyph.
 - `ProgramOptions::legacy_keys` sets initial decoder flags. Use
   `program.decoder_flags()` and `set_decoder_flags(flags)` for runtime changes.
   Those changes preserve options, terminal modes, and already-decoded events.
@@ -187,6 +194,9 @@ request drops that F3. `caps.record` ignores it during a capability batch.
   `program.set_origin(position)`. Then `mouse_to_origin` gives local
   coordinates. Refresh the origin after resize or resume. Check physical bounds
   first: `mouse_to_origin` clamps positions above or left of the origin to zero.
+- Read mouse coordinates with `position()`, which returns `(x, y)`.
+  Use `button()` and `modifiers()` for the other values.
+  `with_position((x, y))` preserves the button and modifiers.
 - Convert pixel reports to cells before the origin offset. Keep the
   `Event::WindowPixelSize` reply to `request_window_pixel_size()`, and call
   `uncurses::event::mouse_pixel_to_cell` with it and the grid size. Request

@@ -230,7 +230,7 @@ key while the request waits. Store the position for your cursor query. Call
 
 ```rust
 let cursor_position = match event {
-    Event::KeyPress(key) if waiting_for_cursor && key.code == KeyCode::F(3) => None,
+    Event::KeyPress(key) if waiting_for_cursor && key.code() == KeyCode::F(3) => None,
     Event::CursorPosition { position, .. } if waiting_for_cursor => {
         waiting_for_cursor = false;
         Some(position)

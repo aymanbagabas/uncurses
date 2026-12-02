@@ -4,11 +4,12 @@ weight: 4
 ---
 
 Keyboard input arrives as key events. `Event::KeyPress` carries a `Key` for
-both presses and repeats. The `repeat` field identifies repeats reported by
+both presses and repeats. `is_repeat()` identifies repeats reported by
 the terminal. Releases arrive as `Event::KeyRelease`.
 
-The other `Key` fields you usually use are `code` (which key), `modifiers`
-(Ctrl, Alt, Shift, and friends), and the optional `text` it would produce.
+Read the logical key with `code()`, its location with `location()`, and held
+modifiers with `modifiers()`. `text()` borrows the associated text.
+These examples target the repository source.
 
 {{< callout type="info" >}}
 `Program` owns input and terminal modes. Draw through `program.screen_mut()`,
@@ -49,23 +50,62 @@ match ev {
 }
 ```
 
+## Key locations
+
+General bindings accept any reported location. `"enter"` accepts standard and
+keypad Enter. `"ctrl"` accepts the Ctrl key on either side.
+Modifier flags still describe held modifiers, so `"ctrl+c"` selects Ctrl+C.
+
+Use an explicit location for a specific key. `"kpenter"` selects keypad Enter,
+`"rightctrl"` selects right Ctrl, and `"standard+enter"` selects standard Enter.
+Location qualifiers combine with modifiers, as in `"ctrl+keypad+enter"`.
+Exact equality and hashing include location. Display preserves location when
+its output parses back into a `Key`.
+
+`KeyLocation::Standard` also represents an unspecified location. Legacy input
+often provides only a logical code. A Ctrl+C event does not necessarily reveal
+which Ctrl key supplies the modifier.
+
+Construct a custom key with `Key::new` and consuming builders:
+
+```rust
+use uncurses::event::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+let key = Key::new(KeyCode::Enter, KeyModifiers::empty())
+    .with_location(KeyLocation::Keypad)
+    .normalized();
+
+assert_eq!(key.code(), KeyCode::Enter);
+assert_eq!(key.location(), KeyLocation::Keypad);
+assert!(key.matches("enter"));
+assert!(key.matches("kpenter"));
+assert!(!key.matches("standard+enter"));
+assert_ne!(key, "enter".parse::<Key>().unwrap());
+```
+
+Constructors and builders store their arguments without normalization.
+Call `normalized()` to apply the canonical character rules.
+See the [`Key` reference](/api/uncurses/event/struct.Key.html) for metadata
+getters and builders.
+Run `cargo run -p examples --example key_locations` for an output-only example.
+
 ## Matching keys structurally
 
-When you want to branch on the key itself, match on `KeyCode` and inspect
-`modifiers`. `modifiers` is a bitset, so test it with `contains` and
+When you want to branch on the key itself, match on `key.code()` and inspect
+`key.modifiers()`. The modifiers form a bitset, so test it with `contains` and
 `is_empty`.
 
 ```rust
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode, KeyModifiers};
 
 let ev = program.read_event()?;
 
 match ev {
-    Event::KeyPress(Key { code: KeyCode::Char('q'), modifiers, .. })
-        if modifiers.is_empty() => break,
-    Event::KeyPress(Key { code: KeyCode::Char('c'), modifiers, .. })
-        if modifiers.contains(KeyModifiers::CTRL) => break,
-    Event::KeyPress(Key { code: KeyCode::Left, .. }) => move_left(),
+    Event::KeyPress(key)
+        if key.code() == KeyCode::Char('q') && key.modifiers().is_empty() => break,
+    Event::KeyPress(key)
+        if key.code() == KeyCode::Char('c') && key.modifiers().contains(KeyModifiers::CTRL) => break,
+    Event::KeyPress(key) if key.code() == KeyCode::Left => move_left(),
     _ => {}
 }
 ```
@@ -80,24 +120,23 @@ and `Backspace` are `KeyCode::Enter` / `Tab` / `Backspace`, not `Char('\n')` /
 Rust has no variant aliases, so you cannot make one arm match both. When you
 care about the typed character rather than the physical key, use `key.char()`,
 which returns `Some(' ')` for both `Space` and `Char(' ')`, or check
-`key.text`.
+`key.text()`.
 {{< /callout >}}
 
 The modifier flags are `SHIFT`, `ALT`, `CTRL`, `META`, `HYPER`, `SUPER`,
 `CAPS_LOCK`, and `NUM_LOCK`.
 
-A `Key` carries `text` only for printable input: a character or space with no
-modifiers other than Shift, Caps Lock, or Num Lock. Ctrl, Alt, Meta, Hyper, Super,
-and named keys (`Enter`, arrows, function keys) clear it. So a present `text`
-means the key would type something, already in the right layout (`"!"` for
-`shift+1`), which is what you want for text entry rather than the physical
-`code`.
+`text()` borrows associated text from the terminal or a custom builder.
+Normalization preserves supplied text. It derives missing text for printable
+characters and space with permitted modifiers, such as Shift or Caps Lock.
+Use text for the produced glyph, such as `"!"` for `shift+1`, rather than the
+logical code.
 
 ```rust
 let ev = program.read_event()?;
 
 if let Event::KeyPress(k) = ev {
-    if let Some(text) = &k.text {
+    if let Some(text) = k.text() {
         buffer.push_str(text); // a printable key: insert what it typed
     }
 }
@@ -177,17 +216,17 @@ The example displays the decoded key and its Alt modifier.
 ## Presses, repeats, and releases
 
 A held key can produce several `KeyPress` events. When the input protocol
-identifies an auto-repeat, `key.repeat` is `true`. A value of `false` means
+identifies an auto-repeat, `key.is_repeat()` is `true`. A value of `false` means
 the input did not identify a repeat. Decoder-generated releases use `false`.
 
 Key equality, hashing, shortcut matching, and display use the key identity.
-Inspect `key.repeat` separately for commands that must run once per press:
+Inspect `key.is_repeat()` separately for commands that must run once per press:
 
 ```rust
 use uncurses::event::Event;
 
 match program.read_event()? {
-    Event::KeyPress(key) if !key.repeat && key.matches("f1") => show_help(),
+    Event::KeyPress(key) if !key.is_repeat() && key.matches("f1") => show_help(),
     _ => {}
 }
 ```
@@ -205,7 +244,7 @@ program.set_kitty_keyboard(Some(
 ))?;
 
 // ... now your loop can also see, for keys sent as escape codes:
-//   Event::KeyPress(k) with k.repeat == true
+//   Event::KeyPress(k) with k.is_repeat() == true
 //   Event::KeyRelease(k)
 ```
 
