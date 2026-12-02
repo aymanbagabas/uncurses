@@ -67,7 +67,7 @@ impl App {
                     dirty = true;
                 }
                 Event::MouseClick(m)
-                    if m.button == MouseButton::Left && hit(self.button_rect, m.x, m.y) =>
+                    if m.button() == MouseButton::Left && hit(self.button_rect, m.position()) =>
                 {
                     self.count = self.count.saturating_add(1);
                     dirty = true;
@@ -119,7 +119,7 @@ fn button_bounds(screen: &Screen<Stdout>, count: u32) -> Option<(u16, u16, u16)>
     Some((x, y, inner_w))
 }
 
-fn hit(rect: Option<(u16, u16, u16)>, mx: u16, my: u16) -> bool {
+fn hit(rect: Option<(u16, u16, u16)>, (mx, my): (u16, u16)) -> bool {
     let Some((x, y, w)) = rect else {
         return false;
     };

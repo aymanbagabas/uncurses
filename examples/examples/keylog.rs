@@ -70,15 +70,21 @@ fn format_event(ev: &Event) -> String {
         }
         Event::KeyRelease(k) => format!("Up    {:?}  location={:?}", k.code(), k.location()),
         Event::MouseClick(m) => {
-            format!("Click {:?} @ ({}, {})", m.button, m.x, m.y)
+            let (x, y) = m.position();
+            format!("Click {:?} @ ({x}, {y}) {:?}", m.button(), m.modifiers())
         }
         Event::MouseRelease(m) => {
-            format!("MUp   {:?} @ ({}, {})", m.button, m.x, m.y)
+            let (x, y) = m.position();
+            format!("MUp   {:?} @ ({x}, {y}) {:?}", m.button(), m.modifiers())
         }
         Event::MouseWheel(m) => {
-            format!("Wheel {:?} @ ({}, {})", m.button, m.x, m.y)
+            let (x, y) = m.position();
+            format!("Wheel {:?} @ ({x}, {y}) {:?}", m.button(), m.modifiers())
         }
-        Event::MouseMove(m) => format!("Move  @ ({}, {})", m.x, m.y),
+        Event::MouseMove(m) => {
+            let (x, y) = m.position();
+            format!("Move  @ ({x}, {y}) {:?}", m.modifiers())
+        }
         Event::Resize(ws) => format!("Resize {}x{}", ws.col, ws.row),
         Event::FocusIn => "FocusIn".to_string(),
         Event::FocusOut => "FocusOut".to_string(),

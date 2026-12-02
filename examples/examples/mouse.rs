@@ -7,6 +7,7 @@
 //!
 //! Run with `cargo run --example mouse`. Move and click in the window;
 //! press `q` or `Ctrl-C` to quit.
+//! Run `cargo run --example mouse_positions` for an output-only coordinate example.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
@@ -49,14 +50,14 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         let event = program.read_event()?;
         match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::MouseMove(m) => state.pointer = Some((m.x, m.y)),
+            Event::MouseMove(m) => state.pointer = Some(m.position()),
             Event::MouseClick(m) => {
-                state.pointer = Some((m.x, m.y));
-                state.last_button = Some(m.button);
+                state.pointer = Some(m.position());
+                state.last_button = Some(m.button());
             }
             Event::MouseWheel(m) => {
-                state.pointer = Some((m.x, m.y));
-                match m.button {
+                state.pointer = Some(m.position());
+                match m.button() {
                     MouseButton::WheelUp => state.wheel += 1,
                     MouseButton::WheelDown => state.wheel -= 1,
                     _ => {}

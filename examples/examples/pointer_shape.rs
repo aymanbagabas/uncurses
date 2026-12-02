@@ -99,7 +99,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
         let event = program.read_event()?;
         match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some((m.x, m.y)),
+            Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some(m.position()),
             Event::Resize(_) => program.autoresize()?,
             _ => continue,
         }

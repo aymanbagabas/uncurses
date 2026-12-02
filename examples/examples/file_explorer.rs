@@ -524,8 +524,9 @@ impl App {
 
                 Event::MouseClick(m) => {
                     let list_w = self.program.screen().width() / 3;
-                    if m.x < list_w && m.y >= 1 {
-                        let row = (m.y - 1) as usize;
+                    let (x, y) = m.position();
+                    if x < list_w && y >= 1 {
+                        let row = (y - 1) as usize;
                         // Recompute scroll the same way draw() does so clicks land.
                         let body_h = self.program.screen().height().saturating_sub(2) as usize;
                         let scroll = self
@@ -542,7 +543,7 @@ impl App {
                         dirty = false;
                     }
                 }
-                Event::MouseWheel(m) => match m.button {
+                Event::MouseWheel(m) => match m.button() {
                     MouseButton::WheelUp => {
                         self.state.preview_scroll = self.state.preview_scroll.saturating_sub(3);
                     }

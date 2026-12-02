@@ -1931,9 +1931,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         match &events[0] {
             Event::MouseClick(m) => {
-                assert_eq!(m.x, 10);
-                assert_eq!(m.y, 20);
-                assert_eq!(m.button, crate::event::MouseButton::Left);
+                assert_eq!(m.position(), (10, 20));
+                assert_eq!(m.button(), crate::event::MouseButton::Left);
             }
             other => panic!("Expected Mouse Click, got {:?}", other),
         }
@@ -1948,8 +1947,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         match &events[0] {
             Event::MouseClick(m) => {
-                assert_eq!(m.x, 0);
-                assert_eq!(m.y, 0);
+                assert_eq!(m.position(), (0, 0));
             }
             other => panic!("Expected Mouse Click, got {:?}", other),
         }
@@ -2071,8 +2069,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         match &events[0] {
             Event::MouseClick(m) => {
-                assert_eq!(m.x, 99);
-                assert_eq!(m.y, 199);
+                assert_eq!(m.position(), (99, 199));
             }
             other => panic!("Expected Mouse Click, got {:?}", other),
         }
@@ -2884,9 +2881,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         match &events[0] {
             Event::MouseClick(m) => {
-                assert_eq!(m.x, 10);
-                assert_eq!(m.y, 20);
-                assert_eq!(m.button, crate::event::MouseButton::Left);
+                assert_eq!(m.position(), (10, 20));
+                assert_eq!(m.button(), crate::event::MouseButton::Left);
             }
             other => panic!("expected Mouse Click, got {other:?}"),
         }

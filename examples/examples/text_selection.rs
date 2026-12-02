@@ -190,16 +190,19 @@ fn run(
         match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
             Event::MouseClick(m) => {
-                let point = locate(&rows, m.x, m.y);
+                let (x, y) = m.position();
+                let point = locate(&rows, x, y);
                 selection.anchor = Some(point);
                 selection.focus = Some(point);
                 selection.dragging = true;
             }
             Event::MouseMove(m) if selection.dragging => {
-                selection.focus = Some(locate(&rows, m.x, m.y));
+                let (x, y) = m.position();
+                selection.focus = Some(locate(&rows, x, y));
             }
             Event::MouseRelease(m) => {
-                selection.focus = Some(locate(&rows, m.x, m.y));
+                let (x, y) = m.position();
+                selection.focus = Some(locate(&rows, x, y));
                 selection.dragging = false;
             }
             Event::Resize(_) => {

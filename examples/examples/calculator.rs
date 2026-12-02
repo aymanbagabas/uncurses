@@ -333,12 +333,12 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         let event = program.read_event()?;
         match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::MouseClick(m) if m.button == MouseButton::Left => {
+            Event::MouseClick(m) if m.button() == MouseButton::Left => {
                 // Map the whole-screen click into surface-local coordinates,
                 // then hit-test the keypad.
-                let local = program.mouse_to_origin(m);
+                let (x, y) = program.mouse_to_origin(m).position();
                 let dx = margin(program.screen_mut());
-                if let Some(i) = keys.iter().position(|b| b.contains(local.x, local.y, dx)) {
+                if let Some(i) = keys.iter().position(|b| b.contains(x, y, dx)) {
                     calc.press(keys[i].action);
                     pressed = Some(i); // light the key while the button is held
                     render(program, &keys, &calc, pressed);

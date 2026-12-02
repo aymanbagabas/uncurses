@@ -153,7 +153,7 @@ fn render(program: &mut Program<Stdin, Stdout>, caps: &Capabilities, state: &Sta
         let coords = state.pointer.map(|m| {
             resolve(program, caps, state)
                 .map(|(cx, cy, _)| (cx, cy))
-                .unwrap_or((m.x, m.y))
+                .unwrap_or(m.position())
         });
         let where_ = match coords {
             Some((x, y)) => format!("({x}, {y})"),
@@ -209,18 +209,20 @@ fn resolve(
     state: &State,
 ) -> Option<(u16, u16, u16)> {
     let m = state.pointer?;
+    let (x, y) = m.position();
     // Read the record live: the replies arrive after init, so a value cached
     // at startup would be wrong.
     if !caps.supports(Mode::MOUSE_SGR_PIXEL) {
-        return Some((m.x, m.y, m.x.saturating_mul(2)));
+        return Some((x, y, x.saturating_mul(2)));
     }
     let (pw, ph) = state.window_pixels?;
     let (w, h) = (program.screen().width(), program.screen().height());
     // Scale across the grid rather than dividing by a cell width: the window
     // pixel size can include padding, so a truncated cell width drifts.
     let cell = mouse_pixel_to_cell(m, pw, ph, w, h);
-    let sub = (u32::from(m.x) * u32::from(w) * 2 / u32::from(pw.max(1))) as u16;
-    Some((cell.x, cell.y, sub))
+    let (cx, cy) = cell.position();
+    let sub = (u32::from(x) * u32::from(w) * 2 / u32::from(pw.max(1))) as u16;
+    Some((cx, cy, sub))
 }
 
 /// Place the panel near `(px, py)`, preferring the cursor's bottom-right and

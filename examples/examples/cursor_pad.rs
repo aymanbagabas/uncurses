@@ -152,8 +152,9 @@ impl App {
                         }
                     }
                 },
-                Event::MouseClick(m) if m.button == MouseButton::Left => {
-                    let (nx, ny) = clamp_to_screen(self.program.screen(), m.x, m.y);
+                Event::MouseClick(m) if m.button() == MouseButton::Left => {
+                    let (x, y) = m.position();
+                    let (nx, ny) = clamp_to_screen(self.program.screen(), x, y);
                     self.cx = nx;
                     self.cy = ny;
                 }

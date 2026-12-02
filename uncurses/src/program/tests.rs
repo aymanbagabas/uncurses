@@ -1950,7 +1950,7 @@ fn origin_defaults_to_zero_and_maps_mouse() {
     assert_eq!(program.origin(), Position::ORIGIN);
     let m = Mouse::new(5, 7, MouseButton::Left, KeyModifiers::empty());
     let mapped = program.mouse_to_origin(m);
-    assert_eq!((mapped.x, mapped.y), (5, 7));
+    assert_eq!(mapped, m);
 }
 
 #[test]
@@ -1961,13 +1961,18 @@ fn origin_maps_mouse_relative_to_stored_origin() {
     let mut program = Program::for_test(&buf, (10, 3));
     // Simulate a tracked inline origin three rows down.
     program.origin = Position::new(2, 3);
-    let m = Mouse::new(6, 5, MouseButton::Left, KeyModifiers::empty());
+    let modifiers = KeyModifiers::from_bits_retain(u16::MAX);
+    let m = Mouse::new(6, 5, MouseButton::Right, modifiers);
     let mapped = program.mouse_to_origin(m);
-    assert_eq!((mapped.x, mapped.y), (4, 2));
+    assert_eq!(mapped.position(), (4, 2));
+    assert_eq!(mapped.button(), MouseButton::Right);
+    assert_eq!(mapped.modifiers().bits(), u16::MAX);
     // Clicks above/left of the origin saturate at zero.
-    let above = Mouse::new(1, 1, MouseButton::Left, KeyModifiers::empty());
+    let above = m.with_position((1, 1));
     let mapped = program.mouse_to_origin(above);
-    assert_eq!((mapped.x, mapped.y), (0, 0));
+    assert_eq!(mapped.position(), (0, 0));
+    assert_eq!(mapped.button(), MouseButton::Right);
+    assert_eq!(mapped.modifiers().bits(), u16::MAX);
 }
 
 #[test]
@@ -1989,7 +1994,7 @@ fn alt_screen_origin_is_zero() {
         crate::event::KeyModifiers::empty(),
     );
     let mapped = program.mouse_to_origin(m);
-    assert_eq!((mapped.x, mapped.y), (6, 11));
+    assert_eq!(mapped, m);
 }
 
 #[cfg(unix)]

@@ -31,7 +31,7 @@
 //! ## Gotchas
 //!
 //! The parser cannot tell SGR and SGR-Pixel apart from bytes alone. If mode
-//! 1016 is enabled, treat [`Mouse::x`] and [`Mouse::y`] as pixel offsets until
+//! 1016 is enabled, treat [`Mouse::position`] as pixel offsets until
 //! you convert them. Wheel events do not have matching release events.
 use super::Event;
 use super::key::KeyModifiers;
@@ -84,9 +84,9 @@ pub enum MouseButton {
 /// Mouse-event payload with position, button, and modifier state.
 ///
 /// Coordinates are zero-based; `(0, 0)` is the upper-left corner of the
-/// terminal. In normal mouse modes, `x` and `y` are cell coordinates. When the
-/// application has enabled SGR-Pixel encoding (DEC mode 1016), the same fields
-/// contain pixel offsets instead; call [`mouse_pixel_to_cell`] if cell
+/// terminal. In normal mouse modes, [`position`](Self::position) returns cell
+/// coordinates. When the application enables SGR-Pixel encoding (DEC mode 1016),
+/// it returns pixel offsets instead; call [`mouse_pixel_to_cell`] if cell
 /// coordinates are needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mouse {
@@ -94,16 +94,16 @@ pub struct Mouse {
     ///
     /// Interpreted as a column in normal mouse modes and a pixel offset in
     /// SGR-Pixel mode.
-    pub x: u16,
+    pub(super) x: u16,
     /// Vertical coordinate.
     ///
     /// Interpreted as a row in normal mouse modes and a pixel offset in
     /// SGR-Pixel mode.
-    pub y: u16,
+    pub(super) y: u16,
     /// Button, wheel direction, or no-button marker associated with the event.
-    pub button: MouseButton,
+    pub(super) button: MouseButton,
     /// Keyboard modifiers that were active when the mouse event was reported.
-    pub modifiers: KeyModifiers,
+    pub(super) modifiers: KeyModifiers,
 }
 
 impl Mouse {
@@ -119,6 +119,35 @@ impl Mouse {
             button,
             modifiers,
         }
+    }
+
+    /// Return the zero-based `(x, y)` position.
+    ///
+    /// Ordinary mouse modes report cell coordinates. SGR-Pixel mode reports
+    /// pixel offsets.
+    pub fn position(&self) -> (u16, u16) {
+        (self.x, self.y)
+    }
+
+    /// Return the button, wheel direction, or no-button marker.
+    pub fn button(&self) -> MouseButton {
+        self.button
+    }
+
+    /// Return all supplied modifier bits, including lock states and unknown bits.
+    pub fn modifiers(&self) -> KeyModifiers {
+        self.modifiers
+    }
+
+    /// Replace the position with the supplied zero-based coordinates.
+    ///
+    /// This method stores the supplied coordinates unchanged. The button and
+    /// all modifier bits remain intact. Use the same cell or pixel units as
+    /// the original payload.
+    pub fn with_position(mut self, (x, y): (u16, u16)) -> Self {
+        self.x = x;
+        self.y = y;
+        self
     }
 }
 
@@ -156,7 +185,7 @@ pub fn mouse_pixel_to_cell(
 ///
 /// Format: `CSI < Cb ; Cx ; Cy M` (press) or `CSI < Cb ; Cx ; Cy m` (release).
 /// Coordinates are normalized to be zero-based regardless of encoding; callers
-/// using SGR-Pixel (mode 1016) should treat the resulting `Mouse.x/y` as pixel
+/// using SGR-Pixel (mode 1016) should treat [`Mouse::position`] as pixel
 /// offsets (and use [`mouse_pixel_to_cell`] if cell coordinates are needed).
 pub(crate) fn decode_sgr_mouse(params: Params<'_>, is_release: bool) -> Option<Event> {
     if params.len() < 3 {
@@ -376,9 +405,8 @@ mod tests {
         let event = decode_sgr_mouse(Params::from_raw(b"0;10;20"), false).unwrap();
         match event {
             Event::MouseClick(m) => {
-                assert_eq!(m.button, MouseButton::Left);
-                assert_eq!(m.x, 9);
-                assert_eq!(m.y, 19);
+                assert_eq!(m.button(), MouseButton::Left);
+                assert_eq!(m.position(), (9, 19));
             }
             _ => panic!("Expected MouseClick"),
         }
@@ -395,19 +423,32 @@ mod tests {
         let event = decode_sgr_mouse(Params::from_raw(b"64;1;1"), false).unwrap();
         match event {
             Event::MouseWheel(m) => {
-                assert_eq!(m.button, MouseButton::WheelUp);
+                assert_eq!(m.button(), MouseButton::WheelUp);
             }
             _ => panic!("Expected MouseWheel"),
         }
     }
 
     #[test]
+    fn test_mouse_position_replacement_preserves_payload() {
+        let modifiers = KeyModifiers::from_bits_retain(u16::MAX);
+        let original = Mouse::new(12, 34, MouseButton::Button11, modifiers);
+        let moved = original.with_position((u16::MAX, 0));
+        assert_eq!(original.position(), (12, 34));
+        assert_eq!(moved.position(), (u16::MAX, 0));
+        assert_eq!(moved.button(), MouseButton::Button11);
+        assert_eq!(moved.modifiers().bits(), u16::MAX);
+    }
+
+    #[test]
     fn test_mouse_pixel_to_cell() {
         // 800x600 pixels, 80x24 cells → each cell is 10px wide, 25px tall
-        let m = Mouse::new(100, 200, MouseButton::Left, KeyModifiers::empty());
+        let modifiers = KeyModifiers::from_bits_retain(u16::MAX);
+        let m = Mouse::new(100, 200, MouseButton::Right, modifiers);
         let c = mouse_pixel_to_cell(m, 800, 600, 80, 24);
-        assert_eq!(c.x, 10);
-        assert_eq!(c.y, 8);
+        assert_eq!(c.position(), (10, 8));
+        assert_eq!(c.button(), MouseButton::Right);
+        assert_eq!(c.modifiers().bits(), u16::MAX);
     }
 
     #[test]
@@ -416,9 +457,8 @@ mod tests {
         let event = decode_urxvt_mouse(Params::from_raw(b"32;11;21")).unwrap();
         match event {
             Event::MouseClick(m) => {
-                assert_eq!(m.button, MouseButton::Left);
-                assert_eq!(m.x, 10);
-                assert_eq!(m.y, 20);
+                assert_eq!(m.button(), MouseButton::Left);
+                assert_eq!(m.position(), (10, 20));
             }
             _ => panic!("Expected MouseClick"),
         }
@@ -431,8 +471,7 @@ mod tests {
         assert_eq!(n, 3);
         match event {
             Event::MouseClick(m) => {
-                assert_eq!(m.x, 0);
-                assert_eq!(m.y, 0);
+                assert_eq!(m.position(), (0, 0));
             }
             _ => panic!("Expected MouseClick"),
         }

@@ -427,12 +427,8 @@ where
     /// In fullscreen, the coordinates do not change.
     pub fn mouse_to_origin(&self, mouse: crate::event::Mouse) -> crate::event::Mouse {
         let origin = self.origin();
-        crate::event::Mouse::new(
-            mouse.x.saturating_sub(origin.x),
-            mouse.y.saturating_sub(origin.y),
-            mouse.button,
-            mouse.modifiers,
-        )
+        let (x, y) = mouse.position();
+        mouse.with_position((x.saturating_sub(origin.x), y.saturating_sub(origin.y)))
     }
 
     // --- Capabilities -----------------------------------------------------
