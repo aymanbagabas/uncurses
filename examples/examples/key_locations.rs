@@ -16,9 +16,6 @@ fn main() -> Result<(), uncurses::event::ParseKeyError> {
             parsed == key
         );
     }
-    for spelling in ["left+ctrl", "right+alt", "keypad+0"] {
-        println!("{spelling}: rejected={}", spelling.parse::<Key>().is_err());
-    }
     let enter: Key = "enter".parse()?;
     let keypad_enter: Key = "kpenter".parse()?;
     println!("Exact Enter distinction: {}", enter != keypad_enter);
