@@ -135,14 +135,15 @@ columns and rows. To convert them, you need the window size in pixels. Ask for
 it with `program.request_window_pixel_size()?`, and keep the
 `Event::WindowPixelSize` reply in your own state. Then
 [`mouse_pixel_to_cell`](/api/uncurses/event/fn.mouse_pixel_to_cell.html) scales
-a pixel `Mouse` across the grid:
+a pixel `Mouse` across the grid.
+This current-source fragment stores the text-area pixel dimensions:
 
 ```rust
 use uncurses::event::{Event, mouse_pixel_to_cell};
 use uncurses::layout::Position;
 
 match event {
-    Event::WindowPixelSize { width, height } => window_pixels = Some((width, height)),
+    Event::WindowPixelSize(size) => window_pixels = Some(size.into()),
     Event::MouseClick(m) => {
         let m = match (pixel_mode, window_pixels) {
             (true, Some((pw, ph))) => {

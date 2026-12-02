@@ -22,14 +22,32 @@ use uncurses::ansi::cursor::{
 };
 use uncurses::ansi::mode::Mode;
 use uncurses::ansi::status::write_decrqss;
-use uncurses::ansi::winop::REQUEST_CELL_PIXEL_SIZE;
+use uncurses::ansi::winop::{
+    REQUEST_CELL_PIXEL_SIZE, REQUEST_WINDOW_PIXEL_SIZE, op, write_window_op,
+};
 use uncurses::event::{Event, EventSource, SettingReport};
-use uncurses::terminal::Terminal;
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 
 fn main() -> io::Result<()> {
     // Raw mode so the replies arrive as bytes we can read, not echoed text.
     let mut term = Terminal::stdio();
     term.make_raw()?;
+    let result = query(&term);
+    let restore = term.restore();
+    let lines = result?;
+    restore?;
+
+    if lines.is_empty() {
+        println!("no replies (the terminal may not support these queries)");
+    } else {
+        for line in lines {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+fn query(term: &Terminal<Stdin, Stdout>) -> io::Result<Vec<String>> {
     let mut out = term.output();
     let mut events = EventSource::new(term.input())?;
 
@@ -42,6 +60,8 @@ fn main() -> io::Result<()> {
         write_request_cursor_position(&mut out)?;
     }
     Mode::BACKARROW_KEY.request(&mut out)?;
+    write_window_op(&mut out, op::REQUEST_TEXT_AREA_SIZE, &[])?;
+    out.write_all(REQUEST_WINDOW_PIXEL_SIZE)?;
     out.write_all(REQUEST_CELL_PIXEL_SIZE)?;
     write_decrqss(&mut out, "m")?;
     out.write_all(REQUEST_PRIMARY_DA)?;
@@ -79,8 +99,17 @@ fn main() -> io::Result<()> {
                     }
                     lines.push(line);
                 }
-                Event::CellPixelSize { width, height } => {
-                    lines.push(format!("cell size: {width}x{height} pixels"))
+                Event::WindowCellSize(size) => {
+                    lines.push(format!(
+                        "window size: {} columns x {} rows",
+                        size.width, size.height
+                    ));
+                }
+                Event::WindowPixelSize(size) => {
+                    lines.push(format!("window size: {size} pixels"));
+                }
+                Event::CellPixelSize(size) => {
+                    lines.push(format!("cell size: {size} pixels"));
                 }
                 Event::ModeReport { mode, setting } if mode == Mode::BACKARROW_KEY => {
                     if setting.is_recognized() {
@@ -102,14 +131,5 @@ fn main() -> io::Result<()> {
         }
     }
 
-    term.restore()?;
-
-    if lines.is_empty() {
-        println!("no replies (the terminal may not support these queries)");
-    } else {
-        for line in lines {
-            println!("{line}");
-        }
-    }
-    Ok(())
+    Ok(lines)
 }

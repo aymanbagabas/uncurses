@@ -96,6 +96,7 @@ pub use stream::EventStream;
 
 use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
+use crate::layout::Size;
 use crate::terminal::Winsize;
 
 /// Which system clipboard selection an OSC 52 event refers to.
@@ -310,27 +311,12 @@ pub enum Event {
     /// delivered as `WindowCellSize` / `WindowPixelSize` /
     /// `CellPixelSize` instead.
     Resize(Winsize),
-    /// Reply to a `CSI 18 t` query — window size in cells.
-    WindowCellSize {
-        /// Width in terminal cells.
-        width: u16,
-        /// Height in terminal cells.
-        height: u16,
-    },
-    /// Reply to a `CSI 14 t` query — window size in pixels.
-    WindowPixelSize {
-        /// Width in pixels.
-        width: u16,
-        /// Height in pixels.
-        height: u16,
-    },
-    /// Reply to a `CSI 16 t` query — single-cell size in pixels.
-    CellPixelSize {
-        /// Cell width in pixels.
-        width: u16,
-        /// Cell height in pixels.
-        height: u16,
-    },
+    /// Reply to a `CSI 18 t` query: window size in columns by rows.
+    WindowCellSize(Size),
+    /// Reply to a `CSI 14 t` query: text-area pixel dimensions (width by height).
+    WindowPixelSize(Size),
+    /// Reply to a `CSI 16 t` query: one cell's pixel width by pixel height.
+    CellPixelSize(Size),
 
     // -- Focus / paste -------------------------------------------------------
     /// Focus gained.

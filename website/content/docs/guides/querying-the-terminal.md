@@ -171,6 +171,15 @@ cells (and in pixels, where the platform reports them). When you need a pixel
 size from the terminal, keep the `WindowPixelSize` or `CellPixelSize` event in
 your own state, as shown in [Mouse input]({{< relref "mouse-input.md" >}}).
 
+Each size reply carries a [`Size`](/api/uncurses/layout/struct.Size.html) value.
+`WindowCellSize(size)` reports `size.width` columns by `size.height` rows.
+`WindowPixelSize(size)` reports the text-area pixel dimensions, width by height.
+Window decorations and the scrollbar are outside the text area.
+`CellPixelSize(size)` reports one cell's pixel width and height.
+`Resize(Winsize)` reports a size change with both cell and pixel dimensions.
+Its pixel dimensions are zero when unknown.
+Run `cargo run --example query` to see the three size replies that your terminal supports.
+
 ## Asking one question
 
 `Program` also has `request_*` methods for common queries. Each one sends the
