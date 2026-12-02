@@ -58,9 +58,12 @@ fn format_event(ev: &Event) -> String {
             let mods = format_modifiers(k.modifiers);
             let sep = if mods.is_empty() { "" } else { "+" };
             let kind = if k.repeat { "Repeat" } else { "Key   " };
-            format!("{} {}{}{:?}  text={:?}", kind, mods, sep, k.code, k.text)
+            format!(
+                "{} {}{}{:?}  location={:?}  text={:?}",
+                kind, mods, sep, k.code, k.location, k.text
+            )
         }
-        Event::KeyRelease(k) => format!("Up    {:?}", k.code),
+        Event::KeyRelease(k) => format!("Up    {:?}  location={:?}", k.code, k.location),
         Event::MouseClick(m) => {
             format!("Click {:?} @ ({}, {})", m.button, m.x, m.y)
         }
