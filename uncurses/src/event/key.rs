@@ -569,8 +569,6 @@ impl KeyCode {
 ///
 /// Location prefixes attach to the key name, as in `"leftctrl"`, `"rightalt"`,
 /// `"kp0"`, and `"kpf1"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
-/// Parsing also accepts `"standard+"` to select the standard location explicitly.
-/// Each binding accepts one location; a name such as `"kpenter"` supplies it.
 ///
 /// This is the inverse of [`FromStr`](std::str::FromStr): every string it
 /// produces parses back to an equal `Key`. It renders the structural key
@@ -733,8 +731,6 @@ pub enum ParseKeyError {
     /// Examples include `"ctrl++a"`, `"ctrl+"`, and strings with a leading
     /// separator such as `"+a"`.
     EmptyComponent,
-    /// More than one location was supplied, including a legacy key name.
-    DuplicateLocation,
     /// A modifier token was not recognized.
     ///
     /// The contained string is the exact modifier component that failed to
@@ -758,7 +754,6 @@ impl fmt::Display for ParseKeyError {
         match self {
             Self::Empty => f.write_str("empty key string"),
             Self::EmptyComponent => f.write_str("empty `+`-separated component"),
-            Self::DuplicateLocation => f.write_str("duplicate or conflicting key location"),
             Self::UnknownModifier(s) => write!(f, "unknown modifier: {s:?}"),
             Self::UnknownKey(s) => write!(f, "unknown key name: {s:?}"),
             Self::InvalidFunctionKey(s) => write!(f, "invalid function key: {s:?}"),
@@ -905,12 +900,6 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeyError> {
     })
 }
 
-fn parse_location(token: &str) -> Option<KeyLocation> {
-    token
-        .eq_ignore_ascii_case("standard")
-        .then_some(KeyLocation::Standard)
-}
-
 fn parse_key_identity(token: &str) -> Result<(KeyCode, Option<KeyLocation>), ParseKeyError> {
     for (prefix, location) in [
         ("kp", KeyLocation::Keypad),
@@ -983,19 +972,12 @@ fn parse_key(s: &str) -> Result<(Key, Option<KeyLocation>), ParseKeyError> {
     }
 
     let mut modifiers = KeyModifiers::empty();
-    let mut location = None;
     if !mod_part.is_empty() {
         for tok in mod_part.split('+') {
             if tok.is_empty() {
                 return Err(ParseKeyError::EmptyComponent);
             }
-            if let Some(value) = parse_location(tok) {
-                if location.replace(value).is_some() {
-                    return Err(ParseKeyError::DuplicateLocation);
-                }
-            } else {
-                modifiers |= parse_modifier(tok)?;
-            }
+            modifiers |= parse_modifier(tok)?;
         }
     }
 
@@ -1006,21 +988,12 @@ fn parse_key(s: &str) -> Result<(Key, Option<KeyLocation>), ParseKeyError> {
     // uniform `Tab + SHIFT`.
     if key_part.eq_ignore_ascii_case("backtab") {
         return Ok((
-            Key {
-                location: location.unwrap_or_default(),
-                ..Key::new(KeyCode::Tab, modifiers | KeyModifiers::SHIFT)
-            }
-            .normalized(),
-            location,
+            Key::new(KeyCode::Tab, modifiers | KeyModifiers::SHIFT).normalized(),
+            None,
         ));
     }
 
-    let (code, legacy_location) = parse_key_identity(key_part)?;
-    if let Some(value) = legacy_location
-        && location.replace(value).is_some()
-    {
-        return Err(ParseKeyError::DuplicateLocation);
-    }
+    let (code, location) = parse_key_identity(key_part)?;
     Ok((
         Key {
             location: location.unwrap_or_default(),
@@ -1436,6 +1409,8 @@ mod tests {
     #[test]
     fn location_names_compose_with_modifiers() {
         for (binding, component) in [
+            ("standard+enter", "standard"),
+            ("ctrl+standard+enter", "standard"),
             ("left+ctrl", "left"),
             ("right+alt", "right"),
             ("keypad+0", "keypad"),
@@ -1449,7 +1424,6 @@ mod tests {
             );
         }
         for (binding, canonical) in [
-            ("standard+enter", "enter"),
             ("leftctrl", "leftctrl"),
             ("rightalt", "rightalt"),
             ("kp1", "kp1"),
@@ -1469,22 +1443,7 @@ mod tests {
             assert_eq!(parse(binding), parse(canonical), "{binding}");
         }
         assert_eq!(parse_key("enter").unwrap().1, None);
-        assert_eq!(
-            parse_key("standard+enter").unwrap().1,
-            Some(KeyLocation::Standard)
-        );
         assert_eq!(parse_key("kpenter").unwrap().1, Some(KeyLocation::Keypad));
-        for binding in [
-            "standard+standard+enter",
-            "standard+leftctrl",
-            "standard+kpenter",
-        ] {
-            assert_eq!(
-                binding.parse::<Key>(),
-                Err(ParseKeyError::DuplicateLocation),
-                "{binding}"
-            );
-        }
     }
 
     #[test]
