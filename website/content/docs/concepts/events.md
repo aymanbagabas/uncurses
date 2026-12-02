@@ -56,6 +56,11 @@ Events cover everything the terminal reports, not just keys:
 repeats reported by the terminal. See [keyboard input]({{< relref
 "../guides/keyboard-input.md" >}}) for repeat filters and release reports.
 
+`Key::code` identifies the logical key. Its public `location` field distinguishes
+standard, left, right, and keypad positions when the input identifies them.
+See [key locations]({{< relref "../guides/keyboard-input.md#key-locations" >}})
+for bindings and examples.
+
 ## Reading through Program
 
 Most apps read events from [`Program`]({{< relref "program.md" >}}), because it
