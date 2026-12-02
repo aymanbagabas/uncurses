@@ -144,6 +144,11 @@ pub struct State {
     /// `disable_*` issued before the terminal ever reports is not quietly
     /// undone by the report when it arrives.
     pub(super) chosen: BTreeSet<Mode>,
+    /// Modes selected through [`set_mode`](super::Program::set_mode) and
+    /// [`reset_mode`](super::Program::reset_mode) that have no dedicated
+    /// field above. `true` means set. Teardown resets the set modes, and
+    /// restore writes every selection again.
+    pub(super) modes: BTreeMap<Mode, bool>,
 }
 
 impl Default for State {
@@ -173,6 +178,7 @@ impl Default for State {
             grapheme_clusters: false,
             backspace_mode: false,
             chosen: BTreeSet::new(),
+            modes: BTreeMap::new(),
         }
     }
 }
@@ -225,11 +231,16 @@ impl State {
     /// outside this record. `Some(false)` is an explicit reset. Supported modes
     /// are alternate screen (1049), cursor visibility (25), bracketed paste
     /// (2004), focus (1004), color scheme (2031), visibility reports (2033),
-    /// in-band resize (2048), Unicode core (2027), and Backarrow (67).
+    /// in-band resize (2048), Unicode core (2027), Backarrow (67), and each
+    /// mode selected through [`Program::set_mode`](super::Program::set_mode)
+    /// or [`Program::reset_mode`](super::Program::reset_mode).
     ///
     /// This records application choices and adopted preferences, independently
     /// of the last report in [`Capabilities::mode`].
     pub fn mode(&self, mode: Mode) -> Option<bool> {
+        if let Some(&enabled) = self.modes.get(&mode) {
+            return Some(enabled);
+        }
         if !self.chosen.contains(&mode) {
             return None;
         }

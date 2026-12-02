@@ -44,7 +44,7 @@ pub struct Probe {
     /// Add any other [`Mode`] to query its state. The record keeps each
     /// reply. [`Program::apply_capabilities`] acts only on the modes named
     /// above and leaves all other modes unchanged. Set or reset a mode with
-    /// [`Mode::set`] and [`Mode::reset`] on the screen.
+    /// [`Program::set_mode`] and [`Program::reset_mode`].
     pub modes: Vec<Mode>,
     /// Query the active Kitty keyboard enhancements. Defaults to `true`.
     ///

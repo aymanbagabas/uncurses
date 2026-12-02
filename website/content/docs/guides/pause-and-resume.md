@@ -90,6 +90,14 @@ render properties. `pause` and `finish` tear down exactly those emitted modes.
 `program.hide_cursor()`, `program.enable_mouse(..)`, and the other mode methods
 round trip through pause and resume.
 
+`program.set_mode(mode)` and `program.reset_mode(mode)` change any other ANSI
+or DEC mode and record the choice. `pause` and `finish` reset each mode that
+`set_mode` set. `resume` writes each choice again, both set and reset. A mode
+with a dedicated method uses that method. A mode that the program or the
+renderer owns, such as mouse tracking or synchronized output, returns an
+`InvalidInput` error. The [`set_mode` API](/api/uncurses/program/struct.Program.html#method.set_mode)
+lists these modes.
+
 A render property changed directly through `program.screen_mut()` is different.
 For example, `program.screen_mut().set_fullscreen(true)` only changes how future
 frames are addressed. It emits nothing, so `pause` has no terminal mode to tear

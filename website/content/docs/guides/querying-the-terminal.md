@@ -45,7 +45,8 @@ bytes, then Primary Device Attributes last, and flushes. It returns a
 synchronized output, Unicode core, and in-band resize. Add
 `Mode::BACKARROW_KEY` to query Backarrow mode. Add any other `Mode` to query
 its state. The record keeps each reply, and the program changes only the modes
-it adopts. Requests follow the list order.
+it adopts. To change a mode, call `program.set_mode(mode)` or
+`program.reset_mode(mode)`. Requests follow the list order.
 The separate Kitty keyboard query is enabled by default. Set
 `Probe::kitty_keyboard` to `false` to skip it. Query selection does not change
 mode adoption. `caps.queried_modes()` lists the mode queries the probe sent.

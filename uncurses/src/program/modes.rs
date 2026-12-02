@@ -597,6 +597,100 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
+    /// Set a terminal mode (`SM` or `DECSET`), record the choice, and flush.
+    ///
+    /// [`pause`](Self::pause), Unix `suspend`, and [`finish`](Self::finish)
+    /// reset the mode. [`resume`](Self::resume) sets it again.
+    /// [`State::mode`](super::State::mode) reads the choice.
+    ///
+    /// A mode with a dedicated method uses that method, so the program keeps
+    /// one record for it. These modes are alternate screen (1049), cursor
+    /// visibility (25), bracketed paste (2004), focus (1004), color scheme
+    /// (2031), visibility reports (2033), in-band resize (2048), Unicode core
+    /// (2027), and Backarrow (67).
+    ///
+    /// These modes return [`io::ErrorKind::InvalidInput`] and write nothing:
+    ///
+    /// * The mouse modes (9, 1000 to 1003, 1005, 1006, 1015, and 1016). Use
+    ///   [`enable_mouse`](Self::enable_mouse).
+    /// * Synchronized output (2026). The screen writes it around each frame.
+    ///   Use [`Screen::set_synchronized_output`](crate::screen::Screen::set_synchronized_output).
+    /// * The other alternate screen modes (47 and 1047). Use
+    ///   [`enter_alt_screen`](Self::enter_alt_screen).
+    /// * LNM (ANSI 20). The renderer requires it reset.
+    ///
+    /// The screen draws on the assumption that all other modes keep their
+    /// default values. A mode that changes cursor movement or text placement
+    /// can misplace later frames.
+    ///
+    /// Teardown assumes that each mode starts reset. For a mode that is set
+    /// by default, teardown leaves a reset selection in place. Call
+    /// `set_mode` before `finish` to give it back.
+    pub fn set_mode(&mut self, mode: mode::Mode) -> io::Result<()> {
+        self.select_mode(mode, true)
+    }
+
+    /// Reset a terminal mode (`RM` or `DECRST`), record the choice, and flush.
+    ///
+    /// [`resume`](Self::resume) resets the mode again, because a program
+    /// that runs during a pause can set it. Teardown leaves a reset mode
+    /// unchanged. [`set_mode`](Self::set_mode) describes the modes with
+    /// dedicated methods and the modes that return an error.
+    pub fn reset_mode(&mut self, mode: mode::Mode) -> io::Result<()> {
+        self.select_mode(mode, false)
+    }
+
+    fn select_mode(&mut self, selected: mode::Mode, enabled: bool) -> io::Result<()> {
+        use mode::Mode;
+        let unsupported = |reason: &str| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{selected:?} is managed by Program: {reason}"),
+            ))
+        };
+        match selected {
+            Mode::ALT_SCREEN_SAVE_CURSOR => self.set_alt_screen(enabled),
+            Mode::CURSOR_VISIBLE if enabled => self.show_cursor(),
+            Mode::CURSOR_VISIBLE => self.hide_cursor(),
+            Mode::BRACKETED_PASTE if enabled => self.enable_bracketed_paste(),
+            Mode::BRACKETED_PASTE => self.disable_bracketed_paste(),
+            Mode::FOCUS if enabled => self.enable_focus_events(),
+            Mode::FOCUS => self.disable_focus_events(),
+            Mode::LIGHT_DARK if enabled => self.enable_color_scheme_updates(),
+            Mode::LIGHT_DARK => self.disable_color_scheme_updates(),
+            Mode::VISIBILITY_REPORTS if enabled => self.enable_visibility_reports(),
+            Mode::VISIBILITY_REPORTS => self.disable_visibility_reports(),
+            Mode::IN_BAND_RESIZE if enabled => self.enable_in_band_resize(),
+            Mode::IN_BAND_RESIZE => self.disable_in_band_resize(),
+            Mode::UNICODE_CORE if enabled => self.enable_grapheme_clusters(),
+            Mode::UNICODE_CORE => self.disable_grapheme_clusters(),
+            Mode::BACKARROW_KEY => self.set_backspace_mode(enabled),
+            Mode::MOUSE_X10
+            | Mode::MOUSE_NORMAL
+            | Mode::MOUSE_HIGHLIGHT
+            | Mode::MOUSE_BUTTON
+            | Mode::MOUSE_ANY
+            | Mode::MOUSE_UTF8
+            | Mode::MOUSE_SGR
+            | Mode::MOUSE_URXVT
+            | Mode::MOUSE_SGR_PIXEL => unsupported("use enable_mouse or disable_mouse"),
+            Mode::SYNCHRONIZED_OUTPUT => unsupported("use Screen::set_synchronized_output"),
+            Mode::ALT_SCREEN_LEGACY | Mode::ALT_SCREEN => {
+                unsupported("use enter_alt_screen or exit_alt_screen")
+            }
+            Mode::LINE_FEED_NEW_LINE => unsupported("the renderer requires it reset"),
+            _ => {
+                if enabled {
+                    selected.set(&mut self.screen)?;
+                } else {
+                    selected.reset(&mut self.screen)?;
+                }
+                self.state.modes.insert(selected, enabled);
+                self.screen.flush()
+            }
+        }
+    }
+
     /// Return the decoder's current Backarrow mode (DECBKM).
     ///
     /// Reset (`false`) is the default assumption.
@@ -764,7 +858,8 @@ impl<I: Input, O: Write> Program<I, O> {
     }
 
     /// Stage the teardown of every mode currently held — non-render modes
-    /// (cursor style, mouse, paste, focus, colors, title, …) followed by the
+    /// (cursor style, mouse, paste, focus, modes from
+    /// [`set_mode`](Self::set_mode), colors, title, …) followed by the
     /// render-coupled modes (cursor visibility, alternate screen, Kitty
     /// keyboard, Unicode core) — returning the terminal to a clean baseline
     /// before handing control back to the shell. Preserves the selected
@@ -792,6 +887,9 @@ impl<I: Input, O: Write> Program<I, O> {
         }
         if self.state.in_band_resize {
             mode::Mode::IN_BAND_RESIZE.reset(&mut self.screen)?;
+        }
+        for (&selected, _) in self.state.modes.iter().filter(|&(_, &on)| on) {
+            selected.reset(&mut self.screen)?;
         }
         if self.state.chosen.contains(&mode::Mode::BACKARROW_KEY) {
             self.write_backspace_mode(false)?;
@@ -925,6 +1023,15 @@ impl<I: Input, O: Write> Program<I, O> {
             self.state.visibility_reports,
         )?;
         self.restore_boolean_mode(mode::Mode::IN_BAND_RESIZE, self.state.in_band_resize)?;
+        // Write explicit resets too: a child can set a mode that this
+        // application selected off.
+        for (&selected, &on) in &self.state.modes {
+            if on {
+                selected.set(&mut self.screen)?;
+            } else {
+                selected.reset(&mut self.screen)?;
+            }
+        }
         if self.state.chosen.contains(&mode::Mode::BACKARROW_KEY) {
             self.write_backspace_mode(self.state.backspace_mode)?;
         }
@@ -1102,6 +1209,11 @@ impl<I: Input, O: Write> Program<I, O> {
 
     /// Request a terminal mode's current setting (DECRQM). Reply:
     /// [`Event::ModeReport`](crate::event::Event::ModeReport).
+    ///
+    /// The reply describes the terminal. To change the mode, call
+    /// [`set_mode`](Self::set_mode) or [`reset_mode`](Self::reset_mode).
+    /// [`State::mode`](super::State::mode) reads the selection that the
+    /// program restores after a pause.
     ///
     /// The reply's [`ModeSetting`](crate::ansi::mode::ModeSetting) reports whether
     /// the mode is set, reset, or permanently fixed. A permanently reset mode

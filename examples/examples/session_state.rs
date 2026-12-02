@@ -2,7 +2,10 @@
 //!
 //! Run with `cargo run -p examples --example session_state`.
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
-//! `b` to switch buffers, `r` to request reports, and `q` to exit.
+//! `m` to set or reset a mode with `set_mode` and `reset_mode`, `b` to switch
+//! buffers, `z` to pause and resume, `r` to request reports, and `q` to exit.
+//! The program resets the selected mode on pause and finish, and sets it again
+//! on resume.
 //! The probe selects resize, Backarrow, Sixel, and Kitty keyboard queries. The screen
 //! also shows the mode queries sent and support reported by Primary DA.
 
@@ -16,6 +19,9 @@ use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
+
+/// The mode that `m` sets and resets through the generic helpers.
+const TOGGLED: Mode = Mode::SIXEL_CURSOR_RIGHT;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     program.init_with(ProgramOptions {
@@ -48,10 +54,12 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             Some(_) => "enabled",
         };
         let lines = [
-            "Session state: e enable, d disable, b buffer, r reports, q quit".to_owned(),
+            "Session state: e enable, d disable, m mode, b buffer, z pause, r reports, q quit"
+                .to_owned(),
             format!("buffer: {}", if alternate { "alternate" } else { "normal" }),
             format!("keyboard: {keyboard}"),
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
+            format!("{TOGGLED:?} choice: {:?}", selected.mode(TOGGLED)),
             format!("reported keyboard: {:?}", reports.kitty_keyboard()),
             format!("queried modes: {:?}", reports.queried_modes()),
             format!("reported resize: {:?}", reports.mode(Mode::IN_BAND_RESIZE)),
@@ -109,6 +117,25 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             }) => {
                 program.set_kitty_keyboard(None)?;
                 program.disable_bracketed_paste()?;
+            }
+            Event::KeyPress(Key {
+                code: KeyCode::Char('m'),
+                repeat: false,
+                ..
+            }) => {
+                if program.state().mode(TOGGLED) == Some(true) {
+                    program.reset_mode(TOGGLED)?;
+                } else {
+                    program.set_mode(TOGGLED)?;
+                }
+            }
+            Event::KeyPress(Key {
+                code: KeyCode::Char('z'),
+                repeat: false,
+                ..
+            }) => {
+                program.pause()?;
+                program.resume()?;
             }
             Event::KeyPress(Key {
                 code: KeyCode::Char('b'),

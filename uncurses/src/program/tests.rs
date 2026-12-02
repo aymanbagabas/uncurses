@@ -2695,6 +2695,69 @@ fn restore_reapplies_the_emitted_render_coupled_modes() {
     );
 }
 
+/// Modes without a dedicated method follow the same handoff: teardown resets
+/// the set ones, and restore writes every selection again, including an
+/// explicit reset that a child could undo.
+#[test]
+fn selected_modes_reset_on_teardown_and_return_on_restore() {
+    use crate::ansi::mode::Mode;
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (80, 24));
+
+    buf.borrow_mut().clear();
+    program.set_mode(Mode::SIXEL_CURSOR_RIGHT).unwrap();
+    program.reset_mode(Mode::SIXEL_DISPLAY).unwrap();
+    program.set_mode(Mode::INSERT).unwrap();
+    assert_eq!(written(&buf), "\x1b[?8452h\x1b[?80l\x1b[4h");
+    assert_eq!(program.state().mode(Mode::SIXEL_CURSOR_RIGHT), Some(true));
+    assert_eq!(program.state().mode(Mode::SIXEL_DISPLAY), Some(false));
+
+    buf.borrow_mut().clear();
+    program.reset().unwrap();
+    program.screen_mut().flush().unwrap();
+    let out = written(&buf);
+    assert!(out.contains("\x1b[?8452l"), "left 8452 set: {out:?}");
+    assert!(out.contains("\x1b[4l"), "left IRM set: {out:?}");
+    assert!(!out.contains("\x1b[?80"), "changed a reset mode: {out:?}");
+
+    buf.borrow_mut().clear();
+    program.restore().unwrap();
+    program.screen_mut().flush().unwrap();
+    let out = written(&buf);
+    assert!(out.contains("\x1b[?8452h"), "did not set 8452: {out:?}");
+    assert!(out.contains("\x1b[?80l"), "did not reset 80: {out:?}");
+    assert!(out.contains("\x1b[4h"), "did not set IRM: {out:?}");
+}
+
+/// A mode with a dedicated method keeps one record, and a mode that the
+/// program or renderer owns is refused before any output.
+#[test]
+fn set_mode_uses_dedicated_methods_and_refuses_owned_modes() {
+    use crate::ansi::mode::Mode;
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (80, 24));
+
+    program.set_mode(Mode::BRACKETED_PASTE).unwrap();
+    program.reset_mode(Mode::CURSOR_VISIBLE).unwrap();
+    assert!(program.state.bracketed_paste);
+    assert!(!program.state.cursor_visible);
+    assert!(!program.screen().cursor_visible());
+    assert!(program.state.modes.is_empty());
+
+    buf.borrow_mut().clear();
+    for mode in [
+        Mode::MOUSE_SGR,
+        Mode::SYNCHRONIZED_OUTPUT,
+        Mode::ALT_SCREEN,
+        Mode::LINE_FEED_NEW_LINE,
+    ] {
+        let err = program.set_mode(mode).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{mode:?}");
+    }
+    assert_eq!(written(&buf), "");
+    assert!(program.state.modes.is_empty());
+}
+
 #[test]
 fn grapheme_clusters_enables_the_mode_when_the_terminal_reports_it() {
     let buf = RefCell::new(Vec::new());

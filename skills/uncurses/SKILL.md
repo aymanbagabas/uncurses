@@ -179,6 +179,10 @@ request drops that F3. `caps.record` ignores it during a capability batch.
   `program.decoder_flags()` and `set_decoder_flags(flags)` for runtime changes.
   Those changes preserve options, terminal modes, and already-decoded events.
   Legacy LF defaults to Ctrl+J; `DecoderFlags::LF_IS_ENTER` selects Enter.
+- Use `program.set_mode(mode)` and `program.reset_mode(mode)` for a mode
+  without a dedicated method. Teardown resets each set mode; `resume` writes
+  each choice again. A mode with a dedicated method uses it, and a mode that
+  the program or renderer owns returns `InvalidInput`.
 - Backarrow reports update decoding. `program.set_backspace_mode(bool)` also
   changes the terminal mode and records a choice for teardown and resume.
 - `program.enable_mouse(MouseTracking::empty())?` enables basic button and
