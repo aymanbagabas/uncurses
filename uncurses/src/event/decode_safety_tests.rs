@@ -475,6 +475,38 @@ fn keyboard_protocols_preserve_reported_locations_across_front_doors() {
 }
 
 #[test]
+fn win32_ctrl_release_uses_scan_code_without_prior_state() {
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+    for (scan, location) in [(29, KeyLocation::Left), (0, KeyLocation::Standard)] {
+        let wire = format!("\x1b[17;{scan};0;0;4;1_");
+        assert_key_decoding(
+            wire.as_bytes(),
+            &[Event::KeyRelease(Key {
+                location,
+                ..Key::new(KeyCode::Ctrl, KeyModifiers::CTRL)
+            })],
+        );
+    }
+}
+
+#[test]
+fn win32_alt_release_uses_scan_code_without_prior_state() {
+    use super::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+    for (scan, location) in [(56, KeyLocation::Left), (0, KeyLocation::Standard)] {
+        let wire = format!("\x1b[18;{scan};0;0;1;1_");
+        assert_key_decoding(
+            wire.as_bytes(),
+            &[Event::KeyRelease(Key {
+                location,
+                ..Key::new(KeyCode::Alt, KeyModifiers::ALT)
+            })],
+        );
+    }
+}
+
+#[test]
 fn win32_generic_modifier_releases_keep_the_changed_side() {
     use super::{Key, KeyCode, KeyLocation, KeyModifiers};
 

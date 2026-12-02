@@ -187,7 +187,7 @@ impl Decoder {
         // Modifier keys can lose their direction bit on release; fall back
         // to the previously-recorded control-key state to recover it.
         let prev_cks = state.last_cks;
-        let location = win32_key_location(vk, sc, cks, prev_cks);
+        let location = win32_key_location(vk, sc, kd, cks, prev_cks);
         let mut base_code = win32_vk_to_keycode(vk);
         let mut text: Option<String> = None;
 
@@ -364,7 +364,7 @@ mod vk_consts {
     pub const OEM_7: u16 = 0xde;
 }
 
-fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation {
+fn win32_key_location(vk: u16, sc: u16, down: bool, cks: u32, last_cks: u32) -> KeyLocation {
     use KeyLocation::{Keypad, Left, Right, Standard};
     use vk_consts as v;
     let enhanced = cks & WIN32_ENHANCED_KEY != 0;
@@ -394,9 +394,12 @@ fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation 
             if enhanced || sc == (WIN32_SCAN_E0_PREFIX | scan) {
                 return Right;
             }
-            // A changed side bit also identifies releases when both sides
-            // were held. Retain support for packets without scan information.
-            let changed = (cks ^ last_cks) & (left | right);
+            // Only added bits identify presses; only removed bits identify releases.
+            let changed = if down {
+                cks & !last_cks
+            } else {
+                last_cks & !cks
+            } & (left | right);
             if changed == left {
                 Left
             } else if changed == right {
@@ -404,7 +407,8 @@ fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation 
             } else if sc == scan {
                 Left
             } else {
-                match cks & (left | right) {
+                let held = if down { cks } else { last_cks };
+                match held & (left | right) {
                     bits if bits == left => Left,
                     bits if bits == right => Right,
                     _ => Standard,
