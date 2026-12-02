@@ -8,7 +8,8 @@ both presses and repeats. The `repeat` field identifies repeats reported by
 the terminal. Releases arrive as `Event::KeyRelease`.
 
 The other `Key` fields you usually use are `code` (which key), `modifiers`
-(Ctrl, Alt, Shift, and friends), and the optional `text` it would produce.
+(Ctrl, Alt, Shift, and friends), `location`, and the optional `text` it would
+produce.
 
 {{< callout type="info" >}}
 `Program` owns input and terminal modes. Draw through `program.screen_mut()`,
@@ -102,6 +103,43 @@ if let Event::KeyPress(k) = ev {
     }
 }
 ```
+
+## Key locations
+
+`KeyCode` identifies the logical key. The public `location` field identifies
+its position: `Standard`, `Left`, `Right`, or `Keypad`.
+For example, both Enter keys use `KeyCode::Enter`. The keypad Enter key uses
+`KeyLocation::Keypad`. Both Ctrl keys use `KeyCode::Ctrl`, with `Left` or `Right`.
+
+The decoder records a location when the input protocol identifies it.
+`Standard` also covers input that leaves the location unspecified.
+
+General bindings, such as `"enter"` and `"ctrl+c"`, match at any location.
+Use `"kpenter"` or `"rightctrl"` to select a location.
+Location prefixes attach to the key name: `"leftctrl"`,
+`"rightalt"`, and `"kp0"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
+Explicit location bindings compare the key identity, even when associated text
+spells the binding.
+Check `key.location == KeyLocation::Standard` to select the standard location.
+
+```rust
+use uncurses::event::{Key, KeyCode, KeyLocation, KeyModifiers};
+
+let enter = Key::new(KeyCode::Enter, KeyModifiers::empty());
+let mut keypad_enter = enter.clone();
+keypad_enter.location = KeyLocation::Keypad;
+
+assert!(keypad_enter.matches("enter"));
+assert!(keypad_enter.matches("kpenter"));
+assert!(!enter.matches("kpenter"));
+assert_eq!(enter.location, KeyLocation::Standard);
+assert_ne!(enter, keypad_enter);
+```
+
+Equality and hashing include the code, location, and modifiers, with lock bits
+excluded. Text, alternate key values, and repeat status are event metadata.
+Run `cargo run --example key_locations` for a terminal-independent example.
+Use `keylog` to inspect locations reported by your terminal.
 
 ## Change legacy key decoding at runtime
 

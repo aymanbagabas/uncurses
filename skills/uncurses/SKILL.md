@@ -166,8 +166,12 @@ request drops that F3. `caps.record` ignores it during a capability batch.
 - Match the space bar with `KeyCode::Space`. Enter, Tab, and Backspace also
   use named variants. Legacy decoder flags control ambiguous input.
 - Prefer `key.matches("ctrl+c")` or `key.matches_any(["esc", "ctrl+c"])`.
-  These check typed text first, then parsed key identity.
-  Equality and hashing use the code and modifiers, with lock modifiers excluded.
+  General bindings check typed text, then key identity at any location.
+  Explicit locations, such as `"kpenter"` or `"rightctrl"`, require exact identity.
+  Equality and hashing use the code, location, and modifiers, with lock bits excluded.
+- Read the public `key.location` field for `Standard`, `Left`, `Right`, or `Keypad`.
+  Keypad Enter uses `KeyCode::Enter`; both Ctrl keys use `KeyCode::Ctrl`.
+  `Standard` also covers input that leaves the location unspecified.
 - For text entry, read `key.text`. Display formats a key binding, such as
   `"space"`. `key.char()` reads the code's character, including a space for
   `KeyCode::Space`; use `text` for the produced glyph.

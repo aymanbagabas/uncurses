@@ -30,8 +30,9 @@
 //! [`Key`] equality and hashing use the code, location, and binding modifiers. Text,
 //! repeat status, alternate-key metadata, and lock-state bits are ignored.
 //! Bindings stay stable across terminal protocols and keyboard latch states.
-//! [`Key::matches`] first checks exact produced text, then parses the pattern as a
-//! key string such as `"ctrl+c"`, `"shift+f1"`, or `"alt+plus"`.
+//! [`Key::matches`] accepts bindings such as `"ctrl+c"` or `"alt+plus"` at any
+//! location. Explicit location spellings such as `"kpenter"` or `"rightctrl"`
+//! require that location. General bindings also match exact produced text.
 //!
 //! ## Gotchas
 //!
@@ -224,7 +225,12 @@ impl Key {
 
     /// Test whether this key matches a string pattern.
     ///
-    /// Matching is two-tier:
+    /// A pattern with an explicit location compares exact key identity.
+    /// For example, `"kpenter"` requires keypad Enter, and `"rightctrl"` requires
+    /// right Ctrl. Check [`location`](Self::location) to require a standard key.
+    /// Modifier chords combine with location names: `"ctrl+kpenter"`.
+    ///
+    /// A pattern without an explicit location matches in two steps:
     ///
     /// 1. If this key carries a [`text`](Self::text) value and it
     ///    equals `pattern` byte-for-byte, the match succeeds. Lets
@@ -237,7 +243,9 @@ impl Key {
     /// 2. Otherwise, `pattern` is parsed as a [`Key`] with the same
     ///    grammar as [`FromStr`](std::str::FromStr) (for example
     ///    `"ctrl+c"`, `"shift+f1"`, `"alt+plus"`) and compared with
-    ///    [`PartialEq`]. Lock state (`CapsLock`, `NumLock`,
+    ///    [`PartialEq`], except that location is ignored. Thus `"enter"`
+    ///    accepts standard and keypad Enter, and `"ctrl"` accepts either Ctrl.
+    ///    Lock state (`CapsLock`, `NumLock`,
     ///    `ScrollLock`) is ignored by `==`, so step 2 is layout-
     ///    sensitive but lock-insensitive. Matching is otherwise
     ///    case-sensitive — `"g"` and `"G"` are distinct (`"G"` is a
@@ -261,12 +269,19 @@ impl Key {
     /// assert!(!big_g.matches("g"));
     /// ```
     pub fn matches(&self, pattern: &str) -> bool {
+        let parsed = parse_key(pattern);
+        if let Ok((key, Some(_))) = &parsed {
+            return self == key;
+        }
         if let Some(text) = self.text.as_deref()
             && text == pattern
         {
             return true;
         }
-        pattern.parse::<Key>().is_ok_and(|p| *self == p)
+        parsed.is_ok_and(|(mut key, _)| {
+            key.location = self.location;
+            *self == key
+        })
     }
 
     /// Test whether this key matches any pattern in the iterator.
@@ -2105,6 +2120,59 @@ mod tests {
     }
 
     #[test]
+    fn matches_general_bindings_ignore_location() {
+        for pattern in ["enter", "left", "begin", "ctrl+1", "alt+plus", "ctrl"] {
+            for location in [
+                KeyLocation::Standard,
+                KeyLocation::Left,
+                KeyLocation::Right,
+                KeyLocation::Keypad,
+            ] {
+                let mut key = parse(pattern);
+                key.location = location;
+                assert!(key.matches(pattern), "{pattern}: {location:?}");
+            }
+        }
+        let digit = Key {
+            location: KeyLocation::Keypad,
+            ..Key::new(KeyCode::Char('1'), KeyModifiers::CTRL)
+        };
+        assert!(digit.matches("ctrl+1"));
+        assert!(!digit.matches("1"));
+        assert!(!digit.matches("alt+1"));
+        assert!(!digit.matches("ctrl+shift+1"));
+    }
+
+    #[test]
+    fn matches_explicit_location_requires_exact_identity() {
+        let keypad = parse("ctrl+kpenter");
+        assert!(keypad.matches("ctrl+kpenter"));
+        assert!(!keypad.matches("ctrl+keypad+enter"));
+        assert!(keypad.matches_any(["rightctrl", "ctrl+kpenter"]));
+        assert!(!keypad.matches("ctrl+standard+enter"));
+        assert!(!keypad.matches("kpenter"));
+        let standard = parse("enter");
+        assert!(!standard.matches("standard+enter"));
+        assert!(!standard.matches("kpenter"));
+        let right = parse("rightctrl");
+        assert!(right.matches("ctrl"));
+        assert!(right.matches("rightctrl"));
+        assert!(!right.matches("right+ctrl"));
+        assert!(!right.matches("leftctrl"));
+
+        for mut key in [
+            Key::new(KeyCode::Enter, KeyModifiers::empty()),
+            Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::Char('x'), KeyModifiers::empty())
+            },
+        ] {
+            key.text = Some("kpenter".into());
+            assert!(!key.matches("kpenter"));
+        }
+    }
+
+    #[test]
     fn matches_modifier_combo() {
         let k = Key::new(KeyCode::Char('c'), KeyModifiers::CTRL).normalized();
         assert!(k.matches("ctrl+c"));
@@ -2120,9 +2188,6 @@ mod tests {
             assert!(k.matches("shift+f5"));
             assert!(!k.matches("f5"));
         }
-        assert!(parse("kpenter").matches("kpenter"));
-        assert!(!parse("kpenter").matches("enter"));
-        assert!(!parse("rightctrl").matches("ctrl"));
     }
 
     #[test]
@@ -2221,8 +2286,12 @@ mod tests {
     fn matches_text_first_handles_layout_glyph() {
         // shift+/ produces "?" on a US layout.
         let mut shift_slash = Key::new(KeyCode::Char('/'), KeyModifiers::SHIFT).normalized();
+        shift_slash.location = KeyLocation::Keypad;
         shift_slash.text = Some("?".to_string());
         assert!(shift_slash.matches("?"));
         assert!(shift_slash.matches("shift+/"));
+        assert!(!shift_slash.matches("kp?"));
+        assert!(!shift_slash.matches("ctrl+?"));
+        assert_ne!(shift_slash, parse("shift+/"));
     }
 }
