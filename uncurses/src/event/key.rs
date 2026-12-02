@@ -17,16 +17,17 @@
 //! ## Key types
 //!
 //! * [`KeyCode`] identifies the logical key: a character, navigation key,
-//!   function key, keypad key, media key, or modifier key.
+//!   function key, media key, or modifier key.
+//! * [`KeyLocation`] records a reported side or keypad location.
 //! * [`KeyModifiers`] separates binding modifiers (`Ctrl`, `Alt`, `Shift`,
 //!   `Super`, `Hyper`, `Meta`) from lock states.
-//! * [`Key`] combines a code and modifiers with optional text metadata supplied
-//!   by richer keyboard protocols.
+//! * [`Key`] combines a code, location, and modifiers with optional text metadata.
+//!   Public fields expose its identity and metadata.
 //! * [`ParseKeyError`] reports why a user-facing binding string did not parse.
 //!
 //! ## Matching and display
 //!
-//! [`Key`] equality and hashing use only the code plus binding modifiers. Text,
+//! [`Key`] equality and hashing use the code, location, and binding modifiers. Text,
 //! repeat status, alternate-key metadata, and lock-state bits are ignored.
 //! Bindings stay stable across terminal protocols and keyboard latch states.
 //! [`Key::matches`] first checks exact produced text, then parses the pattern as a
@@ -94,19 +95,31 @@ bitflags! {
     }
 }
 
+/// The reported location of a key.
+///
+/// Location is independent of the logical [`KeyCode`]. Protocols that do not
+/// report a location use [`Standard`](Self::Standard).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum KeyLocation {
+    /// The standard location, or a location that the input does not report.
+    ///
+    /// This value does not guarantee a physical position.
+    #[default]
+    Standard,
+    /// The left member of a key pair.
+    Left,
+    /// The right member of a key pair.
+    Right,
+    /// A key on the numeric keypad.
+    Keypad,
+}
+
 /// A key event.
 ///
-/// Equality and hashing intentionally consider only [`code`](Self::code)
-/// and the *binding* portion of [`modifiers`](Self::modifiers): two
-/// keys representing the same press compare equal regardless of
-/// whether informational fields ([`repeat`](Self::repeat), [`text`](Self::text),
-/// [`shifted_key`](Self::shifted_key), [`base_key`](Self::base_key))
-/// were populated by the producing decoder, and regardless of lock
-/// state ([`CAPS_LOCK`](KeyModifiers::CAPS_LOCK),
-/// [`NUM_LOCK`](KeyModifiers::NUM_LOCK),
-/// [`SCROLL_LOCK`](KeyModifiers::SCROLL_LOCK)). This makes `Key` safe
-/// to use as a `HashMap` key for binding lookups across decoder paths
-/// and across keyboard latch states.
+/// Equality and hashing use the logical [`code`](Self::code), reported
+/// [`location`](Self::location), and [`modifiers`](Self::modifiers) other than
+/// [`lock states`](KeyModifiers::LOCK_MASK). They ignore repeat status,
+/// associated text, and alternate layout metadata.
 ///
 /// For string-based binding matching that additionally folds letter
 /// case and consults [`text`](Self::text) for layout-specific glyphs,
@@ -115,6 +128,8 @@ bitflags! {
 pub struct Key {
     /// The key code (which key was pressed).
     pub code: KeyCode,
+    /// The reported key location.
+    pub location: KeyLocation,
     /// Active modifiers.
     pub modifiers: KeyModifiers,
     /// Whether the input protocol identifies this press as an auto-repeat.
@@ -146,6 +161,7 @@ pub struct Key {
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         self.code == other.code
+            && self.location == other.location
             && self.modifiers.difference(KeyModifiers::LOCK_MASK)
                 == other.modifiers.difference(KeyModifiers::LOCK_MASK)
     }
@@ -156,6 +172,7 @@ impl Eq for Key {}
 impl std::hash::Hash for Key {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.code.hash(state);
+        self.location.hash(state);
         self.modifiers
             .difference(KeyModifiers::LOCK_MASK)
             .hash(state);
@@ -167,7 +184,9 @@ impl Key {
     ///
     /// This is a transparent constructor: no canonicalization is
     /// performed. Optional fields (`text`, `shifted_key`, `base_key`)
-    /// start empty, and [`repeat`](Self::repeat) starts `false`.
+    /// start empty, [`repeat`](Self::repeat) starts `false`, and
+    /// [`location`](Self::location) starts [`KeyLocation::Standard`].
+    /// All supplied modifier bits remain intact.
     /// Decoder paths populate the optional fields as
     /// needed and then chain [`Key::normalized`] (or call
     /// [`Key::normalize`] in place) to apply the canonical identity
@@ -175,6 +194,7 @@ impl Key {
     pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Self {
             code,
+            location: KeyLocation::Standard,
             modifiers,
             repeat: false,
             text: None,
@@ -287,6 +307,9 @@ impl Key {
     ///   a Shift press).
     /// - Printable text auto-population when `text` is empty and the
     ///   modifier set is a subset of `SHIFT | CAPS_LOCK | NUM_LOCK`.
+    ///
+    /// These rules apply to printable keypad characters too. Normalization
+    /// preserves location, repeat metadata, and supplied text and layout values.
     pub fn normalize(&mut self) {
         // Case folding for printable Char codes.
         if let KeyCode::Char(c) = self.code {
@@ -373,7 +396,7 @@ impl Key {
 /// Logical identity of a key, before modifiers are considered.
 ///
 /// `KeyCode` is intentionally broader than printable text: it covers named
-/// navigation/editing keys, keypad keys, media keys, and the richer modifier-key
+/// navigation/editing keys, media keys, and modifier-key
 /// identities reported by modern keyboard protocols. Combine it with
 /// [`KeyModifiers`] in a [`Key`] to represent a full key event.
 ///
@@ -413,6 +436,8 @@ pub enum KeyCode {
     Home,
     /// End key.
     End,
+    /// Begin key.
+    Begin,
     /// Page Up key.
     PageUp,
     /// Page Down key.
@@ -454,65 +479,6 @@ pub enum KeyCode {
     Pause,
     /// Menu key.
     Menu,
-    // Keypad
-    /// Keypad Enter key.
-    KpEnter,
-    /// Keypad Add key.
-    KpAdd,
-    /// Keypad Subtract key.
-    KpSubtract,
-    /// Keypad Multiply key.
-    KpMultiply,
-    /// Keypad Divide key.
-    KpDivide,
-    /// Keypad Decimal key.
-    KpDecimal,
-    /// Keypad Equal key.
-    KpEqual,
-    /// Keypad Separator key.
-    KpSeparator,
-    /// Keypad Left key.
-    KpLeft,
-    /// Keypad Right key.
-    KpRight,
-    /// Keypad Up key.
-    KpUp,
-    /// Keypad Down key.
-    KpDown,
-    /// Keypad Page Up key.
-    KpPageUp,
-    /// Keypad Page Down key.
-    KpPageDown,
-    /// Keypad Home key.
-    KpHome,
-    /// Keypad End key.
-    KpEnd,
-    /// Keypad Insert key.
-    KpInsert,
-    /// Keypad Delete key.
-    KpDelete,
-    /// Keypad Begin key.
-    KpBegin,
-    /// Keypad 0 key.
-    Kp0,
-    /// Keypad 1 key.
-    Kp1,
-    /// Keypad 2 key.
-    Kp2,
-    /// Keypad 3 key.
-    Kp3,
-    /// Keypad 4 key.
-    Kp4,
-    /// Keypad 5 key.
-    Kp5,
-    /// Keypad 6 key.
-    Kp6,
-    /// Keypad 7 key.
-    Kp7,
-    /// Keypad 8 key.
-    Kp8,
-    /// Keypad 9 key.
-    Kp9,
     // Media
     /// Media Play key.
     MediaPlay,
@@ -541,30 +507,18 @@ pub enum KeyCode {
     /// Volume Mute key.
     VolumeMute,
     // Modifier keys (reported with Kitty protocol)
-    /// Left Shift key.
-    LeftShift,
-    /// Right Shift key.
-    RightShift,
-    /// Left Control key.
-    LeftCtrl,
-    /// Right Control key.
-    RightCtrl,
-    /// Left Alt key.
-    LeftAlt,
-    /// Right Alt key.
-    RightAlt,
-    /// Left Super key.
-    LeftSuper,
-    /// Right Super key.
-    RightSuper,
-    /// Left Hyper key.
-    LeftHyper,
-    /// Right Hyper key.
-    RightHyper,
-    /// Left Meta key.
-    LeftMeta,
-    /// Right Meta key.
-    RightMeta,
+    /// Shift key.
+    Shift,
+    /// Control key.
+    Ctrl,
+    /// Alt key.
+    Alt,
+    /// Super key.
+    Super,
+    /// Hyper key.
+    Hyper,
+    /// Meta key.
+    Meta,
     /// ISO Level 3 Shift (typically AltGr).
     IsoLevel3Shift,
     /// ISO Level 5 Shift.
@@ -597,6 +551,9 @@ impl KeyCode {
 /// Formats the key as its canonical binding spelling: a modifier prefix
 /// (`ctrl+`, `alt+`, `shift+`, `super+`, `hyper+`, `meta+`) followed by the
 /// [`KeyCode`] name, for example `"ctrl+c"`, `"shift+f1"`, or `"space"`.
+///
+/// Location prefixes attach to the key name, as in `"leftctrl"`, `"rightalt"`,
+/// `"kp0"`, and `"kpf1"`. Modifier chords use `"+"`, as in `"ctrl+kp0"`.
 ///
 /// This is the inverse of [`FromStr`](std::str::FromStr): every string it
 /// produces parses back to an equal `Key`. It renders the structural key
@@ -636,7 +593,59 @@ impl fmt::Display for Key {
             f.write_str("meta+")?;
         }
 
-        match self.code {
+        if self.location == KeyLocation::Keypad
+            && let Some(name) = keypad_name(self.code)
+        {
+            return f.write_str(name);
+        }
+        match self.location {
+            KeyLocation::Standard => {}
+            KeyLocation::Left => f.write_str("left")?,
+            KeyLocation::Right => f.write_str("right")?,
+            KeyLocation::Keypad => f.write_str("kp")?,
+        }
+        self.code.fmt(f)
+    }
+}
+
+fn keypad_name(code: KeyCode) -> Option<&'static str> {
+    Some(match code {
+        KeyCode::Enter => "kpenter",
+        KeyCode::Char('+') => "kpadd",
+        KeyCode::Char('-') => "kpsubtract",
+        KeyCode::Char('*') => "kpmultiply",
+        KeyCode::Char('/') => "kpdivide",
+        KeyCode::Char('.') => "kpdecimal",
+        KeyCode::Char('=') => "kpequal",
+        KeyCode::Char(',') => "kpseparator",
+        KeyCode::Left => "kpleft",
+        KeyCode::Right => "kpright",
+        KeyCode::Up => "kpup",
+        KeyCode::Down => "kpdown",
+        KeyCode::PageUp => "kppageup",
+        KeyCode::PageDown => "kppagedown",
+        KeyCode::Home => "kphome",
+        KeyCode::End => "kpend",
+        KeyCode::Insert => "kpinsert",
+        KeyCode::Delete => "kpdelete",
+        KeyCode::Begin => "kpbegin",
+        KeyCode::Char('0') => "kp0",
+        KeyCode::Char('1') => "kp1",
+        KeyCode::Char('2') => "kp2",
+        KeyCode::Char('3') => "kp3",
+        KeyCode::Char('4') => "kp4",
+        KeyCode::Char('5') => "kp5",
+        KeyCode::Char('6') => "kp6",
+        KeyCode::Char('7') => "kp7",
+        KeyCode::Char('8') => "kp8",
+        KeyCode::Char('9') => "kp9",
+        _ => return None,
+    })
+}
+
+impl fmt::Display for KeyCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
             KeyCode::Char('+') => f.write_str("plus"),
             KeyCode::Char('-') => f.write_str("minus"),
             KeyCode::Char('=') => f.write_str("equals"),
@@ -648,6 +657,7 @@ impl fmt::Display for Key {
             KeyCode::Right => f.write_str("right"),
             KeyCode::Home => f.write_str("home"),
             KeyCode::End => f.write_str("end"),
+            KeyCode::Begin => f.write_str("begin"),
             KeyCode::Find => f.write_str("find"),
             KeyCode::Select => f.write_str("select"),
             KeyCode::PageUp => f.write_str("pageup"),
@@ -665,36 +675,6 @@ impl fmt::Display for Key {
             KeyCode::PrintScreen => f.write_str("printscreen"),
             KeyCode::Pause => f.write_str("pause"),
             KeyCode::Menu => f.write_str("menu"),
-            // Keypad
-            KeyCode::KpEnter => f.write_str("kpenter"),
-            KeyCode::KpAdd => f.write_str("kpadd"),
-            KeyCode::KpSubtract => f.write_str("kpsubtract"),
-            KeyCode::KpMultiply => f.write_str("kpmultiply"),
-            KeyCode::KpDivide => f.write_str("kpdivide"),
-            KeyCode::KpDecimal => f.write_str("kpdecimal"),
-            KeyCode::KpEqual => f.write_str("kpequal"),
-            KeyCode::KpSeparator => f.write_str("kpseparator"),
-            KeyCode::KpLeft => f.write_str("kpleft"),
-            KeyCode::KpRight => f.write_str("kpright"),
-            KeyCode::KpUp => f.write_str("kpup"),
-            KeyCode::KpDown => f.write_str("kpdown"),
-            KeyCode::KpPageUp => f.write_str("kppageup"),
-            KeyCode::KpPageDown => f.write_str("kppagedown"),
-            KeyCode::KpHome => f.write_str("kphome"),
-            KeyCode::KpEnd => f.write_str("kpend"),
-            KeyCode::KpInsert => f.write_str("kpinsert"),
-            KeyCode::KpDelete => f.write_str("kpdelete"),
-            KeyCode::KpBegin => f.write_str("kpbegin"),
-            KeyCode::Kp0 => f.write_str("kp0"),
-            KeyCode::Kp1 => f.write_str("kp1"),
-            KeyCode::Kp2 => f.write_str("kp2"),
-            KeyCode::Kp3 => f.write_str("kp3"),
-            KeyCode::Kp4 => f.write_str("kp4"),
-            KeyCode::Kp5 => f.write_str("kp5"),
-            KeyCode::Kp6 => f.write_str("kp6"),
-            KeyCode::Kp7 => f.write_str("kp7"),
-            KeyCode::Kp8 => f.write_str("kp8"),
-            KeyCode::Kp9 => f.write_str("kp9"),
             // Media
             KeyCode::MediaPlay => f.write_str("mediaplay"),
             KeyCode::MediaPause => f.write_str("mediapause"),
@@ -710,39 +690,15 @@ impl fmt::Display for Key {
             KeyCode::VolumeDown => f.write_str("volumedown"),
             KeyCode::VolumeMute => f.write_str("volumemute"),
             // Modifier keys
-            KeyCode::LeftShift => f.write_str("leftshift"),
-            KeyCode::RightShift => f.write_str("rightshift"),
-            KeyCode::LeftCtrl => f.write_str("leftctrl"),
-            KeyCode::RightCtrl => f.write_str("rightctrl"),
-            KeyCode::LeftAlt => f.write_str("leftalt"),
-            KeyCode::RightAlt => f.write_str("rightalt"),
-            KeyCode::LeftSuper => f.write_str("leftsuper"),
-            KeyCode::RightSuper => f.write_str("rightsuper"),
-            KeyCode::LeftHyper => f.write_str("lefthyper"),
-            KeyCode::RightHyper => f.write_str("righthyper"),
-            KeyCode::LeftMeta => f.write_str("leftmeta"),
-            KeyCode::RightMeta => f.write_str("rightmeta"),
+            KeyCode::Shift => f.write_str("shift"),
+            KeyCode::Ctrl => f.write_str("ctrl"),
+            KeyCode::Alt => f.write_str("alt"),
+            KeyCode::Super => f.write_str("super"),
+            KeyCode::Hyper => f.write_str("hyper"),
+            KeyCode::Meta => f.write_str("meta"),
             KeyCode::IsoLevel3Shift => f.write_str("isolevel3shift"),
             KeyCode::IsoLevel5Shift => f.write_str("isolevel5shift"),
         }
-    }
-}
-
-impl fmt::Display for KeyCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Delegate to Key display with no modifiers
-        write!(
-            f,
-            "{}",
-            Key {
-                code: *self,
-                modifiers: KeyModifiers::empty(),
-                repeat: false,
-                text: None,
-                shifted_key: None,
-                base_key: None,
-            }
-        )
     }
 }
 
@@ -874,6 +830,7 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeyError> {
         "right" => KeyCode::Right,
         "home" => KeyCode::Home,
         "end" => KeyCode::End,
+        "begin" => KeyCode::Begin,
         "find" => KeyCode::Find,
         "select" => KeyCode::Select,
         "pgup" | "pageup" => KeyCode::PageUp,
@@ -901,36 +858,6 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeyError> {
         "plus" => KeyCode::Char('+'),
         "minus" | "dash" | "hyphen" => KeyCode::Char('-'),
         "equals" | "equal" => KeyCode::Char('='),
-        // Keypad
-        "kpenter" => KeyCode::KpEnter,
-        "kpadd" => KeyCode::KpAdd,
-        "kpsubtract" => KeyCode::KpSubtract,
-        "kpmultiply" => KeyCode::KpMultiply,
-        "kpdivide" => KeyCode::KpDivide,
-        "kpdecimal" => KeyCode::KpDecimal,
-        "kpequal" => KeyCode::KpEqual,
-        "kpseparator" => KeyCode::KpSeparator,
-        "kpleft" => KeyCode::KpLeft,
-        "kpright" => KeyCode::KpRight,
-        "kpup" => KeyCode::KpUp,
-        "kpdown" => KeyCode::KpDown,
-        "kppgup" | "kppageup" => KeyCode::KpPageUp,
-        "kppgdn" | "kppgdown" | "kppagedown" => KeyCode::KpPageDown,
-        "kphome" => KeyCode::KpHome,
-        "kpend" => KeyCode::KpEnd,
-        "kpinsert" => KeyCode::KpInsert,
-        "kpdelete" => KeyCode::KpDelete,
-        "kpbegin" => KeyCode::KpBegin,
-        "kp0" => KeyCode::Kp0,
-        "kp1" => KeyCode::Kp1,
-        "kp2" => KeyCode::Kp2,
-        "kp3" => KeyCode::Kp3,
-        "kp4" => KeyCode::Kp4,
-        "kp5" => KeyCode::Kp5,
-        "kp6" => KeyCode::Kp6,
-        "kp7" => KeyCode::Kp7,
-        "kp8" => KeyCode::Kp8,
-        "kp9" => KeyCode::Kp9,
         // Media
         "mediaplay" => KeyCode::MediaPlay,
         "mediapause" => KeyCode::MediaPause,
@@ -946,86 +873,127 @@ fn parse_key_code(token: &str) -> Result<KeyCode, ParseKeyError> {
         "volumedown" => KeyCode::VolumeDown,
         "volumemute" => KeyCode::VolumeMute,
         // Modifier keys
-        "leftshift" => KeyCode::LeftShift,
-        "rightshift" => KeyCode::RightShift,
-        "leftctrl" => KeyCode::LeftCtrl,
-        "rightctrl" => KeyCode::RightCtrl,
-        "leftalt" => KeyCode::LeftAlt,
-        "rightalt" => KeyCode::RightAlt,
-        "leftsuper" => KeyCode::LeftSuper,
-        "rightsuper" => KeyCode::RightSuper,
-        "lefthyper" => KeyCode::LeftHyper,
-        "righthyper" => KeyCode::RightHyper,
-        "leftmeta" => KeyCode::LeftMeta,
-        "rightmeta" => KeyCode::RightMeta,
+        "shift" => KeyCode::Shift,
+        "ctrl" | "control" => KeyCode::Ctrl,
+        "alt" | "opt" | "option" => KeyCode::Alt,
+        "super" | "win" | "cmd" | "command" => KeyCode::Super,
+        "hyper" => KeyCode::Hyper,
+        "meta" => KeyCode::Meta,
         "isolevel3shift" => KeyCode::IsoLevel3Shift,
         "isolevel5shift" => KeyCode::IsoLevel5Shift,
         _ => return Err(ParseKeyError::UnknownKey(token.to_string())),
     })
 }
 
+fn parse_key_identity(token: &str) -> Result<(KeyCode, Option<KeyLocation>), ParseKeyError> {
+    for (prefix, location) in [
+        ("kp", KeyLocation::Keypad),
+        ("left", KeyLocation::Left),
+        ("right", KeyLocation::Right),
+    ] {
+        if token
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        {
+            let suffix = &token[prefix.len()..];
+            let code = if location == KeyLocation::Keypad {
+                match suffix.to_ascii_lowercase().as_str() {
+                    "add" => Ok(KeyCode::Char('+')),
+                    "subtract" => Ok(KeyCode::Char('-')),
+                    "multiply" => Ok(KeyCode::Char('*')),
+                    "divide" => Ok(KeyCode::Char('/')),
+                    "decimal" => Ok(KeyCode::Char('.')),
+                    "separator" => Ok(KeyCode::Char(',')),
+                    _ => parse_key_code(suffix),
+                }
+            } else {
+                parse_key_code(suffix)
+            };
+            if let Ok(code) = code {
+                return Ok((code, Some(location)));
+            }
+        }
+    }
+    parse_key_code(token).map(|code| (code, None))
+}
+
+// Keep explicit location separate from the default for binding consumers.
+fn parse_key(s: &str) -> Result<(Key, Option<KeyLocation>), ParseKeyError> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(ParseKeyError::Empty);
+    }
+
+    // Single-character input: treat as a literal key with no
+    // modifiers. This lets `+`, `-`, and any other single character
+    // round-trip cleanly without being misread as a `+`-separator.
+    if s.chars().nth(1).is_none() {
+        let code = parse_key_code(s)?;
+        return Ok((Key::new(code, KeyModifiers::empty()).normalized(), None));
+    }
+
+    // Split on the last `+` to separate modifiers from the key.
+    // The literal `+` key is spelled `plus` in Display output, but
+    // forms like `ctrl++` are also accepted: a trailing `++` means
+    // "the `+` key, with the preceding `+` as separator". A single
+    // trailing `+` with no preceding `+` is a dangling separator.
+    // A leading `+` (e.g. `"+a"`) is also a dangling separator
+    // since there is no modifier before it.
+    let (mod_part, key_part) = if let Some(head) = s.strip_suffix('+') {
+        match head.strip_suffix('+') {
+            Some(mods) => (mods, "+"),
+            None => return Err(ParseKeyError::EmptyComponent),
+        }
+    } else {
+        match s.rsplit_once('+') {
+            Some(("", _)) => return Err(ParseKeyError::EmptyComponent),
+            Some(parts) => parts,
+            None => ("", s),
+        }
+    };
+
+    if key_part.is_empty() {
+        return Err(ParseKeyError::EmptyComponent);
+    }
+
+    let mut modifiers = KeyModifiers::empty();
+    if !mod_part.is_empty() {
+        for tok in mod_part.split('+') {
+            if tok.is_empty() {
+                return Err(ParseKeyError::EmptyComponent);
+            }
+            modifiers |= parse_modifier(tok)?;
+        }
+    }
+
+    // `backtab` is a legacy spelling for `shift+tab`. Accept it as
+    // a key-part alias (also when combined with other modifiers,
+    // e.g. `alt+backtab`) even though there is no
+    // `KeyCode::BackTab` variant; the canonical form is the
+    // uniform `Tab + SHIFT`.
+    if key_part.eq_ignore_ascii_case("backtab") {
+        return Ok((
+            Key::new(KeyCode::Tab, modifiers | KeyModifiers::SHIFT).normalized(),
+            None,
+        ));
+    }
+
+    let (code, location) = parse_key_identity(key_part)?;
+    Ok((
+        Key {
+            location: location.unwrap_or_default(),
+            ..Key::new(code, modifiers)
+        }
+        .normalized(),
+        location,
+    ))
+}
+
 impl std::str::FromStr for Key {
     type Err = ParseKeyError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let s = s.trim();
-        if s.is_empty() {
-            return Err(ParseKeyError::Empty);
-        }
-
-        // Single-character input: treat as a literal key with no
-        // modifiers. This lets `+`, `-`, and any other single character
-        // round-trip cleanly without being misread as a `+`-separator.
-        if s.chars().nth(1).is_none() {
-            let code = parse_key_code(s)?;
-            return Ok(Key::new(code, KeyModifiers::empty()).normalized());
-        }
-
-        // Split on the last `+` to separate modifiers from the key.
-        // The literal `+` key is spelled `plus` in Display output, but
-        // forms like `ctrl++` are also accepted: a trailing `++` means
-        // "the `+` key, with the preceding `+` as separator". A single
-        // trailing `+` with no preceding `+` is a dangling separator.
-        // A leading `+` (e.g. `"+a"`) is also a dangling separator
-        // since there is no modifier before it.
-        let (mod_part, key_part) = if let Some(head) = s.strip_suffix('+') {
-            match head.strip_suffix('+') {
-                Some(mods) => (mods, "+"),
-                None => return Err(ParseKeyError::EmptyComponent),
-            }
-        } else {
-            match s.rsplit_once('+') {
-                Some(("", _)) => return Err(ParseKeyError::EmptyComponent),
-                Some(parts) => parts,
-                None => ("", s),
-            }
-        };
-
-        if key_part.is_empty() {
-            return Err(ParseKeyError::EmptyComponent);
-        }
-
-        let mut modifiers = KeyModifiers::empty();
-        if !mod_part.is_empty() {
-            for tok in mod_part.split('+') {
-                if tok.is_empty() {
-                    return Err(ParseKeyError::EmptyComponent);
-                }
-                modifiers |= parse_modifier(tok)?;
-            }
-        }
-
-        // `backtab` is a legacy spelling for `shift+tab`. Accept it as
-        // a key-part alias (also when combined with other modifiers,
-        // e.g. `alt+backtab`) even though there is no
-        // `KeyCode::BackTab` variant; the canonical form is the
-        // uniform `Tab + SHIFT`.
-        if key_part.eq_ignore_ascii_case("backtab") {
-            return Ok(Key::new(KeyCode::Tab, modifiers | KeyModifiers::SHIFT).normalized());
-        }
-
-        let code = parse_key_code(key_part)?;
-        Ok(Key::new(code, modifiers).normalized())
+        parse_key(s).map(|(key, _)| key)
     }
 }
 
@@ -1104,6 +1072,7 @@ mod tests {
         // which is the unshifted glyph, not the shifted one.
         let mut k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::empty(),
             repeat: false,
             text: None,
@@ -1115,6 +1084,7 @@ mod tests {
         // With Shift, the shifted glyph wins.
         let mut k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::SHIFT,
             repeat: false,
             text: None,
@@ -1133,6 +1103,7 @@ mod tests {
         // CapsLock alone must use the base glyph.
         let mut k = Key {
             code: KeyCode::Char('2'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CAPS_LOCK,
             repeat: false,
             text: None,
@@ -1145,6 +1116,7 @@ mod tests {
         // ASCII letters treat CapsLock as a shifted layer.
         let mut k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CAPS_LOCK,
             repeat: false,
             text: None,
@@ -1159,6 +1131,7 @@ mod tests {
         // not "ASCII only".
         let mut k = Key {
             code: KeyCode::Char('ä'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CAPS_LOCK,
             repeat: false,
             text: None,
@@ -1170,6 +1143,7 @@ mod tests {
 
         let mut k = Key {
             code: KeyCode::Char('д'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CAPS_LOCK,
             repeat: false,
             text: None,
@@ -1182,6 +1156,7 @@ mod tests {
         // With Shift held, non-letters still take the shifted glyph.
         let mut k = Key {
             code: KeyCode::Char('2'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::SHIFT,
             repeat: false,
             text: None,
@@ -1327,6 +1302,166 @@ mod tests {
     }
 
     #[test]
+    fn location_is_part_of_exact_identity_and_hashing() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let standard = Key::new(KeyCode::Enter, KeyModifiers::CTRL);
+        let hash = |key: &Key| {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
+        let mut keys = std::collections::HashSet::new();
+        for location in [
+            KeyLocation::Standard,
+            KeyLocation::Left,
+            KeyLocation::Right,
+            KeyLocation::Keypad,
+        ] {
+            let key = Key {
+                location,
+                ..standard.clone()
+            };
+            let informational = Key {
+                repeat: true,
+                text: Some("ignored".into()),
+                shifted_key: Some('X'),
+                base_key: Some('y'),
+                ..key.clone()
+            };
+            assert_eq!(key, informational);
+            assert_eq!(hash(&key), hash(&informational));
+            if location != KeyLocation::Standard {
+                assert_ne!(key, standard);
+                assert_ne!(hash(&key), hash(&standard));
+            }
+            assert!(keys.insert(key));
+        }
+    }
+
+    #[test]
+    fn normalization_preserves_location_and_supplied_metadata() {
+        let key = Key {
+            location: KeyLocation::Keypad,
+            repeat: true,
+            text: Some("layout".into()),
+            shifted_key: Some('@'),
+            base_key: Some('q'),
+            ..Key::new(KeyCode::Char('A'), KeyModifiers::NUM_LOCK)
+        }
+        .normalized();
+        assert_eq!(key.code, KeyCode::Char('a'));
+        assert_eq!(key.location, KeyLocation::Keypad);
+        assert_eq!(key.modifiers, KeyModifiers::SHIFT | KeyModifiers::NUM_LOCK);
+        assert!(key.repeat);
+        assert_eq!(key.text.as_deref(), Some("layout"));
+        assert_eq!(key.shifted_key, Some('@'));
+        assert_eq!(key.base_key, Some('q'));
+
+        let digit = Key {
+            location: KeyLocation::Keypad,
+            ..Key::new(KeyCode::Char('1'), KeyModifiers::NUM_LOCK)
+        }
+        .normalized();
+        assert_eq!(digit.text.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn retained_modifier_bits_survive_construction_and_normalization() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let modifiers = KeyModifiers::from_bits_retain(u16::MAX);
+        let key = Key {
+            location: KeyLocation::Keypad,
+            ..Key::new(KeyCode::Enter, modifiers)
+        }
+        .normalized();
+        assert_eq!(key.modifiers.bits(), u16::MAX);
+        let known = Key {
+            location: KeyLocation::Keypad,
+            ..Key::new(KeyCode::Enter, KeyModifiers::all())
+        };
+        assert_ne!(key, known);
+        let mut actual = DefaultHasher::new();
+        key.hash(&mut actual);
+        let mut expected = DefaultHasher::new();
+        known.hash(&mut expected);
+        assert_ne!(actual.finish(), expected.finish());
+    }
+
+    #[test]
+    fn location_names_compose_with_modifiers() {
+        for (binding, component) in [
+            ("standard+enter", "standard"),
+            ("ctrl+standard+enter", "standard"),
+            ("left+ctrl", "left"),
+            ("right+alt", "right"),
+            ("keypad+0", "keypad"),
+            ("ctrl+left+alt", "left"),
+            ("keypad+kpenter", "keypad"),
+        ] {
+            assert_eq!(
+                binding.parse::<Key>(),
+                Err(ParseKeyError::UnknownModifier(component.into())),
+                "{binding}"
+            );
+        }
+        for (binding, canonical) in [
+            ("leftctrl", "leftctrl"),
+            ("rightalt", "rightalt"),
+            ("kp1", "kp1"),
+            ("shift+ctrl+kpf1", "ctrl+shift+kpf1"),
+            ("ctrl+kpadd", "ctrl+kpadd"),
+            ("shift+alt+lefttab", "alt+shift+lefttab"),
+            ("rightA", "shift+righta"),
+            ("kpspace", "kpspace"),
+            ("KPDECIMAL", "kpdecimal"),
+            ("kpbegin", "kpbegin"),
+            ("kpseparator", "kpseparator"),
+            ("kpmultiply", "kpmultiply"),
+            ("kpdivide", "kpdivide"),
+            ("kpequal", "kpequal"),
+        ] {
+            assert_eq!(parse(binding).to_string(), canonical, "{binding}");
+            assert_eq!(parse(binding), parse(canonical), "{binding}");
+        }
+        assert_eq!(parse_key("enter").unwrap().1, None);
+        assert_eq!(parse_key("kpenter").unwrap().1, Some(KeyLocation::Keypad));
+    }
+
+    #[test]
+    fn keycode_parsing_keeps_logical_identity_only() {
+        for code in [
+            KeyCode::Begin,
+            KeyCode::Shift,
+            KeyCode::Ctrl,
+            KeyCode::Alt,
+            KeyCode::Super,
+            KeyCode::Hyper,
+            KeyCode::Meta,
+        ] {
+            assert_eq!(code.to_string().parse::<KeyCode>().unwrap(), code);
+            assert_eq!(parse(&code.to_string()).location, KeyLocation::Standard);
+        }
+        for name in [
+            "kpenter",
+            "kp1",
+            "kpadd",
+            "kpdecimal",
+            "kpbegin",
+            "leftctrl",
+            "rightalt",
+            "leftenter",
+            "standard+enter",
+            "kpf1",
+        ] {
+            assert!(name.parse::<KeyCode>().is_err(), "{name}");
+        }
+    }
+
+    #[test]
     fn display_canonical_mod_order() {
         // Construct with all six binding modifiers; expect canonical
         // ctrl, alt, shift, super, hyper, meta order regardless of
@@ -1339,6 +1474,7 @@ mod tests {
             | KeyModifiers::CTRL;
         let k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: mods,
             repeat: true,
             text: None,
@@ -1352,6 +1488,7 @@ mod tests {
     fn display_omits_lock_state() {
         let k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CAPS_LOCK | KeyModifiers::NUM_LOCK | KeyModifiers::SCROLL_LOCK,
             repeat: false,
             text: None,
@@ -1367,6 +1504,7 @@ mod tests {
         // Display so the binding string stays stable.
         let k = Key {
             code: KeyCode::Char('a'),
+            location: KeyLocation::Standard,
             modifiers: KeyModifiers::CTRL | KeyModifiers::CAPS_LOCK,
             repeat: false,
             text: None,
@@ -1384,9 +1522,17 @@ mod tests {
 
     #[test]
     fn display_modifier_key_variants() {
-        let k = Key::new(KeyCode::LeftShift, KeyModifiers::empty()).normalized();
+        let k = Key {
+            location: KeyLocation::Left,
+            ..Key::new(KeyCode::Shift, KeyModifiers::empty())
+        }
+        .normalized();
         assert_eq!(k.to_string(), "leftshift");
-        let k = Key::new(KeyCode::RightAlt, KeyModifiers::empty()).normalized();
+        let k = Key {
+            location: KeyLocation::Right,
+            ..Key::new(KeyCode::Alt, KeyModifiers::empty())
+        }
+        .normalized();
         assert_eq!(k.to_string(), "rightalt");
         let k = Key::new(KeyCode::IsoLevel3Shift, KeyModifiers::empty()).normalized();
         assert_eq!(k.to_string(), "isolevel3shift");
@@ -1425,21 +1571,30 @@ mod tests {
     #[test]
     fn display_keypad_variants() {
         assert_eq!(
-            Key::new(KeyCode::Kp0, KeyModifiers::empty())
-                .normalized()
-                .to_string(),
+            Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::Char('0'), KeyModifiers::empty())
+            }
+            .normalized()
+            .to_string(),
             "kp0"
         );
         assert_eq!(
-            Key::new(KeyCode::KpEnter, KeyModifiers::empty())
-                .normalized()
-                .to_string(),
+            Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::Enter, KeyModifiers::empty())
+            }
+            .normalized()
+            .to_string(),
             "kpenter"
         );
         assert_eq!(
-            Key::new(KeyCode::KpPageUp, KeyModifiers::empty())
-                .normalized()
-                .to_string(),
+            Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::PageUp, KeyModifiers::empty())
+            }
+            .normalized()
+            .to_string(),
             "kppageup"
         );
     }
@@ -1574,16 +1729,69 @@ mod tests {
 
     #[test]
     fn fromstr_keypad_and_media() {
-        assert_eq!(parse("kp0").code, KeyCode::Kp0);
-        assert_eq!(parse("kpenter").code, KeyCode::KpEnter);
+        for (name, code) in [
+            ("kp0", KeyCode::Char('0')),
+            ("kp1", KeyCode::Char('1')),
+            ("kp2", KeyCode::Char('2')),
+            ("kp3", KeyCode::Char('3')),
+            ("kp4", KeyCode::Char('4')),
+            ("kp5", KeyCode::Char('5')),
+            ("kp6", KeyCode::Char('6')),
+            ("kp7", KeyCode::Char('7')),
+            ("kp8", KeyCode::Char('8')),
+            ("kp9", KeyCode::Char('9')),
+            ("kpenter", KeyCode::Enter),
+            ("kpadd", KeyCode::Char('+')),
+            ("kpsubtract", KeyCode::Char('-')),
+            ("kpmultiply", KeyCode::Char('*')),
+            ("kpdivide", KeyCode::Char('/')),
+            ("kpdecimal", KeyCode::Char('.')),
+            ("kpequal", KeyCode::Char('=')),
+            ("kpseparator", KeyCode::Char(',')),
+            ("kpleft", KeyCode::Left),
+            ("kpright", KeyCode::Right),
+            ("kpup", KeyCode::Up),
+            ("kpdown", KeyCode::Down),
+            ("kppageup", KeyCode::PageUp),
+            ("kppagedown", KeyCode::PageDown),
+            ("kphome", KeyCode::Home),
+            ("kpend", KeyCode::End),
+            ("kpinsert", KeyCode::Insert),
+            ("kpdelete", KeyCode::Delete),
+            ("kpbegin", KeyCode::Begin),
+        ] {
+            let key = parse(name);
+            assert_eq!(
+                key,
+                Key {
+                    location: KeyLocation::Keypad,
+                    ..Key::new(code, KeyModifiers::empty())
+                },
+                "{name}"
+            );
+            assert_eq!(key.to_string(), name);
+            assert!(name.parse::<KeyCode>().is_err(), "{name}");
+        }
         assert_eq!(parse("mediaplaypause").code, KeyCode::MediaPlayPause);
         assert_eq!(parse("volumemute").code, KeyCode::VolumeMute);
     }
 
     #[test]
     fn fromstr_modifier_keys_themselves() {
-        assert_eq!(parse("leftshift").code, KeyCode::LeftShift);
-        assert_eq!(parse("rightalt").code, KeyCode::RightAlt);
+        assert_eq!(
+            parse("leftshift"),
+            Key {
+                location: KeyLocation::Left,
+                ..Key::new(KeyCode::Shift, KeyModifiers::empty())
+            }
+        );
+        assert_eq!(
+            parse("rightalt"),
+            Key {
+                location: KeyLocation::Right,
+                ..Key::new(KeyCode::Alt, KeyModifiers::empty())
+            }
+        );
         assert_eq!(parse("isolevel3shift").code, KeyCode::IsoLevel3Shift);
     }
 
@@ -1724,14 +1932,17 @@ mod tests {
     #[test]
     fn display_kp_pageup_long_form() {
         assert_eq!(
-            Key::new(KeyCode::KpPageDown, KeyModifiers::empty())
-                .normalized()
-                .to_string(),
+            Key {
+                location: KeyLocation::Keypad,
+                ..Key::new(KeyCode::PageDown, KeyModifiers::empty())
+            }
+            .normalized()
+            .to_string(),
             "kppagedown"
         );
         // The short `kppgup`/`kppgdn` forms remain accepted on input.
-        assert_eq!(parse("kppgup").code, KeyCode::KpPageUp);
-        assert_eq!(parse("kppgdn").code, KeyCode::KpPageDown);
+        assert_eq!(parse("kppgup"), parse("kppageup"));
+        assert_eq!(parse("kppgdn"), parse("kppagedown"));
     }
 
     #[test]
@@ -1781,28 +1992,40 @@ mod tests {
             (KeyCode::PrintScreen, KeyModifiers::empty()),
             (KeyCode::Pause, KeyModifiers::empty()),
             (KeyCode::Menu, KeyModifiers::empty()),
-            (KeyCode::Kp0, KeyModifiers::empty()),
-            (KeyCode::Kp9, KeyModifiers::empty()),
-            (KeyCode::KpEnter, KeyModifiers::empty()),
-            (KeyCode::KpPageUp, KeyModifiers::empty()),
-            (KeyCode::KpPageDown, KeyModifiers::empty()),
-            (KeyCode::KpBegin, KeyModifiers::empty()),
+            (KeyCode::Char('0'), KeyModifiers::empty()),
+            (KeyCode::Char('9'), KeyModifiers::empty()),
+            (KeyCode::Begin, KeyModifiers::empty()),
             (KeyCode::MediaPlay, KeyModifiers::empty()),
             (KeyCode::MediaPlayPause, KeyModifiers::empty()),
             (KeyCode::VolumeUp, KeyModifiers::empty()),
             (KeyCode::VolumeMute, KeyModifiers::empty()),
-            (KeyCode::LeftShift, KeyModifiers::empty()),
-            (KeyCode::RightMeta, KeyModifiers::empty()),
+            (KeyCode::Shift, KeyModifiers::empty()),
+            (KeyCode::Ctrl, KeyModifiers::empty()),
+            (KeyCode::Alt, KeyModifiers::empty()),
+            (KeyCode::Super, KeyModifiers::empty()),
+            (KeyCode::Hyper, KeyModifiers::empty()),
+            (KeyCode::Meta, KeyModifiers::empty()),
             (KeyCode::IsoLevel3Shift, KeyModifiers::empty()),
             (KeyCode::IsoLevel5Shift, KeyModifiers::empty()),
         ];
         for (code, mods) in cases {
-            let k = Key::new(*code, *mods).normalized();
-            let s = k.to_string();
-            let parsed = s
-                .parse::<Key>()
-                .unwrap_or_else(|e| panic!("failed to parse {s:?} (from {code:?}, {mods:?}): {e}"));
-            assert_eq!(parsed, k, "round-trip mismatch for {s:?}");
+            for location in [
+                KeyLocation::Standard,
+                KeyLocation::Left,
+                KeyLocation::Right,
+                KeyLocation::Keypad,
+            ] {
+                let k = Key {
+                    location,
+                    ..Key::new(*code, *mods)
+                }
+                .normalized();
+                let s = k.to_string();
+                let parsed = s.parse::<Key>().unwrap_or_else(|e| {
+                    panic!("failed to parse {s:?} (from {code:?}, {mods:?}): {e}")
+                });
+                assert_eq!(parsed, k, "round-trip mismatch for {s:?}");
+            }
         }
     }
 
@@ -1897,6 +2120,9 @@ mod tests {
             assert!(k.matches("shift+f5"));
             assert!(!k.matches("f5"));
         }
+        assert!(parse("kpenter").matches("kpenter"));
+        assert!(!parse("kpenter").matches("enter"));
+        assert!(!parse("rightctrl").matches("ctrl"));
     }
 
     #[test]

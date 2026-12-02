@@ -85,7 +85,7 @@ mod source_windows;
 mod stream;
 
 pub use decode::DecoderFlags;
-pub use key::{Key, KeyCode, KeyModifiers, ParseKeyError};
+pub use key::{Key, KeyCode, KeyLocation, KeyModifiers, ParseKeyError};
 pub use mouse::{Mouse, MouseButton, mouse_pixel_to_cell};
 pub use source::{
     DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT, DEFAULT_PASTE_IDLE_TIMEOUT,

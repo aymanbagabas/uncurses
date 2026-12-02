@@ -419,7 +419,7 @@ fn recognize(
             b'B' => Some(KeyCode::Down),
             b'C' => Some(KeyCode::Right),
             b'D' => Some(KeyCode::Left),
-            b'E' => Some(KeyCode::KpBegin),
+            b'E' => Some(KeyCode::Begin),
             b'H' => Some(KeyCode::Home),
             b'F' => Some(KeyCode::End),
             b'P' => Some(KeyCode::F(1)),

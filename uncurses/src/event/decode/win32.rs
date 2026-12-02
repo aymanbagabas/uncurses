@@ -20,11 +20,17 @@
 //! Modifier-key release records can lose their left/right bit; the decoder uses
 //! the previous control-key state to recover direction. A `vk == 0` packet may
 //! be a surrogate fragment and can consume bytes without producing an event.
+//!
+//! Scan codes and the enhanced-key flag identify locations before translated
+//! text changes the logical code. Generic Shift uses scan codes `0x2a` and
+//! `0x36`; ambiguous sides use [`KeyLocation::Standard`].
+//! See [Windows key records](https://learn.microsoft.com/en-us/windows/console/key-event-record-str)
+//! and [scan codes](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input#scan-codes).
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::Params;
 use crate::event::queue::EventRun;
-use crate::event::{Event, Key, KeyCode, KeyModifiers};
+use crate::event::{Event, Key, KeyCode, KeyLocation, KeyModifiers};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Win32State {
@@ -68,6 +74,29 @@ const WIN32_SCROLLLOCK_ON: u32 = 0x0040;
 const WIN32_CAPSLOCK_ON: u32 = 0x0080;
 const WIN32_ENHANCED_KEY: u32 = 0x0100;
 
+// Windows scan-code set 1 make codes identify physical modifier keys.
+// Right Ctrl and Alt add an E0 prefix to their base code.
+const WIN32_SCAN_LEFT_SHIFT: u16 = 0x2a;
+const WIN32_SCAN_RIGHT_SHIFT: u16 = 0x36;
+const WIN32_SCAN_CTRL: u16 = 0x1d;
+const WIN32_SCAN_ALT: u16 = 0x38;
+
+// Packed extended scan codes place the E0 prefix in the high byte.
+const WIN32_SCAN_E0_PREFIX: u16 = 0xe000;
+
+// These keypad positions report navigation virtual keys when Num Lock is off.
+const WIN32_SCAN_KEYPAD_7: u16 = 0x47;
+const WIN32_SCAN_KEYPAD_8: u16 = 0x48;
+const WIN32_SCAN_KEYPAD_9: u16 = 0x49;
+const WIN32_SCAN_KEYPAD_4: u16 = 0x4b;
+const WIN32_SCAN_KEYPAD_5: u16 = 0x4c;
+const WIN32_SCAN_KEYPAD_6: u16 = 0x4d;
+const WIN32_SCAN_KEYPAD_1: u16 = 0x4f;
+const WIN32_SCAN_KEYPAD_2: u16 = 0x50;
+const WIN32_SCAN_KEYPAD_3: u16 = 0x51;
+const WIN32_SCAN_KEYPAD_0: u16 = 0x52;
+const WIN32_SCAN_KEYPAD_DECIMAL: u16 = 0x53;
+
 impl Decoder {
     /// Convert a single win32-input-mode CSI sequence
     /// (`CSI vk;sc;ch;kd;cks;rep _`) into a `KeyPress` /
@@ -80,7 +109,7 @@ impl Decoder {
     /// with the matching low surrogate before emission.
     pub(super) fn dispatch_win32_input(&self, params: Params<'_>, consumed: usize) -> ParseResult {
         let vk = params.get_or(0, 0) as u16;
-        let _sc = params.get_or(1, 0) as u16;
+        let sc = params.get_or(1, 0) as u16;
         let ch = params.get_or(2, 0);
         let kd = params.get_or(3, 0) != 0;
         let cks = params.get_or(4, 0);
@@ -158,7 +187,8 @@ impl Decoder {
         // Modifier keys can lose their direction bit on release; fall back
         // to the previously-recorded control-key state to recover it.
         let prev_cks = state.last_cks;
-        let mut base_code = win32_vk_to_keycode(vk, cks, prev_cks);
+        let location = win32_key_location(vk, sc, cks, prev_cks);
+        let mut base_code = win32_vk_to_keycode(vk);
         let mut text: Option<String> = None;
 
         // Numpad digits surface as their digit when NumLock-on shifted them.
@@ -184,8 +214,8 @@ impl Decoder {
         let altgr_mask = WIN32_LEFT_CTRL_PRESSED | WIN32_RIGHT_ALT_PRESSED;
         let alt_gr = (cks & altgr_mask) == altgr_mask;
         let mut effective_mods = mods;
-        // Lock keys are reported as separate KeyCode variants, not modifiers.
-        let cks_no_locks = cks & !(WIN32_NUMLOCK_ON | WIN32_SCROLLLOCK_ON);
+        // NumLock, ScrollLock, and the enhanced-key flag do not suppress text.
+        let cks_no_locks = cks & !(WIN32_NUMLOCK_ON | WIN32_SCROLLLOCK_ON | WIN32_ENHANCED_KEY);
 
         let print_code = char::from_u32(ch).unwrap_or('\u{fffd}');
         if !print_code.is_control() {
@@ -211,6 +241,7 @@ impl Decoder {
         }
 
         let mut key = Key::new(base_code, effective_mods);
+        key.location = location;
         if let Some(t) = text {
             key.text = Some(t);
         }
@@ -271,6 +302,7 @@ fn win32_translate_mods(cks: u32) -> KeyModifiers {
 mod vk_consts {
     pub const BACK: u16 = 0x08;
     pub const TAB: u16 = 0x09;
+    pub const CLEAR: u16 = 0x0c;
     pub const RETURN: u16 = 0x0d;
     pub const SHIFT: u16 = 0x10;
     pub const CONTROL: u16 = 0x11;
@@ -332,64 +364,92 @@ mod vk_consts {
     pub const OEM_7: u16 = 0xde;
 }
 
-fn win32_vk_to_keycode(vk: u16, cks: u32, last_cks: u32) -> KeyCode {
+fn win32_key_location(vk: u16, sc: u16, cks: u32, last_cks: u32) -> KeyLocation {
+    use KeyLocation::{Keypad, Left, Right, Standard};
+    use vk_consts as v;
+    let enhanced = cks & WIN32_ENHANCED_KEY != 0;
+    match vk {
+        v::LSHIFT | v::LCONTROL | v::LMENU | v::LWIN => Left,
+        v::RSHIFT | v::RCONTROL | v::RMENU | v::RWIN => Right,
+        // Shift has separate scan codes, not an enhanced-key side bit.
+        v::SHIFT => match sc {
+            WIN32_SCAN_LEFT_SHIFT => Left,
+            WIN32_SCAN_RIGHT_SHIFT => Right,
+            _ => Standard,
+        },
+        v::CONTROL | v::MENU => {
+            let (left, right, scan) = if vk == v::CONTROL {
+                (
+                    WIN32_LEFT_CTRL_PRESSED,
+                    WIN32_RIGHT_CTRL_PRESSED,
+                    WIN32_SCAN_CTRL,
+                )
+            } else {
+                (
+                    WIN32_LEFT_ALT_PRESSED,
+                    WIN32_RIGHT_ALT_PRESSED,
+                    WIN32_SCAN_ALT,
+                )
+            };
+            if enhanced || sc == (WIN32_SCAN_E0_PREFIX | scan) {
+                return Right;
+            }
+            // A changed side bit also identifies releases when both sides
+            // were held. Retain support for packets without scan information.
+            let changed = (cks ^ last_cks) & (left | right);
+            if changed == left {
+                Left
+            } else if changed == right {
+                Right
+            } else if sc == scan {
+                Left
+            } else {
+                match cks & (left | right) {
+                    bits if bits == left => Left,
+                    bits if bits == right => Right,
+                    _ => Standard,
+                }
+            }
+        }
+        v::RETURN if enhanced => Keypad,
+        v::NUMPAD0..=v::NUMPAD9
+        | v::MULTIPLY
+        | v::ADD
+        | v::SEPARATOR
+        | v::SUBTRACT
+        | v::DECIMAL
+        | v::DIVIDE => Keypad,
+        // Dedicated navigation keys use the enhanced flag. The same scan
+        // codes without that flag identify the numeric keypad.
+        v::HOME if !enhanced && sc == WIN32_SCAN_KEYPAD_7 => Keypad,
+        v::UP if !enhanced && sc == WIN32_SCAN_KEYPAD_8 => Keypad,
+        v::PRIOR if !enhanced && sc == WIN32_SCAN_KEYPAD_9 => Keypad,
+        v::LEFT if !enhanced && sc == WIN32_SCAN_KEYPAD_4 => Keypad,
+        v::CLEAR if !enhanced && sc == WIN32_SCAN_KEYPAD_5 => Keypad,
+        v::RIGHT if !enhanced && sc == WIN32_SCAN_KEYPAD_6 => Keypad,
+        v::END if !enhanced && sc == WIN32_SCAN_KEYPAD_1 => Keypad,
+        v::DOWN if !enhanced && sc == WIN32_SCAN_KEYPAD_2 => Keypad,
+        v::NEXT if !enhanced && sc == WIN32_SCAN_KEYPAD_3 => Keypad,
+        v::INSERT if !enhanced && sc == WIN32_SCAN_KEYPAD_0 => Keypad,
+        v::DELETE if !enhanced && sc == WIN32_SCAN_KEYPAD_DECIMAL => Keypad,
+        _ => Standard,
+    }
+}
+
+fn win32_vk_to_keycode(vk: u16) -> KeyCode {
     use vk_consts as v;
     match vk {
         v::BACK => KeyCode::Backspace,
         v::TAB => KeyCode::Tab,
         v::RETURN => KeyCode::Enter,
-        v::SHIFT => {
-            // Recover left/right shift identity from the current control-key
-            // state (or the previous one on release).
-            let pick = |s: u32| {
-                if s & WIN32_SHIFT_PRESSED != 0 {
-                    if s & WIN32_ENHANCED_KEY != 0 {
-                        KeyCode::RightShift
-                    } else {
-                        KeyCode::LeftShift
-                    }
-                } else {
-                    KeyCode::LeftShift
-                }
-            };
-            if cks & WIN32_SHIFT_PRESSED != 0 {
-                pick(cks)
-            } else {
-                pick(last_cks)
-            }
-        }
-        v::CONTROL => {
-            let pick = |s: u32| {
-                if s & WIN32_LEFT_CTRL_PRESSED != 0 {
-                    Some(KeyCode::LeftCtrl)
-                } else if s & WIN32_RIGHT_CTRL_PRESSED != 0 {
-                    Some(KeyCode::RightCtrl)
-                } else {
-                    None
-                }
-            };
-            pick(cks)
-                .or_else(|| pick(last_cks))
-                .unwrap_or(KeyCode::LeftCtrl)
-        }
-        v::MENU => {
-            let pick = |s: u32| {
-                if s & WIN32_LEFT_ALT_PRESSED != 0 {
-                    Some(KeyCode::LeftAlt)
-                } else if s & WIN32_RIGHT_ALT_PRESSED != 0 {
-                    Some(KeyCode::RightAlt)
-                } else {
-                    None
-                }
-            };
-            pick(cks)
-                .or_else(|| pick(last_cks))
-                .unwrap_or(KeyCode::LeftAlt)
-        }
+        v::SHIFT | v::LSHIFT | v::RSHIFT => KeyCode::Shift,
+        v::CONTROL | v::LCONTROL | v::RCONTROL => KeyCode::Ctrl,
+        v::MENU | v::LMENU | v::RMENU => KeyCode::Alt,
         v::PAUSE => KeyCode::Pause,
         v::CAPITAL => KeyCode::CapsLock,
         v::ESCAPE => KeyCode::Escape,
         v::SPACE => KeyCode::Space,
+        v::CLEAR => KeyCode::Begin,
         v::PRIOR => KeyCode::PageUp,
         v::NEXT => KeyCode::PageDown,
         v::END => KeyCode::End,
@@ -401,17 +461,10 @@ fn win32_vk_to_keycode(vk: u16, cks: u32, last_cks: u32) -> KeyCode {
         v::SNAPSHOT => KeyCode::PrintScreen,
         v::INSERT => KeyCode::Insert,
         v::DELETE => KeyCode::Delete,
-        v::LWIN => KeyCode::LeftSuper,
-        v::RWIN => KeyCode::RightSuper,
+        v::LWIN | v::RWIN => KeyCode::Super,
         v::APPS => KeyCode::Menu,
         v::NUMLOCK => KeyCode::NumLock,
         v::SCROLL => KeyCode::ScrollLock,
-        v::LSHIFT => KeyCode::LeftShift,
-        v::RSHIFT => KeyCode::RightShift,
-        v::LCONTROL => KeyCode::LeftCtrl,
-        v::RCONTROL => KeyCode::RightCtrl,
-        v::LMENU => KeyCode::LeftAlt,
-        v::RMENU => KeyCode::RightAlt,
         v::VOLUME_MUTE => KeyCode::VolumeMute,
         v::VOLUME_DOWN => KeyCode::VolumeDown,
         v::VOLUME_UP => KeyCode::VolumeUp,
@@ -419,12 +472,12 @@ fn win32_vk_to_keycode(vk: u16, cks: u32, last_cks: u32) -> KeyCode {
         v::MEDIA_PREV_TRACK => KeyCode::MediaPrev,
         v::MEDIA_STOP => KeyCode::MediaStop,
         v::MEDIA_PLAY_PAUSE => KeyCode::MediaPlayPause,
-        v::MULTIPLY => KeyCode::KpMultiply,
-        v::ADD => KeyCode::KpAdd,
-        v::SEPARATOR => KeyCode::KpSeparator,
-        v::SUBTRACT => KeyCode::KpSubtract,
-        v::DECIMAL => KeyCode::KpDecimal,
-        v::DIVIDE => KeyCode::KpDivide,
+        v::MULTIPLY => KeyCode::Char('*'),
+        v::ADD => KeyCode::Char('+'),
+        v::SEPARATOR => KeyCode::Char(','),
+        v::SUBTRACT => KeyCode::Char('-'),
+        v::DECIMAL => KeyCode::Char('.'),
+        v::DIVIDE => KeyCode::Char('/'),
         v::OEM_1 => KeyCode::Char(';'),
         v::OEM_PLUS => KeyCode::Char('+'),
         v::OEM_COMMA => KeyCode::Char(','),
@@ -437,18 +490,9 @@ fn win32_vk_to_keycode(vk: u16, cks: u32, last_cks: u32) -> KeyCode {
         v::OEM_6 => KeyCode::Char(']'),
         v::OEM_7 => KeyCode::Char('\''),
         x if (v::F1..=v::F24).contains(&x) => KeyCode::F((x - v::F1 + 1) as u8),
-        x if (v::NUMPAD0..=v::NUMPAD9).contains(&x) => match x - v::NUMPAD0 {
-            0 => KeyCode::Kp0,
-            1 => KeyCode::Kp1,
-            2 => KeyCode::Kp2,
-            3 => KeyCode::Kp3,
-            4 => KeyCode::Kp4,
-            5 => KeyCode::Kp5,
-            6 => KeyCode::Kp6,
-            7 => KeyCode::Kp7,
-            8 => KeyCode::Kp8,
-            _ => KeyCode::Kp9,
-        },
+        x if (v::NUMPAD0..=v::NUMPAD9).contains(&x) => {
+            KeyCode::Char((b'0' + (x - v::NUMPAD0) as u8) as char)
+        }
         x if (b'0' as u16..=b'9' as u16).contains(&x) => KeyCode::Char(x as u8 as char),
         x if (b'A' as u16..=b'Z' as u16).contains(&x) => {
             // Lowercase the alpha key — Shift/Caps adjustment happens in
@@ -456,5 +500,114 @@ fn win32_vk_to_keycode(vk: u16, cks: u32, last_cks: u32) -> KeyCode {
             KeyCode::Char((x as u8 + 32) as char)
         }
         _ => KeyCode::Char('\u{0}'),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packets_keep_location_independent_of_logical_code_and_text() {
+        use KeyLocation::{Keypad, Left, Right, Standard};
+        use vk_consts as v;
+
+        // Literal packet values keep these fixtures independent of the decoder constants.
+        for (vk, scan, control, ch, code, location) in [
+            (v::LSHIFT, 0, 0, 0, KeyCode::Shift, Left),
+            (v::RSHIFT, 0, 0, 0, KeyCode::Shift, Right),
+            (v::LCONTROL, 0, 0, 0, KeyCode::Ctrl, Left),
+            (v::RCONTROL, 0, 0, 0, KeyCode::Ctrl, Right),
+            (v::LMENU, 0, 0, 0, KeyCode::Alt, Left),
+            (v::RMENU, 0, 0, 0, KeyCode::Alt, Right),
+            (v::LWIN, 0, 0, 0, KeyCode::Super, Left),
+            (v::RWIN, 0, 0, 0, KeyCode::Super, Right),
+            (v::SHIFT, 0x2a, 16, 0, KeyCode::Shift, Left),
+            (v::SHIFT, 0x36, 16, 0, KeyCode::Shift, Right),
+            (v::SHIFT, 0, 272, 0, KeyCode::Shift, Standard),
+            (v::CONTROL, 0x1d, 0, 0, KeyCode::Ctrl, Left),
+            (v::CONTROL, 0x1d, 256, 0, KeyCode::Ctrl, Right),
+            (v::CONTROL, 0, 0, 0, KeyCode::Ctrl, Standard),
+            (v::CONTROL, 0, 12, 0, KeyCode::Ctrl, Standard),
+            (v::MENU, 0x38, 0, 0, KeyCode::Alt, Left),
+            (v::MENU, 0x38, 256, 0, KeyCode::Alt, Right),
+            (v::MENU, 0, 0, 0, KeyCode::Alt, Standard),
+            (v::RETURN, 0x1c, 0, 13, KeyCode::Enter, Standard),
+            (v::RETURN, 0x1c, 256, 13, KeyCode::Enter, Keypad),
+            (v::HOME, 0x47, 0, 0, KeyCode::Home, Keypad),
+            (v::UP, 0x48, 0, 0, KeyCode::Up, Keypad),
+            (v::PRIOR, 0x49, 0, 0, KeyCode::PageUp, Keypad),
+            (v::LEFT, 0x4b, 0, 0, KeyCode::Left, Keypad),
+            (v::CLEAR, 0x4c, 0, 0, KeyCode::Begin, Keypad),
+            (v::RIGHT, 0x4d, 0, 0, KeyCode::Right, Keypad),
+            (v::END, 0x4f, 0, 0, KeyCode::End, Keypad),
+            (v::DOWN, 0x50, 0, 0, KeyCode::Down, Keypad),
+            (v::NEXT, 0x51, 0, 0, KeyCode::PageDown, Keypad),
+            (v::INSERT, 0x52, 0, 0, KeyCode::Insert, Keypad),
+            (v::DELETE, 0x53, 0, 0, KeyCode::Delete, Keypad),
+            (v::UP, 0x48, 256, 0, KeyCode::Up, Standard),
+            (v::UP, 0, 0, 0, KeyCode::Up, Standard),
+            (v::NUMPAD0, 0x52, 32, 48, KeyCode::Char('0'), Keypad),
+            (v::NUMPAD9, 0x49, 32, 57, KeyCode::Char('9'), Keypad),
+            (v::DECIMAL, 0x53, 32, 44, KeyCode::Char(','), Keypad),
+            (v::DIVIDE, 0x35, 256, 47, KeyCode::Char('/'), Keypad),
+            (v::MULTIPLY, 0x37, 0, 42, KeyCode::Char('*'), Keypad),
+            (v::ADD, 0x4e, 0, 43, KeyCode::Char('+'), Keypad),
+            (v::SEPARATOR, 0x7e, 0, 44, KeyCode::Char(','), Keypad),
+            (v::SUBTRACT, 0x4a, 0, 45, KeyCode::Char('-'), Keypad),
+            (v::NUMPAD0 + 1, 0x4f, 32, 233, KeyCode::Char('é'), Keypad),
+        ] {
+            for down in [false, true] {
+                let body = format!("{vk};{scan};{ch};{};{control};1", u8::from(down));
+                let decoder = Decoder::default();
+                let ParseResult::Win32(input, _) =
+                    decoder.dispatch_win32_input(Params::from_raw(body.as_bytes()), body.len() + 3)
+                else {
+                    panic!("expected Win32 input for {body}");
+                };
+                assert_eq!(input.down, down);
+                let key = input.key.unwrap();
+                assert_eq!(key.code, code, "{body}");
+                assert_eq!(key.location, location, "{body}");
+                if let KeyCode::Char(c) = code {
+                    assert_eq!(key.text.as_deref(), Some(c.to_string().as_str()), "{body}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generic_modifier_packets_keep_side_across_accepted_records() {
+        for (vk, mask, code, location) in [
+            (
+                17,
+                WIN32_LEFT_CTRL_PRESSED,
+                KeyCode::Ctrl,
+                KeyLocation::Left,
+            ),
+            (
+                17,
+                WIN32_RIGHT_CTRL_PRESSED,
+                KeyCode::Ctrl,
+                KeyLocation::Right,
+            ),
+            (18, WIN32_LEFT_ALT_PRESSED, KeyCode::Alt, KeyLocation::Left),
+            (
+                18,
+                WIN32_RIGHT_ALT_PRESSED,
+                KeyCode::Alt,
+                KeyLocation::Right,
+            ),
+        ] {
+            let mut decoder = Decoder::default();
+            for (down, control) in [(true, mask), (true, mask), (false, 0)] {
+                let bytes = format!("\x1b[{vk};0;0;{};{control};1_", u8::from(down));
+                let events = decoder.parse(bytes.as_bytes());
+                assert_eq!(events.len(), 1);
+                let key = events[0].as_key().unwrap();
+                assert_eq!(key.code, code);
+                assert_eq!(key.location, location, "{bytes:?}");
+            }
+        }
     }
 }
