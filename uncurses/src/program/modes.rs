@@ -1009,7 +1009,7 @@ impl<I: Input, O: Write> Program<I, O> {
     // (mode, kitty keyboard, colors) to a `Capabilities` record; the
     // application keeps the geometry replies it needs.
 
-    /// Request the whole-window pixel width and height (XTWINOPS `CSI 14 t`).
+    /// Request the text-area pixel dimensions (XTWINOPS `CSI 14 t`).
     /// Reply: a [`Size`](crate::layout::Size) in pixels through
     /// [`Event::WindowPixelSize`](crate::event::Event::WindowPixelSize).
     pub fn request_window_pixel_size(&mut self) -> io::Result<()> {

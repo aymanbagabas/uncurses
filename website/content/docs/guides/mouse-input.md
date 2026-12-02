@@ -136,7 +136,7 @@ it with `program.request_window_pixel_size()?`, and keep the
 `Event::WindowPixelSize` reply in your own state. Then
 [`mouse_pixel_to_cell`](/api/uncurses/event/fn.mouse_pixel_to_cell.html) scales
 a pixel `Mouse` across the grid.
-This current-source fragment stores the whole-window pixel dimensions:
+This current-source fragment stores the text-area pixel dimensions:
 
 ```rust
 use uncurses::event::{Event, mouse_pixel_to_cell};

@@ -313,7 +313,7 @@ pub enum Event {
     Resize(Winsize),
     /// Reply to a `CSI 18 t` query: window size in columns by rows.
     WindowCellSize(Size),
-    /// Reply to a `CSI 14 t` query: whole-window pixel width by pixel height.
+    /// Reply to a `CSI 14 t` query: text-area pixel dimensions (width by height).
     WindowPixelSize(Size),
     /// Reply to a `CSI 16 t` query: one cell's pixel width by pixel height.
     CellPixelSize(Size),
