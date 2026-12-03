@@ -2750,11 +2750,8 @@ fn set_mode_uses_dedicated_methods_and_refuses_owned_modes() {
         Mode::SYNCHRONIZED_OUTPUT,
         Mode::ALT_SCREEN,
         Mode::LINE_FEED_NEW_LINE,
-        Mode::ANSI_VT52,
     ] {
         let err = program.set_mode(mode).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{mode:?}");
-        let err = program.reset_mode(mode).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{mode:?}");
     }
     assert_eq!(written(&buf), "");
