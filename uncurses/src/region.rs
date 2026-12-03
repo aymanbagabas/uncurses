@@ -66,6 +66,10 @@ pub trait Region: fmt::Debug + Send + Sync + UnwindSafe + RefUnwindSafe {
     /// Two placements with the same id and size refer to the same region.
     /// The renderer compares ids and sizes, not pointers, to find a region
     /// between frames. A region placed again at a new size draws again.
+    ///
+    /// Give each region in a frame its own id. When two placements share an
+    /// id, the first origin in row order draws, and the other areas show
+    /// blanks.
     fn id(&self) -> u64;
 
     /// Return the region's size in cells.
