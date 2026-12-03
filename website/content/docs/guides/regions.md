@@ -24,7 +24,7 @@ It gives four answers:
 ```rust
 use std::io::{self, Write};
 
-use uncurses::layout::{Position, Size};
+use uncurses::layout::Size;
 use uncurses::region::{ClearContext, DrawContext, Region};
 
 #[derive(Debug)]
@@ -43,29 +43,28 @@ impl Region for Badge {
         &self,
         out: &mut dyn Write,
         ctx: &DrawContext,
-    ) -> io::Result<Option<Position>> {
+    ) -> io::Result<()> {
         // Sized text cannot share its cells with other text.
-        if !ctx.complete {
-            return Ok(Some(ctx.origin));
+        if ctx.complete {
+            // Kitty sized text: "OK" at twice the normal size.
+            out.write_all(b"\x1b7")?;
+            out.write_all(b"\x1b]66;s=2:w=2;OK\x1b\\")?;
+            out.write_all(b"\x1b8")?;
         }
-        // Kitty sized text: "OK" at twice the normal size.
-        out.write_all(b"\x1b7")?;
-        out.write_all(b"\x1b]66;s=2:w=2;OK\x1b\\")?;
-        out.write_all(b"\x1b8")?;
-        Ok(Some(ctx.origin))
+        out.write_all(b"\x1b[C")
     }
 
     fn clear(
         &self,
         out: &mut dyn Write,
         ctx: &ClearContext,
-    ) -> io::Result<Option<Position>> {
+    ) -> io::Result<()> {
         // An erase at the top-left cell removes the whole block. Away from
         // that cell, the erase would remove other text.
         if ctx.at_origin {
             out.write_all(b"\x1b[X")?;
         }
-        Ok(ctx.cursor)
+        Ok(())
     }
 }
 
@@ -123,12 +122,13 @@ retries happen even when no cell changes.
 
 ## Rules for the payload
 
-The renderer moves the cursor to the region origin before `draw`. Each
-callback owns its cursor behavior and reports the final position. A callback
-can save and restore the cursor inside its payload. It can return `None` when
-the final position is unknown or has pending wrap. The renderer re-anchors
-before its next move. Each callback must leave the pen at its default state
-and close any hyperlink that it opens. Keep these rules in the payload:
+The renderer moves the cursor to the region origin before `draw`. The payload
+leaves the cursor one column to the right, or at the last column when the
+origin is at the right margin. The `clear` payload leaves the cursor at its
+starting position. Both calls leave the cursor without pending wrap. A
+callback can save and restore the cursor inside its payload. Each callback
+must leave the pen at its default state and close any hyperlink that it
+opens. Keep these rules in the payload:
 
 - Do not scroll the screen. Keep a Sixel image above the last row.
 - Keep the payload inside the area that `size` reports.

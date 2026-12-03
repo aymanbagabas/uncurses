@@ -239,23 +239,7 @@ impl Renderer {
     }
 
     fn region_cursor_position(&self) -> Option<Position> {
-        if self.cur.at_phantom {
-            return None;
-        }
         Some(Position::new(self.cur.x?, self.cur.y?))
-    }
-
-    fn record_region_cursor(&mut self, position: Option<Position>) {
-        match position {
-            Some(position) => {
-                self.cur.set_pos(position);
-                self.cur.at_phantom = false;
-            }
-            None => {
-                self.cur.at_phantom = false;
-                self.invalidate_cursor();
-            }
-        }
     }
 
     /// Plan the region work of this frame and remove the regions that left.
@@ -392,6 +376,8 @@ impl Renderer {
         let at_origin = origin.x < new_buf.width() && origin.y < new_buf.height();
         if at_origin {
             self.move_to(out, new_buf, origin.y, origin.x)?;
+        } else if self.cur.at_phantom || self.cur.x.is_none() {
+            self.reanchor_to_row_start(out);
         }
         let mark = out.len();
         let result = area.region.clear(
@@ -402,10 +388,7 @@ impl Renderer {
             },
         );
         let cleared = match result {
-            Ok(position) => {
-                self.record_region_cursor(position);
-                state.record(Ok(()))
-            }
+            Ok(()) => state.record(Ok(())),
             Err(error) => {
                 out.truncate(mark);
                 state.record(Err(error))
@@ -458,8 +441,9 @@ impl Renderer {
             let mark = out.len();
             let result = area.region.draw(out, &ctx);
             match result {
-                Ok(position) => {
-                    self.record_region_cursor(position);
+                Ok(()) => {
+                    self.cur.x = Some(area.origin.x.saturating_add(1).min(new_buf.width() - 1));
+                    self.cur.at_phantom = false;
                     state.record(Ok(()));
                 }
                 Err(error) => {
@@ -573,14 +557,6 @@ mod tests {
         draws: Mutex<Vec<DrawContext>>,
         clears: Mutex<Vec<ClearContext>>,
         fail_clear: AtomicBool,
-        cursor_report: Mutex<CursorReport>,
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum CursorReport {
-        Origin,
-        Position(Position),
-        Unknown,
     }
 
     impl Probe {
@@ -591,12 +567,7 @@ mod tests {
                 draws: Mutex::default(),
                 clears: Mutex::default(),
                 fail_clear: AtomicBool::new(false),
-                cursor_report: Mutex::new(CursorReport::Origin),
             })
-        }
-
-        fn report_cursor(&self, report: CursorReport) {
-            *self.cursor_report.lock().unwrap() = report;
         }
 
         fn draws(&self) -> Vec<DrawContext> {
@@ -613,27 +584,17 @@ mod tests {
             self.size
         }
 
-        fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<Option<Position>> {
+        fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<()> {
             self.draws.lock().unwrap().push(*ctx);
-            write!(out, "<draw {}>", self.id)?;
-            Ok(match *self.cursor_report.lock().unwrap() {
-                CursorReport::Origin => Some(ctx.origin),
-                CursorReport::Position(position) => Some(position),
-                CursorReport::Unknown => None,
-            })
+            write!(out, "<draw {}>\x1b[C", self.id)
         }
 
-        fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
+        fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
             self.clears.lock().unwrap().push(*ctx);
             if self.fail_clear.load(Ordering::Relaxed) {
                 return Err(io::Error::other("clear failed"));
             }
-            write!(out, "<clear {}>", self.id)?;
-            Ok(match *self.cursor_report.lock().unwrap() {
-                CursorReport::Origin => ctx.cursor,
-                CursorReport::Position(position) => Some(position),
-                CursorReport::Unknown => None,
-            })
+            write!(out, "<clear {}>", self.id)
         }
     }
 
@@ -711,36 +672,17 @@ mod tests {
     }
 
     #[test]
-    fn tracks_the_cursor_position_reported_by_draw() {
-        for (report, expected) in [
-            (
-                CursorReport::Position(Position::new(6, 2)),
-                Some(Position::new(6, 2)),
-            ),
-            (CursorReport::Unknown, None),
+    fn tracks_the_cursor_after_draw_at_the_origin_and_right_margin() {
+        for (origin, expected) in [
+            (Position::new(2, 1), Position::new(3, 1)),
+            (Position::new(7, 1), Position::new(7, 1)),
         ] {
             let mut screen = new_screen(8, 3);
-            let probe = Probe::new(1, 1, 1);
-            probe.report_cursor(report);
-            screen.place(Position::new(0, 0), probe);
+            screen.place(origin, Probe::new(1, 1, 1));
 
             frame(&mut screen);
-            assert_eq!(screen.tracked_cursor(), expected);
+            assert_eq!(screen.tracked_cursor(), Some(expected));
         }
-    }
-
-    #[test]
-    fn tracks_the_cursor_position_reported_by_clear() {
-        let mut screen = new_screen(8, 3);
-        let probe = Probe::new(1, 1, 1);
-        screen.place(Position::new(0, 0), probe.clone());
-        frame(&mut screen);
-
-        probe.report_cursor(CursorReport::Position(Position::new(6, 2)));
-        screen.clear();
-        let out = frame(&mut screen);
-        assert!(out.contains("\x1b[H"), "{out:?}");
-        assert!(!out.contains("\x1b7") && !out.contains("\x1b8"), "{out:?}");
     }
 
     #[test]
@@ -1008,6 +950,31 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_cursor_before_an_offscreen_clear() {
+        for unknown in [false, true] {
+            let mut screen = new_screen(8, 3);
+            let probe = Probe::new(1, 1, 1);
+            screen.place(Position::new(0, 2), probe.clone());
+            frame(&mut screen);
+
+            if unknown {
+                screen.invalidate_tracked_cursor();
+            } else {
+                screen.set_cell((7, 0), &Cell::new("X", 1));
+                frame(&mut screen);
+            }
+            screen.resize_height(2);
+            let out = frame(&mut screen);
+
+            let clear = probe.clears.lock().unwrap();
+            assert_eq!(clear.len(), 1);
+            assert!(!clear[0].at_origin);
+            assert_eq!(clear[0].cursor, (!unknown).then_some(Position::new(0, 0)));
+            assert!(out.contains("\r<clear 1>"), "{out:?}");
+        }
+    }
+
+    #[test]
     fn reports_no_erase_after_an_erase_without_regions() {
         let mut screen = new_screen(8, 3);
         screen.invalidate();
@@ -1031,13 +998,13 @@ mod tests {
             Size::new(2, 1)
         }
 
-        fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<Option<Position>> {
+        fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<()> {
             out.write_all(b"partial")?;
             Err(io::Error::other("draw failed"))
         }
 
-        fn clear(&self, _out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
-            Ok(ctx.cursor)
+        fn clear(&self, _out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
+            Ok(())
         }
     }
 

@@ -41,13 +41,12 @@
 //! # Payload contract
 //!
 //! The renderer moves the cursor to the region's origin before `draw`.
-//! Each callback owns its cursor movement and reports the resulting position.
-//! It can return `None` when the position is unknown or has pending wrap.
-//! The renderer then treats the cursor as unknown and re-anchors it before
-//! the next move. Each callback must also leave the pen at its default state
-//! with no hyperlink open. The payload must not scroll the screen, so a
-//! Sixel image must not reach the last row unless the terminal leaves the
-//! cursor in place after it.
+//! `draw` leaves it one column to the right of the origin, or at the last
+//! column when the origin is at the right margin. `clear` leaves it at the
+//! position where the call started. Both callbacks leave the cursor without
+//! pending wrap and the pen at its default state with no hyperlink open.
+//! The payload must not scroll the screen, so a Sixel image must not reach
+//! the last row unless the terminal leaves the cursor in place after it.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -77,21 +76,18 @@ pub trait Region: fmt::Debug + Send + Sync + UnwindSafe + RefUnwindSafe {
 
     /// Write the payload with the cursor at the region's top-left cell.
     ///
-    /// The pen is the terminal default, and no hyperlink is open. Return
-    /// `Some(position)` when the final cursor position is known in zero-based
-    /// screen coordinates and has no pending wrap. Return `None` otherwise.
-    /// The callback owns cursor movement and reports its final position.
-    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<Option<Position>>;
+    /// The pen is the terminal default, and no hyperlink is open. Leave the
+    /// cursor one column to the right of the origin, or at the last column
+    /// when the origin is at the right margin. Leave it without pending wrap.
+    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<()>;
 
     /// Write the bytes that remove the region from the terminal.
     ///
     /// [`ClearContext::at_origin`] tells whether the cursor is at the
     /// region's last top-left cell. The renderer writes the cells of the
-    /// area again after this call. Return `Some(position)` when the final
-    /// cursor position is known in zero-based screen coordinates and has no
-    /// pending wrap. Return `None` otherwise. The callback owns cursor
-    /// movement and reports its final position.
-    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>>;
+    /// area again after this call. Leave the cursor at its starting position
+    /// without pending wrap.
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()>;
 }
 
 /// A cell's link to the region that covers it.
@@ -157,7 +153,8 @@ pub struct ClearContext {
     /// that erases at the cursor must write nothing.
     pub at_origin: bool,
     /// The known cursor position before `clear` in zero-based screen
-    /// coordinates, or `None` when it is unknown or pending wrap may occur.
+    /// coordinates, or `None` when it is unknown. The cursor has no pending
+    /// wrap.
     pub cursor: Option<Position>,
 }
 
