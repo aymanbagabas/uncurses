@@ -94,16 +94,19 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     let tmux = program.env().get("TMUX").is_some_and(|v| !v.is_empty());
+    // Apple Terminal mishandles APC strings, so it gets no Kitty query.
+    let apple = program.env().get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal");
     let mut query = Vec::new();
-    if tmux {
+    if tmux && !apple {
         uncurses::ansi::passthrough::write_tmux_passthrough(&mut query, KITTY_QUERY)?;
-    } else {
+    } else if !apple {
         query.extend_from_slice(KITTY_QUERY);
     }
     let probe = Probe::default();
     let mut caps = probe.query_capabilities(program, &query)?;
     program.request_cell_pixel_size()?;
     let mut reported = None;
+    let mut complete = false;
     let deadline = Instant::now() + Duration::from_millis(300);
     'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
@@ -113,7 +116,8 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             if let Event::CellPixelSize(size) = event {
                 reported = Some(size);
             }
-            if caps.record(&event) && reported.is_some() {
+            complete |= caps.record(&event);
+            if complete && reported.is_some() {
                 break 'wait;
             }
         }
