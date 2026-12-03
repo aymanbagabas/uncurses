@@ -44,7 +44,8 @@ impl Region for Image {
         self.size
     }
 
-    fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<()> {
+    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<Option<Position>> {
+        out.write_all(b"\x1b7")?;
         if !self.sent.swap(true, Ordering::Relaxed) {
             let mut pixels = Vec::with_capacity((IMAGE_PIXELS * IMAGE_PIXELS * 4) as usize);
             for y in 0..IMAGE_PIXELS {
@@ -73,11 +74,16 @@ impl Region for Image {
             out,
             "\x1b_Ga=p,i={},p=1,c={},r={},C=1,z=-1073741825,q=2\x1b\\",
             self.id, self.size.width, self.size.height
-        )
+        )?;
+        out.write_all(b"\x1b8")?;
+        Ok(Some(ctx.origin))
     }
 
-    fn clear(&self, out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
-        write!(out, "\x1b_Ga=d,d=i,i={},p=1,q=2\x1b\\", self.id)
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
+        out.write_all(b"\x1b7")?;
+        write!(out, "\x1b_Ga=d,d=i,i={},p=1,q=2\x1b\\", self.id)?;
+        out.write_all(b"\x1b8")?;
+        Ok(ctx.cursor)
     }
 }
 
@@ -98,21 +104,23 @@ impl Region for SizedText {
         Size::new(scale * u16::from(self.sizing.width), scale)
     }
 
-    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<()> {
+    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<Option<Position>> {
         // Sized text cannot share its cells with other text.
         if !ctx.complete {
-            return Ok(());
+            return Ok(Some(ctx.origin));
         }
-        write_sized_text(out, self.text, self.sizing)
+        out.write_all(b"\x1b7")?;
+        write_sized_text(out, self.text, self.sizing).and_then(|()| out.write_all(b"\x1b8"))?;
+        Ok(Some(ctx.origin))
     }
 
-    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
         // An erase at the top-left cell removes the whole block. Away from
         // that cell, the erase would remove other text.
         if ctx.at_origin {
             out.write_all(b"\x1b[X")?;
         }
-        Ok(())
+        Ok(ctx.cursor)
     }
 }
 

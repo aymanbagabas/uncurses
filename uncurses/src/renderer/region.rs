@@ -38,9 +38,6 @@ use crate::region::{ClearContext, Cleared, DrawContext, Region};
 use crate::renderer::Renderer;
 use crate::renderer::buffer::RenderBuffer;
 
-const DECSC: &[u8] = b"\x1b7";
-const DECRC: &[u8] = b"\x1b8";
-
 /// Region bookkeeping that the renderer keeps between frames.
 #[derive(Default)]
 pub(crate) struct RegionState {
@@ -241,6 +238,26 @@ impl Renderer {
         self.regions.retry
     }
 
+    fn region_cursor_position(&self) -> Option<Position> {
+        if self.cur.at_phantom {
+            return None;
+        }
+        Some(Position::new(self.cur.x?, self.cur.y?))
+    }
+
+    fn record_region_cursor(&mut self, position: Option<Position>) {
+        match position {
+            Some(position) => {
+                self.cur.set_pos(position);
+                self.cur.at_phantom = false;
+            }
+            None => {
+                self.cur.at_phantom = false;
+                self.invalidate_cursor();
+            }
+        }
+    }
+
     /// Plan the region work of this frame and remove the regions that left.
     #[cold]
     #[inline(never)]
@@ -376,14 +393,24 @@ impl Renderer {
         if at_origin {
             self.move_to(out, new_buf, origin.y, origin.x)?;
         }
-        out.extend_from_slice(DECSC);
         let mark = out.len();
-        let result = area.region.clear(out, &ClearContext { at_origin });
-        let cleared = state.record(result);
-        if !cleared {
-            out.truncate(mark);
-        }
-        out.extend_from_slice(DECRC);
+        let result = area.region.clear(
+            out,
+            &ClearContext {
+                at_origin,
+                cursor: self.region_cursor_position(),
+            },
+        );
+        let cleared = match result {
+            Ok(position) => {
+                self.record_region_cursor(position);
+                state.record(Ok(()))
+            }
+            Err(error) => {
+                out.truncate(mark);
+                state.record(Err(error))
+            }
+        };
         Ok(cleared)
     }
 
@@ -423,18 +450,24 @@ impl Renderer {
             }
             self.reset_pen(out)?;
             self.move_to(out, new_buf, area.origin.y, area.origin.x)?;
-            out.extend_from_slice(DECSC);
             let ctx = DrawContext {
+                origin: area.origin,
                 cleared: state.cleared,
                 complete: area.complete,
             };
             let mark = out.len();
             let result = area.region.draw(out, &ctx);
-            if !state.record(result) {
-                out.truncate(mark);
-                failed.push(index);
+            match result {
+                Ok(position) => {
+                    self.record_region_cursor(position);
+                    state.record(Ok(()));
+                }
+                Err(error) => {
+                    out.truncate(mark);
+                    state.record(Err(error));
+                    failed.push(index);
+                }
             }
-            out.extend_from_slice(DECRC);
         }
         // A region whose draw failed shows blanks and draws again on the
         // next render.
@@ -540,6 +573,14 @@ mod tests {
         draws: Mutex<Vec<DrawContext>>,
         clears: Mutex<Vec<ClearContext>>,
         fail_clear: AtomicBool,
+        cursor_report: Mutex<CursorReport>,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum CursorReport {
+        Origin,
+        Position(Position),
+        Unknown,
     }
 
     impl Probe {
@@ -550,7 +591,12 @@ mod tests {
                 draws: Mutex::default(),
                 clears: Mutex::default(),
                 fail_clear: AtomicBool::new(false),
+                cursor_report: Mutex::new(CursorReport::Origin),
             })
+        }
+
+        fn report_cursor(&self, report: CursorReport) {
+            *self.cursor_report.lock().unwrap() = report;
         }
 
         fn draws(&self) -> Vec<DrawContext> {
@@ -567,17 +613,27 @@ mod tests {
             self.size
         }
 
-        fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<()> {
+        fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<Option<Position>> {
             self.draws.lock().unwrap().push(*ctx);
-            write!(out, "<draw {}>", self.id)
+            write!(out, "<draw {}>", self.id)?;
+            Ok(match *self.cursor_report.lock().unwrap() {
+                CursorReport::Origin => Some(ctx.origin),
+                CursorReport::Position(position) => Some(position),
+                CursorReport::Unknown => None,
+            })
         }
 
-        fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
+        fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
             self.clears.lock().unwrap().push(*ctx);
             if self.fail_clear.load(Ordering::Relaxed) {
                 return Err(io::Error::other("clear failed"));
             }
-            write!(out, "<clear {}>", self.id)
+            write!(out, "<clear {}>", self.id)?;
+            Ok(match *self.cursor_report.lock().unwrap() {
+                CursorReport::Origin => ctx.cursor,
+                CursorReport::Position(position) => Some(position),
+                CursorReport::Unknown => None,
+            })
         }
     }
 
@@ -641,7 +697,8 @@ mod tests {
         screen.place(Position::new(2, 1), probe.clone());
         let out = frame(&mut screen);
         assert_eq!(out.matches("<draw 1>").count(), 1, "{out:?}");
-        assert!(out.contains("\x1b7<draw 1>\x1b8"), "{out:?}");
+        assert!(out.contains("<draw 1>"), "{out:?}");
+        assert!(!out.contains("\x1b7") && !out.contains("\x1b8"), "{out:?}");
         assert!(probe.draws()[0].complete);
 
         screen.set_cell((0, 1), &Cell::new("A", 1));
@@ -651,6 +708,39 @@ mod tests {
         assert!(out.contains('A') && out.contains('B'), "{out:?}");
         // Covered cells stay untouched: no erase or repeat crosses them.
         assert!(!out.contains("\x1b[K") && !out.contains('X'), "{out:?}");
+    }
+
+    #[test]
+    fn tracks_the_cursor_position_reported_by_draw() {
+        for (report, expected) in [
+            (
+                CursorReport::Position(Position::new(6, 2)),
+                Some(Position::new(6, 2)),
+            ),
+            (CursorReport::Unknown, None),
+        ] {
+            let mut screen = new_screen(8, 3);
+            let probe = Probe::new(1, 1, 1);
+            probe.report_cursor(report);
+            screen.place(Position::new(0, 0), probe);
+
+            frame(&mut screen);
+            assert_eq!(screen.tracked_cursor(), expected);
+        }
+    }
+
+    #[test]
+    fn tracks_the_cursor_position_reported_by_clear() {
+        let mut screen = new_screen(8, 3);
+        let probe = Probe::new(1, 1, 1);
+        screen.place(Position::new(0, 0), probe.clone());
+        frame(&mut screen);
+
+        probe.report_cursor(CursorReport::Position(Position::new(6, 2)));
+        screen.clear();
+        let out = frame(&mut screen);
+        assert!(out.contains("\x1b[H"), "{out:?}");
+        assert!(!out.contains("\x1b7") && !out.contains("\x1b8"), "{out:?}");
     }
 
     #[test]
@@ -729,7 +819,7 @@ mod tests {
         screen.clear();
         screen.set_cell((0, 0), &Cell::new("A", 1));
         let out = frame(&mut screen);
-        assert!(out.contains("\x1b7<clear 7>\x1b8"), "{out:?}");
+        assert!(out.contains("<clear 7>"), "{out:?}");
         assert!(!out.contains("<draw"), "{out:?}");
         let clear = out.find("<clear 7>").unwrap();
         assert!(out[clear..].contains("  "), "{out:?}");
@@ -906,6 +996,10 @@ mod tests {
         screen.place(Position::new(1, 2), probe.clone());
         frame(&mut screen);
         assert!(probe.clears.lock().unwrap()[0].at_origin);
+        assert_eq!(
+            probe.clears.lock().unwrap()[0].cursor,
+            Some(Position::new(0, 2))
+        );
 
         // The shrink removes the row of the region's last top-left cell.
         screen.resize_height(2);
@@ -937,13 +1031,13 @@ mod tests {
             Size::new(2, 1)
         }
 
-        fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<()> {
+        fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<Option<Position>> {
             out.write_all(b"partial")?;
             Err(io::Error::other("draw failed"))
         }
 
-        fn clear(&self, _out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
-            Ok(())
+        fn clear(&self, _out: &mut dyn Write, ctx: &ClearContext) -> io::Result<Option<Position>> {
+            Ok(ctx.cursor)
         }
     }
 
@@ -957,7 +1051,8 @@ mod tests {
         assert_eq!(error.to_string(), "draw failed");
         let out = String::from_utf8(screen.writer().clone()).unwrap();
         assert!(!out.contains("partial"), "{out:?}");
-        assert!(out.contains("\x1b7\x1b8") && out.contains('A'), "{out:?}");
+        assert!(!out.contains("\x1b7") && !out.contains("\x1b8"), "{out:?}");
+        assert!(out.contains('A'), "{out:?}");
 
         // The next render tries again without a cell change.
         screen.writer_mut().clear();
