@@ -21,7 +21,7 @@ use uncurses::{
     buffer::SurfaceMut,
     cell::Cell,
     color::{Color, Profile},
-    event::{Event, Key},
+    event::Event,
     layout::{Rect, Size},
     program::{Probe, Program},
     screen::Screen,
@@ -103,7 +103,8 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
 
     let mut images = Images::from_program(program, &caps, cell_pixels);
     let mut state = State::default();
-    let suspend: Key = "ctrl+z".parse().unwrap();
+    #[cfg(unix)]
+    let suspend: uncurses::event::Key = "ctrl+z".parse().unwrap();
     paint(program.screen_mut(), &mut images, source, state)?;
     loop {
         let event = program.read_event()?;
@@ -112,6 +113,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
             Event::KeyPress(key) if key.matches("space") => state.step = (state.step + 1) % 3,
             Event::KeyPress(key) if key.matches("d") => state.dialog = !state.dialog,
+            #[cfg(unix)]
             Event::KeyPress(key) if key == suspend => {
                 program.suspend()?;
                 program.resume()?;
