@@ -13,7 +13,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use uncurses::ansi::drag_drop::write_drag_drop;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, SequenceKind};
-use uncurses::program::{Probe, Program};
+use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
@@ -26,6 +26,82 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
         .with_encode_padding(false)
         .with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
+
+mod detection {
+    use std::io::{self, Write};
+
+    use uncurses::ansi::{ctrl::REQUEST_PRIMARY_DA, drag_drop::REQUEST_DRAG_DROP};
+    use uncurses::event::Event;
+    use uncurses::terminal::Env;
+
+    pub struct Probe {
+        pub support: bool,
+    }
+
+    impl Probe {
+        pub fn new(_env: &dyn Env) -> Self {
+            Self { support: false }
+        }
+
+        pub fn query_capabilities<W: Write>(
+            &self,
+            writer: &mut W,
+            terminator: bool,
+        ) -> io::Result<Capabilities> {
+            if self.support {
+                writer.write_all(REQUEST_DRAG_DROP)?;
+            }
+            if terminator {
+                writer.write_all(REQUEST_PRIMARY_DA)?;
+            }
+            Ok(Capabilities::default())
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Capabilities {
+        pub support: bool,
+    }
+
+    impl Capabilities {
+        pub fn record(&mut self, event: &Event) {
+            if let Event::DragDrop { options, .. } = event
+                && options
+                    .iter()
+                    .any(|(key, value)| key == "t" && value == "q")
+            {
+                self.support = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use uncurses::terminal::EnvList;
+
+        #[test]
+        fn support_query_and_reply_stay_in_the_domain() {
+            let mut probe = Probe::new(&EnvList::new());
+            let mut out = Vec::new();
+            probe.query_capabilities(&mut out, false).unwrap();
+            assert!(out.is_empty());
+            probe.support = true;
+            let mut caps = probe.query_capabilities(&mut out, true).unwrap();
+            assert_eq!(out, b"\x1b]72;t=q\x1b\\\x1b[c");
+            caps.record(&Event::DragDrop {
+                options: vec![("t".into(), "m".into())],
+                payload: b"text/plain".to_vec(),
+            });
+            assert!(!caps.support);
+            caps.record(&Event::DragDrop {
+                options: vec![("t".into(), "q".into()), ("i".into(), "42".into())],
+                payload: b"future=1".to_vec(),
+            });
+            assert!(caps.support);
+        }
+    }
+}
 
 #[derive(Default)]
 struct Demo {
@@ -283,22 +359,22 @@ impl Demo {
 
 fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> {
     program.init()?;
-    let probe = Probe {
-        drag_drop: true,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut probe = detection::Probe::new(program.env());
+    probe.support = true;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
             break;
         }
-        if caps.record(&program.read_event()?) {
+        let event = program.read_event()?;
+        caps.record(&event);
+        if matches!(event, Event::PrimaryDeviceAttributes(_)) {
             break;
         }
     }
-    program.apply_capabilities(&probe, &caps)?;
-    if !caps.drag_drop() {
+    if !caps.support {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "OSC 72 support was not confirmed",

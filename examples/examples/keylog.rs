@@ -16,7 +16,9 @@
 //! Press `q` or Ctrl-C to exit. On Unix, Ctrl-Z suspends the process and
 //! it resumes cleanly with `fg`.
 
+use std::io::Write;
 use uncurses::ansi::kitty::KittyKeyboardFlags;
+use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{MouseTracking, Probe, Program, ProgramOptions};
@@ -149,14 +151,22 @@ impl App {
     }
 
     fn run(&mut self) -> std::io::Result<()> {
-        let probe = Probe::default();
-        let mut reports = probe.query_capabilities(&mut self.program, &[])?;
+        let mut probe = Probe::new(self.program.env());
+        probe.kitty_keyboard = true;
+        probe.modes = vec![
+            Mode::SYNCHRONIZED_OUTPUT,
+            Mode::UNICODE_CORE,
+            Mode::IN_BAND_RESIZE,
+        ];
+        let mut reports = probe.query_capabilities(self.program.screen_mut(), true)?;
+        self.program.screen_mut().flush()?;
         let mut keyboard_preference_applied = false;
         self.render()?;
 
         loop {
             let ev = self.program.read_event()?;
-            let batch_complete = reports.record(&ev);
+            reports.record(&ev);
+            let batch_complete = matches!(ev, Event::PrimaryDeviceAttributes(_));
             if !keyboard_preference_applied && reports.kitty_keyboard().is_some() {
                 self.program.set_kitty_keyboard(Some(
                     KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
@@ -165,7 +175,7 @@ impl App {
                 keyboard_preference_applied = true;
             }
             if batch_complete {
-                self.program.apply_capabilities(&probe, &reports)?;
+                self.program.apply_defaults(&reports)?;
             }
             match &ev {
                 Event::KeyPress(Key {

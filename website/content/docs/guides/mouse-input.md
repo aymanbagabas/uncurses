@@ -80,10 +80,10 @@ Positions are 0-based: `(0, 0)` is the top-left cell, `x` is the column and `y`
 is the row.
 
 {{< callout type="info" >}}
-`init()` does not probe the terminal. If you call
-`probe.query_capabilities(&mut program, &[])?`, the replies arrive as ordinary
-events. Pass each event to the returned record. `caps.record(&event)` returns
-`true` when discovery is complete.
+Select queries on a `Probe`, write it through the screen, and flush once.
+Pass identified replies to `caps.record(&event)`.
+The application detects DA1 and owns the deadline.
+See [Querying the terminal]({{< relref "querying-the-terminal.md" >}}).
 {{< /callout >}}
 
 ## Hit testing
@@ -122,11 +122,14 @@ cells. Once the record has the replies, it tells you which mode you got:
 ```rust
 use uncurses::ansi::mode::Mode;
 use uncurses::program::Probe;
+use std::io::Write;
 
-let mut probe = Probe::default();
+let mut probe = Probe::new(program.env());
 probe.modes.push(Mode::MOUSE_SGR_PIXEL);
-let mut caps = probe.query_capabilities(&mut program, &[])?;
-// Later, after `caps.record(&event)` returned true in your read loop:
+let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+program.screen_mut().flush()?;
+// In the collection loop, pass identified replies to caps.record(&event).
+// After the application ends collection:
 let pixel_mode = caps.supports(Mode::MOUSE_SGR_PIXEL);
 ```
 

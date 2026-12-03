@@ -658,9 +658,11 @@ where
     /// Cursor reports carry no request ID, and this method takes the first
     /// report it reads. Read the replies to your own cursor requests before
     /// ratatui calls this method. Ratatui calls it when it builds an inline
-    /// terminal and when a draw finds a new size. A capability batch from
-    /// [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities) also sends a cursor
-    /// request, so complete the batch before the next draw.
+    /// terminal and when a draw finds a new size. Selecting
+    /// [`Probe::eaw_width`](uncurses::program::Probe::eaw_width) adds a cursor
+    /// request to a capability batch. Use queries without cursor measurements
+    /// for a bounded startup wait before drawing. A timeout leaves cursor
+    /// replies pending.
     fn get_cursor_position(&mut self) -> io::Result<RtPosition> {
         // Query the terminal for its cursor position (CPR): write the
         // request, then read events until the report arrives or the timeout

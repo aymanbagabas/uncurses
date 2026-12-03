@@ -44,22 +44,29 @@ The map writes requests through `uncurses::ansi::glyph`.
 The application checks support and tracks accepted registrations.
 Draw a codepoint only after its successful registration reply.
 
+`Probe::new(env)` and `Probe::default()` disable all queries.
+Enable `probe.support` to request accepted formats and capabilities.
+The probe captures Apple Terminal detection and excludes its incompatible APC query.
+Compose queries from different domains before one shared Primary DA request.
+Flush the writer explicitly, then pass events to each capability record.
+The application detects `Event::PrimaryDeviceAttributes` and sets a reply deadline.
+`Capabilities::record` accepts late support updates and leaves registration state to the application.
+
 ```rust
 use std::io::Write;
 
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::GlyphReply;
-use uncurses::program::Capabilities;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::text::TextSurface;
-use uncurses_glyph::GlyphMap;
+use uncurses_glyph::{Capabilities, GlyphMap};
 
 fn register<W: Write>(
     screen: &mut Screen<W>,
     caps: &Capabilities,
 ) -> Result<Option<char>, Box<dyn std::error::Error>> {
-    let supports_vg = caps.glyph_protocol()
+    let supports_vg = caps.support()
         .is_some_and(|support| support.formats.iter().any(|format| format == "vg"));
     if !supports_vg {
         return Ok(None);
@@ -92,7 +99,7 @@ fn on_reply<W: Write>(
 }
 ```
 
-Pass the completed capability record to `register`.
+Pass the Glyph capability record to `register` after the query deadline or shared Primary DA reply.
 Use a fallback when it returns `None`.
 Pass matching `Event::Glyph` replies to `on_reply` in the application event loop.
 Use a fallback when the reply deadline passes.

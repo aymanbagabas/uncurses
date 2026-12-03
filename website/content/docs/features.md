@@ -20,7 +20,7 @@ Use [capability queries]({{< relref "guides/querying-the-terminal.md" >}}) when 
 | Styled underlines include curly, dotted, dashed, and double shapes. | [Building a style]({{< relref "guides/styling-text.md#building-a-style" >}}) |
 | Clickable hyperlinks attach destinations to text. | [Hyperlinks]({{< relref "guides/styling-text.md#hyperlinks" >}}) |
 | Unicode Core support measures text by grapheme cluster. | [Text width]({{< relref "concepts/width.md" >}}), [grapheme mode API](/api/uncurses/program/struct.Program.html#method.enable_grapheme_clusters) |
-| Synchronized output groups frame updates to prevent tearing. | [Capability probing]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}) |
+| Synchronized output groups frame updates to prevent tearing. | [Capability probing]({{< relref "guides/querying-the-terminal.md#collect-and-apply-replies" >}}) |
 
 ## Input and events
 
@@ -41,11 +41,11 @@ Use [capability queries]({{< relref "guides/querying-the-terminal.md" >}}) when 
 | --- | --- |
 | Capability discovery asks the terminal what it supports. | [Capabilities]({{< relref "concepts/capabilities.md" >}}), [querying the terminal]({{< relref "guides/querying-the-terminal.md" >}}) |
 | Visibility reports let applications pause work while hidden. | [Events]({{< relref "concepts/events.md" >}}), [visibility reporting API](/api/uncurses/program/struct.Program.html#method.enable_visibility_reports) |
-| Read, set, and reset foreground, background, cursor, and palette colors. | [Terminal queries]({{< relref "guides/querying-the-terminal.md#asking-one-question" >}}), [color controls API](/api/uncurses/program/struct.Program.html#method.set_palette_color) |
-| Color scheme updates follow changes between light and dark. | [Capability updates]({{< relref "concepts/capabilities.md#answers-that-keep-arriving" >}}), [color scheme API](/api/uncurses/program/struct.Program.html#method.enable_color_scheme_updates) |
+| Read, set, and reset foreground, background, cursor, and palette colors. | [Terminal queries]({{< relref "guides/querying-the-terminal.md#ask-one-question" >}}), [color controls API](/api/uncurses/program/struct.Program.html#method.set_palette_color) |
+| Color scheme updates follow changes between light and dark. | [Capability records]({{< relref "concepts/capabilities.md#separate-records" >}}), [color scheme API](/api/uncurses/program/struct.Program.html#method.enable_color_scheme_updates) |
 | Read and write the system and primary clipboards. | [Clipboard replies]({{< relref "guides/querying-the-terminal.md#read-a-clipboard-reply" >}}), [clipboard API](/api/uncurses/program/struct.Program.html#method.set_system_clipboard) |
-| Drag and drop exchanges messages, formats, and data with the desktop. | [Support detection]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}), [drag and drop API](/api/uncurses/ansi/drag_drop/) |
-| Glyph Protocol registers vector icons as ordinary characters, without a patched font. | [Support detection]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}), [Glyph Protocol API](/api/uncurses/ansi/glyph/) |
+| Drag and drop exchanges messages, formats, and data with the desktop. | [Application probes]({{< relref "guides/custom-probes.md" >}}), [drag and drop API](/api/uncurses/ansi/drag_drop/) |
+| Glyph Protocol registers vector icons as ordinary characters, without a patched font. | [Domain probes]({{< relref "guides/custom-probes.md" >}}), [Glyph Protocol API](/api/uncurses/ansi/glyph/) |
 | Set the window title and icon name. | [Program]({{< relref "concepts/program.md" >}}), [title controls API](/api/uncurses/program/struct.Program.html#method.set_window_title) |
 | Taskbar progress reports progress and activity states. | [Progress lifetime]({{< relref "guides/program-status.md#record-lifetime" >}}), [taskbar progress API](/api/uncurses/program/struct.Program.html#method.set_progress_state) |
 | Program status reports task states, messages, and child records. | [Program status]({{< relref "guides/program-status.md" >}}) |

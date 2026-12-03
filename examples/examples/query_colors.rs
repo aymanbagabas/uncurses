@@ -6,10 +6,11 @@
 //! without a reply remain unknown. Add `--truecolor` to select the initial
 //! renderer profile.
 
-use std::io;
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use uncurses::color::Profile;
+use uncurses::event::Event;
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::terminal::{Stdin, Stdout};
 
@@ -39,21 +40,21 @@ fn main() -> io::Result<()> {
 }
 
 fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<Capabilities> {
-    let probe = Probe {
-        foreground_color: true,
-        background_color: true,
-        cursor_color: true,
-        palette_colors: (0..16).collect(),
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut probe = Probe::new(program.env());
+    probe.foreground_color = true;
+    probe.background_color = true;
+    probe.cursor_color = true;
+    probe.palette_colors = (0..16).collect();
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {
             break;
         }
         while let Some(event) = program.try_read_event()? {
-            if caps.record(&event) {
+            caps.record(&event);
+            if matches!(event, Event::PrimaryDeviceAttributes(_)) {
                 return Ok(caps);
             }
         }

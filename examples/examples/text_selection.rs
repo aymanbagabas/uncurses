@@ -150,12 +150,18 @@ fn main() -> std::io::Result<()> {
         mouse: Some(MouseTracking::MOTION),
         ..ProgramOptions::default()
     })?;
-    let probe = Probe::default();
-    let caps = probe.query_capabilities(&mut program, &[])?;
+    let mut probe = Probe::new(program.env());
+    probe.modes = vec![
+        uncurses::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,
+        uncurses::ansi::mode::Mode::UNICODE_CORE,
+        uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
+    ];
+    let caps = probe.query_capabilities(program.screen_mut(), true)?;
+    std::io::Write::flush(program.screen_mut())?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 
-    let result = run(&mut program, &probe, caps);
+    let result = run(&mut program, caps);
     program.finish()?;
     result
 }
@@ -164,11 +170,7 @@ fn rows(screen: &Screen<Stdout>) -> Vec<Row> {
     LINES.iter().map(|line| Row::new(line, screen)).collect()
 }
 
-fn run(
-    program: &mut Program<Stdin, Stdout>,
-    probe: &Probe,
-    mut caps: Capabilities,
-) -> std::io::Result<()> {
+fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut rows = rows(program.screen());
     let mut selection = Selection::default();
@@ -177,11 +179,12 @@ fn run(
 
     loop {
         let event = program.read_event()?;
-        if caps.record(&event) {
+        caps.record(&event);
+        if matches!(event, Event::PrimaryDeviceAttributes(_)) {
             // The terminal has answered. Adopting grapheme clusters or a
             // measured ambiguous width changes how text segments, so the
             // rows are rebuilt from the updated screen.
-            program.apply_capabilities(probe, &caps)?;
+            program.apply_defaults(&caps)?;
             rows = self::rows(program.screen());
             selection = Selection::default();
             render(program.screen_mut(), &rows, &selection)?;

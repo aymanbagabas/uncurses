@@ -139,9 +139,8 @@ inline area for mouse mapping.
 things like bracketed paste or mouse reporting are on before your first frame
 rather than being separate calls after it.
 
-A separate `Probe` selects the capability queries, and three of its fields act
-on what the terminal reports about itself instead of being emitted outright.
-They take effect when you apply a capability record. That
-story lives with the rest of discovery in
-[Capabilities]({{< relref "capabilities.md" >}}), along with everything a
-terminal can tell you and how to ask.
+A separate `Probe` selects capability queries.
+`ProgramOptions` also holds preferences for grapheme clusters, in-band resize,
+and synchronized output. `program.apply_defaults(&caps)` adopts those features
+when the record confirms support. Explicit mode choices keep their selected values.
+See [Capabilities]({{< relref "capabilities.md" >}}) for the discovery model.

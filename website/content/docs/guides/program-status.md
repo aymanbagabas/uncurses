@@ -106,10 +106,11 @@ The writer validates custom names before output and enforces the complete
 4096-byte sequence limit. Choose a supported standard name when the terminal
 does not advertise an extension.
 
-For a query batch, set `Probe::program_status` to `true`, then call
-`probe.query_capabilities(&mut program, &[])?` to get the record.
-The field defaults to `false`. It selects the query; initialization sends
-no queries. `caps.record(&event)` returns `true` at the end of the batch.
+For a query batch, set `Probe::program_status` to `true`.
+Write the probe through the screen, then flush the screen.
+Pass identified replies to `caps.record(&event)`, which returns `()`.
+Your loop detects DA1 and uses a deadline.
+See [Querying the terminal]({{< relref "querying-the-terminal.md" >}}) for a complete procedure.
 
 The field controls discovery only. Reports and reply observation work
 regardless of its value. For custom batches, the query bytes are available

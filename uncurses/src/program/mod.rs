@@ -14,7 +14,7 @@
 //! queries are ordinary events: your read loop matches them to its requests.
 //! Capability discovery belongs to the application:
 //! [`Probe::query_capabilities`] returns a [`Capabilities`] record that your read loop
-//! fills, and [`Program::apply_capabilities`] acts on it with the same probe.
+//! fills, and [`Program::apply_defaults`] acts on it using [`ProgramOptions`].
 //!
 //! Drawing is not on `Program`. Reach the renderer with
 //! [`screen_mut`](Program::screen_mut) and call
@@ -58,11 +58,12 @@
 //! choose whether to enable bracketed paste and mouse tracking at startup,
 //! and which initial color profile to use. Those take effect immediately.
 //!
-//! A [`Probe`] selects the capability queries and the modes to adopt from
-//! the replies: grapheme-cluster mode, in-band resize, and synchronized
-//! output. Send it with [`Probe::query_capabilities`], record the replies with
-//! [`Capabilities::record`], and pass the probe and the record to
-//! [`apply_capabilities`](Program::apply_capabilities).
+//! A [`Probe`] selects explicit capability queries. Create it from
+//! [`Program::env`], write through [`Program::screen_mut`], then flush.
+//! Record replies with [`Capabilities::record`] and detect the final
+//! [`Event::PrimaryDeviceAttributes`] in your input loop.
+//! [`ProgramOptions`] selects which supported defaults to adopt.
+//! Pass the record to [`apply_defaults`](Program::apply_defaults).
 //!
 //! [`Terminal`]: crate::terminal::Terminal
 //! [`EventSource`]: crate::event::EventSource
@@ -123,6 +124,7 @@ where
     /// Interrupts a shared reader without acquiring its source lock.
     source_waker: crate::event::Waker,
     state: state::State,
+    options: ProgramOptions,
     /// Physical screen coordinate (0-based, from the terminal's top-left) of
     /// the managed area's top-left cell, set by
     /// [`set_origin`](Self::set_origin). Only meaningful inline; fullscreen
@@ -132,8 +134,8 @@ where
 
 /// Options for session setup.
 ///
-/// [`Program::init_with`] applies them once. Capability queries and mode
-/// preferences live in [`Probe`].
+/// [`Program::init_with`] applies the immediate settings and retains adoption
+/// preferences for [`Program::apply_defaults`]. [`Probe`] selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -147,7 +149,7 @@ pub struct ProgramOptions {
     ///
     /// `None` detects the profile from the environment and output terminal.
     /// `Some(profile)` uses the supplied profile, including for redirected output.
-    /// [`apply_capabilities`](Program::apply_capabilities) can later upgrade it
+    /// [`apply_defaults`](Program::apply_defaults) can later upgrade it
     /// to truecolor when the terminal reports direct-color support.
     pub color_profile: Option<Profile>,
     /// How to read the ambiguous legacy keys.
@@ -157,6 +159,19 @@ pub struct ProgramOptions {
     /// for all mappings. Use [`Program::set_decoder_flags`] to change the
     /// active flags after initialization.
     pub legacy_keys: DecoderFlags,
+    /// Adopt grapheme-cluster mode when the capability record confirms support.
+    ///
+    /// Defaults to `true`. An explicit mode choice takes precedence.
+    pub grapheme_clusters: bool,
+    /// Adopt in-band resize when the capability record confirms support.
+    ///
+    /// Defaults to `true`. An explicit mode choice takes precedence.
+    pub in_band_resize: bool,
+    /// Adopt synchronized output when the capability record confirms support.
+    ///
+    /// Defaults to `true`. The first supporting record settles this preference,
+    /// including an opt-out. Use this preference for a session-wide choice.
+    pub synchronized_output: bool,
 }
 
 bitflags! {
@@ -216,6 +231,9 @@ impl Default for ProgramOptions {
     fn default() -> Self {
         Self {
             bracketed_paste: true,
+            grapheme_clusters: true,
+            in_band_resize: true,
+            synchronized_output: true,
             ..Self::new()
         }
     }
@@ -233,6 +251,9 @@ impl ProgramOptions {
             mouse: None,
             color_profile: None,
             legacy_keys: DecoderFlags::empty(),
+            grapheme_clusters: false,
+            in_band_resize: false,
+            synchronized_output: false,
         }
     }
 }
@@ -437,14 +458,14 @@ where
 
     // --- Capabilities -----------------------------------------------------
 
-    /// Act on a capability record from [`Probe::query_capabilities`], with the probe that
-    /// selects the modes to adopt. Call it when
-    /// [`Capabilities::record`] reports a complete batch, or at any later
-    /// time.
+    /// Apply supported defaults from a record using the retained program options.
+    ///
+    /// Call after the application's capability batch, or when later replies
+    /// update the record.
     ///
     /// - Synchronized output, grapheme clusters, and in-band resize are
     ///   adopted when the terminal reports them and the matching
-    ///   [`Probe`] field is set. Grapheme clusters and
+    ///   [`ProgramOptions`] field is set. Grapheme clusters and
     ///   in-band resize are terminal modes, so adoption writes them.
     /// - A Backarrow mode report sets how the decoder reads Backspace, until
     ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
@@ -462,8 +483,8 @@ where
     /// direction and at any point, settles it, and adoption settles it too. So
     /// each mode is adopted at most once, and never against an explicit
     /// choice. A synchronized-output opt-out also settles that preference.
-    /// The probe and the record are only read.
-    pub fn apply_capabilities(&mut self, probe: &Probe, caps: &Capabilities) -> io::Result<()> {
+    /// The retained options and the record stay unchanged.
+    pub fn apply_defaults(&mut self, caps: &Capabilities) -> io::Result<()> {
         use crate::ansi::mode::Mode;
         for (&mode, &setting) in &caps.modes {
             if mode == Mode::BACKARROW_KEY
@@ -485,15 +506,15 @@ where
                 // `synchronized_output`, or per frame with
                 // [`Screen::set_synchronized_output`].
                 Mode::SYNCHRONIZED_OUTPUT => {
-                    if probe.synchronized_output {
+                    if self.options.synchronized_output {
                         self.screen.set_synchronized_output(true);
                     }
                     self.state.chosen.insert(mode);
                 }
-                Mode::UNICODE_CORE if probe.grapheme_clusters => {
+                Mode::UNICODE_CORE if self.options.grapheme_clusters => {
                     self.enable_grapheme_clusters()?;
                 }
-                Mode::IN_BAND_RESIZE if probe.in_band_resize => {
+                Mode::IN_BAND_RESIZE if self.options.in_band_resize => {
                     self.enable_in_band_resize()?;
                 }
                 _ => {}
@@ -535,12 +556,6 @@ where
     fn enable_tabs_and_bs(&mut self) {
         let opts = self.screen.optimizations().with_tabs(true).with_bs(true);
         self.screen.set_optimizations(opts);
-    }
-
-    /// Whether the host is Apple's `Terminal.app`, which does not support
-    /// most of the queried features and mishandles the queries themselves.
-    fn is_apple_terminal(&self) -> bool {
-        self.terminal.get_env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
     }
 
     /// Apply the explicit profile or detect one from the environment.
@@ -637,6 +652,7 @@ where
             source,
             source_waker,
             state: state::State::default(),
+            options: ProgramOptions::default(),
             origin: Position::ORIGIN,
         }
     }
@@ -701,6 +717,7 @@ where
     ///
     /// Call once after [`Self::new`], before rendering.
     pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
+        self.options = options.clone();
         // The decoder is the only thing that can act on this, and it is
         // behind the source, so the option is carried there as it is taken.
         #[cfg(windows)]

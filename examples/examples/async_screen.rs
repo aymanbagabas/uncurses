@@ -15,8 +15,8 @@
 //! returns a record.
 //! The loop passes each event to
 //! [`Capabilities::record`](uncurses::program::Capabilities::record), which
-//! returns true at the batch's own device attributes reply. The loop then
-//! calls [`Program::apply_capabilities`] with the same probe and shows the reported terminal name.
+//! updates the core results. At the final device attributes reply, the loop
+//! calls [`Program::apply_defaults`] and shows the reported terminal name.
 //! Input and the frame timer keep running while the terminal answers.
 //! If a quit key arrives before the batch completes, the loop drains replies
 //! for up to 300 ms before restoring the terminal. Later replies can still
@@ -25,6 +25,7 @@
 //! Requires the `async` feature (on by default for the examples crate):
 //! `cargo run --example async_screen`. Press `q`, `Esc`, or `Ctrl-C` to quit.
 
+use std::io::Write;
 use std::time::Duration;
 
 use tokio_stream::StreamExt;
@@ -88,11 +89,10 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     let mut events = program.event_stream();
     let mut ticker = tokio::time::interval(FRAME);
     // The terminal name query needs no cursor report.
-    let probe = Probe {
-        eaw_width: false,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut probe = Probe::new(program.env());
+    probe.terminal_name = true;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
     let mut batch_complete = false;
     let mut terminal = String::from("(asking)");
 
@@ -111,9 +111,10 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             maybe = events.next() => {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
-                if caps.record(&ev) {
+                caps.record(&ev);
+                if !batch_complete && matches!(ev, Event::PrimaryDeviceAttributes(_)) {
                     batch_complete = true;
-                    program.apply_capabilities(&probe, &caps)?;
+                    program.apply_defaults(&caps)?;
                     terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
                 }
                 match ev {
@@ -121,7 +122,9 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
                         if !batch_complete {
                             let drain = async {
                                 while let Some(event) = events.next().await {
-                                    if caps.record(&event?) {
+                                    let event = event?;
+                                    caps.record(&event);
+                                    if matches!(event, Event::PrimaryDeviceAttributes(_)) {
                                         break;
                                     }
                                 }

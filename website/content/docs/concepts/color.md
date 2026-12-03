@@ -62,16 +62,12 @@ call `init`. It starts from the environment, the same way other CLI tools decide
 whether to emit color. `init` never probes the terminal on its own, so that
 first answer is environment-only.
 
-To go further, ask for it:
-[`probe.query_capabilities(&mut program, &[])?`](/api/uncurses/program/struct.Probe.html#method.query_capabilities)
-sends the query set, which includes an XTGETTCAP request for the `RGB`
-capability. Pass the replies from your read loop to the returned record, then
-call
-[`program.apply_capabilities(&probe, &caps)?`](/api/uncurses/program/struct.Program.html#method.apply_capabilities).
-That call upgrades the profile to `TrueColor` when the terminal reported `RGB`
-or `Tc`, or when it runs in Terminal.app 470 or later. Never call
-`query_capabilities` and nothing is sent. The environment conventions the
-initial guess reads:
+For terminal evidence, select `RGB` and `Tc` in `Probe::termcap`.
+Write the probe, flush the writer, and record identified replies.
+[`program.apply_defaults(&caps)?`](/api/uncurses/program/struct.Program.html#method.apply_defaults)
+upgrades the profile to `TrueColor` from confirming termcap replies.
+See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}}) for the procedure.
+The initial environment estimate uses these conventions:
 
 - Output that is not a TTY is `Disabled`, unless `TTY_FORCE` makes it follow TTY
   rules or `CLICOLOR_FORCE` forces color.

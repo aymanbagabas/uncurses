@@ -600,7 +600,7 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Return the decoder's current Backarrow mode (DECBKM).
     ///
     /// Reset (`false`) is the default assumption.
-    /// [`apply_capabilities`](Self::apply_capabilities) applies a recorded
+    /// [`apply_defaults`](Self::apply_defaults) applies a recorded
     /// report to future decoding. Already queued events
     /// keep their decoded values.
     pub fn backspace_mode(&self) -> bool {
@@ -615,7 +615,7 @@ impl<I: Input, O: Write> Program<I, O> {
     ///
     /// Teardown resets an application-selected mode. Resume reapplies this
     /// selection. After this call,
-    /// [`apply_capabilities`](Self::apply_capabilities) leaves decoding as
+    /// [`apply_defaults`](Self::apply_defaults) leaves decoding as
     /// selected. The caller's options remain unchanged.
     pub fn set_backspace_mode(&mut self, enabled: bool) -> io::Result<()> {
         self.write_backspace_mode(enabled)?;
