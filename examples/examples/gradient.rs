@@ -73,6 +73,7 @@ fn main() -> std::io::Result<()> {
         Mode::IN_BAND_RESIZE,
         Mode::MOUSE_SGR_PIXEL,
     ];
+    probe.termcap = vec!["RGB".into(), "Tc".into()];
     let caps = probe.query_capabilities(program.screen_mut(), true)?;
     program.screen_mut().flush()?;
     // Seed the pixel size now, and refresh it on resize.
