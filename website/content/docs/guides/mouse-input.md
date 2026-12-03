@@ -15,17 +15,20 @@ tracking: `MouseTracking::MOTION` adds pointer movement with no button held, and
 `MouseTracking::PIXELS` asks for pixel-accurate coordinates. An empty set
 (`MouseTracking::empty()`) is basic tracking with no extras.
 
-To start tracking at init, set `ProgramOptions::mouse` and pass it to
-`init_with`:
+To start tracking at initialization, set `ProgramOptions::mouse` during construction:
 
 ```rust
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::terminal::Terminal;
 
-let mut program = Program::stdio()?;
-program.init_with(ProgramOptions {
-    mouse: Some(MouseTracking::MOTION),
-    ..ProgramOptions::default()
-})?;
+let mut program = Program::with_options(
+    Terminal::stdio(),
+    ProgramOptions {
+        mouse: Some(MouseTracking::MOTION),
+        ..ProgramOptions::default()
+    },
+)?;
+program.init()?;
 ```
 
 To turn it on and off during a session, call `enable_mouse` with the flags you

@@ -33,7 +33,7 @@ use tokio_stream::StreamExt;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::{Probe, Program, ProgramOptions};
+use uncurses::program::{Probe, Program};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -70,7 +70,7 @@ impl Ball {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions::default())?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

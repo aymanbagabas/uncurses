@@ -53,10 +53,10 @@
 //!
 //! # Options and defaults
 //!
-//! [`init`](Program::init) uses [`ProgramOptions::default`];
-//! [`init_with`](Program::init_with) takes an explicit [`ProgramOptions`] to
-//! choose whether to enable bracketed paste and mouse tracking at startup,
-//! and which initial color profile to use. Those take effect immediately.
+//! [`new`](Program::new), [`stdio`](Program::stdio), and [`open`](Program::open)
+//! store [`ProgramOptions::default`]. Use [`with_options`](Program::with_options)
+//! to select bracketed paste, mouse tracking, and the initial color profile.
+//! [`init`](Program::init) applies those startup settings.
 //!
 //! A [`Probe`] selects explicit capability queries. Create it from
 //! [`Program::env`], write through [`Program::screen_mut`], then flush.
@@ -134,8 +134,9 @@ where
 
 /// Options for session setup.
 ///
-/// [`Program::init_with`] applies the immediate settings and retains adoption
-/// preferences for [`Program::apply_defaults`]. [`Probe`] selects queries.
+/// Constructors store these options. [`Program::init`] applies startup
+/// settings, and [`Program::apply_defaults`] uses the adoption preferences.
+/// [`Probe`] selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -246,7 +247,7 @@ impl ProgramOptions {
     /// Create options with optional modes and decoder flags disabled.
     ///
     /// The color profile is detected from the environment and output.
-    /// [`Program::init_with`] still enters raw mode and sets up the session.
+    /// [`Program::init`] still enters raw mode and sets up the session.
     /// [`Default`] also enables bracketed paste.
     pub const fn new() -> Self {
         Self {
@@ -630,18 +631,23 @@ where
     /// area to `size`. The color profile and renderer optimizations are
     /// detected from the terminal's environment. The terminal is
     /// left as-is.
-    fn with_render(terminal: Terminal<I, O>, size: (u16, u16)) -> io::Result<Self> {
+    fn with_render(
+        terminal: Terminal<I, O>,
+        size: (u16, u16),
+        options: ProgramOptions,
+    ) -> io::Result<Self> {
         let source = Arc::new(Mutex::new(EventSource::new(terminal.input())?));
-        Ok(Self::render_with_source(terminal, size, source))
+        Ok(Self::render_with_source(terminal, size, source, options))
     }
 
     fn render_with_source(
         terminal: Terminal<I, O>,
         size: (u16, u16),
         source: Arc<Mutex<EventSource<I>>>,
+        options: ProgramOptions,
     ) -> Self {
         let env = terminal.env();
-        // Provisional profile; init_with reapplies it with the real
+        // Provisional profile; init reapplies it with the real
         // output-is-tty signal via apply_color_profile.
         let color_profile = Profile::detect_from(env, true);
         let optimizations = Optimizations::from_env(env);
@@ -655,7 +661,7 @@ where
             source,
             source_waker,
             state: state::State::default(),
-            options: ProgramOptions::default(),
+            options,
             origin: Position::ORIGIN,
         }
     }
@@ -671,8 +677,17 @@ where
     /// half. The terminal is left as-is; call [`Self::init`] to enter raw
     /// mode and begin a session.
     pub fn new(terminal: Terminal<I, O>) -> io::Result<Self> {
+        Self::with_options(terminal, ProgramOptions::default())
+    }
+
+    /// Construct a program with explicit session options.
+    ///
+    /// Construction stores `options` and leaves terminal modes unchanged.
+    /// Call [`Self::init`] to enter raw mode and apply startup settings.
+    /// [`Self::apply_defaults`] uses the stored adoption preferences.
+    pub fn with_options(terminal: Terminal<I, O>, options: ProgramOptions) -> io::Result<Self> {
         let ws = terminal.get_window_size()?;
-        Self::with_render(terminal, (ws.col, ws.row))
+        Self::with_render(terminal, (ws.col, ws.row), options)
     }
 
     /// Build a program with an existing shared input source.
@@ -690,12 +705,16 @@ where
     ///
     /// ```no_run
     /// # fn main() -> std::io::Result<()> {
-    /// use uncurses::{program::Program, terminal::Terminal};
+    /// use uncurses::{program::{Program, ProgramOptions}, terminal::Terminal};
     ///
     /// let mut main = Program::open()?;
     /// main.init()?;
     /// main.pause()?;
-    /// let mut dialog = Program::with_event_source(Terminal::open()?, main.event_source())?;
+    /// let mut dialog = Program::with_event_source(
+    ///     Terminal::open()?,
+    ///     main.event_source(),
+    ///     ProgramOptions::default(),
+    /// )?;
     /// dialog.init()?;
     /// dialog.finish()?;
     /// main.resume()?;
@@ -705,29 +724,29 @@ where
     pub fn with_event_source(
         terminal: Terminal<I, O>,
         source: Arc<Mutex<EventSource<I>>>,
+        options: ProgramOptions,
     ) -> io::Result<Self> {
         let ws = terminal.get_window_size()?;
-        Ok(Self::render_with_source(terminal, (ws.col, ws.row), source))
+        Ok(Self::render_with_source(
+            terminal,
+            (ws.col, ws.row),
+            source,
+            options,
+        ))
     }
 
-    /// Begin a session with the default [`ProgramOptions`]. See
-    /// [`Self::init_with`].
-    pub fn init(&mut self) -> io::Result<()> {
-        self.init_with(ProgramOptions::default())
-    }
-
-    /// Begin a session: enter raw mode and apply `options`.
+    /// Begin a session: enter raw mode and apply the stored startup settings.
     ///
-    /// Call once after [`Self::new`], before rendering.
-    pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
-        self.options = options.clone();
+    /// Call once after construction, before rendering.
+    /// Adoption preferences take effect through [`Self::apply_defaults`].
+    pub fn init(&mut self) -> io::Result<()> {
         // The decoder is the only thing that can act on this, and it is
         // behind the source, so the option is carried there as it is taken.
         #[cfg(windows)]
         lock_source_interrupting_readers(&self.source, &self.source_waker)?
-            .set_decoder_flags(options.legacy_keys);
+            .set_decoder_flags(self.options.legacy_keys);
         #[cfg(not(windows))]
-        self.set_decoder_flags(options.legacy_keys);
+        self.set_decoder_flags(self.options.legacy_keys);
         self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
@@ -736,12 +755,12 @@ where
         // correctly even when capability queries are skipped. Disable color
         // when the output is not a terminal unless an explicit profile is set.
         let is_tty = self.terminal.is_terminal().1;
-        self.apply_color_profile(options.color_profile, is_tty);
+        self.apply_color_profile(self.options.color_profile, is_tty);
         self.reset_tab_stops()?;
-        if options.bracketed_paste {
+        if self.options.bracketed_paste {
             self.enable_bracketed_paste()?;
         }
-        if let Some(tracking) = options.mouse {
+        if let Some(tracking) = self.options.mouse {
             self.enable_mouse(tracking)?;
         }
         Ok(())

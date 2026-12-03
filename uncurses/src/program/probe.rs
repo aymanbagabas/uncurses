@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use super::Capabilities;
 use crate::ansi::mode::Mode;
+use crate::color::Profile;
 use crate::terminal::Env;
 
 /// Select the terminal queries to write.
@@ -41,11 +42,15 @@ pub struct Probe {
     ///
     /// Apple Terminal skips this request.
     pub modify_other_keys: bool,
-    /// Request these XTGETTCAP names, one request per name, in list order.
+    /// Select XTGETTCAP requests.
     ///
-    /// For example, `RGB` and `Tc` report direct-color support.
+    /// `None` automatically requests `RGB` and `Tc` when the captured
+    /// environment does not establish truecolor support.
+    /// `Some(names)` requests exactly those names in list order, including
+    /// duplicates. An empty list skips all termcap requests.
+    /// Explicit names are requested even when detection reports truecolor.
     /// Apple Terminal skips these requests.
-    pub termcap: Vec<String>,
+    pub termcap: Option<Vec<String>>,
     /// Query the terminal's default foreground color.
     pub foreground_color: bool,
     /// Query the terminal's default background color.
@@ -57,14 +62,18 @@ pub struct Probe {
     /// Query the accepted OSC 7501 program states and kinds.
     pub program_status: bool,
     apple_terminal: bool,
+    env_truecolor: bool,
 }
 
 impl Probe {
     /// Select common session queries using the supplied environment.
     ///
     /// Selects synchronized output, Unicode core, in-band resize, Kitty
-    /// keyboard, terminal name, modifyOtherKeys, and `RGB`/`Tc` termcap queries.
-    /// Set fields to `false` or clear their lists to omit selected queries.
+    /// keyboard, terminal name, and modifyOtherKeys. Selects `RGB`/`Tc` termcap
+    /// queries when [`Profile::detect_from`] with `is_tty = true` reports a
+    /// profile below truecolor. Program color overrides do not affect selection.
+    /// Set flags to `false`, clear mode lists, or set `termcap` to `Some(vec![])`
+    /// to omit selected queries.
     /// Cursor measurements and color-value queries start disabled.
     ///
     /// The probe owns the relevant values read from `env`. The caller can
@@ -81,13 +90,14 @@ impl Probe {
             kitty_keyboard: true,
             terminal_name: true,
             modify_other_keys: true,
-            termcap: vec!["RGB".into(), "Tc".into()],
+            termcap: None,
             foreground_color: false,
             background_color: false,
             cursor_color: false,
             palette_colors: Vec::new(),
             program_status: false,
             apple_terminal: env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"),
+            env_truecolor: Profile::detect_from(env, true) == Profile::TrueColor,
         }
     }
 
@@ -157,8 +167,14 @@ impl Probe {
             if self.modify_other_keys {
                 writer.write_all(crate::ansi::xterm::QUERY_MODIFY_OTHER_KEYS)?;
             }
-            for name in &self.termcap {
-                write_xtgettcap(writer, &[name.as_str()])?;
+            if let Some(names) = &self.termcap {
+                for name in names {
+                    write_xtgettcap(writer, &[name.as_str()])?;
+                }
+            } else if !self.env_truecolor {
+                for name in ["RGB", "Tc"] {
+                    write_xtgettcap(writer, &[name])?;
+                }
             }
         }
         if self.foreground_color {

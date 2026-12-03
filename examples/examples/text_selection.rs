@@ -25,7 +25,7 @@ use uncurses::event::{Event, Key};
 use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::{TextSurface, grapheme_cells};
 
 const LINES: &[&str] = &[
@@ -145,11 +145,14 @@ impl Selection {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions {
-        mouse: Some(MouseTracking::MOTION),
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::MOTION),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
     let mut probe = Probe::new(program.env());
     probe.modes = vec![
         uncurses::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,

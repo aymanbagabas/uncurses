@@ -18,14 +18,20 @@ The samples on this page target the current checkout.
 
 `Probe::new(env)` captures relevant environment values by value and selects common session queries.
 It selects synchronized output, Unicode core, in-band resize, Kitty keyboard, terminal name,
-modifyOtherKeys, and the `RGB` and `Tc` termcap names.
+and modifyOtherKeys.
+It selects the `RGB` and `Tc` termcap names when environment detection reports a profile below truecolor.
+The probe uses environment evidence independently of the program's forced color profile.
 Select cursor measurements and color-value queries explicitly.
-Clear query lists or set query flags to `false` to omit requests.
+Clear mode lists or set query flags to `false` to omit requests.
 The query method writes bytes and returns a record. The caller flushes the writer.
 
 For general discovery, select modes, Kitty keyboard, terminal name, and termcap names.
-For example, `probe.termcap = vec!["RGB".into(), "Tc".into()]` selects two XTGETTCAP requests.
-Each name produces one request. `terminal_name` selects XTVERSION.
+`termcap: None` selects automatic `RGB` and `Tc` discovery.
+`Some(vec![])` skips all termcap queries.
+`Some(names)` requests exactly those names, without automatic additions.
+For example, `probe.termcap = Some(vec!["RGB".into(), "Tc".into()])` selects two XTGETTCAP requests.
+Each explicit name produces one request, including when environment detection reports truecolor.
+`terminal_name` selects XTVERSION.
 Apple Terminal safety rules skip mode, terminal-name, modifyOtherKeys, and termcap queries.
 The [Probe reference](/api/uncurses/program/struct.Probe.html) defines the exact query order.
 
@@ -50,7 +56,7 @@ fn main() -> std::io::Result<()> {
         ];
         probe.kitty_keyboard = true;
         probe.terminal_name = true;
-        probe.termcap = vec!["RGB".into(), "Tc".into()];
+        probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
         let mut caps = {
             let screen = program.screen_mut();
             let caps = probe.query_capabilities(screen, true)?;

@@ -99,11 +99,11 @@
 //! instead of stdio, or custom setup ordering.
 //!
 //! ```rust,ignore
-//! use uncurses_ratatui::{ProgramOptions, UncursesBackend};
+//! use uncurses_ratatui::UncursesBackend;
 //!
 //! fn main() -> std::io::Result<()> {
 //!     let mut backend = UncursesBackend::stdio()?;
-//!     backend.init_with(ProgramOptions::default())?;
+//!     backend.init()?;
 //!     // Build ratatui::Terminal with `backend`, then restore the backend
 //!     // when the session ends.
 //!     Ok(())

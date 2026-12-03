@@ -14,17 +14,11 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
-use uncurses::terminal::{TtyInput, TtyOutput};
+use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
-    program.init_with(ProgramOptions {
-        bracketed_paste: true,
-        prefer_grapheme_clusters: true,
-        prefer_in_band_resize: true,
-        prefer_synchronized_output: true,
-        ..ProgramOptions::new()
-    })?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.autoresize()?;
     let mut probe = Probe::new(program.env());
@@ -141,7 +135,16 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let mut program = Program::open()?;
+    let mut program = Program::with_options(
+        Terminal::open()?,
+        ProgramOptions {
+            bracketed_paste: true,
+            prefer_grapheme_clusters: true,
+            prefer_in_band_resize: true,
+            prefer_synchronized_output: true,
+            ..ProgramOptions::new()
+        },
+    )?;
     let result = run(&mut program);
     let cleanup = program.finish();
     result.and(cleanup)?;

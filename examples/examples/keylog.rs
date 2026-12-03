@@ -22,7 +22,7 @@ use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{MouseTracking, Probe, Program, ProgramOptions};
-use uncurses::terminal::{TtyInput, TtyOutput};
+use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn format_modifiers(m: KeyModifiers) -> String {
@@ -126,13 +126,16 @@ struct App {
 
 impl App {
     fn start() -> std::io::Result<Self> {
-        let mut program = Program::open()?;
         // Enable motion mouse tracking (for drag) and focus reporting so the
         // log shows the full breadth of events.
-        program.init_with(ProgramOptions {
-            mouse: Some(MouseTracking::MOTION),
-            ..ProgramOptions::default()
-        })?;
+        let mut program = Program::with_options(
+            Terminal::open()?,
+            ProgramOptions {
+                mouse: Some(MouseTracking::MOTION),
+                ..ProgramOptions::default()
+            },
+        )?;
+        program.init()?;
         program.enable_focus_events()?;
         program.hide_cursor()?;
         // Inline status area is two rows tall; insert_above scrolls events

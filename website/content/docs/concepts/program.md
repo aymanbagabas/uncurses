@@ -33,6 +33,11 @@ asking the terminal any questions both wait for you to ask.
 - `Program::open()` talks to the terminal directly, which is what you want when
   input or output has been redirected.
 - `Program::new(terminal)` builds on a terminal you already have.
+- `Program::with_options(terminal, options)` stores custom session settings.
+- `Program::with_event_source(terminal, source, options)` shares an existing input source and stores custom settings.
+
+The short constructors store default options. `init()` applies the stored startup settings.
+Capability adoption uses the stored preferences when you call `apply_defaults(&caps)`.
 
 ## A minimal session
 

@@ -14,7 +14,7 @@ use uncurses::event::{Event, Key, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 #[derive(Default)]
@@ -25,13 +25,16 @@ struct State {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
     // `motion: true` asks for move events (not just press/release); the
     // screen negotiates the best mode and encoding the terminal supports.
-    program.init_with(ProgramOptions {
-        mouse: Some(MouseTracking::MOTION),
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::MOTION),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

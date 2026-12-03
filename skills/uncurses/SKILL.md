@@ -110,8 +110,12 @@ request suppresses that F3. A real modified F3 can also match during this interv
   `Ok(true)` with a read to remove the event.
 - `Probe::new(env)` captures relevant environment values by value.
   It selects session modes, keyboard protocols,
-  terminal identity, and `RGB`/`Tc` truecolor queries.
-  Clear lists or set flags to `false` to omit queries.
+  and terminal identity.
+  It selects `RGB`/`Tc` queries when the environment does not establish truecolor.
+  Program color overrides do not affect that selection.
+  `termcap: None` selects automatic discovery; `Some(names)` selects exact names.
+  `Some(vec![])` skips termcap queries.
+  Clear mode lists or set flags to `false` to omit other queries.
   Select cursor measurements and color-value queries explicitly.
   Each termcap name produces one XTGETTCAP request.
 - Configure probes before you borrow the screen.
@@ -133,8 +137,13 @@ request suppresses that F3. A real modified F3 can also match during this interv
   preferred modes, sets Backspace decoding, applies the ambiguous width, and
   upgrades to true color. Explicit mode and Backspace choices win over the
   record.
-- `ProgramOptions` holds initialization settings and adoption preferences:
-  `prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
+- `ProgramOptions` holds initialization settings and adoption preferences.
+  Pass custom options to `Program::with_options(terminal, options)`.
+  `new(terminal)`, `stdio()`, and `open()` store default options.
+  `with_event_source(terminal, source, options)` accepts explicit options.
+  `init()` applies the stored startup settings.
+  Its adoption fields are `prefer_grapheme_clusters`, `prefer_in_band_resize`,
+  and `prefer_synchronized_output`.
   The preferences default to true; `ProgramOptions::new()` sets them to false.
   They guide `apply_defaults` after confirmed support, rather than initialization.
   `Probe` holds query choices. Caller configuration stays unchanged.

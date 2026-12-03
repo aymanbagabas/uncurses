@@ -9,7 +9,7 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::cell::Cell as CzCell;
 use uncurses::event::{Event, Input, KeyCode};
 use uncurses::layout::Position;
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::Program;
 use uncurses::terminal::{Stdin, Stdout, TtyInput, TtyOutput};
 
 use crate::convert::cell_from_ratatui;
@@ -104,7 +104,7 @@ const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 ///
 /// Construction is inert: it does not enter raw mode, enter the alternate
 /// screen, hide the cursor, or choose a non-default viewport. Call
-/// [`init`](Self::init) or [`init_with`](Self::init_with) for manual setup, or
+/// [`init`](Self::init) for manual setup, or
 /// use the crate-level setup helpers for process stdio. Call
 /// [`restore`](Self::restore) when the session ends.
 pub struct UncursesBackend<I: Input, O: Write> {
@@ -197,8 +197,7 @@ impl UncursesBackend<TtyInput, TtyOutput> {
     /// ## Usage note
     ///
     /// Like [`stdio`](UncursesBackend::stdio), this constructor is inert; call
-    /// [`init`](UncursesBackend::init) or
-    /// [`init_with`](UncursesBackend::init_with) before interactive use.
+    /// [`init`](UncursesBackend::init) before interactive use.
     pub fn open() -> io::Result<Self> {
         Ok(Self::new(Program::open()?))
     }
@@ -425,10 +424,10 @@ where
     I: Input + Copy,
     O: Output,
 {
-    /// Begin an interactive session with default [`ProgramOptions`].
+    /// Begin an interactive session using the stored program options.
     ///
     /// This delegates to [`Program::init`]: the program enters raw mode and
-    /// applies the always-on defaults. It sends no capability query, and does
+    /// applies its stored startup settings. It sends no capability query, and does
     /// not enter the alternate screen or hide the cursor by itself; the
     /// crate-level setup helpers perform those additional steps.
     ///
@@ -450,36 +449,6 @@ where
     /// Pair successful manual initialization with [`restore`](Self::restore).
     pub fn init(&mut self) -> io::Result<()> {
         self.program.init()
-    }
-
-    /// Begin an interactive session with explicit [`ProgramOptions`].
-    ///
-    /// This delegates to [`Program::init_with`], allowing the caller to choose
-    /// bracketed paste and mouse tracking. It sends no capability queries, and
-    /// does not enter the alternate screen or hide the cursor by itself.
-    ///
-    /// ## Parameters
-    ///
-    /// * `options` - screen defaults to apply during initialization.
-    ///
-    /// ## Returns
-    ///
-    /// `Ok(())` after raw mode and screen initialization have been staged.
-    ///
-    /// ## Errors
-    ///
-    /// Returns errors from raw-mode setup, autoresizing, or always-on mode
-    /// setup.
-    ///
-    /// ## Panics
-    ///
-    /// Does not intentionally panic.
-    ///
-    /// ## Usage note
-    ///
-    /// Pair successful manual initialization with [`restore`](Self::restore).
-    pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
-        self.program.init_with(options)
     }
 
     /// Restore terminal state after a backend-managed session.

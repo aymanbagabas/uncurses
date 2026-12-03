@@ -12,17 +12,20 @@ use std::time::{Duration, Instant};
 use uncurses::color::Profile;
 use uncurses::event::Event;
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions {
-        color_profile: std::env::args()
-            .skip(1)
-            .any(|arg| arg == "--truecolor")
-            .then_some(Profile::TrueColor),
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            color_profile: std::env::args()
+                .skip(1)
+                .any(|arg| arg == "--truecolor")
+                .then_some(Profile::TrueColor),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
 
     let initial_profile = program.screen().color_profile();
     let result = query_colors(&mut program);

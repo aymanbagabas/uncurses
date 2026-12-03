@@ -249,12 +249,7 @@ fn child_mouse_modes() {
     write!(output, "CONPTY_MOUSE_BEGIN\r\n").unwrap();
     output.flush().unwrap();
     let mut program = Program::open().unwrap();
-    program
-        .init_with(ProgramOptions {
-            mouse: None,
-            ..ProgramOptions::default()
-        })
-        .unwrap();
+    program.init().unwrap();
     assert_eq!(input_mode(input) & ENABLE_MOUSE_INPUT, 0);
     assert_ne!(input_mode(input) & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
     program.pause().unwrap();
@@ -369,7 +364,7 @@ fn run_child(code_page: u32) {
     );
     let mut program = Program::open().unwrap();
     assert_eq!(input_mode(input) & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
-    program.init_with(ProgramOptions::default()).unwrap();
+    program.init().unwrap();
 
     for &marker in INPUT_MARKERS {
         assert_eq!(unsafe { GetConsoleCP() }, code_page);
@@ -501,7 +496,15 @@ fn child_mode_change_readers() {
         ("finish", Some(true)),
     ] {
         for use_poll in [false, true] {
-            let mut program = Program::open().unwrap();
+            let options = if action == "init" {
+                ProgramOptions {
+                    legacy_keys: DecoderFlags::LF_IS_ENTER,
+                    ..ProgramOptions::default()
+                }
+            } else {
+                ProgramOptions::default()
+            };
+            let mut program = Program::with_options(Terminal::open().unwrap(), options).unwrap();
             if action != "init" {
                 program.init().unwrap();
             }
@@ -532,12 +535,7 @@ fn child_mode_change_readers() {
             waiting.recv_timeout(TIMEOUT).unwrap();
             match action {
                 "init" => {
-                    program
-                        .init_with(ProgramOptions {
-                            legacy_keys: DecoderFlags::LF_IS_ENTER,
-                            ..ProgramOptions::default()
-                        })
-                        .unwrap();
+                    program.init().unwrap();
                     assert_eq!(program.decoder_flags(), DecoderFlags::LF_IS_ENTER);
                     check_up_key(&program, input, true);
                     program.finish().unwrap();

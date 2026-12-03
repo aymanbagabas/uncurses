@@ -1515,7 +1515,7 @@ mod tests {
     }
 
     /// The same choice on a source already in use, which is the seam
-    /// [`Program::init_with`](crate::program::Program::init_with) reaches
+    /// [`Program::init`](crate::program::Program::init) reaches
     /// through when it carries `ProgramOptions::legacy_keys`.
     #[test]
     fn the_flags_can_be_chosen_on_a_source_already_built() {
