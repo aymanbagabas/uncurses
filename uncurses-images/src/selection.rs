@@ -76,7 +76,8 @@ impl ImageCapabilities {
     /// Pass these bytes as the extra bytes of
     /// [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities).
     /// In tmux, the query passes through to the outer terminal. Enable
-    /// `allow-passthrough` in tmux.
+    /// `allow-passthrough` in tmux. Apple Terminal mishandles APC strings,
+    /// so the query is empty there.
     pub fn query<I: Input, W: Write>(program: &Program<I, W>) -> Vec<u8> {
         query(program.env())
     }
@@ -145,6 +146,10 @@ impl ImageCapabilities {
 }
 
 fn query(env: &dyn Env) -> Vec<u8> {
+    // Apple Terminal mishandles APC strings.
+    if env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
+        return Vec::new();
+    }
     let query = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
     if env.get("TMUX").is_some_and(|value| !value.is_empty()) {
         // The query has no other backslash, so this cannot fail.

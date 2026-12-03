@@ -176,7 +176,7 @@ fn reports_environment_and_multiplexers_control_detection() {
 }
 
 #[test]
-fn query_passes_through_tmux() {
+fn query_passes_through_tmux_and_skips_apple_terminal() {
     let direct = query(&EnvList::from_pairs([("TERM", "xterm")]));
     assert_eq!(direct, b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\");
     let tmux = query(&EnvList::from_pairs([("TMUX", "session")]));
@@ -184,6 +184,8 @@ fn query_passes_through_tmux() {
         tmux,
         b"\x1bPtmux;\x1b\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\x1b\\\x1b\\"
     );
+    let apple = query(&EnvList::from_pairs([("TERM_PROGRAM", "Apple_Terminal")]));
+    assert!(apple.is_empty());
 }
 
 #[test]

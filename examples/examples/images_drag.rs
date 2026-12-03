@@ -124,7 +124,16 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             PROTOCOLS[protocol]
         );
         screen.set_str((0, 0), &help, Style::EMPTY);
-        screen.place(origin, regions.get(protocol));
+        // Without the spare row, a Sixel or iTerm2 image can scroll the screen.
+        if size.height >= SIZE.height + 2 {
+            screen.place(origin, regions.get(protocol));
+        } else {
+            screen.set_str(
+                (0, 1),
+                "Enlarge the window to show the image.",
+                Style::EMPTY,
+            );
+        }
         screen.render()?;
 
         let event = program.read_event()?;

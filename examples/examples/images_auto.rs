@@ -108,7 +108,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     paint(program.screen_mut(), &mut images, source, state)?;
     loop {
         let event = program.read_event()?;
-        let mut update = caps.record(&event);
+        caps.record(&event);
         match event {
             Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
             Event::KeyPress(key) if key.matches("space") => state.step = (state.step + 1) % 3,
@@ -120,19 +120,16 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
                 // The terminal may have lost the pixels while suspended.
                 images.upload_all(program.screen_mut())?;
             }
-            Event::CellPixelSize(size) => {
-                cell_pixels = Some(size);
-                update = true;
-            }
+            Event::CellPixelSize(size) => cell_pixels = Some(size),
             Event::Resize(_) => {
                 program.autoresize()?;
                 program.request_cell_pixel_size()?;
             }
             _ => {}
         }
-        if update {
-            images.capabilities = ImageCapabilities::from_program(program, &caps, cell_pixels);
-        }
+        // A late reply, such as a Kitty reply through tmux, can change the
+        // support at any event.
+        images.capabilities = ImageCapabilities::from_program(program, &caps, cell_pixels);
         paint(program.screen_mut(), &mut images, source, state)?;
     }
     let screen = program.screen_mut();
