@@ -70,7 +70,13 @@ impl Renderer {
         if self.force_clear {
             self.clear_update(out, new_buf)?;
             self.force_clear = false;
-        } else if self.scroll_optimize && self.sync_output && self.fullscreen {
+        } else if self.scroll_optimize
+            && self.sync_output
+            && self.fullscreen
+            // A scroll moves region payloads that the terminal may not
+            // move with their cells.
+            && !self.regions.active(new_buf)
+        {
             let touched_lines = new_buf.touched_lines().count();
             let sparse_threshold = SCROLL_OPTIMIZE_MIN_TOUCHED_LINES
                 .max(height as usize / SCROLL_OPTIMIZE_TOUCHED_DIVISOR);
@@ -101,6 +107,9 @@ impl Renderer {
             self.clear_below(out, new_buf, 0)?;
         } else {
             self.clear_screen(out)?;
+            if self.regions.active(new_buf) {
+                self.regions.cleared = crate::region::Cleared::Screen;
+            }
         }
 
         // Force the post-clear transform pass to repaint every row.

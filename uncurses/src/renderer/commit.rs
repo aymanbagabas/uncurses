@@ -34,6 +34,7 @@ impl Renderer {
         }
         self.old_hashes.clear();
         self.new_hashes.clear();
+        self.regions.commit_rows(count);
     }
 }
 

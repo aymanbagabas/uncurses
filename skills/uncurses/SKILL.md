@@ -261,6 +261,16 @@ To let a terminal bring the program back after it restarts, use the
 resume command, clear the record only when the user ends the program, and remove
 `OSC7577_TOKEN` from the environment of child processes.
 
+To show an image or Kitty sized text, implement `uncurses::region::Region` and
+call `SurfaceMut::place(at, Arc::new(region))` on each frame, like text. Use
+the [images and sized text guide](https://uncurses.org/docs/guides/regions/)
+and `examples/examples/regions.rs`. `render()` calls `clear` and then `draw`
+when the area changes, and `clear` when the region leaves. Give each region a
+distinct `id`. Sized text draws nothing when `DrawContext::complete` is false.
+The payload must not scroll, and it must stay inside the area. Clip or crop a
+region to the visible area: the screen shows blanks for a region that does not
+fit. Write Kitty placeholders and symbol-based images as ordinary cells.
+
 ## Where to look next
 
 Example paths in this skill refer to the

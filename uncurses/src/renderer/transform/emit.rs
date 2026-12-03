@@ -28,7 +28,7 @@ fn same_cell(left: &Cell, right: &Cell) -> bool {
 /// on a whole one: the cursor is placed at a run's first column, and a
 /// continuation writes no bytes and moves no cursor, which would leave every
 /// glyph after it a column to the left of where it belongs.
-pub(super) fn cluster_start(line: &[Cell], at: usize) -> usize {
+pub(in crate::renderer) fn cluster_start(line: &[Cell], at: usize) -> usize {
     let here = at.min(line.len().saturating_sub(1));
     let mut start = here;
     while start > 0 && line[start].is_continuation() {
@@ -279,7 +279,7 @@ impl Renderer {
     }
     /// Emit one cell to the output, substituting a literal space for
     /// blank cells with no glyph content so the cursor still advances.
-    pub(super) fn emit_cell(
+    pub(in crate::renderer) fn emit_cell(
         &mut self,
         out: &mut Vec<u8>,
         cell: &Cell,
@@ -320,6 +320,27 @@ impl Renderer {
         start: usize,
         end: usize,
     ) -> io::Result<bool> {
+        // A separate copy for region frames keeps the text-only loop free
+        // of placement checks.
+        if self.regions.drawing {
+            self.put_range_in::<true>(out, new_buf, old_line, new_line, y, start, end)
+        } else {
+            self.put_range_in::<false>(out, new_buf, old_line, new_line, y, start, end)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn put_range_in<const REGIONS: bool>(
+        &mut self,
+        out: &mut Vec<u8>,
+        new_buf: &RenderBuffer,
+        old_line: Option<&[Cell]>,
+        new_line: &[Cell],
+        y: u16,
+        start: usize,
+        end: usize,
+    ) -> io::Result<bool> {
         // Lower bound on the cost of any in-place cursor positioning
         // available on this surface: the smallest number of bytes the
         // move planner could possibly spend to relocate the cursor
@@ -341,9 +362,12 @@ impl Renderer {
             c
         };
         let span = end - start + 1;
-        if span > inline {
+        // In a region frame, an equal placement cell is always jumped over:
+        // writing it would cover a payload that this frame does not redraw.
+        if span > inline || REGIONS {
             let mut j = start;
             let mut same = 0usize;
+            let mut held = false;
             let mut seg_start = start;
             while j <= end {
                 let old_cell = old_line.and_then(|l| l.get(j));
@@ -358,8 +382,9 @@ impl Renderer {
                 let equal = old_cell.is_some_and(|o| same_cell(o, new_cell));
                 if equal {
                     same += 1;
+                    held |= REGIONS && new_cell.has_placement();
                 } else {
-                    if same > inline {
+                    if same > inline || held {
                         // Run of matching cells exceeded the cost of an
                         // in-place cursor move; emit what we have, then
                         // skip past the run with a positioning jump.
@@ -387,6 +412,7 @@ impl Renderer {
                         seg_start = resume;
                     }
                     same = 0;
+                    held = false;
                 }
                 j += 1;
             }

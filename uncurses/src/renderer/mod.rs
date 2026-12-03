@@ -76,6 +76,7 @@ mod cursor_planner_tests;
 pub(crate) mod frame;
 pub(crate) mod hash;
 pub(crate) mod pen;
+pub(crate) mod region;
 pub(crate) mod scroll;
 pub(crate) mod state;
 pub(crate) mod sync;

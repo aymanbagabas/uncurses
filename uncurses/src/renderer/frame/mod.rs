@@ -50,8 +50,9 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Propagates errors from `Write` implementations used by the emit helpers. With the current `Vec<u8>` output this is
-    /// effectively infallible.
+    /// Returns the first error from a [`Region`](crate::region::Region)
+    /// payload. The frame is complete, and the region that failed shows
+    /// blanks. The next frame that renders draws it again.
     ///
     /// # Usage notes
     ///
@@ -66,9 +67,21 @@ impl Renderer {
         }
 
         let resized = self.prepare_frame(out, new_buf, width, height)?;
+        // The region pass stays outside `diff_frame`, so the text-only diff
+        // loop keeps its code generation.
+        let regions = self.regions.active(new_buf);
+        if regions {
+            self.begin_regions(out, new_buf)?;
+        }
         self.diff_frame(out, new_buf, width, height)?;
+        if regions {
+            self.end_regions(out, new_buf)?;
+        }
         self.finalize_frame(out, new_buf, resized, height)?;
 
+        if regions && let Some(error) = self.regions.error.take() {
+            return Err(error);
+        }
         Ok(())
     }
 

@@ -20,6 +20,7 @@ Use [capability queries]({{< relref "guides/querying-the-terminal.md" >}}) when 
 | Styled underlines include curly, dotted, dashed, and double shapes. | [Building a style]({{< relref "guides/styling-text.md#building-a-style" >}}) |
 | Clickable hyperlinks attach destinations to text. | [Hyperlinks]({{< relref "guides/styling-text.md#hyperlinks" >}}) |
 | Unicode Core support measures text by grapheme cluster. | [Text width]({{< relref "concepts/width.md" >}}), [grapheme mode API](/api/uncurses/program/struct.Program.html#method.enable_grapheme_clusters) |
+| Regions place images and sized text that the screen draws and clears. | [Images and sized text]({{< relref "guides/regions.md" >}}), [region API](/api/uncurses/region/) |
 | Synchronized output groups frame updates to prevent tearing. | [Capability probing]({{< relref "guides/querying-the-terminal.md#capability-probing" >}}) |
 
 ## Input and events

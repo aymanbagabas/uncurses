@@ -125,8 +125,8 @@ impl Cursor {
     pub(super) fn current_blank(&mut self) -> &Cell {
         if self.blank_dirty {
             self.blank.set_style(self.style);
-            if self.blank.link != self.link {
-                self.blank.link.clone_from(&self.link);
+            if self.blank.link() != self.link.as_ref() {
+                self.blank.set_link(self.link.clone());
             }
             self.blank_dirty = false;
         }
@@ -256,6 +256,8 @@ pub struct Renderer {
     /// differently, and so have to be repainted rather than diffed. See
     /// [`Renderer::width_is_uncertain`].
     pub(super) width_mode: WidthMode,
+    /// Regions on the screen and the region plan of the current frame.
+    pub(super) regions: super::region::RegionState,
 }
 
 impl Renderer {
@@ -291,6 +293,7 @@ impl Renderer {
             tabs: tabstops::TabStops::default_for(0),
             hashtab: Vec::new(),
             width_mode: WidthMode::default(),
+            regions: Default::default(),
         }
     }
 }
