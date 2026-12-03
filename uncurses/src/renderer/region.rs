@@ -130,6 +130,17 @@ impl RegionState {
         });
     }
 
+    /// Mark every drawn region as cut after a write outside the renderer
+    /// moved the frame text. A terminal can keep a payload in place or move
+    /// it with the text, so the next frame clears and redraws each region.
+    #[cold]
+    fn displace(&mut self) {
+        for area in &mut self.drawn {
+            area.cut = true;
+        }
+        self.retry |= !self.drawn.is_empty();
+    }
+
     /// Mark the drawable regions that reach column `from` or past it on
     /// row `y` as damaged. `end_regions` clears and redraws them.
     #[cold]
@@ -236,6 +247,12 @@ impl Renderer {
     /// Return whether a region `clear` or `draw` failed in the last frame.
     pub(crate) fn regions_need_retry(&self) -> bool {
         self.regions.retry
+    }
+
+    /// Clear and redraw every drawn region on the next frame. Call this
+    /// after a write outside the renderer moves the frame text.
+    pub(crate) fn displace_regions(&mut self) {
+        self.regions.displace();
     }
 
     fn region_cursor_position(&self) -> Option<Position> {

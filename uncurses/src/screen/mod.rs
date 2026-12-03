@@ -380,6 +380,7 @@ impl<W: Write> Screen<W> {
         }
 
         self.renderer.set_cursor_position(Position { y: 0, x: 0 });
+        self.renderer.displace_regions();
         self.flush()
     }
 
