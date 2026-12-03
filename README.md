@@ -44,7 +44,6 @@ reads the reply, and uses only what is actually there.
 - Truecolor that degrades to [256-color, ANSI, or mono](https://github.com/termstandard/colors)
 - [Styled underlines](https://sw.kovidgoyal.net/kitty/underlines/): curly, dotted, dashed, double
 - [Clickable hyperlinks](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) (OSC 8)
-- Regions for images and [sized text](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/) that the screen draws and clears
 - [Unicode core](https://contour-terminal.org/vt-extensions/unicode-core/) (Mode 2027): width by grapheme cluster
 - Unambiguous keys, with release: [kitty keyboard](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) or [`modifyOtherKeys`](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Alt-and-Meta-Keys)
 - [Win32 input mode](https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md#win32-input-mode-sequences) (Mode 9001): key presses, releases, and repeats

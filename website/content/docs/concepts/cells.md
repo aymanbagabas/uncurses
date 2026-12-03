@@ -62,14 +62,6 @@ a single space painted in the default style. uncurses calls that `Cell::BLANK`.
 It is what a freshly allocated grid is full of, and what clearing a cell puts
 back.
 
-## Cells that hold a region
-
-A cell can also hold part of a *region*, such as an image. The screen writes
-the region once for its whole area, and text in the area appears on top of an
-image.
-The [images and sized text]({{< relref "guides/regions.md" >}}) guide shows
-how to place one.
-
 ## Building a cell
 
 Construct a cell with `Cell::new` and specify its content and width.
