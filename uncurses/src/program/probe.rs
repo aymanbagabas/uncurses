@@ -8,8 +8,10 @@ use crate::terminal::{Env, ProcessEnv};
 
 /// Select the terminal queries to write.
 ///
-/// Every query starts disabled. [`new`](Self::new) captures the environment
-/// restrictions used by this probe. [`Default`] uses [`ProcessEnv`].
+/// [`new`](Self::new) starts with every query disabled and captures environment
+/// restrictions. [`Default`] uses [`ProcessEnv`] and selects session modes,
+/// keyboard protocols, terminal identity, and truecolor support.
+/// Cursor measurements and color-value queries remain opt-in.
 ///
 /// [`query_capabilities`](Self::query_capabilities) returns an application-owned
 /// record. Pass matching events to [`Capabilities::record`], then call
@@ -60,7 +62,18 @@ pub struct Probe {
 
 impl Default for Probe {
     fn default() -> Self {
-        Self::new(&ProcessEnv)
+        Self {
+            modes: vec![
+                Mode::SYNCHRONIZED_OUTPUT,
+                Mode::UNICODE_CORE,
+                Mode::IN_BAND_RESIZE,
+            ],
+            kitty_keyboard: true,
+            terminal_name: true,
+            modify_other_keys: true,
+            termcap: vec!["RGB".into(), "Tc".into()],
+            ..Self::new(&ProcessEnv)
+        }
     }
 }
 

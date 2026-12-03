@@ -89,7 +89,7 @@ fn record_reply(
 
 fn replay() -> io::Result<()> {
     let env = EnvList::new();
-    let mut core_probe = Probe::new(&env);
+    let mut core_probe = Probe::default();
     core_probe.eaw_width = true;
     let mut extra_probe = cursor::Probe::new(&env);
     extra_probe.position = true;
@@ -132,6 +132,10 @@ fn replay() -> io::Result<()> {
         ));
     }
     println!("DA1 requests: {terminators}");
+    println!(
+        "Default keyboard query: {}",
+        screen.writer().windows(4).any(|s| s == b"\x1b[?u")
+    );
     println!("Cursor reports: {cursor_reports}");
     println!("Core ambiguous width: {:?}", core.eaw_width());
     println!("Extra cursor position: {:?}", extra.position);
@@ -139,7 +143,7 @@ fn replay() -> io::Result<()> {
 }
 
 fn query(program: &mut Program<Stdin, Stdout>) -> io::Result<(Capabilities, cursor::Capabilities)> {
-    let mut core_probe = Probe::new(program.env());
+    let mut core_probe = Probe::default();
     core_probe.eaw_width = program.screen().size().width >= 3;
     let mut extra_probe = cursor::Probe::new(program.env());
     extra_probe.position = true;

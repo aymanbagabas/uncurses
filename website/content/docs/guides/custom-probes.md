@@ -16,6 +16,10 @@ For `TERM=dumb`, this example leaves the measurement unknown.
 The writer method sends the selected query, then optional DA1.
 The caller owns the flush.
 
+Use `Probe::new(env)` for explicit query selection.
+An implementation of `Default` can select useful queries with `ProcessEnv`.
+Keep cursor measurements explicit because they change screen content.
+
 The selected query order is: space measurement, then optional DA1.
 The measurement writes `CR`, a space, CPR, `CR`, and `ECH 1`.
 It erases the first cell and leaves the cursor at column zero.

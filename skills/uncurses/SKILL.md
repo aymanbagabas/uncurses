@@ -109,8 +109,10 @@ request suppresses that F3. A real modified F3 can also match during this interv
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
   `Ok(true)` with a read to remove the event.
 - `Probe::new(env)` captures relevant environment values by value.
-  `Probe::default()` uses `ProcessEnv`. Both start with all queries disabled.
-  Select fields explicitly, including `modes`, `terminal_name`, and `termcap`.
+  It starts with all queries disabled.
+  `Probe::default()` uses `ProcessEnv` and selects session modes, keyboard protocols,
+  terminal identity, and `RGB`/`Tc` truecolor queries.
+  Select cursor measurements and color-value queries explicitly.
   Each termcap name produces one XTGETTCAP request.
 - Configure probes before you borrow the screen.
   Write several probes through the same screen writer.

@@ -550,6 +550,28 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
 }
 
 #[test]
+fn default_probe_queries_session_capabilities_without_cursor_measurements() {
+    use crate::terminal::{Env, ProcessEnv};
+
+    let mut output = Vec::new();
+    Probe::default()
+        .query_capabilities(&mut output, true)
+        .unwrap();
+    let expected = if ProcessEnv.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
+        "\x1b[?u\x1b[c"
+    } else {
+        concat!(
+            "\x1b[?u",
+            "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+            "\x1b[>q\x1b[?4m",
+            "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\",
+            "\x1b[c",
+        )
+    };
+    assert_eq!(output, expected.as_bytes());
+}
+
+#[test]
 fn empty_probes_write_only_an_optional_terminator_without_flushing() {
     #[derive(Default)]
     struct CountedWriter {
@@ -569,26 +591,22 @@ fn empty_probes_write_only_an_optional_terminator_without_flushing() {
         }
     }
 
-    for mut probe in [
-        Probe::default(),
-        Probe::new(&crate::terminal::EnvList::new()),
-    ] {
-        let mut writer = CountedWriter::default();
-        let caps = probe.query_capabilities(&mut writer, false).unwrap();
-        assert_eq!(caps, Capabilities::default());
-        assert!(writer.bytes.is_empty());
-        probe.query_capabilities(&mut writer, true).unwrap();
-        assert_eq!(writer.bytes, b"\x1b[c");
-        assert_eq!(writer.flushes, 0);
-        writer.bytes.clear();
-        probe.background_color = true;
-        probe.query_capabilities(&mut writer, false).unwrap();
-        probe.query_capabilities(&mut writer, true).unwrap();
-        assert_eq!(writer.bytes, b"\x1b]11;?\x07\x1b]11;?\x07\x1b[c");
-        assert_eq!(writer.flushes, 0);
-        writer.flush().unwrap();
-        assert_eq!(writer.flushes, 1);
-    }
+    let mut probe = Probe::new(&crate::terminal::EnvList::new());
+    let mut writer = CountedWriter::default();
+    let caps = probe.query_capabilities(&mut writer, false).unwrap();
+    assert_eq!(caps, Capabilities::default());
+    assert!(writer.bytes.is_empty());
+    probe.query_capabilities(&mut writer, true).unwrap();
+    assert_eq!(writer.bytes, b"\x1b[c");
+    assert_eq!(writer.flushes, 0);
+    writer.bytes.clear();
+    probe.background_color = true;
+    probe.query_capabilities(&mut writer, false).unwrap();
+    probe.query_capabilities(&mut writer, true).unwrap();
+    assert_eq!(writer.bytes, b"\x1b]11;?\x07\x1b]11;?\x07\x1b[c");
+    assert_eq!(writer.flushes, 0);
+    writer.flush().unwrap();
+    assert_eq!(writer.flushes, 1);
 }
 
 #[test]

@@ -16,8 +16,11 @@ The samples on this page target the current checkout.
 5. Flush the screen once.
 6. End the screen borrow before you read events.
 
-`Probe::new` captures relevant environment values by value.
-`Probe::default()` uses `ProcessEnv`. Both start with every query disabled.
+`Probe::new(env)` captures relevant environment values by value and disables every query.
+`Probe::default()` uses `ProcessEnv` and selects common session queries.
+It selects synchronized output, Unicode core, in-band resize, Kitty keyboard, terminal name,
+modifyOtherKeys, and the `RGB` and `Tc` termcap names.
+Select cursor measurements and color-value queries explicitly.
 The query method writes bytes and returns a record. The caller flushes the writer.
 
 For general discovery, select modes, Kitty keyboard, terminal name, and termcap names.

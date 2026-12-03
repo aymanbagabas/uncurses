@@ -7,8 +7,8 @@ use uncurses::terminal::{Env, ProcessEnv};
 
 /// Selected Glyph Protocol queries.
 ///
-/// Construction disables every query. Enable [`support`](Self::support) to
-/// request the terminal's accepted formats and capabilities.
+/// [`new`](Self::new) disables every query. [`Default`] selects
+/// [`support`](Self::support) and captures [`ProcessEnv`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     /// Request Glyph Protocol support, except in Apple Terminal.
@@ -54,7 +54,10 @@ impl Probe {
 
 impl Default for Probe {
     fn default() -> Self {
-        Self::new(&ProcessEnv)
+        Self {
+            support: true,
+            ..Self::new(&ProcessEnv)
+        }
     }
 }
 
@@ -108,15 +111,29 @@ mod tests {
 
     #[test]
     fn disabled_selection_writes_only_an_optional_terminator() {
-        for probe in [Probe::default(), Probe::new(&EnvList::new())] {
-            let mut writer = Writer::default();
-            let caps = probe.query_capabilities(&mut writer, false).unwrap();
-            assert!(writer.bytes.is_empty());
-            assert!(caps.support().is_none());
-            probe.query_capabilities(&mut writer, true).unwrap();
-            assert_eq!(writer.bytes, b"\x1b[c");
-            assert_eq!(writer.flushes, 0);
-        }
+        let probe = Probe::new(&EnvList::new());
+        let mut writer = Writer::default();
+        let caps = probe.query_capabilities(&mut writer, false).unwrap();
+        assert!(writer.bytes.is_empty());
+        assert!(caps.support().is_none());
+        probe.query_capabilities(&mut writer, true).unwrap();
+        assert_eq!(writer.bytes, b"\x1b[c");
+        assert_eq!(writer.flushes, 0);
+    }
+
+    #[test]
+    fn default_selection_queries_support_with_environment_safety() {
+        let probe = Probe::default();
+        let mut writer = Writer::default();
+        probe.query_capabilities(&mut writer, true).unwrap();
+        let expected: &[u8] = if ProcessEnv.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
+        {
+            b"\x1b[c"
+        } else {
+            b"\x1b_25a1;s\x1b\\\x1b[c"
+        };
+        assert_eq!(writer.bytes, expected);
+        assert_eq!(writer.flushes, 0);
     }
 
     #[test]
