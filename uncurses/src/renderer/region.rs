@@ -529,7 +529,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::buffer::SurfaceMut;
+    use crate::buffer::{Buffer, Surface, SurfaceMut};
     use crate::screen::Screen;
     use crate::text::TextSurface;
 
@@ -591,6 +591,47 @@ mod tests {
         screen.writer_mut().clear();
         screen.render().unwrap();
         String::from_utf8(screen.writer().clone()).unwrap()
+    }
+
+    #[test]
+    fn draws_placement_cells_used_as_bulk_fills() {
+        let probe = Probe::new(1, 1, 1);
+        let mut source = Buffer::new(1, 1);
+        source.place(Position::ORIGIN, probe.clone());
+        let fill = source.cell(Position::ORIGIN).unwrap().clone();
+
+        let mut results = Vec::new();
+        for operation in 0..4 {
+            let mut screen = new_screen(3, 2);
+            let expected = match operation {
+                0 => {
+                    screen.insert_lines(0, 1, 1, &fill);
+                    Position::new(0, 0)
+                }
+                1 => {
+                    screen.delete_lines(0, 1, 2, &fill);
+                    Position::new(0, 1)
+                }
+                2 => {
+                    screen.insert_cells(Position::new(1, 0), 1, 3, &fill);
+                    Position::new(1, 0)
+                }
+                3 => {
+                    screen.delete_cells(Position::new(0, 0), 1, 3, &fill);
+                    Position::new(2, 0)
+                }
+                _ => unreachable!(),
+            };
+            let placed = screen.cell(expected).unwrap().placement().is_some();
+            let out = frame(&mut screen);
+            let draws = out.matches("<draw 1>").count();
+            let calls = probe.draws().len();
+
+            screen.clear();
+            let out = frame(&mut screen);
+            results.push((placed, draws, calls, out.matches("<clear 1>").count()));
+        }
+        assert_eq!(results, vec![(true, 1, 1, 1); 4]);
     }
 
     #[test]

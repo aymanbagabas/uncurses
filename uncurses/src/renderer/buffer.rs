@@ -444,6 +444,7 @@ impl RenderBuffer {
     /// `[y, bounds_bottom)` are marked touched across the full width so
     /// the renderer redraws the affected region on the next frame.
     pub fn insert_lines(&mut self, y: u16, n: u16, bounds_bottom: u16, fill: &Cell) {
+        self.placements |= fill.has_placement();
         self.buffer.insert_lines(y, n, bounds_bottom, fill);
         let bottom = bounds_bottom.min(self.height());
         if y >= bottom || self.width() == 0 {
@@ -461,6 +462,7 @@ impl RenderBuffer {
     /// `[y, bounds_bottom)` are marked touched across the full width so
     /// the renderer redraws the affected region on the next frame.
     pub fn delete_lines(&mut self, y: u16, n: u16, bounds_bottom: u16, fill: &Cell) {
+        self.placements |= fill.has_placement();
         self.buffer.delete_lines(y, n, bounds_bottom, fill);
         let bottom = bounds_bottom.min(self.height());
         if y >= bottom || self.width() == 0 {
@@ -488,6 +490,7 @@ impl RenderBuffer {
     ) {
         let pos = pos.into();
         let (first_col, last_col) = self.shift_span(pos, bounds_right);
+        self.placements |= fill.has_placement();
         self.buffer.insert_cells(pos, n, bounds_right, fill);
         self.touch_line(pos.y, first_col, last_col);
     }
@@ -508,6 +511,7 @@ impl RenderBuffer {
     ) {
         let pos = pos.into();
         let (first_col, last_col) = self.shift_span(pos, bounds_right);
+        self.placements |= fill.has_placement();
         self.buffer.delete_cells(pos, n, bounds_right, fill);
         self.touch_line(pos.y, first_col, last_col);
     }
