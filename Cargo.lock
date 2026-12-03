@@ -411,6 +411,7 @@ dependencies = [
  "uncurses",
  "uncurses-glyph",
  "uncurses-ratatui",
+ "uncurses-sizedtext",
 ]
 
 [[package]]
@@ -1849,6 +1850,13 @@ dependencies = [
  "ratatui",
  "uncurses",
  "unicode-width",
+]
+
+[[package]]
+name = "uncurses-sizedtext"
+version = "0.0.9"
+dependencies = [
+ "uncurses",
 ]
 
 [[package]]

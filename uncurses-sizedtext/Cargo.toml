@@ -1,0 +1,24 @@
+[package]
+name = "uncurses-sizedtext"
+description = "Kitty sized text regions and support detection for the uncurses terminal rendering library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["terminal", "kitty", "text", "tui", "ansi"]
+categories = ["command-line-interface", "rendering"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["unicode-rs"]
+unicode-rs = ["uncurses/unicode-rs"]
+icu = ["uncurses/icu"]
+
+[dependencies]
+# Version must track workspace.package.version for crates.io publish
+uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }

@@ -155,6 +155,13 @@ cargo run -p examples --example sized_text_overlap -- --dump |
   kitty +runpy 'import runpy; runpy.run_path("examples/tests/sized_text_overlap_native.py", run_name="__main__")'
 ```
 
+The `sized_text_drag` check replays the support query and region frames the same way:
+
+```sh
+cargo run -p examples --example sized_text_drag -- --dump |
+  kitty +runpy 'import runpy; runpy.run_path("examples/tests/sized_text_drag_native.py", run_name="__main__")'
+```
+
 The drag-and-drop check needs a Kitty build with its drag-and-drop test hooks.
 From the workspace root, build its example into the checkout's `target` directory:
 
