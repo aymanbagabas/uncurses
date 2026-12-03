@@ -16,11 +16,11 @@ The samples on this page target the current checkout.
 5. Flush the screen once.
 6. End the screen borrow before you read events.
 
-`Probe::new(env)` captures relevant environment values by value and disables every query.
-`Probe::default()` uses `ProcessEnv` and selects common session queries.
+`Probe::new(env)` captures relevant environment values by value and selects common session queries.
 It selects synchronized output, Unicode core, in-band resize, Kitty keyboard, terminal name,
 modifyOtherKeys, and the `RGB` and `Tc` termcap names.
 Select cursor measurements and color-value queries explicitly.
+Clear query lists or set query flags to `false` to omit requests.
 The query method writes bytes and returns a record. The caller flushes the writer.
 
 For general discovery, select modes, Kitty keyboard, terminal name, and termcap names.
@@ -102,9 +102,11 @@ Unknown values stay unknown. Boolean helpers mean confirmed support.
 
 Call `program.apply_defaults(&caps)?` after collection.
 It adopts confirmed features according to `ProgramOptions`:
-`grapheme_clusters`, `in_band_resize`, and `synchronized_output`.
+`prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
 These preferences default to `true` with `ProgramOptions::default()`.
 `ProgramOptions::new()` sets them to `false`.
+They take effect through `apply_defaults` after support replies arrive.
+Initialization applies the immediate settings, such as bracketed paste and mouse tracking.
 Explicit program mode choices keep their selected values. The options remain unchanged.
 
 The method also applies measured ambiguous width, Backarrow state, and color evidence.

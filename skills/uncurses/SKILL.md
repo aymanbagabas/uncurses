@@ -109,9 +109,9 @@ request suppresses that F3. A real modified F3 can also match during this interv
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
   `Ok(true)` with a read to remove the event.
 - `Probe::new(env)` captures relevant environment values by value.
-  It starts with all queries disabled.
-  `Probe::default()` uses `ProcessEnv` and selects session modes, keyboard protocols,
+  It selects session modes, keyboard protocols,
   terminal identity, and `RGB`/`Tc` truecolor queries.
+  Clear lists or set flags to `false` to omit queries.
   Select cursor measurements and color-value queries explicitly.
   Each termcap name produces one XTGETTCAP request.
 - Configure probes before you borrow the screen.
@@ -134,8 +134,9 @@ request suppresses that F3. A real modified F3 can also match during this interv
   upgrades to true color. Explicit mode and Backspace choices win over the
   record.
 - `ProgramOptions` holds initialization settings and adoption preferences:
-  `grapheme_clusters`, `in_band_resize`, and `synchronized_output`.
+  `prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
   The preferences default to true; `ProgramOptions::new()` sets them to false.
+  They guide `apply_defaults` after confirmed support, rather than initialization.
   `Probe` holds query choices. Caller configuration stays unchanged.
 - Optional capability values stay unknown until a reply supplies evidence.
   Boolean helpers report confirmed support.

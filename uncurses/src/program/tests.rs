@@ -45,6 +45,16 @@ fn written(buf: &RefCell<Vec<u8>>) -> String {
     String::from_utf8_lossy(&buf.borrow()).into_owned()
 }
 
+fn probe_without_queries(env: &dyn crate::terminal::Env) -> Probe {
+    let mut probe = Probe::new(env);
+    probe.modes.clear();
+    probe.kitty_keyboard = false;
+    probe.terminal_name = false;
+    probe.modify_other_keys = false;
+    probe.termcap.clear();
+    probe
+}
+
 #[test]
 fn extended_cursor_position_request_flushes() {
     let out = RefCell::new(Vec::new());
@@ -349,7 +359,7 @@ fn eaw_width_query_is_optional_and_erases_the_probe() {
                 )]),
             );
             let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-            let mut probe = Probe::new(program.env());
+            let mut probe = probe_without_queries(program.env());
             probe.eaw_width = enabled;
             let caps = probe
                 .query_capabilities(program.screen_mut(), true)
@@ -550,25 +560,29 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
 }
 
 #[test]
-fn default_probe_queries_session_capabilities_without_cursor_measurements() {
-    use crate::terminal::{Env, ProcessEnv};
+fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
+    use crate::terminal::EnvList;
 
-    let mut output = Vec::new();
-    Probe::default()
-        .query_capabilities(&mut output, true)
-        .unwrap();
-    let expected = if ProcessEnv.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
-        "\x1b[?u\x1b[c"
-    } else {
-        concat!(
-            "\x1b[?u",
-            "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
-            "\x1b[>q\x1b[?4m",
-            "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\",
-            "\x1b[c",
-        )
-    };
-    assert_eq!(output, expected.as_bytes());
+    for (terminal, expected) in [
+        ("Apple_Terminal", "\x1b[?u\x1b[c"),
+        (
+            "xterm",
+            concat!(
+                "\x1b[?u",
+                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+                "\x1b[>q\x1b[?4m",
+                "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\",
+                "\x1b[c",
+            ),
+        ),
+    ] {
+        let env = EnvList::from_pairs([("TERM_PROGRAM", terminal)]);
+        let mut output = Vec::new();
+        Probe::new(&env)
+            .query_capabilities(&mut output, true)
+            .unwrap();
+        assert_eq!(output, expected.as_bytes());
+    }
 }
 
 #[test]
@@ -591,7 +605,7 @@ fn empty_probes_write_only_an_optional_terminator_without_flushing() {
         }
     }
 
-    let mut probe = Probe::new(&crate::terminal::EnvList::new());
+    let mut probe = probe_without_queries(&crate::terminal::EnvList::new());
     let mut writer = CountedWriter::default();
     let caps = probe.query_capabilities(&mut writer, false).unwrap();
     assert_eq!(caps, Capabilities::default());
@@ -611,7 +625,7 @@ fn empty_probes_write_only_an_optional_terminator_without_flushing() {
 
 #[test]
 fn probe_propagates_writer_errors_after_partial_output() {
-    let mut probe = Probe::new(&crate::terminal::EnvList::new());
+    let mut probe = probe_without_queries(&crate::terminal::EnvList::new());
     probe.kitty_keyboard = true;
     probe.background_color = true;
     let before = format!("{probe:?}");
@@ -688,7 +702,7 @@ fn probe_selects_mode_queries_and_kitty_keyboard() {
 
 #[cfg(all(unix, not(target_os = "l4re")))]
 #[test]
-fn init_sends_no_capability_queries() {
+fn init_sends_neither_capability_queries_nor_preferred_modes() {
     use crate::terminal::{EnvList, Terminal};
     use crate::testutil::{drain, open_pty_pair};
 
@@ -714,9 +728,15 @@ fn init_sends_no_capability_queries() {
         "\x1b]12;?",
         "\x1b]4;",
         "\x1b]7501;",
+        "\x1b[?2027h",
+        "\x1b[?2048h",
+        "\x1b[?2026h",
     ] {
         assert!(!output.contains(query));
     }
+    assert!(!program.screen().grapheme_clusters());
+    assert!(!program.state.in_band_resize);
+    assert!(!program.screen().synchronized_output());
     program.finish().unwrap();
 }
 
@@ -757,7 +777,7 @@ fn color_queries_are_optional() {
                     )]),
                 );
                 let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-                let mut probe = Probe::new(program.env());
+                let mut probe = probe_without_queries(program.env());
                 probe.foreground_color = mask & 1 != 0;
                 probe.background_color = mask & 2 != 0;
                 probe.cursor_color = mask & 4 != 0;
@@ -1253,7 +1273,7 @@ fn program_status_query_is_explicit_and_the_record_keeps_support() {
     let input = null_input();
     let terminal = Terminal::from_parts(&input, TestOut(&buf), crate::terminal::EnvList::new());
     let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-    let mut probe = Probe::new(program.env());
+    let mut probe = probe_without_queries(program.env());
     let mut caps = probe
         .query_capabilities(program.screen_mut(), true)
         .unwrap();
@@ -1296,7 +1316,7 @@ fn program_status_query_is_optional_and_keeps_reply_recording() {
                 )]),
             );
             let mut program = Program::with_render(terminal, (20, 1)).unwrap();
-            let mut probe = Probe::new(program.env());
+            let mut probe = probe_without_queries(program.env());
             probe.program_status = query;
             let mut caps = Capabilities::default();
             for _ in 0..2 {
@@ -3286,7 +3306,7 @@ fn a_first_mode_report_does_not_undo_an_earlier_explicit_disable() {
     program.disable_grapheme_clusters().unwrap();
     program.disable_in_band_resize().unwrap();
     // The session preference controls synchronized-output adoption.
-    program.options.synchronized_output = false;
+    program.options.prefer_synchronized_output = false;
     program.screen_mut().set_synchronized_output(false);
     buf.borrow_mut().clear();
 

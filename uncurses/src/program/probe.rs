@@ -4,13 +4,12 @@ use std::io::{self, Write};
 
 use super::Capabilities;
 use crate::ansi::mode::Mode;
-use crate::terminal::{Env, ProcessEnv};
+use crate::terminal::Env;
 
 /// Select the terminal queries to write.
 ///
-/// [`new`](Self::new) starts with every query disabled and captures environment
-/// restrictions. [`Default`] uses [`ProcessEnv`] and selects session modes,
-/// keyboard protocols, terminal identity, and truecolor support.
+/// [`new`](Self::new) captures environment restrictions and selects session
+/// modes, keyboard protocols, terminal identity, and truecolor support.
 /// Cursor measurements and color-value queries remain opt-in.
 ///
 /// [`query_capabilities`](Self::query_capabilities) returns an application-owned
@@ -60,9 +59,20 @@ pub struct Probe {
     apple_terminal: bool,
 }
 
-impl Default for Probe {
-    fn default() -> Self {
+impl Probe {
+    /// Select common session queries using the supplied environment.
+    ///
+    /// Selects synchronized output, Unicode core, in-band resize, Kitty
+    /// keyboard, terminal name, modifyOtherKeys, and `RGB`/`Tc` termcap queries.
+    /// Set fields to `false` or clear their lists to omit selected queries.
+    /// Cursor measurements and color-value queries start disabled.
+    ///
+    /// The probe owns the relevant values read from `env`. The caller can
+    /// release the environment borrow before it borrows an output writer.
+    /// Create another probe to use a changed environment.
+    pub fn new(env: &dyn Env) -> Self {
         Self {
+            eaw_width: false,
             modes: vec![
                 Mode::SYNCHRONIZED_OUTPUT,
                 Mode::UNICODE_CORE,
@@ -72,25 +82,6 @@ impl Default for Probe {
             terminal_name: true,
             modify_other_keys: true,
             termcap: vec!["RGB".into(), "Tc".into()],
-            ..Self::new(&ProcessEnv)
-        }
-    }
-}
-
-impl Probe {
-    /// Create a probe with every query disabled.
-    ///
-    /// The probe owns the relevant values read from `env`. The caller can
-    /// release the environment borrow before it borrows an output writer.
-    /// Create another probe to use a changed environment.
-    pub fn new(env: &dyn Env) -> Self {
-        Self {
-            eaw_width: false,
-            modes: Vec::new(),
-            kitty_keyboard: false,
-            terminal_name: false,
-            modify_other_keys: false,
-            termcap: Vec::new(),
             foreground_color: false,
             background_color: false,
             cursor_color: false,

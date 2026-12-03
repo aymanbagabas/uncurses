@@ -16,8 +16,7 @@ For `TERM=dumb`, this example leaves the measurement unknown.
 The writer method sends the selected query, then optional DA1.
 The caller owns the flush.
 
-Use `Probe::new(env)` for explicit query selection.
-An implementation of `Default` can select useful queries with `ProcessEnv`.
+Use `Probe::new(env)` to capture the environment and select useful domain queries.
 Keep cursor measurements explicit because they change screen content.
 
 The selected query order is: space measurement, then optional DA1.
@@ -184,7 +183,7 @@ DA1 gives this application a startup boundary; multiplexers can deliver identifi
 Continue to record those identified replies in the appropriate domain record.
 
 For domain extensions, use the same structure with typed events.
-For example, `uncurses_glyph::Probe::new(env)` captures its environment and selects its query with `support`.
+For example, `uncurses_glyph::Probe::new(env)` captures its environment and enables the `support` query.
 Its query method returns `uncurses_glyph::Capabilities`.
 That record exposes `support() -> Option<&GlyphSupport>`.
 The Glyph probe applies Apple Terminal APC safety rules.

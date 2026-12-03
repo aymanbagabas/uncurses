@@ -161,17 +161,20 @@ pub struct ProgramOptions {
     pub legacy_keys: DecoderFlags,
     /// Adopt grapheme-cluster mode when the capability record confirms support.
     ///
-    /// Defaults to `true`. An explicit mode choice takes precedence.
-    pub grapheme_clusters: bool,
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`],
+    /// after a support reply. An explicit mode choice takes precedence.
+    pub prefer_grapheme_clusters: bool,
     /// Adopt in-band resize when the capability record confirms support.
     ///
-    /// Defaults to `true`. An explicit mode choice takes precedence.
-    pub in_band_resize: bool,
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`],
+    /// after a support reply. An explicit mode choice takes precedence.
+    pub prefer_in_band_resize: bool,
     /// Adopt synchronized output when the capability record confirms support.
     ///
-    /// Defaults to `true`. The first supporting record settles this preference,
-    /// including an opt-out. Use this preference for a session-wide choice.
-    pub synchronized_output: bool,
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`].
+    /// The first supporting record settles this preference, including an
+    /// opt-out. Use this preference for a session-wide choice.
+    pub prefer_synchronized_output: bool,
 }
 
 bitflags! {
@@ -231,9 +234,9 @@ impl Default for ProgramOptions {
     fn default() -> Self {
         Self {
             bracketed_paste: true,
-            grapheme_clusters: true,
-            in_band_resize: true,
-            synchronized_output: true,
+            prefer_grapheme_clusters: true,
+            prefer_in_band_resize: true,
+            prefer_synchronized_output: true,
             ..Self::new()
         }
     }
@@ -251,9 +254,9 @@ impl ProgramOptions {
             mouse: None,
             color_profile: None,
             legacy_keys: DecoderFlags::empty(),
-            grapheme_clusters: false,
-            in_band_resize: false,
-            synchronized_output: false,
+            prefer_grapheme_clusters: false,
+            prefer_in_band_resize: false,
+            prefer_synchronized_output: false,
         }
     }
 }
@@ -465,7 +468,7 @@ where
     ///
     /// - Synchronized output, grapheme clusters, and in-band resize are
     ///   adopted when the terminal reports them and the matching
-    ///   [`ProgramOptions`] field is set. Grapheme clusters and
+    ///   `prefer_*` field in [`ProgramOptions`] is set. Grapheme clusters and
     ///   in-band resize are terminal modes, so adoption writes them.
     /// - A Backarrow mode report sets how the decoder reads Backspace, until
     ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
@@ -503,18 +506,18 @@ where
                 // Render-affecting and free to adopt: the screen emits the
                 // 2026 markers per frame, so knowing the terminal understands
                 // them is all it takes. Turn it off for the session with
-                // `synchronized_output`, or per frame with
+                // `prefer_synchronized_output`, or per frame with
                 // [`Screen::set_synchronized_output`].
                 Mode::SYNCHRONIZED_OUTPUT => {
-                    if self.options.synchronized_output {
+                    if self.options.prefer_synchronized_output {
                         self.screen.set_synchronized_output(true);
                     }
                     self.state.chosen.insert(mode);
                 }
-                Mode::UNICODE_CORE if self.options.grapheme_clusters => {
+                Mode::UNICODE_CORE if self.options.prefer_grapheme_clusters => {
                     self.enable_grapheme_clusters()?;
                 }
-                Mode::IN_BAND_RESIZE if self.options.in_band_resize => {
+                Mode::IN_BAND_RESIZE if self.options.prefer_in_band_resize => {
                     self.enable_in_band_resize()?;
                 }
                 _ => {}

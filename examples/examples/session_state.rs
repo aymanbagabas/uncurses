@@ -20,9 +20,9 @@ use uncurses::text::TextSurface;
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     program.init_with(ProgramOptions {
         bracketed_paste: true,
-        grapheme_clusters: true,
-        in_band_resize: true,
-        synchronized_output: true,
+        prefer_grapheme_clusters: true,
+        prefer_in_band_resize: true,
+        prefer_synchronized_output: true,
         ..ProgramOptions::new()
     })?;
     program.enter_alt_screen()?;

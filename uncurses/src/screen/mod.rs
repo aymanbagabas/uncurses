@@ -717,7 +717,7 @@ impl<W: Write> Screen<W> {
     /// This setter directly controls frame wrapping.
     /// [`Program::apply_defaults`](crate::program::Program::apply_defaults)
     /// also enables it when the record reports mode 2026 support and
-    /// [`ProgramOptions::synchronized_output`](crate::program::ProgramOptions::synchronized_output)
+    /// [`ProgramOptions::prefer_synchronized_output`](crate::program::ProgramOptions::prefer_synchronized_output)
     /// is `true`. Call this setter afterward to choose another value.
     ///
     /// Enabling it also changes how the cursor is handled per frame. With sync

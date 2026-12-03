@@ -3,12 +3,12 @@ use std::io::{self, Write};
 use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
 use uncurses::ansi::glyph::REQUEST_GLYPH_SUPPORT;
 use uncurses::event::{Event, GlyphReply, GlyphSupport};
-use uncurses::terminal::{Env, ProcessEnv};
+use uncurses::terminal::Env;
 
 /// Selected Glyph Protocol queries.
 ///
-/// [`new`](Self::new) disables every query. [`Default`] selects
-/// [`support`](Self::support) and captures [`ProcessEnv`].
+/// [`new`](Self::new) captures the environment and selects
+/// [`support`](Self::support).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     /// Request Glyph Protocol support, except in Apple Terminal.
@@ -17,12 +17,13 @@ pub struct Probe {
 }
 
 impl Probe {
-    /// Disable all queries and capture Apple Terminal detection from `env`.
+    /// Select support discovery and capture Apple Terminal detection from `env`.
     ///
     /// The probe owns the detection result and does not retain `env`.
+    /// Set [`support`](Self::support) to `false` to omit the query.
     pub fn new(env: &dyn Env) -> Self {
         Self {
-            support: false,
+            support: true,
             apple_terminal: env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"),
         }
     }
@@ -49,15 +50,6 @@ impl Probe {
             writer.write_all(REQUEST_PRIMARY_DA)?;
         }
         Ok(Capabilities::default())
-    }
-}
-
-impl Default for Probe {
-    fn default() -> Self {
-        Self {
-            support: true,
-            ..Self::new(&ProcessEnv)
-        }
     }
 }
 
@@ -111,7 +103,8 @@ mod tests {
 
     #[test]
     fn disabled_selection_writes_only_an_optional_terminator() {
-        let probe = Probe::new(&EnvList::new());
+        let mut probe = Probe::new(&EnvList::new());
+        probe.support = false;
         let mut writer = Writer::default();
         let caps = probe.query_capabilities(&mut writer, false).unwrap();
         assert!(writer.bytes.is_empty());
@@ -122,24 +115,8 @@ mod tests {
     }
 
     #[test]
-    fn default_selection_queries_support_with_environment_safety() {
-        let probe = Probe::default();
-        let mut writer = Writer::default();
-        probe.query_capabilities(&mut writer, true).unwrap();
-        let expected: &[u8] = if ProcessEnv.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
-        {
-            b"\x1b[c"
-        } else {
-            b"\x1b_25a1;s\x1b\\\x1b[c"
-        };
-        assert_eq!(writer.bytes, expected);
-        assert_eq!(writer.flushes, 0);
-    }
-
-    #[test]
     fn selected_query_composes_without_flush_or_config_changes() {
-        let mut probe = Probe::new(&EnvList::new());
-        probe.support = true;
+        let probe = Probe::new(&EnvList::new());
         let original = probe.clone();
         let mut writer = Writer::default();
         probe.query_capabilities(&mut writer, false).unwrap();
@@ -155,11 +132,9 @@ mod tests {
     #[test]
     fn apple_terminal_exclusion_uses_an_owned_environment_snapshot() {
         let mut env = EnvList::from_pairs([("TERM_PROGRAM", "Apple_Terminal")]);
-        let mut apple = Probe::new(&env);
-        apple.support = true;
+        let apple = Probe::new(&env);
         env.set("TERM_PROGRAM", "other");
-        let mut other = Probe::new(&env);
-        other.support = true;
+        let other = Probe::new(&env);
         drop(env);
 
         let mut writer = Writer::default();

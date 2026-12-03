@@ -44,9 +44,8 @@ The map writes requests through `uncurses::ansi::glyph`.
 The application checks support and tracks accepted registrations.
 Draw a codepoint only after its successful registration reply.
 
-`Probe::new(env)` disables all queries.
-Enable `probe.support` to request accepted formats and capabilities.
-`Probe::default()` captures the process environment and selects the support query.
+`Probe::new(env)` captures the environment and selects support discovery.
+Set `probe.support` to `false` to omit the query.
 The probe captures Apple Terminal detection and excludes its incompatible APC query.
 Compose queries from different domains before one shared Primary DA request.
 Flush the writer explicitly, then pass events to each capability record.
