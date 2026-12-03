@@ -3,7 +3,7 @@
 //! Run with `cargo run -p examples --example session_state`.
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
 //! `b` to switch buffers, `r` to request reports, and `q` to exit.
-//! The probe selects resize, Backarrow, and Kitty keyboard queries. The screen
+//! The probe selects resize, Backarrow, Sixel, and Kitty keyboard queries. The screen
 //! also shows the mode queries sent and support reported by Primary DA.
 
 use std::io;
@@ -25,7 +25,12 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     program.enter_alt_screen()?;
     program.autoresize()?;
     let probe = Probe {
-        modes: vec![Mode::IN_BAND_RESIZE, Mode::BACKARROW_KEY],
+        modes: vec![
+            Mode::IN_BAND_RESIZE,
+            Mode::BACKARROW_KEY,
+            Mode::SIXEL_DISPLAY,
+            Mode::SIXEL_CURSOR_RIGHT,
+        ],
         kitty_keyboard: true,
         grapheme_clusters: true,
         in_band_resize: true,
@@ -53,6 +58,11 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             format!(
                 "reported Backarrow: {:?}",
                 reports.mode(Mode::BACKARROW_KEY)
+            ),
+            format!(
+                "reported Sixel display: {:?}, cursor right: {:?}",
+                reports.mode(Mode::SIXEL_DISPLAY),
+                reports.mode(Mode::SIXEL_CURSOR_RIGHT)
             ),
             format!(
                 "DA1 reports Sixel: {}, clipboard write: {}",

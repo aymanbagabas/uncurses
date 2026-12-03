@@ -40,6 +40,11 @@ pub struct Probe {
     /// Add [`Mode::BACKARROW_KEY`] to query Backarrow mode (DECBKM).
     /// [`Program::apply_capabilities`] applies a recorded Backarrow reply
     /// independently of this list, including a reply to [`Program::request_mode`].
+    ///
+    /// Add any other [`Mode`] to query its state. The record keeps each
+    /// reply. [`Program::apply_capabilities`] acts only on the modes named
+    /// above and leaves all other modes unchanged. Set or reset a mode with
+    /// [`Mode::set`] and [`Mode::reset`] on the screen.
     pub modes: Vec<Mode>,
     /// Query the active Kitty keyboard enhancements. Defaults to `true`.
     ///
