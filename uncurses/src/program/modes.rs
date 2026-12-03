@@ -618,6 +618,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// * The other alternate screen modes (47 and 1047). Use
     ///   [`enter_alt_screen`](Self::enter_alt_screen).
     /// * LNM (ANSI 20). The renderer requires it reset.
+    /// * DECANM (2). The program and the renderer write ANSI sequences, and
+    ///   a reset selects VT52 mode.
     ///
     /// The screen draws on the assumption that all other modes keep their
     /// default values. A mode that changes cursor movement or text placement
@@ -679,6 +681,7 @@ impl<I: Input, O: Write> Program<I, O> {
                 unsupported("use enter_alt_screen or exit_alt_screen")
             }
             Mode::LINE_FEED_NEW_LINE => unsupported("the renderer requires it reset"),
+            Mode::ANSI_VT52 => unsupported("the renderer requires ANSI mode"),
             _ => {
                 if enabled {
                     selected.set(&mut self.screen)?;
