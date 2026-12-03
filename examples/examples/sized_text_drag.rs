@@ -103,7 +103,13 @@ fn detect(program: &mut Program<Stdin, Stdout>) -> io::Result<Support> {
         in_band_resize: false,
         ..Probe::default()
     };
-    let mut caps = probe.query_capabilities(program, &query())?;
+    // The query needs five columns. A narrower window skips it.
+    let extra = if program.screen().size().width >= 5 {
+        query()
+    } else {
+        Vec::new()
+    };
+    let mut caps = probe.query_capabilities(program, &extra)?;
     let mut detector = Detector::new();
     let deadline = Instant::now() + Duration::from_millis(500);
     // Key presses before the decision can be cursor reports, so drop them.

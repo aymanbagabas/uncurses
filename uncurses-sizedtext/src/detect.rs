@@ -22,7 +22,9 @@ pub enum Support {
 /// a cursor that the application saved earlier with DECSC.
 ///
 /// Send it with the cursor on a blank row that has a blank row below it,
-/// such as on a cleared alternate screen. The blank text replaces the
+/// such as on a cleared alternate screen, in a window at least five
+/// columns wide. The blanks take four columns, and the last report needs
+/// the cursor clear of the right margin. The blank text replaces the
 /// first four cells of these rows. On the last row, a terminal with
 /// scale support scrolls the screen to fit the two-row blank.
 ///

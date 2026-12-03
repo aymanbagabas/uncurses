@@ -38,7 +38,9 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     program.enter_alt_screen()?;
 
     let probe = Probe::default();
-    let mut caps = probe.query_capabilities(program, &query())?;
+    // The query needs five columns. A narrower window skips it.
+    let extra = if program.screen().size().width >= 5 { query() } else { Vec::new() };
+    let mut caps = probe.query_capabilities(program, &extra)?;
     let mut detector = Detector::new();
     let deadline = Instant::now() + Duration::from_millis(500);
     'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
@@ -72,7 +74,8 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
 ```
 
 The query writes blank sized text at the start of the cursor row and the row
-below it, then erases it. Send it before you draw, on a blank screen.
+below it, then erases it. Send it before you draw, on a blank screen at least
+five columns wide.
 See the [API reference](https://docs.rs/uncurses-sizedtext) for details.
 
 Run the [`sized_text_drag` example](https://github.com/aymanbagabas/uncurses/blob/main/examples/examples/sized_text_drag.rs)
