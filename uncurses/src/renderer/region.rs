@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use crate::cell::Cell;
 use crate::layout::{Position, Size};
-use crate::region::{Cleared, DrawContext, Region};
+use crate::region::{ClearContext, Cleared, DrawContext, Region};
 use crate::renderer::Renderer;
 use crate::renderer::buffer::RenderBuffer;
 
@@ -56,6 +56,9 @@ pub(crate) struct RegionState {
     pub(crate) error: Option<io::Error>,
     /// Areas whose clear failed in this frame. A later frame clears them.
     stale: Vec<Area>,
+    /// A `clear` or `draw` failed in the last frame, so the next render
+    /// writes a frame even without cell changes.
+    pub(super) retry: bool,
 }
 
 #[derive(Clone)]
@@ -233,6 +236,11 @@ impl RegionState {
 }
 
 impl Renderer {
+    /// Return whether a region `clear` or `draw` failed in the last frame.
+    pub(crate) fn regions_need_retry(&self) -> bool {
+        self.regions.retry
+    }
+
     /// Plan the region work of this frame and remove the regions that left.
     #[cold]
     #[inline(never)]
@@ -331,11 +339,10 @@ impl Renderer {
                 continue;
             }
             // A screen erase removed the payload already.
-            if state.cleared == Cleared::None {
-                let origin = Position::new(old.origin.x.min(width), old.origin.y.min(height));
-                if !self.clear_region(out, new_buf, &mut state, old, origin)? {
-                    stale.push(old.clone());
-                }
+            if state.cleared == Cleared::None
+                && !self.clear_region(out, new_buf, &mut state, old)?
+            {
+                stale.push(old.clone());
             }
             for y in old.rows().take_while(|&y| y < height) {
                 let columns = old.origin.x.min(width)..old.columns().end.min(width);
@@ -353,23 +360,25 @@ impl Renderer {
         Ok(())
     }
 
-    /// Call `clear` for `area` with the cursor at `origin`. Return `false`
-    /// when it fails, and keep the area so that a later frame clears it.
+    /// Call `clear` for `area`, with the cursor at its origin when the
+    /// origin is on the screen. Return `false` when it fails, and keep the
+    /// area so that a later frame clears it.
     fn clear_region(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
         state: &mut RegionState,
         area: &Area,
-        origin: Position,
     ) -> io::Result<bool> {
         self.reset_pen(out)?;
-        if origin.x < new_buf.width() && origin.y < new_buf.height() {
+        let origin = area.origin;
+        let at_origin = origin.x < new_buf.width() && origin.y < new_buf.height();
+        if at_origin {
             self.move_to(out, new_buf, origin.y, origin.x)?;
         }
         out.extend_from_slice(DECSC);
         let mark = out.len();
-        let result = area.region.clear(out);
+        let result = area.region.clear(out, &ClearContext { at_origin });
         let cleared = state.record(result);
         if !cleared {
             out.truncate(mark);
@@ -398,7 +407,7 @@ impl Renderer {
             }
             state.frame[index].dirty = true;
             if state.cleared == Cleared::None
-                && !self.clear_region(out, new_buf, &mut state, &area, area.origin)?
+                && !self.clear_region(out, new_buf, &mut state, &area)?
             {
                 state.stale.push(area.clone());
                 failed.push(index);
@@ -428,7 +437,7 @@ impl Renderer {
             out.extend_from_slice(DECRC);
         }
         // A region whose draw failed shows blanks and draws again on the
-        // next frame that renders.
+        // next render.
         failed.sort_unstable();
         let failed: Vec<Area> = failed
             .into_iter()
@@ -458,6 +467,7 @@ impl Renderer {
             area.dirty = false;
             area.late = false;
         }
+        state.retry = !failed.is_empty() || !state.stale.is_empty();
         let mut stale = std::mem::take(&mut state.stale);
         for area in &mut stale {
             area.cut = true;
@@ -528,6 +538,7 @@ mod tests {
         id: u64,
         size: Size,
         draws: Mutex<Vec<DrawContext>>,
+        clears: Mutex<Vec<ClearContext>>,
         fail_clear: AtomicBool,
     }
 
@@ -537,6 +548,7 @@ mod tests {
                 id,
                 size: Size::new(width, height),
                 draws: Mutex::default(),
+                clears: Mutex::default(),
                 fail_clear: AtomicBool::new(false),
             })
         }
@@ -560,7 +572,8 @@ mod tests {
             write!(out, "<draw {}>", self.id)
         }
 
-        fn clear(&self, out: &mut dyn Write) -> io::Result<()> {
+        fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
+            self.clears.lock().unwrap().push(*ctx);
             if self.fail_clear.load(Ordering::Relaxed) {
                 return Err(io::Error::other("clear failed"));
             }
@@ -833,12 +846,30 @@ mod tests {
         // draw at its new place.
         assert!(probe.draws().is_empty());
 
+        // The next render retries without a cell change.
         probe.fail_clear.store(false, Ordering::Relaxed);
-        screen.set_cell((0, 1), &Cell::new("A", 1));
         let out = frame(&mut screen);
         let clear = out.find("<clear 1>").expect(&out);
         let draw = out.find("<draw 1>").expect(&out);
         assert!(clear < draw, "{out:?}");
+    }
+
+    #[test]
+    fn tells_clear_whether_the_cursor_is_at_the_region() {
+        let mut screen = new_screen(8, 3);
+        let probe = Probe::new(1, 1, 1);
+        screen.place(Position::new(0, 2), probe.clone());
+        frame(&mut screen);
+
+        screen.clear();
+        screen.place(Position::new(1, 2), probe.clone());
+        frame(&mut screen);
+        assert!(probe.clears.lock().unwrap()[0].at_origin);
+
+        // The shrink removes the row of the region's last top-left cell.
+        screen.resize_height(2);
+        frame(&mut screen);
+        assert!(!probe.clears.lock().unwrap()[1].at_origin);
     }
 
     #[test]
@@ -870,7 +901,7 @@ mod tests {
             Err(io::Error::other("draw failed"))
         }
 
-        fn clear(&self, _out: &mut dyn Write) -> io::Result<()> {
+        fn clear(&self, _out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
             Ok(())
         }
     }
@@ -887,9 +918,7 @@ mod tests {
         assert!(!out.contains("partial"), "{out:?}");
         assert!(out.contains("\x1b7\x1b8") && out.contains('A'), "{out:?}");
 
-        // The region tries again on the next frame that renders.
-        screen.place(Position::new(1, 0), Arc::new(Failing));
-        screen.set_cell((0, 1), &Cell::new("B", 1));
+        // The next render tries again without a cell change.
         screen.writer_mut().clear();
         assert!(screen.render().is_err());
     }

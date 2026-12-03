@@ -32,8 +32,9 @@
 //!   shows blanks, the frame completes, and
 //!   [`Screen::render`](crate::screen::Screen::render) returns the error.
 //!   After a `clear` error, the old payload can stay on the screen. The
-//!   renderer calls `clear` again on the next frame that renders, and the
-//!   region draws after that `clear` succeeds.
+//!   next `render` calls `clear` again, and the region draws after that
+//!   `clear` succeeds. After a `draw` error, the next `render` calls `draw`
+//!   again. These retries happen even when no cell changes.
 //! - The renderer redraws rows instead of scrolling them while a region is
 //!   on the screen.
 //!
@@ -78,10 +79,10 @@ pub trait Region: fmt::Debug + Send + Sync + UnwindSafe + RefUnwindSafe {
 
     /// Write the bytes that remove the region from the terminal.
     ///
-    /// When the region's last top-left cell is still on the screen, the
-    /// cursor is at that cell. The renderer writes the cells of the area
-    /// again after this call.
-    fn clear(&self, out: &mut dyn Write) -> io::Result<()>;
+    /// [`ClearContext::at_origin`] tells whether the cursor is at the
+    /// region's last top-left cell. The renderer writes the cells of the
+    /// area again after this call.
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()>;
 }
 
 /// A cell's link to the region that covers it.
@@ -133,6 +134,17 @@ pub struct DrawContext {
     /// cannot share its cells with other text, so a sized-text payload
     /// writes nothing when this is `false`.
     pub complete: bool,
+}
+
+/// Information that the renderer gives to [`Region::clear`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClearContext {
+    /// `true` when the cursor is at the region's last top-left cell.
+    /// `false` when that cell is outside the screen, for example after the
+    /// screen shrinks. Then the cursor is at an unrelated cell, so a clear
+    /// that erases at the cursor must write nothing.
+    pub at_origin: bool,
 }
 
 /// An erase that the renderer wrote before a draw.

@@ -25,7 +25,7 @@ It gives four answers:
 use std::io::{self, Write};
 
 use uncurses::layout::Size;
-use uncurses::region::{DrawContext, Region};
+use uncurses::region::{ClearContext, DrawContext, Region};
 
 #[derive(Debug)]
 struct Badge;
@@ -48,9 +48,13 @@ impl Region for Badge {
         out.write_all(b"\x1b]66;s=2:w=2;OK\x1b\\")
     }
 
-    fn clear(&self, out: &mut dyn Write) -> io::Result<()> {
-        // An erase at the top-left cell removes the whole block.
-        out.write_all(b"\x1b[X")
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
+        // An erase at the top-left cell removes the whole block. Away from
+        // that cell, the erase would remove other text.
+        if ctx.at_origin {
+            out.write_all(b"\x1b[X")?;
+        }
+        Ok(())
     }
 }
 
@@ -89,6 +93,9 @@ in the area writes no payload. Overlapping regions draw from the bottom up.
 `render` calls `clear` before each later `draw` and when a region leaves the
 screen, so each `draw` starts from a terminal without the old copy. A frame
 that erases the whole screen skips `clear`.
+[`ClearContext`](/api/uncurses/region/struct.ClearContext.html) tells `clear`
+whether the cursor is at the old top-left cell. After the screen shrinks, that
+cell can be outside the screen. The `Badge` sample erases only at that cell.
 
 Text that you write over an image appears on top of it. The screen writes that
 text after the payload. [`DrawContext`](/api/uncurses/region/struct.DrawContext.html)
@@ -99,8 +106,9 @@ so the `Badge` sample draws nothing while text covers part of it.
 When `draw` or `clear` returns an error, the screen drops the bytes of that
 call and shows blanks in the area. The frame completes, and `render` returns
 the error. After a `clear` error, the old payload can stay on the screen. The
-next frame that renders calls `clear` again, and the region draws after that
-call succeeds.
+next `render` calls `clear` again, and the region draws after that call
+succeeds. After a `draw` error, the next `render` calls `draw` again. These
+retries happen even when no cell changes.
 
 ## Rules for the payload
 

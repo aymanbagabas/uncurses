@@ -20,7 +20,7 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::{Position, Size};
 use uncurses::program::Program;
-use uncurses::region::{DrawContext, Region};
+use uncurses::region::{ClearContext, DrawContext, Region};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
@@ -76,7 +76,7 @@ impl Region for Image {
         )
     }
 
-    fn clear(&self, out: &mut dyn Write) -> io::Result<()> {
+    fn clear(&self, out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
         write!(out, "\x1b_Ga=d,d=i,i={},p=1,q=2\x1b\\", self.id)
     }
 }
@@ -106,9 +106,13 @@ impl Region for SizedText {
         write_sized_text(out, self.text, self.sizing)
     }
 
-    fn clear(&self, out: &mut dyn Write) -> io::Result<()> {
-        // An erase at the top-left cell removes the whole block.
-        out.write_all(b"\x1b[X")
+    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
+        // An erase at the top-left cell removes the whole block. Away from
+        // that cell, the erase would remove other text.
+        if ctx.at_origin {
+            out.write_all(b"\x1b[X")?;
+        }
+        Ok(())
     }
 }
 
