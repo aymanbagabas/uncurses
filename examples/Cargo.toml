@@ -25,8 +25,8 @@ required-features = ["svg"]
 
 [features]
 default = ["unicode-rs", "async"]
-unicode-rs = ["uncurses/unicode-rs", "uncurses-ratatui/unicode-rs", "uncurses-glyph/unicode-rs"]
-icu = ["uncurses/icu", "uncurses-ratatui/icu", "uncurses-glyph/icu"]
+unicode-rs = ["uncurses/unicode-rs", "uncurses-ratatui/unicode-rs", "uncurses-glyph/unicode-rs", "uncurses-images/unicode-rs"]
+icu = ["uncurses/icu", "uncurses-ratatui/icu", "uncurses-glyph/icu", "uncurses-images/icu"]
 async = ["uncurses/async"]
 svg = ["uncurses-glyph/svg"]
 
@@ -35,6 +35,7 @@ base64.workspace = true
 uncurses = { path = "../uncurses", default-features = false }
 uncurses-ratatui = { path = "../uncurses-ratatui", default-features = false }
 uncurses-glyph = { path = "../uncurses-glyph", default-features = false }
+uncurses-images = { path = "../uncurses-images", default-features = false, features = ["jpeg"] }
 ratatui = { version = "0.30", features = ["underline-color"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tokio-stream = "0.1"
