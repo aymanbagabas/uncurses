@@ -18,9 +18,7 @@ use super::emit::cluster_start;
 use super::predicates::can_clear_with;
 use crate::ansi;
 use crate::cell::Cell;
-use crate::layout::Position;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::region::RegionState;
 use crate::renderer::{RenderBuffer, Renderer};
 use crate::text::WidthMode;
 
@@ -246,47 +244,12 @@ impl Renderer {
         // the margin keeps the disagreement inside the row that caused it.
         ansi::mode::Mode::AUTO_WRAP.reset(out)?;
         if self.regions.drawing {
-            self.emit_around_regions(out, new_buf, new_line, y, from, last)?;
+            self.put_uncovered(out, new_buf, y, from..last + 1)?;
         } else {
             self.emit_range(out, new_buf, new_line, from, last, true)?;
         }
         ansi::mode::Mode::AUTO_WRAP.set(out)?;
         self.reanchor_to_row_start(out);
-        Ok(())
-    }
-
-    /// Emit `new_line[from..=last]` without the cells of drawable regions. Each run
-    /// after a region starts from an absolute move, so text right of a
-    /// region keeps the column that the region payload leaves free.
-    fn emit_around_regions(
-        &mut self,
-        out: &mut Vec<u8>,
-        new_buf: &RenderBuffer,
-        new_line: &[Cell],
-        y: u16,
-        from: usize,
-        last: usize,
-    ) -> io::Result<()> {
-        let covered = |regions: &RegionState, x: usize| {
-            regions.covers(&new_line[x], Position::new(x as u16, y))
-        };
-        let mut x = from;
-        while x <= last {
-            if covered(&self.regions, x) {
-                x += 1;
-                continue;
-            }
-            let mut end = x;
-            while end < last && !covered(&self.regions, end + 1) {
-                end += 1;
-            }
-            if x != from {
-                self.cur.x = None;
-                self.move_to(out, new_buf, y, x as u16)?;
-            }
-            self.emit_range(out, new_buf, new_line, x, end, true)?;
-            x = end + 1;
-        }
         Ok(())
     }
 }

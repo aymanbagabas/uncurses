@@ -135,7 +135,7 @@ fn reports_environment_and_multiplexers_control_detection() {
         Event::TerminalName("XTerm(380)".into()),
         Event::KittyGraphics {
             options: vec![("i".into(), "31".into())],
-            payload: Vec::new(),
+            payload: b"OK".to_vec(),
         },
         Event::PrimaryDeviceAttributes(vec![Some(64), Some(4)]),
         Event::CellPixelSize(pixels),

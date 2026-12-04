@@ -509,8 +509,8 @@ impl Cell {
             .is_some_and(|extra| extra.placement.is_some())
     }
 
-    pub(crate) fn set_placement(&mut self, placement: Option<Placement>) {
-        self.update_extra(|extra| extra.placement = placement);
+    pub(crate) fn set_placement(&mut self, placement: Placement) {
+        self.update_extra(|extra| extra.placement = Some(placement));
     }
 
     fn update_extra(&mut self, update: impl FnOnce(&mut Extra)) {
