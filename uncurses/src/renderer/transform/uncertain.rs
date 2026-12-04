@@ -115,6 +115,7 @@ impl Renderer {
         y: u16,
         x: u16,
     ) -> io::Result<()> {
+        self.resolve_unknown_pen(out);
         if self.walk_to_uncertain(out, buf, y, x)? {
             Ok(())
         } else {
@@ -131,6 +132,11 @@ impl Renderer {
         y: u16,
         x: u16,
     ) -> io::Result<bool> {
+        if self.placements.is_some()
+            && (self.row_protected(y) || self.invalid_rows.get(y as usize) == Some(&true))
+        {
+            return Ok(false);
+        }
         let Some(from) = buf
             .line(y)
             .and_then(|l| self.uncertain_from(&l[..l.len().min(x as usize)]))
