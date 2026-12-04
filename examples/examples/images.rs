@@ -1,4 +1,4 @@
-//! Show one image as text symbols and as Kitty Unicode placeholders.
+//! Show one image as text symbols and with automatic protocol selection.
 //!
 //! Both outputs are ordinary cells. Symbols approximate the pixels with glyphs
 //! and colors, so they work in any terminal. Kitty placeholders show the real
@@ -10,7 +10,7 @@
 //! cargo run -p examples --example images -- [image]
 //! ```
 //!
-//! Space moves the placeholder image, `r` removes or restores it, `s` changes
+//! Space moves the selected image, `r` removes or restores it, `s` changes
 //! the symbol set, and `q` quits. `--dump` writes the placeholder frames as
 //! hexadecimal records for `examples/tests/images_placeholders_native.py`.
 
@@ -29,7 +29,9 @@ use uncurses::{
     terminal::{Stdin, Stdout},
     text::TextSurface,
 };
-use uncurses_images::{Image, ImageOptions, PlaceholderImage, PlaceholderImages, SymbolSet};
+use uncurses_images::{
+    Capabilities, Image, ImageOptions, PlaceholderImage, PlaceholderImages, Protocol, SymbolSet,
+};
 
 type StdProgram = Program<Stdin, Stdout>;
 
@@ -81,7 +83,6 @@ fn gradient() -> io::Result<Image> {
 }
 
 struct State {
-    placeholders: bool,
     cell_pixels: Size,
     prepared: Option<PlaceholderImage>,
     shown: bool,
@@ -125,17 +126,21 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     }
     result?;
 
-    let mut images = PlaceholderImages::new();
-    images.set_tmux_passthrough(image_caps.tmux());
+    let mut images = PlaceholderImages::from_capabilities(&image_caps);
     let mut state = State {
-        placeholders: image_caps.kitty_graphics(),
-        cell_pixels: image_caps.cell_pixels().unwrap_or(Size::new(8, 16)),
+        cell_pixels: image_caps.cell_pixels(),
         prepared: None,
         shown: true,
         moved: false,
         symbols: 0,
     };
-    paint(program.screen_mut(), &mut images, source, &mut state)?;
+    paint(
+        program.screen_mut(),
+        &mut images,
+        source,
+        &image_caps,
+        &mut state,
+    )?;
     loop {
         let event = program.read_event()?;
         image_caps.record(&event);
@@ -152,14 +157,18 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             }
             _ => {}
         }
-        state.placeholders |= image_caps.kitty_graphics();
-        if let Some(size) = image_caps.cell_pixels()
-            && size != state.cell_pixels
-        {
+        let size = image_caps.cell_pixels();
+        if size != state.cell_pixels {
             state.cell_pixels = size;
             state.prepared = None;
         }
-        paint(program.screen_mut(), &mut images, source, &mut state)?;
+        paint(
+            program.screen_mut(),
+            &mut images,
+            source,
+            &image_caps,
+            &mut state,
+        )?;
     }
     let screen = program.screen_mut();
     screen.clear();
@@ -171,6 +180,7 @@ fn paint<W: Write>(
     screen: &mut Screen<W>,
     images: &mut PlaceholderImages,
     source: &Image,
+    caps: &Capabilities,
     state: &mut State,
 ) -> io::Result<()> {
     screen.clear();
@@ -196,14 +206,11 @@ fn paint<W: Write>(
 
     let x = 28;
     let y = if state.moved { 5 } else { 3 };
-    let placeholders = state.placeholders && screen.color_profile() == Profile::TrueColor;
-    if !placeholders {
-        screen.set_str((x, 2), "Kitty placeholders: unsupported", Style::EMPTY);
-    } else if !state.shown {
+    if !state.shown {
         images.remove(screen, IMAGE_ID)?;
-        screen.set_str((x, 2), "Kitty placeholders: removed", Style::EMPTY);
-    } else {
-        screen.set_str((x, 2), "Kitty placeholders", Style::EMPTY);
+        screen.set_str((x, 2), "Automatic: removed", Style::EMPTY);
+    } else if caps.protocol(screen.color_profile()) == Protocol::KittyPlaceholders {
+        screen.set_str((x, 2), "Automatic: Kitty", Style::EMPTY);
         if state.prepared.is_none() || !images.contains(IMAGE_ID) {
             let image = source.kitty_placeholder(
                 IMAGE_ID,
@@ -217,6 +224,10 @@ fn paint<W: Write>(
         if let Some(image) = &state.prepared {
             image.cells().draw(screen, (x, y + 1).into());
         }
+    } else {
+        images.remove(screen, IMAGE_ID)?;
+        screen.set_str((x, 2), "Automatic: symbols", Style::EMPTY);
+        cells.draw(screen, (x, y + 1).into());
     }
     images.render(screen)
 }
@@ -311,4 +322,88 @@ fn dump_placeholders(source: &Image) -> io::Result<()> {
     images.render(&mut screen)?;
     record(&mut screen, "removed");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(screen: &Screen<Vec<u8>>) -> String {
+        (28..46)
+            .map(|x| screen.cell((x, 2).into()).unwrap().content())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    fn assert_symbol_copy(screen: &Screen<Vec<u8>>) {
+        for y in 0..BLOCK.height {
+            for x in 0..BLOCK.width {
+                assert_eq!(
+                    screen.cell((28 + x, 4 + y).into()),
+                    screen.cell((2 + x, 3 + y).into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_output_follows_capabilities_and_cleans_up() -> io::Result<()> {
+        let source = gradient()?;
+        let mut caps = Capabilities::default();
+        let mut images = PlaceholderImages::from_capabilities(&caps);
+        let mut screen = Screen::new(Vec::new(), (54, 14));
+        screen.set_color_profile(Profile::TrueColor);
+        let mut state = State {
+            cell_pixels: caps.cell_pixels(),
+            prepared: None,
+            shown: true,
+            moved: false,
+            symbols: 0,
+        };
+
+        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        assert_eq!(label(&screen), "Automatic: symbols");
+        assert_symbol_copy(&screen);
+
+        caps.record(&Event::KittyGraphics {
+            options: vec![("i".into(), "31".into())],
+            payload: b"OK".to_vec(),
+        });
+        caps.record(&Event::KittyGraphics {
+            options: vec![
+                ("i".into(), "32".into()),
+                ("e".into(), "T".into()),
+                ("U".into(), "1".into()),
+            ],
+            payload: b"OK".to_vec(),
+        });
+        screen.writer_mut().clear();
+        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        assert_eq!(label(&screen), "Automatic: Kitty");
+        assert!(images.contains(IMAGE_ID));
+        assert!(
+            String::from_utf8_lossy(screen.writer()).contains("\x1b_Ga=t,"),
+            "the selected image must upload its pixels"
+        );
+        assert!(
+            screen
+                .cell((28, 4).into())
+                .unwrap()
+                .content()
+                .starts_with('\u{10eeee}')
+        );
+
+        screen.set_color_profile(Profile::Ansi256);
+        screen.writer_mut().clear();
+        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        assert_eq!(label(&screen), "Automatic: symbols");
+        assert_symbol_copy(&screen);
+        assert!(!images.contains(IMAGE_ID));
+        assert!(
+            String::from_utf8_lossy(screen.writer()).contains("\x1b_Ga=d,d=I,i=1,"),
+            "the old Kitty pixels must be deleted"
+        );
+        Ok(())
+    }
 }

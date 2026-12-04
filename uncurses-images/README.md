@@ -26,14 +26,18 @@ It follows the core probe pattern: write
 it after the core probe, append one Primary DA terminator, flush once, and pass
 each reply to its `Capabilities` record. Pass `Event::Resize` events too.
 Cell size reports take priority. Otherwise, the record divides window pixels
-by window cells, with the latest resize estimate as a fallback.
+by window cells, with the latest resize estimate as a fallback. If no size is
+known, it uses 8 by 16 pixels.
 
-In tmux, the Kitty query passes through to the outer terminal. GNU Screen gets
-no Kitty query, because it drops the underline color that carries the image ID
-of a placeholder.
+`Capabilities::protocol(screen.color_profile())` selects Kitty placeholders
+when the Kitty graphics and placeholder queries succeed and the screen uses
+true color. Known Kitty, Ghostty, and Rio identities support the placeholder
+protocol before feature queries were added. It selects symbols otherwise.
+`PlaceholderImages::from_capabilities(&caps)` forwards image commands through
+tmux. In GNU Screen, the probe selects symbols.
 
 On an indexed color profile, symbols use Floyd-Steinberg dithering in Oklab.
 Set `ImageOptions::dither` to `false` to turn it off.
 
-Run `cargo run -p examples --example images -- [image]` to show an image both
-ways.
+Run `cargo run -p examples --example images -- [image]` to compare symbols
+with the selected protocol.

@@ -2,6 +2,8 @@
 
 use ::image::imageops::FilterType;
 
+pub(crate) const DEFAULT_CELL_PIXELS: (u16, u16) = (8, 16);
+
 /// How the source occupies the destination rectangle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fit {
@@ -57,7 +59,7 @@ pub struct ImageOptions {
 impl Default for ImageOptions {
     fn default() -> Self {
         Self {
-            cell_pixels: (8, 16),
+            cell_pixels: DEFAULT_CELL_PIXELS,
             fit: Fit::Contain,
             scale: 1.0,
             aspect_ratio: None,

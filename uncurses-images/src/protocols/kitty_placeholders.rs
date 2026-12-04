@@ -12,7 +12,7 @@ use uncurses::layout::{Position, Size};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 
-use crate::{Image, ImageOptions, invalid};
+use crate::{Capabilities, Image, ImageOptions, invalid};
 
 use super::kitty;
 
@@ -154,17 +154,15 @@ impl PlaceholderImages {
         Self::default()
     }
 
-    /// Wrap each command in a tmux passthrough sequence.
+    /// Create an empty map for the probed terminal.
     ///
-    /// Use this inside tmux with `allow-passthrough` enabled. The cells
-    /// themselves stay ordinary pane text.
-    pub fn set_tmux_passthrough(&mut self, enabled: bool) {
-        self.tmux = enabled;
-    }
-
-    /// Report whether commands use tmux passthrough.
-    pub fn tmux_passthrough(&self) -> bool {
-        self.tmux
+    /// In tmux, enable `allow-passthrough` so image commands reach the outer
+    /// terminal. The cells stay ordinary pane text.
+    pub fn from_capabilities(caps: &Capabilities) -> Self {
+        Self {
+            tmux: caps.tmux(),
+            ..Self::new()
+        }
     }
 
     /// Write the upload commands of `image` and record its ID.
@@ -438,7 +436,7 @@ mod tests {
     fn map_uploads_resends_and_deletes_by_id() {
         let first = placeholder(1, (2, 1)).unwrap();
         let second = placeholder(2, (2, 1)).unwrap();
-        let mut images = PlaceholderImages::new();
+        let mut images = PlaceholderImages::from_capabilities(&Capabilities::default());
         let mut out = Vec::new();
         images.upload(&mut out, &first).unwrap();
         images.upload(&mut out, &second).unwrap();
@@ -464,8 +462,10 @@ mod tests {
     #[test]
     fn tmux_passthrough_wraps_each_command() {
         let image = placeholder(9, (2, 1)).unwrap();
-        let mut images = PlaceholderImages::new();
-        images.set_tmux_passthrough(true);
+        let env = uncurses::terminal::EnvList::from_pairs([("TMUX", "session")]);
+        let probe = crate::Probe::new(&env, uncurses::terminal::Winsize::default());
+        let caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
+        let mut images = PlaceholderImages::from_capabilities(&caps);
         let mut out = Vec::new();
         images.upload(&mut out, &image).unwrap();
         images.remove(&mut out, 9).unwrap();

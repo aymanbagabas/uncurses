@@ -10,7 +10,8 @@
 //!
 //! [`Probe`] queries Kitty graphics support and the cell and window sizes.
 //! Compose it with the core probe under one Primary DA terminator, and pass
-//! each reply to its [`Capabilities`] record.
+//! each reply to its [`Capabilities`] record. [`Capabilities::protocol`]
+//! selects an output for the screen's color profile.
 
 mod color;
 mod geometry;
@@ -22,7 +23,7 @@ mod protocols;
 pub use ::image::{ImageFormat, imageops::FilterType};
 pub use image::Image;
 pub use options::{Crop, Fit, ImageOptions};
-pub use probe::{Capabilities, Probe};
+pub use probe::{Capabilities, Probe, Protocol};
 pub use protocols::kitty_placeholders::{PlaceholderImage, PlaceholderImages};
 pub use protocols::symbols::SymbolSet;
 
