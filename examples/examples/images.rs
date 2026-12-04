@@ -112,6 +112,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
                 match event {
                     Event::PrimaryDeviceAttributes(_) => break 'wait,
                     Event::KittyGraphics { .. }
+                    | Event::TerminalName(_)
                     | Event::CellPixelSize(_)
                     | Event::WindowPixelSize(_)
                     | Event::WindowCellSize(_) => {}

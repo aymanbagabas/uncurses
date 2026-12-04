@@ -31,8 +31,9 @@ known, it uses 8 by 16 pixels.
 
 `Capabilities::protocol(screen.color_profile())` selects Kitty placeholders
 when the Kitty graphics and placeholder queries succeed and the screen uses
-true color. Known Kitty, Ghostty, and Rio identities support the placeholder
-protocol before feature queries were added. It selects symbols otherwise.
+true color. Kitty versions from 0.28 and known Ghostty and Rio identities
+support the placeholder protocol before feature queries were added. It selects
+symbols otherwise.
 `PlaceholderImages::from_capabilities(&caps)` forwards image commands through
 tmux. In GNU Screen, the probe selects symbols.
 
