@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::text_sizing::TextSizing;
 use uncurses::buffer::SurfaceMut;
 use uncurses::layout::Position;
-use uncurses::event::Event;
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::{Probe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -50,6 +50,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     screen.invalidate();
     screen.invalidate_tracked_cursor();
     screen.flush()?;
+    let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(500);
     'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(timeout))? {
@@ -58,10 +59,20 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         while let Some(event) = program.try_read_event()? {
             caps.record(&event);
             sized.record(&event);
-            if let Event::PrimaryDeviceAttributes(_) = event {
-                break 'wait;
+            match event {
+                Event::PrimaryDeviceAttributes(_) => break 'wait,
+                // A cursor report on the first row can arrive as F3 first.
+                Event::KeyPress(key)
+                    if sized_probe.support
+                        && sized.support().is_none()
+                        && key.code == KeyCode::F(3) => {}
+                Event::CursorPosition { .. } => {}
+                event => input.push(event),
             }
         }
+    }
+    for event in input.into_iter().rev() {
+        program.unread_event(event);
     }
     program.apply_defaults(&caps)?;
 
