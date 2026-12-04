@@ -94,15 +94,16 @@ pub struct Capabilities {
 impl Capabilities {
     /// Record a reply, including updates after the query deadline.
     ///
-    /// A reply to the Kitty graphics query confirms Kitty graphics. A
+    /// An `OK` reply to the Kitty graphics query confirms Kitty graphics. A
     /// nonzero cell size report replaces the cell size, so a request after
     /// a resize updates it. Other events leave this record unchanged.
     pub fn record(&mut self, event: &Event) {
         match event {
-            Event::KittyGraphics { options, .. }
-                if options
-                    .iter()
-                    .any(|(key, value)| key == "i" && value == KITTY_QUERY_ID) =>
+            Event::KittyGraphics { options, payload }
+                if payload == b"OK"
+                    && options
+                        .iter()
+                        .any(|(key, value)| key == "i" && value == KITTY_QUERY_ID) =>
             {
                 self.kitty_graphics = true;
             }
@@ -204,16 +205,17 @@ mod tests {
             .query_capabilities(&mut Writer::default(), false)
             .unwrap();
         assert!(caps.tmux());
-        let reply = |id: &str| Event::KittyGraphics {
+        let reply = |id: &str, payload: &[u8]| Event::KittyGraphics {
             options: vec![("i".into(), id.into())],
-            payload: b"OK".to_vec(),
+            payload: payload.to_vec(),
         };
-        caps.record(&reply("7"));
+        caps.record(&reply("7", b"OK"));
+        caps.record(&reply("31", b"EINVAL:unsupported format"));
         caps.record(&Event::CellPixelSize(Size::new(0, 16)));
         assert!(!caps.kitty_graphics());
         assert_eq!(caps.cell_pixels(), None);
 
-        caps.record(&reply("31"));
+        caps.record(&reply("31", b"OK"));
         caps.record(&Event::CellPixelSize(Size::new(8, 16)));
         caps.record(&Event::CellPixelSize(Size::new(10, 20)));
         assert!(caps.kitty_graphics());
