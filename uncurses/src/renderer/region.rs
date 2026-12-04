@@ -5,20 +5,20 @@
 //!
 //! Each region frame runs in this order:
 //!
-//! 1. [`Renderer::begin_regions`] finds the regions that the new frame can
-//!    draw and marks the dirty ones. Damage spreads to every region that
-//!    overlaps a dirty one or an old area that this frame clears. It calls
-//!    [`Region::clear`] for each region that left, moved, or is dirty, and
-//!    writes the cells of each area it cleared.
-//! 2. The diff loop writes changed rows as usual. Erases and overwrite
-//!    moves do not cross placement cells, runs of equal cells skip
-//!    placement cells, and the distinct offsets of the covered cells keep
-//!    line shifts from matching across a region. A row repaint that crosses
-//!    a region marks the region damaged.
-//! 3. [`Renderer::end_regions`] spreads the repaint damage, clears those
-//!    regions, then writes each dirty payload at its top-left cell from the
-//!    bottom region up. It then writes the cells in each area that other
-//!    content covers.
+//! 1. [`RegionState::plan`] finds the regions that the new frame can draw
+//!    and marks the dirty ones: a region that is new, moved, or has a cell
+//!    that changes between the region and other content.
+//! 2. The diff loop writes changed rows as usual. It jumps over each run of
+//!    equal cells, erases and overwrite moves do not cross placement cells,
+//!    and the distinct offsets of the covered cells keep line shifts from
+//!    matching across a region. A row repaint that crosses a region marks
+//!    the region dirty and writes around its cells.
+//! 3. [`Renderer::end_regions`] spreads the damage to each region that
+//!    overlaps a dirty region or an old area that the frame clears. It
+//!    calls [`Region::clear`] for each region that left, moved, or is
+//!    dirty, and writes the cells of those areas again. Then it draws each
+//!    dirty payload at its top-left cell from the bottom region up, and
+//!    writes the cells that other content covers in those areas.
 //!
 //! An error from a region drops the bytes of that call. The frame goes on,
 //! the region counts as drawn or cleared, and [`Renderer::render`] returns
@@ -29,6 +29,7 @@
 //! are written as blanks.
 
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cell::Cell;
@@ -36,6 +37,7 @@ use crate::layout::{Position, Size};
 use crate::region::{ClearContext, DrawContext, Region};
 use crate::renderer::Renderer;
 use crate::renderer::buffer::RenderBuffer;
+use crate::renderer::transform::emit::cluster_start;
 
 /// Region bookkeeping that the renderer keeps between frames.
 #[derive(Default)]
@@ -47,24 +49,20 @@ pub(crate) struct RegionState {
     /// This frame erased the screen, which removes every payload, so the
     /// frame calls no `clear`.
     pub(crate) erased: bool,
-    /// `true` between `begin_regions` and `end_regions`.
+    /// `true` between `plan` and `end_regions`.
     pub(crate) drawing: bool,
     /// The first error that a region returned in this frame.
     pub(crate) error: Option<io::Error>,
 }
 
-#[derive(Clone)]
 struct Area {
     region: Arc<dyn Region>,
     origin: Position,
+    /// The region's size, or less after its top rows moved into
+    /// scrollback. A smaller size never matches a new placement.
     size: Size,
     dirty: bool,
-    /// Damage from a row repaint, which arrives after the plan.
-    late: bool,
     complete: bool,
-    /// The rows above this area moved into scrollback, so the terminal
-    /// shows only part of the payload.
-    cut: bool,
     /// The regions whose cells are in this area. They draw after it.
     above: Vec<u64>,
 }
@@ -74,19 +72,16 @@ impl Area {
         self.region.id()
     }
 
-    fn rows(&self) -> std::ops::Range<u16> {
+    fn rows(&self) -> Range<u16> {
         self.origin.y..self.origin.y + self.size.height
     }
 
-    fn columns(&self) -> std::ops::Range<u16> {
+    fn columns(&self) -> Range<u16> {
         self.origin.x..self.origin.x + self.size.width
     }
 
     fn same_place(&self, other: &Area) -> bool {
-        !other.cut
-            && self.id() == other.id()
-            && self.origin == other.origin
-            && self.size == other.size
+        self.id() == other.id() && self.origin == other.origin && self.size == other.size
     }
 
     fn overlaps(&self, other: &Area) -> bool {
@@ -106,7 +101,7 @@ impl RegionState {
 
     /// Forget the regions above the first `count` rows, which moved into
     /// scrollback, and move the others up. A region that the cut splits
-    /// stays as a cut area, so the next frame clears it.
+    /// keeps its lower rows, so the next frame clears and redraws it.
     #[cold]
     #[inline(never)]
     pub(crate) fn commit_rows(&mut self, count: u16) {
@@ -120,19 +115,100 @@ impl RegionState {
             };
             area.origin.y = 0;
             area.size.height = height;
-            area.cut = true;
             true
         });
     }
 
     /// Mark the drawable regions that reach column `from` or past it on
-    /// row `y` as damaged. `end_regions` clears and redraws them.
+    /// row `y` as dirty.
     #[cold]
     pub(crate) fn damage_row(&mut self, y: u16, from: u16) {
         for area in &mut self.frame {
-            if !area.dirty && area.rows().contains(&y) && area.columns().end > from {
-                area.late = true;
+            if area.rows().contains(&y) && area.columns().end > from {
+                area.dirty = true;
             }
+        }
+    }
+
+    /// Find the drawable regions of `new_buf` and mark the dirty ones.
+    /// `cur_buf` holds the cells that the terminal shows.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn plan(&mut self, new_buf: &mut RenderBuffer, cur_buf: Option<&RenderBuffer>) {
+        let width = new_buf.width();
+        let height = new_buf.height();
+        self.frame.clear();
+        self.drawing = true;
+
+        let mut any = false;
+        for y in 0..height {
+            for (x, cell) in new_buf.line(y).unwrap().iter().enumerate() {
+                let Some(placement) = cell.placement() else {
+                    continue;
+                };
+                any = true;
+                let region = placement.region();
+                if placement.offset() != Position::ORIGIN
+                    || self.frame.iter().any(|area| area.id() == region.id())
+                {
+                    continue;
+                }
+                let origin = Position::new(x as u16, y);
+                let size = region.size();
+                let fits = size.width > 0
+                    && size.height > 0
+                    && u32::from(origin.x) + u32::from(size.width) <= u32::from(width)
+                    && u32::from(origin.y) + u32::from(size.height) <= u32::from(height);
+                if fits {
+                    self.frame.push(Area {
+                        region: region.clone(),
+                        origin,
+                        size,
+                        dirty: false,
+                        complete: false,
+                        above: Vec::new(),
+                    });
+                }
+            }
+        }
+        if !any {
+            new_buf.set_may_have_placements(false);
+        }
+
+        for index in 0..self.frame.len() {
+            let area = &self.frame[index];
+            let id = area.id();
+            let mut above = Vec::new();
+            let mut complete = true;
+            let mut dirty = !self.drawn.iter().any(|drawn| drawn.same_place(area));
+            for y in area.rows() {
+                let new_line = new_buf.line(y).unwrap();
+                let cur_line = cur_buf.and_then(|buf| buf.line(y));
+                for x in area.columns() {
+                    let cell = &new_line[usize::from(x)];
+                    let owner = self
+                        .covers(cell, Position::new(x, y))
+                        .then(|| cell.placement().unwrap().region().id());
+                    complete &= owner == Some(id);
+                    if let Some(other) = owner.filter(|&other| other != id)
+                        && !above.contains(&other)
+                    {
+                        above.push(other);
+                    }
+                    // Text over the payload changes no pixel of it. A cell
+                    // that the region takes or gives up changes its payload.
+                    let old = cur_line.and_then(|line| line.get(usize::from(x)));
+                    let owns = |cell: &Cell| {
+                        cell.placement()
+                            .is_some_and(|placement| placement.region().id() == id)
+                    };
+                    dirty |= old != Some(cell) && (owns(cell) || old.is_none_or(owns));
+                }
+            }
+            let area = &mut self.frame[index];
+            area.complete = complete;
+            area.dirty = dirty;
+            area.above = above;
         }
     }
 
@@ -144,38 +220,23 @@ impl RegionState {
             .any(|area| !area.dirty && area.same_place(old))
     }
 
-    /// Mark every region that overlaps a region with damage, or an old
-    /// area that `begin_regions` clears, until nothing changes. A payload
-    /// or a clear can cover the cells of each region it overlaps.
-    fn spread(&mut self, late: bool) {
-        let damaged = |area: &Area| if late { area.late } else { area.dirty };
-        let mut spread = true;
-        while spread {
-            spread = false;
-            for index in 0..self.frame.len() {
-                let area = &self.frame[index];
-                if area.dirty || area.late {
-                    continue;
-                }
-                let hit = self
+    /// Mark every region that overlaps a dirty region, or an old area that
+    /// this frame clears, as dirty. A payload or a clear can cover the
+    /// cells of each region it overlaps.
+    fn spread(&mut self) {
+        while let Some(index) = (0..self.frame.len()).find(|&index| {
+            let area = &self.frame[index];
+            !area.dirty
+                && (self
                     .frame
                     .iter()
-                    .any(|other| damaged(other) && other.overlaps(area))
-                    || (!late
-                        && self
-                            .drawn
-                            .iter()
-                            .any(|old| old.overlaps(area) && self.clears(old)));
-                if hit {
-                    let area = &mut self.frame[index];
-                    if late {
-                        area.late = true;
-                    } else {
-                        area.dirty = true;
-                    }
-                    spread = true;
-                }
-            }
+                    .any(|other| other.dirty && other.overlaps(area))
+                    || self
+                        .drawn
+                        .iter()
+                        .any(|old| old.overlaps(area) && self.clears(old)))
+        }) {
+            self.frame[index].dirty = true;
         }
     }
 
@@ -228,113 +289,77 @@ impl Renderer {
         }
     }
 
-    /// Plan the region work of this frame and remove the regions that left.
+    /// Clear the old payloads, draw the dirty regions, then write the
+    /// cells over them.
     #[cold]
     #[inline(never)]
-    pub(super) fn begin_regions(
+    pub(super) fn end_regions(
         &mut self,
         out: &mut Vec<u8>,
-        new_buf: &mut RenderBuffer,
+        new_buf: &RenderBuffer,
     ) -> io::Result<()> {
-        let width = new_buf.width();
-        let height = new_buf.height();
-        let mut state = std::mem::take(&mut self.regions);
-        state.frame.clear();
-        state.drawing = true;
+        let (width, height) = (new_buf.width(), new_buf.height());
+        self.regions.spread();
 
-        let mut any = false;
-        for y in 0..height {
-            for (x, cell) in new_buf.line(y).unwrap().iter().enumerate() {
-                let Some(placement) = cell.placement() else {
-                    continue;
-                };
-                any = true;
-                let region = placement.region();
-                if placement.offset() != Position::ORIGIN
-                    || state.frame.iter().any(|area| area.id() == region.id())
-                {
+        let drawn = std::mem::take(&mut self.regions.drawn);
+        // A screen erase removed the payloads already.
+        if !self.regions.erased {
+            for old in &drawn {
+                if !self.regions.clears(old) {
                     continue;
                 }
-                let origin = Position::new(x as u16, y);
-                let size = region.size();
-                let fits = size.width > 0
-                    && size.height > 0
-                    && u32::from(origin.x) + u32::from(size.width) <= u32::from(width)
-                    && u32::from(origin.y) + u32::from(size.height) <= u32::from(height);
-                if fits {
-                    state.frame.push(Area {
-                        region: region.clone(),
-                        origin,
-                        size,
-                        dirty: false,
-                        late: false,
-                        complete: false,
-                        cut: false,
-                        above: Vec::new(),
-                    });
+                self.clear_region(out, new_buf, old)?;
+                // A clear can erase the text in its area.
+                let columns = usize::from(old.origin.x)..usize::from(old.columns().end.min(width));
+                for y in old.rows().take_while(|&y| y < height) {
+                    self.put_uncovered(out, new_buf, y, columns.clone())?;
                 }
             }
         }
-        if !any {
-            new_buf.set_may_have_placements(false);
-        }
 
-        let cur_buf = self.cur_buf.as_ref();
-        for index in 0..state.frame.len() {
-            let area = &state.frame[index];
-            let id = area.id();
-            let mut above = Vec::new();
-            let mut complete = true;
-            let mut changed = !state.drawn.iter().any(|drawn| drawn.same_place(area));
-            for y in area.rows() {
-                let new_line = new_buf.line(y).unwrap();
-                let cur_line = cur_buf.and_then(|buf| buf.line(y));
-                for x in area.columns() {
-                    let cell = &new_line[usize::from(x)];
-                    let pos = Position::new(x, y);
-                    let owner = state
-                        .covers(cell, pos)
-                        .then(|| cell.placement().unwrap().region().id());
-                    complete &= owner == Some(id);
-                    if let Some(other) = owner.filter(|&other| other != id)
-                        && !above.contains(&other)
-                    {
-                        above.push(other);
-                    }
-                    // Text over the payload changes no pixel of it. A cell
-                    // that the region takes or gives up changes its payload.
-                    let old = cur_line.and_then(|line| line.get(usize::from(x)));
-                    let owns = |cell: &Cell| {
-                        cell.placement()
-                            .is_some_and(|placement| placement.region().id() == id)
-                    };
-                    changed |= old != Some(cell) && (owns(cell) || old.is_none_or(owns));
-                }
-            }
-            let area = &mut state.frame[index];
-            area.complete = complete;
-            area.dirty = changed;
-            area.above = above;
-        }
-
-        state.spread(false);
-
-        let drawn = std::mem::take(&mut state.drawn);
-        for old in &drawn {
-            if !state.clears(old) {
+        for index in self.regions.draw_order() {
+            let area = &self.regions.frame[index];
+            if !area.dirty {
                 continue;
             }
-            // A screen erase removed the payload already.
-            if !state.erased {
-                self.clear_region(out, new_buf, &mut state, old)?;
-            }
-            for y in old.rows().take_while(|&y| y < height) {
-                let columns = old.origin.x.min(width)..old.columns().end.min(width);
-                self.put_region_cells(out, new_buf, &state, y, columns)?;
+            let region = area.region.clone();
+            let ctx = DrawContext {
+                origin: area.origin,
+                complete: area.complete,
+            };
+            self.reset_pen(out)?;
+            self.move_to(out, new_buf, ctx.origin.y, ctx.origin.x)?;
+            let mark = out.len();
+            match region.draw(out, &ctx) {
+                Ok(()) => {
+                    self.cur.x = Some(ctx.origin.x.saturating_add(1).min(width - 1));
+                    self.cur.at_phantom = false;
+                }
+                Err(error) => {
+                    out.truncate(mark);
+                    self.regions.error.get_or_insert(error);
+                }
             }
         }
-        state.drawn = drawn;
-        self.regions = state;
+
+        for index in 0..self.regions.frame.len() {
+            let area = &self.regions.frame[index];
+            if area.dirty && !area.complete {
+                let (rows, columns) = (area.rows(), area.columns());
+                let columns = usize::from(columns.start)..usize::from(columns.end);
+                for y in rows {
+                    self.put_uncovered(out, new_buf, y, columns.clone())?;
+                }
+            }
+        }
+
+        let state = &mut self.regions;
+        for area in &mut state.frame {
+            area.dirty = false;
+        }
+        state.drawn = std::mem::take(&mut state.frame);
+        state.erased = false;
+        state.drawing = false;
         Ok(())
     }
 
@@ -344,7 +369,6 @@ impl Renderer {
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
-        state: &mut RegionState,
         area: &Area,
     ) -> io::Result<()> {
         self.reset_pen(out)?;
@@ -357,125 +381,47 @@ impl Renderer {
             self.reanchor_to_row_start(out);
         }
         let mark = out.len();
-        let result = area.region.clear(out, &ClearContext { at_origin });
-        if let Err(error) = result {
+        if let Err(error) = area.region.clear(out, &ClearContext { at_origin }) {
             out.truncate(mark);
-            state.error.get_or_insert(error);
+            self.regions.error.get_or_insert(error);
         }
         Ok(())
     }
 
-    /// Draw the dirty regions, then write the cells over them.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn end_regions(
+    /// Write the cells of `columns` on row `y` that no drawable region
+    /// covers. Each run starts from an absolute move, so text right of a
+    /// region keeps the column that the payload leaves free, even when the
+    /// terminal measures a cluster in the run differently.
+    pub(in crate::renderer) fn put_uncovered(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
-    ) -> io::Result<()> {
-        let mut state = std::mem::take(&mut self.regions);
-        // Damage from a row repaint arrives after the plan. Those regions
-        // and the ones they overlap get a clear here, before any draw.
-        state.spread(true);
-        for index in 0..state.frame.len() {
-            let area = state.frame[index].clone();
-            if !area.late {
-                continue;
-            }
-            state.frame[index].dirty = true;
-            if !state.erased {
-                self.clear_region(out, new_buf, &mut state, &area)?;
-            }
-            for y in area.rows() {
-                self.put_region_cells(out, new_buf, &state, y, area.columns())?;
-            }
-        }
-        for index in state.draw_order() {
-            let area = state.frame[index].clone();
-            if !area.dirty {
-                continue;
-            }
-            self.reset_pen(out)?;
-            self.move_to(out, new_buf, area.origin.y, area.origin.x)?;
-            let ctx = DrawContext {
-                origin: area.origin,
-                complete: area.complete,
-            };
-            let mark = out.len();
-            let result = area.region.draw(out, &ctx);
-            match result {
-                Ok(()) => {
-                    self.cur.x = Some(area.origin.x.saturating_add(1).min(new_buf.width() - 1));
-                    self.cur.at_phantom = false;
-                }
-                Err(error) => {
-                    out.truncate(mark);
-                    state.error.get_or_insert(error);
-                }
-            }
-        }
-        for area in state.frame.iter().filter(|area| area.dirty) {
-            for y in area.rows() {
-                if !area.complete {
-                    self.put_region_cells(out, new_buf, &state, y, area.columns())?;
-                }
-                let columns = usize::from(area.origin.x)..usize::from(area.columns().end);
-                if let (Some(cur), Some(new_line)) = (self.cur_buf.as_mut(), new_buf.line(y))
-                    && let Some(cur_line) = cur.line_mut(y)
-                    && columns.end <= cur_line.len()
-                {
-                    cur_line[columns.clone()].clone_from_slice(&new_line[columns]);
-                }
-            }
-        }
-        for area in &mut state.frame {
-            area.dirty = false;
-            area.late = false;
-        }
-        state.drawn = std::mem::take(&mut state.frame);
-        state.erased = false;
-        state.drawing = false;
-        self.regions = state;
-        Ok(())
-    }
-
-    /// Write each cell of `columns` on row `y` that no drawable region covers.
-    fn put_region_cells(
-        &mut self,
-        out: &mut Vec<u8>,
-        new_buf: &RenderBuffer,
-        state: &RegionState,
         y: u16,
-        columns: std::ops::Range<u16>,
+        columns: Range<usize>,
     ) -> io::Result<()> {
         let Some(line) = new_buf.line(y) else {
             return Ok(());
         };
-        let (width, height) = (self.last_width, self.last_height);
-        let mut x =
-            crate::renderer::transform::emit::cluster_start(line, usize::from(columns.start));
-        let end = usize::from(columns.end).min(line.len());
+        let end = columns.end.min(line.len());
+        if columns.start >= end {
+            return Ok(());
+        }
+        let covered =
+            |state: &RegionState, x: usize| state.covers(&line[x], Position::new(x as u16, y));
+        let mut x = cluster_start(line, columns.start);
         while x < end {
-            let cell = &line[x];
-            if cell.is_continuation() {
+            if covered(&self.regions, x) {
                 x += 1;
                 continue;
             }
-            let span = x..(x + usize::from(cell.width().max(1))).min(line.len());
-            let pos = Position::new(x as u16, y);
-            if !state.covers(cell, pos) {
-                self.move_to(out, new_buf, y, pos.x)?;
-                self.emit_cell(out, cell, width, height)?;
-                if self.width_is_uncertain(cell) {
-                    self.cur.x = None;
-                }
-                if let Some(old) = self.cur_buf.as_mut().and_then(|buf| buf.line_mut(y))
-                    && span.end <= old.len()
-                {
-                    old[span.clone()].clone_from_slice(&line[span.clone()]);
-                }
+            let mut last = x;
+            while last + 1 < end && !covered(&self.regions, last + 1) {
+                last += 1;
             }
-            x = span.end;
+            self.move_to(out, new_buf, y, x as u16)?;
+            self.emit_range(out, new_buf, line, x, last, true)?;
+            self.cur.x = None;
+            x = last + 1;
         }
         Ok(())
     }
@@ -993,9 +939,7 @@ mod tests {
             origin: Position::new(0, y),
             size: Size::new(1, height),
             dirty: false,
-            late: false,
             complete: true,
-            cut: false,
             above: Vec::new(),
         };
         let mut state = RegionState {
@@ -1006,10 +950,11 @@ mod tests {
         let ids: Vec<_> = state.drawn.iter().map(Area::id).collect();
         assert_eq!(ids, [2, 3]);
         assert_eq!(state.drawn[0].origin.y, 1);
-        // The split region stays, so the next frame clears it.
+        // The split region keeps its lower rows, and its smaller size
+        // makes the next frame clear and redraw it.
         let cut = &state.drawn[1];
-        assert!(cut.cut && cut.origin.y == 0 && cut.size.height == 2);
-        let redrawn = area(3, 0, 2);
+        assert!(cut.origin.y == 0 && cut.size.height == 2);
+        let redrawn = area(3, 0, 3);
         assert!(!redrawn.same_place(cut));
     }
 }

@@ -104,7 +104,7 @@ impl Renderer {
     /// so the ECH run picks a forward move by its own length instead.
     /// Writing is already relative, and so is the REP run, which emits
     /// one glyph and repeats it.
-    pub(super) fn emit_range(
+    pub(in crate::renderer) fn emit_range(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
@@ -279,7 +279,7 @@ impl Renderer {
     }
     /// Emit one cell to the output, substituting a literal space for
     /// blank cells with no glyph content so the cursor still advances.
-    pub(in crate::renderer) fn emit_cell(
+    pub(super) fn emit_cell(
         &mut self,
         out: &mut Vec<u8>,
         cell: &Cell,
