@@ -581,6 +581,8 @@ fn selectors_apply_ordered_glyph_set_operations() {
         "u10000",
         "[\n]",
         "u62..u61",
+        "[]",
+        "block-[]",
     ] {
         assert!(bad.parse::<SymbolSet>().is_err(), "{bad:?}");
     }

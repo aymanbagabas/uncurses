@@ -183,9 +183,9 @@ fn paint<W: Write>(
         Style::EMPTY,
     );
     let size = screen.size();
-    if size.width < 54 || size.height < 13 {
+    if size.width < 54 || size.height < 14 {
         images.remove(screen, IMAGE_ID)?;
-        screen.set_str((0, 1), "Resize to at least 54x13.", Style::EMPTY);
+        screen.set_str((0, 1), "Resize to at least 54x14.", Style::EMPTY);
         return images.render(screen);
     }
     screen.set_str((2, 2), &format!("Symbols ({name})"), Style::EMPTY);

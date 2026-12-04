@@ -368,6 +368,9 @@ impl FromStr for SymbolSet {
                     escaped = false;
                 }
                 rest = &rest[end.ok_or_else(|| invalid("unterminated symbol literal"))?..];
+                if chars.is_empty() {
+                    return Err(invalid("symbol literal contains no glyphs"));
+                }
                 selection = Self::glyphs(&chars);
             } else {
                 let end = rest.find(['+', '-', ',']).unwrap_or(rest.len());
