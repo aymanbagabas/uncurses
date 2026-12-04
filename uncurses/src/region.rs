@@ -41,9 +41,11 @@
 //!
 //! The renderer moves the cursor to the region's origin before `draw`.
 //! `draw` leaves it one column to the right of the origin, or at the last
-//! column when the origin is at the right margin. `clear` leaves it at the
-//! position where the call started. Both callbacks leave the cursor without
-//! pending wrap and the pen at its default state with no hyperlink open.
+//! column when the origin is at the right margin. Before `clear`, the
+//! cursor is at the origin when [`ClearContext::at_origin`] is `true`, and
+//! it has no pending wrap. `clear` leaves it at the position where the
+//! call started. Both callbacks leave the cursor without pending wrap and
+//! the pen at its default state with no hyperlink open.
 //! The payload must not scroll the screen, so a Sixel image must not reach
 //! the last row unless the terminal leaves the cursor in place after it.
 
@@ -137,8 +139,6 @@ impl Eq for Placement {}
 pub struct DrawContext {
     /// The screen position of the region's top-left cell.
     pub origin: Position,
-    /// The erase that the renderer wrote earlier in this frame.
-    pub cleared: Cleared,
     /// `true` when every cell in the region's area carries this region.
     /// `false` when other cells cover part of the area. Kitty sized text
     /// cannot share its cells with other text, so a sized-text payload
@@ -155,20 +155,4 @@ pub struct ClearContext {
     /// screen shrinks. Then the cursor is at an unrelated cell, so a clear
     /// that erases at the cursor must write nothing.
     pub at_origin: bool,
-    /// The known cursor position before `clear` in zero-based screen
-    /// coordinates, or `None` when it is unknown. The cursor has no pending
-    /// wrap.
-    pub cursor: Option<Position>,
-}
-
-/// An erase that the renderer wrote before a draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Cleared {
-    /// The renderer did not erase the screen in this frame.
-    #[default]
-    None,
-    /// The renderer erased the whole screen with ED 2. Kitty removes image
-    /// placements on this erase.
-    Screen,
 }

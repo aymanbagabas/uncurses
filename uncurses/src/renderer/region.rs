@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use crate::cell::Cell;
 use crate::layout::{Position, Size};
-use crate::region::{ClearContext, Cleared, DrawContext, Region};
+use crate::region::{ClearContext, DrawContext, Region};
 use crate::renderer::Renderer;
 use crate::renderer::buffer::RenderBuffer;
 
@@ -44,8 +44,9 @@ pub(crate) struct RegionState {
     drawn: Vec<Area>,
     /// Drawable regions of the frame that is in progress.
     frame: Vec<Area>,
-    /// The erase that this frame wrote before its payloads.
-    pub(crate) cleared: Cleared,
+    /// This frame erased the screen, which removes every payload, so the
+    /// frame calls no `clear`.
+    pub(crate) erased: bool,
     /// `true` between `begin_regions` and `end_regions`.
     pub(crate) drawing: bool,
     /// The first error that a region returned in this frame.
@@ -227,10 +228,6 @@ impl Renderer {
         }
     }
 
-    fn region_cursor_position(&self) -> Option<Position> {
-        Some(Position::new(self.cur.x?, self.cur.y?))
-    }
-
     /// Plan the region work of this frame and remove the regions that left.
     #[cold]
     #[inline(never)]
@@ -328,7 +325,7 @@ impl Renderer {
                 continue;
             }
             // A screen erase removed the payload already.
-            if state.cleared == Cleared::None {
+            if !state.erased {
                 self.clear_region(out, new_buf, &mut state, old)?;
             }
             for y in old.rows().take_while(|&y| y < height) {
@@ -356,16 +353,11 @@ impl Renderer {
         if at_origin {
             self.move_to(out, new_buf, origin.y, origin.x)?;
         } else if self.cur.at_phantom || self.cur.x.is_none() {
+            // The contract promises a cursor without pending wrap.
             self.reanchor_to_row_start(out);
         }
         let mark = out.len();
-        let result = area.region.clear(
-            out,
-            &ClearContext {
-                at_origin,
-                cursor: self.region_cursor_position(),
-            },
-        );
+        let result = area.region.clear(out, &ClearContext { at_origin });
         if let Err(error) = result {
             out.truncate(mark);
             state.error.get_or_insert(error);
@@ -391,7 +383,7 @@ impl Renderer {
                 continue;
             }
             state.frame[index].dirty = true;
-            if state.cleared == Cleared::None {
+            if !state.erased {
                 self.clear_region(out, new_buf, &mut state, &area)?;
             }
             for y in area.rows() {
@@ -407,7 +399,6 @@ impl Renderer {
             self.move_to(out, new_buf, area.origin.y, area.origin.x)?;
             let ctx = DrawContext {
                 origin: area.origin,
-                cleared: state.cleared,
                 complete: area.complete,
             };
             let mark = out.len();
@@ -442,7 +433,7 @@ impl Renderer {
             area.late = false;
         }
         state.drawn = std::mem::take(&mut state.frame);
-        state.cleared = Cleared::None;
+        state.erased = false;
         state.drawing = false;
         self.regions = state;
         Ok(())
@@ -858,10 +849,6 @@ mod tests {
         screen.place(Position::new(1, 2), probe.clone());
         frame(&mut screen);
         assert!(probe.clears.lock().unwrap()[0].at_origin);
-        assert_eq!(
-            probe.clears.lock().unwrap()[0].cursor,
-            Some(Position::new(0, 2))
-        );
 
         // The shrink removes the row of the region's last top-left cell.
         screen.resize_height(2);
@@ -889,21 +876,8 @@ mod tests {
             let clear = probe.clears.lock().unwrap();
             assert_eq!(clear.len(), 1);
             assert!(!clear[0].at_origin);
-            assert_eq!(clear[0].cursor, (!unknown).then_some(Position::new(0, 0)));
             assert!(out.contains("\r<clear 1>"), "{out:?}");
         }
-    }
-
-    #[test]
-    fn reports_no_erase_after_an_erase_without_regions() {
-        let mut screen = new_screen(8, 3);
-        screen.invalidate();
-        frame(&mut screen);
-
-        let probe = Probe::new(1, 2, 1);
-        screen.place(Position::new(0, 0), probe.clone());
-        frame(&mut screen);
-        assert_eq!(probe.draws()[0].cleared, Cleared::None);
     }
 
     #[derive(Debug)]
@@ -968,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_a_screen_erase_and_skips_scrolling() {
+    fn skips_scrolling_and_clears_while_a_region_is_on_the_screen() {
         let lines = |screen: &mut Screen<Vec<u8>>, first: usize| {
             screen.clear();
             for y in 0..10u16 {
@@ -988,9 +962,7 @@ mod tests {
                 screen.place(Position::new(25, 11), probe.clone());
             }
             frame(&mut screen);
-            if with_region {
-                assert_eq!(probe.draws()[0].cleared, Cleared::Screen);
-            }
+            probe.draws();
 
             lines(&mut screen, 1);
             if with_region {
@@ -1003,9 +975,13 @@ mod tests {
             assert!(probe.draws().is_empty());
 
             if with_region {
+                // The screen erase removes the payload in place of `clear`.
                 screen.invalidate();
-                frame(&mut screen);
-                assert_eq!(probe.draws()[0].cleared, Cleared::Screen);
+                let out = frame(&mut screen);
+                assert!(
+                    out.contains("<draw 1>") && !out.contains("<clear"),
+                    "{out:?}"
+                );
             }
         }
     }

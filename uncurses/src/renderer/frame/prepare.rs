@@ -108,7 +108,7 @@ impl Renderer {
         } else {
             self.clear_screen(out)?;
             if self.regions.active(new_buf) {
-                self.regions.cleared = crate::region::Cleared::Screen;
+                self.regions.erased = true;
             }
         }
 
