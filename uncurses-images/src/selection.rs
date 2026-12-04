@@ -7,17 +7,14 @@ use std::sync::Arc;
 
 use uncurses::buffer::{Buffer, Surface, SurfaceMut};
 use uncurses::color::Profile;
-use uncurses::event::Input;
 use uncurses::layout::{Position, Rect, Size};
-use uncurses::program::{Capabilities, Program};
 use uncurses::region::Region;
 use uncurses::screen::Screen;
-use uncurses::terminal::Env;
 use uncurses::text::{TextSurface, WidthMode};
 
-use crate::protocols::kitty;
 use crate::{
-    Image, ImageOptions, KittyImage, PlaceholderImage, PlaceholderImages, SymbolSet, invalid,
+    Capabilities, Image, ImageOptions, KittyImage, PlaceholderImage, PlaceholderImages, SymbolSet,
+    invalid,
 };
 
 /// Image protocols and the cell size of one terminal.
@@ -40,12 +37,11 @@ pub struct ImageCapabilities {
 }
 
 impl ImageCapabilities {
-    /// Read the environment, the capability reports, and the cell size.
+    /// Derive the support from an image capability record.
     ///
-    /// Pass the reports that the application recorded after
-    /// [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities)
-    /// with [`query`](Self::query) in its extra bytes. Get the cell size
-    /// from [`Program::request_cell_pixel_size`].
+    /// Compose [`Probe`](crate::Probe) with the core probe, and pass every
+    /// reply to the record. The core probe supplies the terminal name and
+    /// Primary DA. The cell size comes from the record.
     ///
     /// The terminal identity is the reported name, a nonempty
     /// `TERM_PROGRAM`, or an exact `TERM` value of `xterm-kitty`,
@@ -62,34 +58,12 @@ impl ImageCapabilities {
     /// In tmux (`TMUX`), only placeholders can show pixels, and they need a
     /// reply to the Kitty graphics query. In GNU Screen (`STY`), only
     /// symbols show. Set the fields directly when the application knows
-    /// more about the outer terminal. This method sends no queries.
-    pub fn from_program<I: Input, W: Write>(
-        program: &Program<I, W>,
-        caps: &Capabilities,
-        cell_pixels: Option<Size>,
-    ) -> Self {
-        Self::from_reports(program.env(), caps, cell_pixels)
-    }
-
-    /// The query that makes a Kitty graphics terminal send a reply.
-    ///
-    /// Pass these bytes as the extra bytes of
-    /// [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities).
-    /// In tmux, the query passes through to the outer terminal. Enable
-    /// `allow-passthrough` in tmux. Apple Terminal mishandles APC strings,
-    /// so the query is empty there.
-    pub fn query<I: Input, W: Write>(program: &Program<I, W>) -> Vec<u8> {
-        query(program.env())
-    }
-
-    fn from_reports(env: &dyn Env, caps: &Capabilities, cell_pixels: Option<Size>) -> Self {
-        let set = |key| env.get(key).is_some_and(|value| !value.is_empty());
-        let (tmux, screen) = (set("TMUX"), set("STY"));
+    /// more about the outer terminal.
+    pub fn from_capabilities(caps: &Capabilities) -> Self {
+        let (tmux, screen) = (caps.tmux, caps.screen);
         let multiplexed = tmux || screen;
-        let name = caps.terminal_name().unwrap_or("");
-        let term_program = env.get("TERM_PROGRAM");
-        let term = env.get("TERM");
-        let identity = terminal_identity(name, term_program.as_deref(), term.as_deref());
+        let name = caps.terminal_name.as_deref().unwrap_or("");
+        let identity = terminal_identity(name, caps.term_program.as_deref(), caps.term.as_deref());
         let kitty = caps.kitty_graphics() || kitty(identity);
         let placeholders = if screen {
             false
@@ -104,8 +78,8 @@ impl ImageCapabilities {
             kitty_placeholders: placeholders,
             kitty: !multiplexed && kitty,
             iterm2: !multiplexed && iterm2(identity),
-            sixel: !multiplexed && sixel(caps.primary_device_attributes()),
-            cell_pixels,
+            sixel: !multiplexed && sixel(caps.primary_da.as_deref()),
+            cell_pixels: caps.cell_pixels(),
         }
     }
 
@@ -142,20 +116,6 @@ impl ImageCapabilities {
             }
         }
         ImageProtocol::Symbols
-    }
-}
-
-fn query(env: &dyn Env) -> Vec<u8> {
-    // Apple Terminal mishandles APC strings.
-    if env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal") {
-        return Vec::new();
-    }
-    let query = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
-    if env.get("TMUX").is_some_and(|value| !value.is_empty()) {
-        // The query has no other backslash, so this cannot fail.
-        kitty::wrap_tmux(query).unwrap_or_else(|_| query.to_vec())
-    } else {
-        query.to_vec()
     }
 }
 
@@ -325,22 +285,13 @@ impl Images {
         }
     }
 
-    /// Read the capabilities from the program, the reports, and the cell size.
+    /// Derive the capabilities from an image capability record.
     ///
-    /// See [`ImageCapabilities::from_program`]. In tmux, placeholder
+    /// See [`ImageCapabilities::from_capabilities`]. In tmux, placeholder
     /// commands use tmux passthrough.
-    pub fn from_program<I: Input, W: Write>(
-        program: &Program<I, W>,
-        caps: &Capabilities,
-        cell_pixels: Option<Size>,
-    ) -> Self {
-        let mut images = Self::new(ImageCapabilities::from_program(program, caps, cell_pixels));
-        images.placeholders.set_tmux_passthrough(
-            program
-                .env()
-                .get("TMUX")
-                .is_some_and(|value| !value.is_empty()),
-        );
+    pub fn from_capabilities(caps: &Capabilities) -> Self {
+        let mut images = Self::new(ImageCapabilities::from_capabilities(caps));
+        images.placeholders.set_tmux_passthrough(caps.tmux());
         images
     }
 

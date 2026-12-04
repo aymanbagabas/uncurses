@@ -79,29 +79,44 @@ struct State {
 fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
-    let probe = Probe::default();
-    let query = ImageCapabilities::query(program);
-    // The cell size reply comes before the capability batch ends.
-    program.request_cell_pixel_size()?;
-    let mut caps = probe.query_capabilities(program, &query)?;
-    let mut cell_pixels = program.get_window_size()?.estimated_cell_pixel_size();
+    let core_probe = Probe::new(program.env());
+    let images_probe = uncurses_images::Probe::new(program.env());
+    let screen = program.screen_mut();
+    let mut core = core_probe.query_capabilities(screen, false)?;
+    let mut caps = images_probe.query_capabilities(screen, true)?;
+    screen.flush()?;
+    let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            if let Event::CellPixelSize(size) = event {
-                cell_pixels = Some(size);
+    let result = (|| {
+        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
+                break;
             }
-            if caps.record(&event) {
-                break 'wait;
+            while let Some(event) = program.try_read_event()? {
+                core.record(&event);
+                caps.record(&event);
+                match event {
+                    Event::PrimaryDeviceAttributes(_) => break 'wait,
+                    Event::KittyGraphics { .. } | Event::CellPixelSize(_) => {}
+                    event => input.push(event),
+                }
             }
         }
+        program.apply_defaults(&core)
+    })();
+    for event in input.into_iter().rev() {
+        program.unread_event(event);
     }
-    program.apply_capabilities(&probe, &caps)?;
+    result?;
 
-    let mut images = Images::from_program(program, &caps, cell_pixels);
+    let estimated = program.get_window_size()?.estimated_cell_pixel_size();
+    let capabilities = |caps: &uncurses_images::Capabilities| {
+        let mut capabilities = ImageCapabilities::from_capabilities(caps);
+        capabilities.cell_pixels = capabilities.cell_pixels.or(estimated);
+        capabilities
+    };
+    let mut images = Images::from_capabilities(&caps);
+    images.capabilities = capabilities(&caps);
     let mut state = State::default();
     #[cfg(unix)]
     let suspend: uncurses::event::Key = "ctrl+z".parse().unwrap();
@@ -120,7 +135,6 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
                 // The terminal may have lost the pixels while suspended.
                 images.upload_all(program.screen_mut())?;
             }
-            Event::CellPixelSize(size) => cell_pixels = Some(size),
             Event::Resize(_) => {
                 program.autoresize()?;
                 program.request_cell_pixel_size()?;
@@ -129,7 +143,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
         }
         // A late reply, such as a Kitty reply through tmux, can change the
         // support at any event.
-        images.capabilities = ImageCapabilities::from_program(program, &caps, cell_pixels);
+        images.capabilities = capabilities(&caps);
         paint(program.screen_mut(), &mut images, source, state)?;
     }
     let screen = program.screen_mut();

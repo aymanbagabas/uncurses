@@ -119,73 +119,73 @@ fn selection_uses_each_priority_and_only_usable_protocols() {
     );
 }
 
+fn record(env: &[(&str, &str)], events: &[Event]) -> Capabilities {
+    let probe = crate::Probe::new(&EnvList::from_pairs(env.iter().copied()));
+    let mut caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
+    for event in events {
+        caps.record(event);
+    }
+    caps
+}
+
 #[test]
 fn reports_environment_and_multiplexers_control_detection() {
-    let mut reports = Capabilities::default();
-    reports.record(&Event::TerminalName("XTerm(380)".into()));
-    reports.record(&Event::KittyGraphics {
-        options: Vec::new(),
-        payload: Vec::new(),
-    });
-    reports.record(&Event::PrimaryDeviceAttributes(vec![Some(64), Some(4)]));
-    let pixels = Some(Size::new(8, 16));
-    let env = EnvList::from_pairs([("TERM_PROGRAM", "WezTerm")]);
+    let pixels = Size::new(8, 16);
+    let mut events = vec![
+        Event::TerminalName("XTerm(380)".into()),
+        Event::KittyGraphics {
+            options: vec![("i".into(), "31".into())],
+            payload: Vec::new(),
+        },
+        Event::PrimaryDeviceAttributes(vec![Some(64), Some(4)]),
+        Event::CellPixelSize(pixels),
+    ];
     assert_eq!(
-        ImageCapabilities::from_reports(&env, &reports, pixels),
+        ImageCapabilities::from_capabilities(&record(&[("TERM_PROGRAM", "WezTerm")], &events)),
         ImageCapabilities {
             kitty_placeholders: false,
             kitty: true,
             iterm2: false,
             sixel: true,
-            cell_pixels: pixels,
+            cell_pixels: Some(pixels),
         }
     );
 
     // tmux answers the name query itself. Only the Kitty graphics reply
     // comes from the outer terminal.
-    reports.record(&Event::TerminalName("tmux 3.4".into()));
-    let tmux = EnvList::from_pairs([("TERM_PROGRAM", "tmux"), ("TMUX", "session")]);
+    events.push(Event::TerminalName("tmux 3.4".into()));
+    let tmux = [("TERM_PROGRAM", "tmux"), ("TMUX", "session")];
     let pixels_only = ImageCapabilities {
         kitty_placeholders: false,
         kitty: false,
         iterm2: false,
         sixel: false,
-        cell_pixels: pixels,
+        cell_pixels: Some(pixels),
     };
     assert_eq!(
-        ImageCapabilities::from_reports(&tmux, &reports, pixels),
+        ImageCapabilities::from_capabilities(&record(&tmux, &events)),
         ImageCapabilities {
             kitty_placeholders: true,
             ..pixels_only
         }
     );
-    let mut silent = Capabilities::default();
-    silent.record(&Event::TerminalName("tmux 3.4".into()));
-    let ghostty = EnvList::from_pairs([("TERM_PROGRAM", "ghostty"), ("TMUX", "session")]);
+    let silent = [
+        Event::TerminalName("tmux 3.4".into()),
+        Event::CellPixelSize(pixels),
+    ];
+    let ghostty = [("TERM_PROGRAM", "ghostty"), ("TMUX", "session")];
     assert_eq!(
-        ImageCapabilities::from_reports(&ghostty, &silent, pixels),
+        ImageCapabilities::from_capabilities(&record(&ghostty, &silent)),
         pixels_only
     );
-    let screen = EnvList::from_pairs([("TERM_PROGRAM", "ghostty"), ("STY", "session")]);
+    let screen = [("TERM_PROGRAM", "ghostty"), ("STY", "session")];
     assert_eq!(
-        ImageCapabilities::from_reports(&screen, &reports, pixels),
+        ImageCapabilities::from_capabilities(&record(&screen, &events)),
         pixels_only
     );
-    let empty = EnvList::from_pairs([("TMUX", "")]);
-    assert!(ImageCapabilities::from_reports(&empty, &reports, pixels).kitty);
-}
-
-#[test]
-fn query_passes_through_tmux_and_skips_apple_terminal() {
-    let direct = query(&EnvList::from_pairs([("TERM", "xterm")]));
-    assert_eq!(direct, b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\");
-    let tmux = query(&EnvList::from_pairs([("TMUX", "session")]));
-    assert_eq!(
-        tmux,
-        b"\x1bPtmux;\x1b\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\x1b\\\x1b\\"
-    );
-    let apple = query(&EnvList::from_pairs([("TERM_PROGRAM", "Apple_Terminal")]));
-    assert!(apple.is_empty());
+    assert!(ImageCapabilities::from_capabilities(&record(&[("TMUX", "")], &events)).kitty);
+    let images = Images::from_capabilities(&record(&tmux, &events));
+    assert!(images.placeholders.tmux_passthrough());
 }
 
 #[test]

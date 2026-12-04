@@ -34,9 +34,9 @@ pixels, which `Program::request_cell_pixel_size` reports.
 
 `Images` selects a protocol for each image and caches the output. Selection
 prefers Kitty placeholders, native Kitty, iTerm2, Sixel, and then symbols.
-`ImageCapabilities` derives the support from the capability reports, the
-terminal name, and the environment. Add `ImageCapabilities::query` to the
-capability probe to detect Kitty graphics. Unknown support selects symbols.
+`ImageCapabilities::from_capabilities` derives the support from the `Probe`
+record: the Kitty graphics reply, the cell size, the terminal name, Primary
+DA, and the environment. Unknown support selects symbols.
 Inside tmux, selection permits only placeholders and symbols. Placeholders
 need a Kitty graphics reply through tmux, which needs `allow-passthrough`.
 Inside GNU Screen, selection uses symbols.
