@@ -301,6 +301,29 @@ fn options() -> ImageOptions {
 }
 
 #[test]
+fn undithered_dark_pixels_use_ansi256_colors() {
+    let image = Image::from_rgb(1, 1, vec![5, 5, 5]).unwrap();
+    let options = ImageOptions {
+        dither: false,
+        ..Default::default()
+    };
+    for symbols in [SymbolSet::UPPER_LOWER, SymbolSet::BRAILLE] {
+        let cells = image
+            .symbols_with_policy(
+                Size::new(1, 1),
+                &options,
+                Profile::Ansi256,
+                symbols,
+                WidthMode::Wc,
+                false,
+            )
+            .unwrap();
+        let style = cells.cell(Position::ORIGIN).unwrap().style();
+        assert!(style.fg == Some(Color::Indexed(232)) || style.bg == Some(Color::Indexed(232)));
+    }
+}
+
+#[test]
 fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
     use uncurses::text::Encode;
     let encoded = |buffer: uncurses::buffer::Buffer| {
