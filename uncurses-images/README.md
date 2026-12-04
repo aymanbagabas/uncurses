@@ -18,10 +18,16 @@ and diffing apply:
   all uploads again after the terminal loses its graphics state. Kitty
   placeholders need a true-color profile.
 
-`Probe` queries Kitty graphics support and the cell size in pixels. It follows
-the core probe pattern: write it after the core probe, append one Primary DA
-terminator, flush once, and pass each reply to its `Capabilities` record. In
-tmux, the Kitty query passes through to the outer terminal.
+`Probe` queries Kitty graphics support, the cell size in pixels, and the
+window size in pixels and in cells. It follows the core probe pattern: write
+it after the core probe, append one Primary DA terminator, flush once, and pass
+each reply to its `Capabilities` record. Pass `Event::Resize` events too. When
+no cell size report arrives, the record divides the window size in pixels by
+the window size in cells.
+
+In tmux, the Kitty query passes through to the outer terminal. GNU Screen gets
+no Kitty query, because it drops the underline color that carries the image ID
+of a placeholder.
 
 On an indexed color profile, symbols use Floyd-Steinberg dithering in Oklab.
 Set `ImageOptions::dither` to `false` to turn it off.

@@ -2,7 +2,9 @@ use std::io::{self, Write};
 
 use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
 use uncurses::ansi::passthrough::write_tmux_passthrough;
-use uncurses::ansi::winop::REQUEST_CELL_PIXEL_SIZE;
+use uncurses::ansi::winop::{
+    REQUEST_CELL_PIXEL_SIZE, REQUEST_WINDOW_PIXEL_SIZE, op, write_window_op,
+};
 use uncurses::event::Event;
 use uncurses::layout::Size;
 use uncurses::terminal::{Env, is_apple_terminal};
@@ -18,15 +20,17 @@ const KITTY_QUERY_ID: &str = "31";
 /// [`cell_pixels`](Self::cell_pixels).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
-    /// Send a Kitty graphics query, except in Apple Terminal.
+    /// Send a Kitty graphics query, except in Apple Terminal and GNU Screen.
     ///
     /// In tmux, the query passes through to the outer terminal. Enable
-    /// `allow-passthrough` in tmux.
+    /// `allow-passthrough` in tmux. GNU Screen drops the underline color
+    /// that carries a placeholder's image ID, so it gets no query.
     pub kitty_graphics: bool,
-    /// Request the cell size in pixels.
+    /// Request the cell size, and the window size in pixels and in cells.
     pub cell_pixels: bool,
     apple_terminal: bool,
     tmux: bool,
+    screen: bool,
 }
 
 impl Probe {
@@ -34,20 +38,27 @@ impl Probe {
     ///
     /// The probe owns the values that it reads and does not retain `env`.
     /// Set a field to `false` to omit its query.
+    ///
+    /// `TMUX` or a `tmux` `TERM` prefix selects tmux. Otherwise, `STY` or a
+    /// `screen` `TERM` prefix selects GNU Screen.
     pub fn new(env: &dyn Env) -> Self {
+        let set = |name| env.get(name).is_some_and(|value| !value.is_empty());
+        let term = env.get("TERM").unwrap_or_default();
+        let tmux = set("TMUX") || term.starts_with("tmux");
         Self {
             kitty_graphics: true,
             cell_pixels: true,
             apple_terminal: is_apple_terminal(env),
-            tmux: env.get("TMUX").is_some_and(|value| !value.is_empty()),
+            tmux,
+            screen: !tmux && (set("STY") || term.starts_with("screen")),
         }
     }
 
     /// Write the selected queries and return an empty capability record.
     ///
-    /// The order is the Kitty graphics query, then the cell size request.
-    /// Apple Terminal gets no Kitty query because it mishandles APC
-    /// strings. If `terminator` is `true`, append one Primary DA request.
+    /// The order is the Kitty graphics query, then the cell size, window
+    /// pixel size, and window cell size requests. Apple Terminal gets no
+    /// Kitty query because it mishandles APC strings. If `terminator` is `true`, append one Primary DA request.
     /// This method does not flush the writer or change the probe.
     ///
     /// To compose domains, send their queries with `terminator` set to
@@ -60,7 +71,7 @@ impl Probe {
         writer: &mut W,
         terminator: bool,
     ) -> io::Result<Capabilities> {
-        if self.kitty_graphics && !self.apple_terminal {
+        if self.kitty_graphics && !self.apple_terminal && !self.screen {
             if self.tmux {
                 write_tmux_passthrough(writer, KITTY_QUERY)?;
             } else {
@@ -69,6 +80,8 @@ impl Probe {
         }
         if self.cell_pixels {
             writer.write_all(REQUEST_CELL_PIXEL_SIZE)?;
+            writer.write_all(REQUEST_WINDOW_PIXEL_SIZE)?;
+            write_window_op(writer, op::REQUEST_TEXT_AREA_SIZE, &[])?;
         }
         if terminator {
             writer.write_all(REQUEST_PRIMARY_DA)?;
@@ -88,6 +101,8 @@ impl Probe {
 pub struct Capabilities {
     kitty_graphics: bool,
     cell_pixels: Option<Size>,
+    window_pixels: Option<Size>,
+    window_cells: Option<Size>,
     tmux: bool,
 }
 
@@ -95,8 +110,9 @@ impl Capabilities {
     /// Record a reply, including updates after the query deadline.
     ///
     /// An `OK` reply to the Kitty graphics query confirms Kitty graphics. A
-    /// nonzero cell size report replaces the cell size, so a request after
-    /// a resize updates it. Other events leave this record unchanged.
+    /// nonzero cell size report replaces the cell size. Window size replies
+    /// and [`Event::Resize`] update the window size in pixels and in cells.
+    /// Other events leave this record unchanged.
     pub fn record(&mut self, event: &Event) {
         match event {
             Event::KittyGraphics { options, payload }
@@ -107,8 +123,13 @@ impl Capabilities {
             {
                 self.kitty_graphics = true;
             }
-            Event::CellPixelSize(size) if size.width > 0 && size.height > 0 => {
-                self.cell_pixels = Some(*size);
+            Event::CellPixelSize(size) => self.cell_pixels = nonzero(*size).or(self.cell_pixels),
+            Event::WindowPixelSize(size) => self.window_pixels = nonzero(*size),
+            Event::WindowCellSize(size) => self.window_cells = nonzero(*size),
+            Event::Resize(size) => {
+                // A resize without pixels makes the earlier pixel size stale.
+                self.window_pixels = nonzero(Size::new(size.xpixel, size.ypixel));
+                self.window_cells = nonzero(Size::new(size.col, size.row));
             }
             _ => {}
         }
@@ -121,9 +142,19 @@ impl Capabilities {
         self.kitty_graphics
     }
 
-    /// The latest cell size in pixels, or `None` before a report.
+    /// The cell size in pixels.
+    ///
+    /// The latest cell size report comes first. Without one, the window size
+    /// in pixels divided by the window size in cells gives the cell size.
+    /// `None` means that neither source is known.
     pub fn cell_pixels(&self) -> Option<Size> {
-        self.cell_pixels
+        self.cell_pixels.or_else(|| {
+            let (pixels, cells) = (self.window_pixels?, self.window_cells?);
+            nonzero(Size::new(
+                pixels.width / cells.width,
+                pixels.height / cells.height,
+            ))
+        })
     }
 
     /// Whether the probe ran inside tmux.
@@ -132,6 +163,10 @@ impl Capabilities {
     pub fn tmux(&self) -> bool {
         self.tmux
     }
+}
+
+fn nonzero(size: Size) -> Option<Size> {
+    (size.width > 0 && size.height > 0).then_some(size)
 }
 
 #[cfg(test)]
@@ -169,20 +204,29 @@ mod tests {
     #[test]
     fn queries_follow_the_environment() {
         let kitty = KITTY_QUERY.to_vec();
-        let cell = REQUEST_CELL_PIXEL_SIZE.to_vec();
+        let cell = b"\x1b[16t\x1b[14t\x1b[18t".to_vec();
         assert_eq!(written(&[], false), [&kitty[..], &cell].concat());
         assert_eq!(
             written(&[], true),
             [&kitty[..], &cell, REQUEST_PRIMARY_DA].concat()
         );
-        assert_eq!(written(&[("TERM_PROGRAM", "Apple_Terminal")], false), cell);
+        for env in [
+            [("TERM_PROGRAM", "Apple_Terminal")],
+            [("STY", "1.pts")],
+            [("TERM", "screen-256color")],
+        ] {
+            assert_eq!(written(&env, false), cell, "{env:?}");
+        }
+        let tmux = [
+            &b"\x1bPtmux;\x1b\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\x1b\\\x1b\\"[..],
+            &cell,
+        ]
+        .concat();
+        assert_eq!(written(&[("TMUX", "session")], false), tmux);
+        assert_eq!(written(&[("TERM", "tmux-256color")], false), tmux);
         assert_eq!(
-            written(&[("TMUX", "session")], false),
-            [
-                &b"\x1bPtmux;\x1b\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\x1b\\\x1b\\"[..],
-                &cell
-            ]
-            .concat()
+            written(&[("TMUX", "session"), ("TERM", "screen-256color")], false),
+            tmux
         );
     }
 
@@ -220,5 +264,31 @@ mod tests {
         caps.record(&Event::CellPixelSize(Size::new(10, 20)));
         assert!(caps.kitty_graphics());
         assert_eq!(caps.cell_pixels(), Some(Size::new(10, 20)));
+    }
+
+    #[test]
+    fn cell_size_falls_back_to_the_window_size() {
+        let mut caps = Capabilities::default();
+        caps.record(&Event::WindowPixelSize(Size::new(800, 480)));
+        assert_eq!(caps.cell_pixels(), None);
+        caps.record(&Event::WindowCellSize(Size::new(100, 24)));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
+
+        let resize = |col, row, xpixel, ypixel| {
+            Event::Resize(uncurses::terminal::Winsize {
+                col,
+                row,
+                xpixel,
+                ypixel,
+            })
+        };
+        caps.record(&resize(50, 12, 500, 300));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(10, 25)));
+        caps.record(&resize(40, 10, 0, 0));
+        assert_eq!(caps.cell_pixels(), None);
+
+        caps.record(&Event::CellPixelSize(Size::new(9, 18)));
+        caps.record(&resize(50, 12, 500, 300));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(9, 18)));
     }
 }

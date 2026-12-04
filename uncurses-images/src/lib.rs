@@ -8,7 +8,7 @@
 //! - [`Image::kitty_placeholder`] makes Kitty Unicode placeholder cells.
 //!   [`PlaceholderImages`] uploads their pixels and deletes them on request.
 //!
-//! [`Probe`] queries Kitty graphics support and the cell size in pixels.
+//! [`Probe`] queries Kitty graphics support and the cell and window sizes.
 //! Compose it with the core probe under one Primary DA terminator, and pass
 //! each reply to its [`Capabilities`] record.
 

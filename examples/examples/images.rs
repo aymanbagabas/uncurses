@@ -98,6 +98,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     let mut core = core_probe.query_capabilities(screen, false)?;
     let mut image_caps = images_probe.query_capabilities(screen, true)?;
     screen.flush()?;
+    image_caps.record(&Event::Resize(program.get_window_size()?));
     let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
     let result = (|| {
@@ -110,7 +111,10 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
                 image_caps.record(&event);
                 match event {
                     Event::PrimaryDeviceAttributes(_) => break 'wait,
-                    Event::KittyGraphics { .. } | Event::CellPixelSize(_) => {}
+                    Event::KittyGraphics { .. }
+                    | Event::CellPixelSize(_)
+                    | Event::WindowPixelSize(_)
+                    | Event::WindowCellSize(_) => {}
                     event => input.push(event),
                 }
             }
@@ -124,14 +128,9 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
 
     let mut images = PlaceholderImages::new();
     images.set_tmux_passthrough(image_caps.tmux());
-    let estimated = program.get_window_size()?.estimated_cell_pixel_size();
     let mut state = State {
         placeholders: image_caps.kitty_graphics(),
-        cell_pixels: image_caps
-            .cell_pixels()
-            .or(estimated)
-            .filter(|size| size.width > 0 && size.height > 0)
-            .unwrap_or(Size::new(8, 16)),
+        cell_pixels: image_caps.cell_pixels().unwrap_or(Size::new(8, 16)),
         prepared: None,
         shown: true,
         moved: false,
@@ -148,12 +147,6 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             Event::KeyPress(key) if key.matches("s") => {
                 state.symbols = (state.symbols + 1) % SYMBOL_SETS.len();
             }
-            Event::CellPixelSize(size) if size.width > 0 && size.height > 0 => {
-                if size != state.cell_pixels {
-                    state.cell_pixels = size;
-                    state.prepared = None;
-                }
-            }
             Event::Resize(_) => {
                 program.autoresize()?;
                 program.request_cell_pixel_size()?;
@@ -161,6 +154,12 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             _ => {}
         }
         state.placeholders |= image_caps.kitty_graphics();
+        if let Some(size) = image_caps.cell_pixels()
+            && size != state.cell_pixels
+        {
+            state.cell_pixels = size;
+            state.prepared = None;
+        }
         paint(program.screen_mut(), &mut images, source, &mut state)?;
     }
     let screen = program.screen_mut();
