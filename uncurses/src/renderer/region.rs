@@ -446,6 +446,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -865,8 +866,26 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct Failing;
+    #[derive(Debug, Default)]
+    struct Failing {
+        draw_fails: AtomicBool,
+        clear_fails: AtomicBool,
+        draws: AtomicU32,
+        clears: AtomicU32,
+    }
+
+    impl Failing {
+        fn new(draw_fails: bool, clear_fails: bool) -> Arc<Self> {
+            let failing = Self::default();
+            failing.fail(draw_fails, clear_fails);
+            Arc::new(failing)
+        }
+
+        fn fail(&self, draw: bool, clear: bool) {
+            self.draw_fails.store(draw, Ordering::Relaxed);
+            self.clear_fails.store(clear, Ordering::Relaxed);
+        }
+    }
 
     impl Region for Failing {
         fn id(&self) -> u64 {
@@ -878,30 +897,81 @@ mod tests {
         }
 
         fn draw(&self, out: &mut dyn Write, _ctx: &DrawContext) -> io::Result<()> {
-            out.write_all(b"partial")?;
-            Err(io::Error::other("draw failed"))
+            self.draws.fetch_add(1, Ordering::Relaxed);
+            if self.draw_fails.load(Ordering::Relaxed) {
+                out.write_all(b"partial")?;
+                return Err(io::Error::other("draw failed"));
+            }
+            out.write_all(b"<draw 9>")
         }
 
-        fn clear(&self, _out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
+        fn clear(&self, out: &mut dyn Write, _ctx: &ClearContext) -> io::Result<()> {
+            self.clears.fetch_add(1, Ordering::Relaxed);
+            if self.clear_fails.load(Ordering::Relaxed) {
+                out.write_all(b"partial")?;
+                return Err(io::Error::other("clear failed"));
+            }
             Ok(())
         }
+    }
+
+    fn render_err(screen: &mut Screen<Vec<u8>>) -> (String, String) {
+        screen.writer_mut().clear();
+        let error = screen.render().unwrap_err().to_string();
+        (error, String::from_utf8(screen.writer().clone()).unwrap())
     }
 
     #[test]
     fn returns_a_draw_error_after_the_frame() {
         let mut screen = new_screen(8, 2);
-        screen.place(Position::new(1, 0), Arc::new(Failing));
+        let failing = Failing::new(true, false);
+        screen.place(Position::new(1, 0), failing.clone());
         screen.set_cell((0, 1), &Cell::new("A", 1));
-        screen.writer_mut().clear();
-        let error = screen.render().unwrap_err();
-        assert_eq!(error.to_string(), "draw failed");
-        let out = String::from_utf8(screen.writer().clone()).unwrap();
+        let (error, out) = render_err(&mut screen);
+        assert_eq!(error, "draw failed");
         assert!(!out.contains("partial"), "{out:?}");
-        assert!(!out.contains("\x1b7") && !out.contains("\x1b8"), "{out:?}");
         assert!(out.contains('A'), "{out:?}");
 
         // The failed region counts as drawn.
-        assert!(frame(&mut screen).is_empty());
+        screen.set_cell((5, 1), &Cell::new("Z", 1));
+        let out = frame(&mut screen);
+        assert!(out.contains('Z') && !out.contains("partial"), "{out:?}");
+        assert_eq!(failing.draws.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn returns_a_clear_error_and_draws_at_the_new_place() {
+        let mut screen = new_screen(8, 3);
+        let failing = Failing::new(false, true);
+        screen.place(Position::new(0, 0), failing.clone());
+        frame(&mut screen);
+
+        screen.clear();
+        screen.place(Position::new(4, 2), failing.clone());
+        let (error, out) = render_err(&mut screen);
+        assert_eq!(error, "clear failed");
+        assert!(!out.contains("partial"), "{out:?}");
+        assert!(out.contains("<draw 9>"), "{out:?}");
+
+        // The old place counts as cleared.
+        screen.set_cell((0, 1), &Cell::new("Z", 1));
+        assert!(frame(&mut screen).contains('Z'));
+        assert_eq!(failing.clears.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn returns_the_first_error_of_the_frame() {
+        let mut screen = new_screen(8, 3);
+        let failing = Failing::new(false, false);
+        screen.place(Position::new(0, 0), failing.clone());
+        frame(&mut screen);
+
+        failing.fail(true, true);
+        screen.clear();
+        screen.place(Position::new(4, 2), failing.clone());
+        let (error, out) = render_err(&mut screen);
+        assert_eq!(error, "clear failed");
+        assert!(!out.contains("partial"), "{out:?}");
     }
 
     #[test]

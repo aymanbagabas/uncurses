@@ -43,7 +43,8 @@
 //! `draw` leaves it one column to the right of the origin, or at the last
 //! column when the origin is at the right margin. Before `clear`, the
 //! cursor is at the origin when [`ClearContext::at_origin`] is `true`, and
-//! it has no pending wrap. `clear` leaves it at the position where the
+//! the next printed character lands in its column. `clear` leaves it at the
+//! position where the
 //! call started. Both callbacks leave the cursor without pending wrap and
 //! the pen at its default state with no hyperlink open.
 //! The payload must not scroll the screen, so a Sixel image must not reach
@@ -98,7 +99,7 @@ pub trait Region: fmt::Debug + Send + Sync + UnwindSafe + RefUnwindSafe {
 /// A cell's link to the region that covers it.
 ///
 /// Two placements are equal when their regions have the same
-/// [`Region::id`] and their offsets are equal.
+/// [`Region::id`] and [`Region::size`], and their offsets are equal.
 #[derive(Clone, Debug)]
 pub struct Placement {
     region: Arc<dyn Region>,
