@@ -76,6 +76,11 @@ impl Mode {
     pub const BACKARROW_KEY: Mode = Mode::Dec(67);
     /// DEC private mode 69 (DECLRMM): enables left/right margin interpretation for DECSLRM.
     pub const LEFT_RIGHT_MARGIN: Mode = Mode::Dec(69);
+    /// DEC private mode 80 (DECSDM): Sixel display mode. When set, Sixel
+    /// images are drawn at the top-left corner and the cursor stays in place.
+    /// When reset, Sixel scrolling is on: images start at the cursor.
+    /// Terminals can interpret this mode differently.
+    pub const SIXEL_DISPLAY: Mode = Mode::Dec(80);
     /// DEC private mode 47: legacy alternate screen buffer.
     pub const ALT_SCREEN_LEGACY: Mode = Mode::Dec(47);
     /// DEC private mode 1000: report mouse button press/release events.
@@ -114,6 +119,9 @@ impl Mode {
     pub const VISIBILITY_REPORTS: Mode = Mode::Dec(2033);
     /// DEC private mode 2048: in-band resize reports.
     pub const IN_BAND_RESIZE: Mode = Mode::Dec(2048);
+    /// DEC private mode 8452: after a Sixel image, the cursor goes to the
+    /// right of the image's last row instead of the line below it.
+    pub const SIXEL_CURSOR_RIGHT: Mode = Mode::Dec(8452);
     /// DEC private mode 9001: Win32-input reporting on supporting terminals.
     pub const WIN32_INPUT: Mode = Mode::Dec(9001);
 }

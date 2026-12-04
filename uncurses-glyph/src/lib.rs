@@ -10,7 +10,7 @@
 //! The map keeps local data only. It writes requests through
 //! [`uncurses::ansi::glyph`], and the terminal reports results as
 //! [`Event::Glyph`](uncurses::event::Event::Glyph). Send registrations only
-//! after [`Capabilities::glyph_protocol`](uncurses::program::Capabilities::glyph_protocol)
+//! after [`Capabilities::support`]
 //! reports support, and only in a format that the reply lists.
 //!
 //! A terminal can bind a glyph to text when the text is printed. After you
@@ -44,6 +44,9 @@ use std::fmt;
 use std::io::{self, Write};
 
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
+
+mod probe;
+pub use probe::{Capabilities, Probe};
 
 pub mod vg;
 

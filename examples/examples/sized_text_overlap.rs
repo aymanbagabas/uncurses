@@ -107,12 +107,15 @@ fn main() -> io::Result<()> {
         }
         return Ok(());
     }
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init_with(ProgramOptions {
+    let mut program = Program::with_options(
+        uncurses::terminal::Terminal::stdio(),
+        ProgramOptions {
             bracketed_paste: false,
             ..ProgramOptions::default()
-        })?;
+        },
+    )?;
+    let result = (|| {
+        program.init()?;
         if program.screen().size().width < 80 || program.screen().size().height < 16 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

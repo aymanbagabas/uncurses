@@ -34,14 +34,14 @@
 //! ## Manual setup
 //!
 //! Use [`UncursesBackend::stdio`], [`UncursesBackend::open`],
-//! [`UncursesBackend::new`], and [`UncursesBackend::init_with`] directly when
+//! [`UncursesBackend::new`], and [`UncursesBackend::init`] directly when
 //! process stdio is not the desired terminal or setup must be interleaved with
 //! other terminal operations.
 
 use std::io;
 
 use ratatui::{Terminal, TerminalOptions, Viewport};
-use uncurses::program::ProgramOptions;
+use uncurses::program::{Program, ProgramOptions};
 use uncurses::terminal::{Stdin, Stdout};
 
 use crate::UncursesBackend;
@@ -149,8 +149,8 @@ pub fn init_with_options(
 
 /// Initialize a terminal with explicit terminal and screen options.
 ///
-/// Setup creates an [`UncursesBackend`] over process stdio, calls
-/// [`UncursesBackend::init_with`] with `screen_options`, conditionally enters
+/// Setup constructs a [`Program`] over process stdio with `screen_options`,
+/// wraps it in an [`UncursesBackend`], calls [`UncursesBackend::init`], conditionally enters
 /// the alternate screen, hides the cursor, records `options.viewport` in the
 /// backend, and finally calls [`Terminal::with_options`].
 ///
@@ -185,8 +185,9 @@ pub fn try_init_with_options(
     screen_options: ProgramOptions,
 ) -> io::Result<DefaultTerminal> {
     let viewport = options.viewport.clone();
-    let mut backend = UncursesBackend::stdio()?;
-    backend.init_with(screen_options)?;
+    let program = Program::with_options(uncurses::terminal::Terminal::stdio(), screen_options)?;
+    let mut backend = UncursesBackend::new(program);
+    backend.init()?;
     if !matches!(viewport, Viewport::Inline(_)) {
         backend.program_mut().enter_alt_screen()?;
     }

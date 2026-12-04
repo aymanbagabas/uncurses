@@ -14,7 +14,7 @@
 //! queries are ordinary events: your read loop matches them to its requests.
 //! Capability discovery belongs to the application:
 //! [`Probe::query_capabilities`] returns a [`Capabilities`] record that your read loop
-//! fills, and [`Program::apply_capabilities`] acts on it with the same probe.
+//! fills, and [`Program::apply_defaults`] acts on it using [`ProgramOptions`].
 //!
 //! Drawing is not on `Program`. Reach the renderer with
 //! [`screen_mut`](Program::screen_mut) and call
@@ -53,16 +53,17 @@
 //!
 //! # Options and defaults
 //!
-//! [`init`](Program::init) uses [`ProgramOptions::default`];
-//! [`init_with`](Program::init_with) takes an explicit [`ProgramOptions`] to
-//! choose whether to enable bracketed paste and mouse tracking at startup,
-//! and which initial color profile to use. Those take effect immediately.
+//! [`new`](Program::new), [`stdio`](Program::stdio), and [`open`](Program::open)
+//! store [`ProgramOptions::default`]. Use [`with_options`](Program::with_options)
+//! to select bracketed paste, mouse tracking, and the initial color profile.
+//! [`init`](Program::init) applies those startup settings.
 //!
-//! A [`Probe`] selects the capability queries and the modes to adopt from
-//! the replies: grapheme-cluster mode, in-band resize, and synchronized
-//! output. Send it with [`Probe::query_capabilities`], record the replies with
-//! [`Capabilities::record`], and pass the probe and the record to
-//! [`apply_capabilities`](Program::apply_capabilities).
+//! A [`Probe`] selects explicit capability queries. Create it from
+//! [`Program::env`], write through [`Program::screen_mut`], then flush.
+//! Record replies with [`Capabilities::record`] and detect the final
+//! [`Event::PrimaryDeviceAttributes`] in your input loop.
+//! [`ProgramOptions`] selects which supported defaults to adopt.
+//! Pass the record to [`apply_defaults`](Program::apply_defaults).
 //!
 //! [`Terminal`]: crate::terminal::Terminal
 //! [`EventSource`]: crate::event::EventSource
@@ -123,6 +124,7 @@ where
     /// Interrupts a shared reader without acquiring its source lock.
     source_waker: crate::event::Waker,
     state: state::State,
+    options: ProgramOptions,
     /// Physical screen coordinate (0-based, from the terminal's top-left) of
     /// the managed area's top-left cell, set by
     /// [`set_origin`](Self::set_origin). Only meaningful inline; fullscreen
@@ -132,8 +134,9 @@ where
 
 /// Options for session setup.
 ///
-/// [`Program::init_with`] applies them once. Capability queries and mode
-/// preferences live in [`Probe`].
+/// Constructors store these options. [`Program::init`] applies startup
+/// settings, and [`Program::apply_defaults`] uses the adoption preferences.
+/// [`Probe`] selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -147,7 +150,7 @@ pub struct ProgramOptions {
     ///
     /// `None` detects the profile from the environment and output terminal.
     /// `Some(profile)` uses the supplied profile, including for redirected output.
-    /// [`apply_capabilities`](Program::apply_capabilities) can later upgrade it
+    /// [`apply_defaults`](Program::apply_defaults) can later upgrade it
     /// to truecolor when the terminal reports direct-color support.
     pub color_profile: Option<Profile>,
     /// How to read the ambiguous legacy keys.
@@ -157,6 +160,22 @@ pub struct ProgramOptions {
     /// for all mappings. Use [`Program::set_decoder_flags`] to change the
     /// active flags after initialization.
     pub legacy_keys: DecoderFlags,
+    /// Adopt grapheme-cluster mode when the capability record confirms support.
+    ///
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`],
+    /// after a support reply. An explicit mode choice takes precedence.
+    pub prefer_grapheme_clusters: bool,
+    /// Adopt in-band resize when the capability record confirms support.
+    ///
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`],
+    /// after a support reply. An explicit mode choice takes precedence.
+    pub prefer_in_band_resize: bool,
+    /// Adopt synchronized output when the capability record confirms support.
+    ///
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`].
+    /// The first supporting record settles this preference, including an
+    /// opt-out. Use this preference for a session-wide choice.
+    pub prefer_synchronized_output: bool,
 }
 
 bitflags! {
@@ -216,6 +235,9 @@ impl Default for ProgramOptions {
     fn default() -> Self {
         Self {
             bracketed_paste: true,
+            prefer_grapheme_clusters: true,
+            prefer_in_band_resize: true,
+            prefer_synchronized_output: true,
             ..Self::new()
         }
     }
@@ -225,7 +247,7 @@ impl ProgramOptions {
     /// Create options with optional modes and decoder flags disabled.
     ///
     /// The color profile is detected from the environment and output.
-    /// [`Program::init_with`] still enters raw mode and sets up the session.
+    /// [`Program::init`] still enters raw mode and sets up the session.
     /// [`Default`] also enables bracketed paste.
     pub const fn new() -> Self {
         Self {
@@ -233,6 +255,9 @@ impl ProgramOptions {
             mouse: None,
             color_profile: None,
             legacy_keys: DecoderFlags::empty(),
+            prefer_grapheme_clusters: false,
+            prefer_in_band_resize: false,
+            prefer_synchronized_output: false,
         }
     }
 }
@@ -437,14 +462,14 @@ where
 
     // --- Capabilities -----------------------------------------------------
 
-    /// Act on a capability record from [`Probe::query_capabilities`], with the probe that
-    /// selects the modes to adopt. Call it when
-    /// [`Capabilities::record`] reports a complete batch, or at any later
-    /// time.
+    /// Apply supported defaults from a record using the retained program options.
+    ///
+    /// Call after the application's capability batch, or when later replies
+    /// update the record.
     ///
     /// - Synchronized output, grapheme clusters, and in-band resize are
     ///   adopted when the terminal reports them and the matching
-    ///   [`Probe`] field is set. Grapheme clusters and
+    ///   `prefer_*` field in [`ProgramOptions`] is set. Grapheme clusters and
     ///   in-band resize are terminal modes, so adoption writes them.
     /// - A Backarrow mode report sets how the decoder reads Backspace, until
     ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
@@ -462,8 +487,8 @@ where
     /// direction and at any point, settles it, and adoption settles it too. So
     /// each mode is adopted at most once, and never against an explicit
     /// choice. A synchronized-output opt-out also settles that preference.
-    /// The probe and the record are only read.
-    pub fn apply_capabilities(&mut self, probe: &Probe, caps: &Capabilities) -> io::Result<()> {
+    /// The retained options and the record stay unchanged.
+    pub fn apply_defaults(&mut self, caps: &Capabilities) -> io::Result<()> {
         use crate::ansi::mode::Mode;
         for (&mode, &setting) in &caps.modes {
             if mode == Mode::BACKARROW_KEY
@@ -482,18 +507,18 @@ where
                 // Render-affecting and free to adopt: the screen emits the
                 // 2026 markers per frame, so knowing the terminal understands
                 // them is all it takes. Turn it off for the session with
-                // `synchronized_output`, or per frame with
+                // `prefer_synchronized_output`, or per frame with
                 // [`Screen::set_synchronized_output`].
                 Mode::SYNCHRONIZED_OUTPUT => {
-                    if probe.synchronized_output {
+                    if self.options.prefer_synchronized_output {
                         self.screen.set_synchronized_output(true);
                     }
                     self.state.chosen.insert(mode);
                 }
-                Mode::UNICODE_CORE if probe.grapheme_clusters => {
+                Mode::UNICODE_CORE if self.options.prefer_grapheme_clusters => {
                     self.enable_grapheme_clusters()?;
                 }
-                Mode::IN_BAND_RESIZE if probe.in_band_resize => {
+                Mode::IN_BAND_RESIZE if self.options.prefer_in_band_resize => {
                     self.enable_in_band_resize()?;
                 }
                 _ => {}
@@ -535,12 +560,6 @@ where
     fn enable_tabs_and_bs(&mut self) {
         let opts = self.screen.optimizations().with_tabs(true).with_bs(true);
         self.screen.set_optimizations(opts);
-    }
-
-    /// Whether the host is Apple's `Terminal.app`, which does not support
-    /// most of the queried features and mishandles the queries themselves.
-    fn is_apple_terminal(&self) -> bool {
-        self.terminal.get_env("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
     }
 
     /// Apply the explicit profile or detect one from the environment.
@@ -612,18 +631,23 @@ where
     /// area to `size`. The color profile and renderer optimizations are
     /// detected from the terminal's environment. The terminal is
     /// left as-is.
-    fn with_render(terminal: Terminal<I, O>, size: (u16, u16)) -> io::Result<Self> {
+    fn with_render(
+        terminal: Terminal<I, O>,
+        size: (u16, u16),
+        options: ProgramOptions,
+    ) -> io::Result<Self> {
         let source = Arc::new(Mutex::new(EventSource::new(terminal.input())?));
-        Ok(Self::render_with_source(terminal, size, source))
+        Ok(Self::render_with_source(terminal, size, source, options))
     }
 
     fn render_with_source(
         terminal: Terminal<I, O>,
         size: (u16, u16),
         source: Arc<Mutex<EventSource<I>>>,
+        options: ProgramOptions,
     ) -> Self {
         let env = terminal.env();
-        // Provisional profile; init_with reapplies it with the real
+        // Provisional profile; init reapplies it with the real
         // output-is-tty signal via apply_color_profile.
         let color_profile = Profile::detect_from(env, true);
         let optimizations = Optimizations::from_env(env);
@@ -637,6 +661,7 @@ where
             source,
             source_waker,
             state: state::State::default(),
+            options,
             origin: Position::ORIGIN,
         }
     }
@@ -652,8 +677,17 @@ where
     /// half. The terminal is left as-is; call [`Self::init`] to enter raw
     /// mode and begin a session.
     pub fn new(terminal: Terminal<I, O>) -> io::Result<Self> {
+        Self::with_options(terminal, ProgramOptions::default())
+    }
+
+    /// Construct a program with explicit session options.
+    ///
+    /// Construction stores `options` and leaves terminal modes unchanged.
+    /// Call [`Self::init`] to enter raw mode and apply startup settings.
+    /// [`Self::apply_defaults`] uses the stored adoption preferences.
+    pub fn with_options(terminal: Terminal<I, O>, options: ProgramOptions) -> io::Result<Self> {
         let ws = terminal.get_window_size()?;
-        Self::with_render(terminal, (ws.col, ws.row))
+        Self::with_render(terminal, (ws.col, ws.row), options)
     }
 
     /// Build a program with an existing shared input source.
@@ -671,12 +705,16 @@ where
     ///
     /// ```no_run
     /// # fn main() -> std::io::Result<()> {
-    /// use uncurses::{program::Program, terminal::Terminal};
+    /// use uncurses::{program::{Program, ProgramOptions}, terminal::Terminal};
     ///
     /// let mut main = Program::open()?;
     /// main.init()?;
     /// main.pause()?;
-    /// let mut dialog = Program::with_event_source(Terminal::open()?, main.event_source())?;
+    /// let mut dialog = Program::with_event_source(
+    ///     Terminal::open()?,
+    ///     main.event_source(),
+    ///     ProgramOptions::default(),
+    /// )?;
     /// dialog.init()?;
     /// dialog.finish()?;
     /// main.resume()?;
@@ -686,28 +724,29 @@ where
     pub fn with_event_source(
         terminal: Terminal<I, O>,
         source: Arc<Mutex<EventSource<I>>>,
+        options: ProgramOptions,
     ) -> io::Result<Self> {
         let ws = terminal.get_window_size()?;
-        Ok(Self::render_with_source(terminal, (ws.col, ws.row), source))
+        Ok(Self::render_with_source(
+            terminal,
+            (ws.col, ws.row),
+            source,
+            options,
+        ))
     }
 
-    /// Begin a session with the default [`ProgramOptions`]. See
-    /// [`Self::init_with`].
-    pub fn init(&mut self) -> io::Result<()> {
-        self.init_with(ProgramOptions::default())
-    }
-
-    /// Begin a session: enter raw mode and apply `options`.
+    /// Begin a session: enter raw mode and apply the stored startup settings.
     ///
-    /// Call once after [`Self::new`], before rendering.
-    pub fn init_with(&mut self, options: ProgramOptions) -> io::Result<()> {
+    /// Call once after construction, before rendering.
+    /// Adoption preferences take effect through [`Self::apply_defaults`].
+    pub fn init(&mut self) -> io::Result<()> {
         // The decoder is the only thing that can act on this, and it is
         // behind the source, so the option is carried there as it is taken.
         #[cfg(windows)]
         lock_source_interrupting_readers(&self.source, &self.source_waker)?
-            .set_decoder_flags(options.legacy_keys);
+            .set_decoder_flags(self.options.legacy_keys);
         #[cfg(not(windows))]
-        self.set_decoder_flags(options.legacy_keys);
+        self.set_decoder_flags(self.options.legacy_keys);
         self.enter_raw_mode()?;
         self.enable_tabs_and_bs();
         self.reset_lnm()?;
@@ -716,12 +755,12 @@ where
         // correctly even when capability queries are skipped. Disable color
         // when the output is not a terminal unless an explicit profile is set.
         let is_tty = self.terminal.is_terminal().1;
-        self.apply_color_profile(options.color_profile, is_tty);
+        self.apply_color_profile(self.options.color_profile, is_tty);
         self.reset_tab_stops()?;
-        if options.bracketed_paste {
+        if self.options.bracketed_paste {
             self.enable_bracketed_paste()?;
         }
-        if let Some(tracking) = options.mouse {
+        if let Some(tracking) = self.options.mouse {
             self.enable_mouse(tracking)?;
         }
         Ok(())

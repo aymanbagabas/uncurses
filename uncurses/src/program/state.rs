@@ -25,9 +25,7 @@ use crate::ansi::cursor::CursorStyle;
 use crate::ansi::kitty::KittyKeyboardFlags;
 use crate::ansi::mode::{Mode, ModeSetting};
 use crate::color::Color;
-use crate::event::{
-    ColorScheme, Event, GlyphReply, GlyphSupport, ModifyOtherKeysMode, ProgramStatusCapabilities,
-};
+use crate::event::{ColorScheme, Event, ModifyOtherKeysMode, ProgramStatusCapabilities};
 
 use super::MouseTracking;
 use super::ProgressState;
@@ -313,19 +311,17 @@ impl State {
 /// queries and returns a record for that batch. The record also keeps the
 /// modes queried by the probe. Pass events from your own read loop, sync or
 /// async, to [`record`](Self::record). The record keeps
-/// each reply about the terminal and returns `true` when the batch is
-/// complete. Then call
-/// [`apply_capabilities`](super::Program::apply_capabilities) to act on it.
+/// each core reply about the terminal. The application detects the final
+/// Primary DA event, then calls
+/// [`apply_defaults`](super::Program::apply_defaults) to act on the record.
 ///
 /// The record accepts every reply that describes the terminal, whichever way
 /// the question was put. An individual `request_*` method fills a single
 /// entry, and a few reports arrive unprompted once their mode is on, such as
 /// a color-scheme change under DEC mode 2031. A [`Default`] record has no
-/// batch, so it only collects replies.
+/// pending measurement, so it collects identified replies.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The batch's Primary DA reply has not arrived yet.
-    pub(super) batch_pending: bool,
     /// The batch's width probe report has not arrived yet.
     pub(super) eaw_probe: bool,
     pub(super) eaw_width: Option<u8>,
@@ -343,25 +339,20 @@ pub struct Capabilities {
     pub(super) cursor_color: Option<Color>,
     pub(super) palette: BTreeMap<u8, Color>,
     pub(super) color_scheme: Option<ColorScheme>,
-    pub(super) kitty_graphics: bool,
-    pub(super) drag_drop: bool,
     pub(super) program_status: Option<ProgramStatusCapabilities>,
-    pub(super) glyph_protocol: Option<GlyphSupport>,
 }
 
 impl Capabilities {
-    /// Record `event` if it describes the terminal. Return `true` when it is
-    /// the Primary DA reply that ends this record's batch.
+    /// Update the core results from `event`.
     ///
     /// The event is only read, so your loop still handles it as usual. Pass
-    /// each event once, in the order it arrives. Primary DA is sent last, so
-    /// when this returns `true`, every earlier reply in the batch has been
-    /// recorded. A terminal that answers nothing never completes the batch,
-    /// so bound the wait yourself.
+    /// each relevant event once, in arrival order. The application owns the
+    /// deadline and detects Primary DA. Pass Primary DA here before ending
+    /// initial collection so it closes the pending width measurement.
     ///
     /// Cursor and Primary DA replies carry no request ID. The record takes
-    /// the first cursor report as the width probe and the first Primary DA
-    /// reply as the end of the batch. See
+    /// the first cursor report routed here as the pending width measurement.
+    /// The caller routes cursor reports according to its query order. See
     /// [`Probe::query_capabilities`](super::Probe::query_capabilities) for the
     /// request order that this needs.
     ///
@@ -369,7 +360,7 @@ impl Capabilities {
     /// mid-session `request_*` replies, and unprompted reports. A DECRPSS
     /// [`Event::SettingReport`] is not recorded: it does not say which
     /// setting it answers, so match it against your own DECRQSS request.
-    pub fn record(&mut self, event: &Event) -> bool {
+    pub fn record(&mut self, event: &Event) {
         match *event {
             Event::ModeReport { mode, setting } => {
                 // A "not recognized" report is a definite no, which is not
@@ -384,10 +375,8 @@ impl Capabilities {
                 // Stored unparsed: the attribute numbers are a terminal-author
                 // extension point, so callers test the ones they care about.
                 self.primary_device_attributes = Some(attrs.clone());
-                // Every batch reply comes before Primary DA, so an
-                // unanswered width probe will not be answered.
+                // Close the measurement before later cursor requests arrive.
                 self.eaw_probe = false;
-                return std::mem::take(&mut self.batch_pending);
             }
             Event::SecondaryDeviceAttributes(ref attrs) => {
                 self.secondary_device_attributes = Some(attrs.clone());
@@ -396,20 +385,7 @@ impl Capabilities {
                 self.tertiary_device_attributes = Some(id.clone());
             }
             Event::TerminalName(ref report) => self.terminal_name = Some(report.clone()),
-            // A graphics response is the Kitty protocol's own support test:
-            // terminals that do not implement it stay silent.
-            Event::KittyGraphics { .. } => self.kitty_graphics = true,
-            Event::DragDrop { ref options, .. }
-                if options
-                    .iter()
-                    .any(|(key, value)| key == "t" && value == "q") =>
-            {
-                self.drag_drop = true;
-            }
             Event::ProgramStatus(ref report) => self.program_status = Some(report.clone()),
-            Event::Glyph(GlyphReply::Support(ref support)) => {
-                self.glyph_protocol = Some(support.clone());
-            }
             Event::ForegroundColor(color) => self.foreground_color = Some(color),
             Event::BackgroundColor(color) => self.background_color = Some(color),
             Event::CursorColor(color) => self.cursor_color = Some(color),
@@ -443,15 +419,14 @@ impl Capabilities {
             }
             _ => {}
         }
-        false
     }
 
     /// Measured East Asian Ambiguous width: one or two terminal columns.
     ///
     /// `None` means the probe has not returned a valid width.
     /// [`Probe::query_capabilities`](super::Probe::query_capabilities)
-    /// measures U+2026 (HORIZONTAL ELLIPSIS) by default.
-    /// [`Program::apply_capabilities`](super::Program::apply_capabilities)
+    /// measures U+2026 (HORIZONTAL ELLIPSIS) when selected.
+    /// [`Program::apply_defaults`](super::Program::apply_defaults)
     /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
     pub fn eaw_width(&self) -> Option<u8> {
         self.eaw_width
@@ -459,8 +434,8 @@ impl Capabilities {
 
     /// Modes queried by the probe that created this record, in request order.
     ///
-    /// This list includes duplicates. It excludes mode queries in the probe's
-    /// `extra` bytes and queries sent separately. Apple Terminal skips the
+    /// This list includes duplicates and contains only this probe's mode
+    /// queries. Apple Terminal skips the
     /// probe's mode queries, so its list is empty. A default record has an
     /// empty list. Recording later replies does not change this list.
     pub fn queried_modes(&self) -> &[Mode] {
@@ -519,14 +494,6 @@ impl Capabilities {
         )
     }
 
-    /// Whether a Primary DA reply with class 61 or greater reports Sixel.
-    ///
-    /// `false` means support is unconfirmed: a terminal may support Sixel
-    /// without reporting it in Primary DA.
-    pub fn sixel(&self) -> bool {
-        self.primary_da_has(4)
-    }
-
     /// Whether a Primary DA reply with class 61 or greater reports OSC 52 writes.
     ///
     /// This reports the clipboard extension for the system clipboard or an
@@ -550,21 +517,6 @@ impl Capabilities {
         self.tertiary_device_attributes.as_deref()
     }
 
-    /// Whether the terminal has answered a Kitty graphics query, which is the
-    /// protocol's own support test: a terminal that does not implement it
-    /// stays silent.
-    pub fn kitty_graphics(&self) -> bool {
-        self.kitty_graphics
-    }
-
-    /// Whether an OSC 72 support reply has been observed.
-    ///
-    /// `false` means support remains unconfirmed. Set
-    /// [`Probe::drag_drop`](super::Probe::drag_drop) to query support.
-    pub fn drag_drop(&self) -> bool {
-        self.drag_drop
-    }
-
     /// Accepted OSC 7501 states and kinds, or `None` before a reply.
     ///
     /// `None` means support remains unconfirmed. A reply confirms support
@@ -574,16 +526,6 @@ impl Capabilities {
     /// Send a query with [`Program::request_program_status`](super::Program::request_program_status).
     pub fn program_status(&self) -> Option<&ProgramStatusCapabilities> {
         self.program_status.as_ref()
-    }
-
-    /// Glyph Protocol formats and capabilities, or `None` before a support
-    /// reply.
-    ///
-    /// A reply confirms support even when both lists are empty. Set
-    /// [`Probe::glyph_protocol`](super::Probe::glyph_protocol) to query
-    /// support. Send other Glyph Protocol requests only after a reply.
-    pub fn glyph_protocol(&self) -> Option<&GlyphSupport> {
-        self.glyph_protocol.as_ref()
     }
 
     /// The Kitty keyboard enhancements the terminal reported, or `None` if it

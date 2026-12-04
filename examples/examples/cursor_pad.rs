@@ -17,7 +17,7 @@ use uncurses::event::{Event, Key, KeyCode, KeyModifiers, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const HEADER: &str = "cursor_pad — arrows/mouse to move, type to write, Ctrl-C to quit";
@@ -48,12 +48,15 @@ struct App {
 
 impl App {
     fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
         // Enable plain mouse tracking so left clicks reposition the cursor.
-        program.init_with(ProgramOptions {
-            mouse: Some(MouseTracking::empty()),
-            ..ProgramOptions::default()
-        })?;
+        let mut program = Program::with_options(
+            Terminal::stdio(),
+            ProgramOptions {
+                mouse: Some(MouseTracking::empty()),
+                ..ProgramOptions::default()
+            },
+        )?;
+        program.init()?;
         program.enter_alt_screen()?;
         program.show_cursor()?;
 

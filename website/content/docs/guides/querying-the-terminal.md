@@ -3,252 +3,320 @@ title: "Querying the terminal"
 weight: 6
 ---
 
-Terminals can answer questions about themselves: the background color, the pixel
-size of a cell, the current cursor position, and what features they support.
-uncurses models this as a request you send and a reply that comes back as an
-ordinary event.
+A terminal query writes a request. Its reply arrives as an ordinary `Event`,
+beside keyboard and mouse input. Your application owns the wait and its deadline.
+The samples on this page target the current checkout.
 
-## The request and reply model
+## Select and write a batch
 
-You write a request, the terminal writes an answer, and that answer arrives in
-the same event stream as keystrokes. There is no separate "query" channel.
+1. Create `Probe::new(program.env())` before you borrow the screen.
+2. Select each query that your application needs.
+3. Write the probes through the same screen writer.
+4. Set `terminator` to `true` for the final probe to append Primary Device Attributes (DA1).
+5. Flush the screen once.
+6. End the screen borrow before you read events.
 
-```mermaid
-flowchart TB
-  accTitle: A terminal query and reply
-  accDescr {
-    The application requests the background color from the terminal.
-    The terminal replies.
-    The application receives a BackgroundColor event in its event loop.
-  }
-  req["program.request_background_color()"]
-  req --> term["terminal"]
-  term --> ev["Event::BackgroundColor(color) in your event loop"]
-```
+`Probe::new(env)` captures relevant environment values by value and selects common session queries.
+It selects synchronized output, Unicode core, in-band resize, Kitty keyboard, terminal name,
+and modifyOtherKeys.
+It selects the `RGB` and `Tc` termcap names when environment detection reports a profile below truecolor.
+The probe uses environment evidence independently of the program's forced color profile.
+Select cursor measurements and color-value queries explicitly.
+Clear mode lists or set query flags to `false` to omit requests.
+The query method writes bytes and returns a record. The caller flushes the writer.
 
-{{< callout type="info" >}}
-`Program::init()` and `Program::init_with()` set the session up and ask nothing
-about what the terminal can do. They do write: raw mode, tab stops, and the
-options you turned on. The capability queries below are always a call you make.
-{{< /callout >}}
+For general discovery, select modes, Kitty keyboard, terminal name, and termcap names.
+`termcap: None` selects automatic `RGB` and `Tc` discovery.
+`Some(vec![])` skips all termcap queries.
+`Some(names)` requests exactly those names, without automatic additions.
+For example, `probe.termcap = Some(vec!["RGB".into(), "Tc".into()])` selects two XTGETTCAP requests.
+Each explicit name produces one request, including when environment detection reports truecolor.
+`terminal_name` selects XTVERSION.
+Apple Terminal safety rules skip mode, terminal-name, modifyOtherKeys, and termcap queries.
+The [Probe reference](/api/uncurses/program/struct.Probe.html) defines the exact query order.
 
-## Capability probing
-
-Create a `Probe` and call
-`probe.query_capabilities(&mut program, &extra_bytes)?` to ask for the standard
-capability set. The probe's fields select the optional queries and the modes to
-adopt later. `query_capabilities` writes the default queries, then your extra
-bytes, then Primary Device Attributes last, and flushes. It returns a
-`Capabilities` record for that batch.
-
-`Probe::modes` selects ANSI and DEC mode queries. Its default contains
-synchronized output, Unicode core, and in-band resize. Add
-`Mode::BACKARROW_KEY` to query Backarrow mode. Requests follow the list order.
-The separate Kitty keyboard query is enabled by default. Set
-`Probe::kitty_keyboard` to `false` to skip it. Query selection does not change
-mode adoption. `caps.queried_modes()` lists the mode queries the probe sent.
-The record also accepts replies to queries outside the batch.
-Use `Probe::new()` to start with optional queries and adoption flags disabled.
-
-The default width probe writes an ellipsis at column zero, then erases the first
-two cells on the current row. Run it on a blank row before drawing. It leaves
-the cursor at column zero. Set `eaw_width` to `false` to skip this probe and
-preserve the row.
-
-The replies arrive as ordinary events in your own loop. Pass each event to
-`caps.record(&event)`. The record keeps the replies that describe the terminal,
-and the event stays yours, so the loop still handles keys that arrive during the
-wait. `record` returns `true` at the batch's own Primary DA reply. That reply is
-the sentinel: its request was sent last, so every earlier reply in the batch has
-already arrived.
-
-Bound the wait with `poll_event(Some(timeout))`. A silent terminal never
-answers, including the sentinel.
-
-Cursor position and Primary DA replies carry no request ID, so the record
-matches them by request order. Read every reply to an earlier cursor or
-Primary DA request before you call `query_capabilities`. Send no such request
-until the batch completes. A timeout does not cancel a request: the terminal
-can still answer later.
-
-Set `Probe::program_status` to `true` to include OSC 7501 support detection.
-See the [program status guide]({{< relref "program-status.md" >}}).
-Set `Probe::drag_drop` to `true` to query Kitty drag and drop support, then
-read `caps.drag_drop()`. See the [drag and drop API](/api/uncurses/ansi/drag_drop/).
-Set `Probe::glyph_protocol` to `true` to query Glyph Protocol support, then
-read the accepted formats from `caps.glyph_protocol()`. See the
-[Glyph Protocol API](/api/uncurses/ansi/glyph/).
-These fields default to `false`.
-
-Apple Terminal mishandles APC strings, so the probe skips the Glyph Protocol
-query there. Keep APC queries out of the `extra` bytes on Apple Terminal too.
-
-`caps.sixel()` and `caps.clipboard_write()` report Primary DA attributes.
-The clipboard attribute reports writes to the system clipboard or an empty
-selector; clipboard reads require a separate request. A `false` result means
-the record does not confirm support, not that the terminal lacks the feature.
+This complete example preserves keys that arrive during startup:
 
 ```rust
+use std::io::Write;
 use std::time::{Duration, Instant};
-
 use uncurses::ansi::mode::Mode;
+use uncurses::event::Event;
 use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
     let result = (|| {
         program.init()?;
-        let probe = Probe {
-            eaw_width: false,
-            modes: vec![Mode::SYNCHRONIZED_OUTPUT, Mode::BACKARROW_KEY],
-            kitty_keyboard: false,
-            ..Probe::default()
+        let mut probe = Probe::new(program.env());
+        probe.modes = vec![
+            Mode::SYNCHRONIZED_OUTPUT,
+            Mode::UNICODE_CORE,
+            Mode::IN_BAND_RESIZE,
+        ];
+        probe.kitty_keyboard = true;
+        probe.terminal_name = true;
+        probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
+        let mut caps = {
+            let screen = program.screen_mut();
+            let caps = probe.query_capabilities(screen, true)?;
+            screen.flush()?;
+            caps
         };
-        let mut caps = probe.query_capabilities(&mut program, &[])?;
-
+        let mut keys = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(300);
-        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(timeout))? {
+        'startup: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
                 break;
             }
             while let Some(event) = program.try_read_event()? {
-                if caps.record(&event) {
-                    break 'wait;
+                caps.record(&event);
+                match event {
+                    Event::PrimaryDeviceAttributes(_) => break 'startup,
+                    Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
+                    _ => {}
                 }
             }
         }
-
-        program.apply_capabilities(&probe, &caps)?;
-        let _name = caps.terminal_name();
-        let _sixel = caps.sixel();
-        let _clipboard_write = caps.clipboard_write();
+        for event in keys.into_iter().rev() {
+            program.unread_event(event);
+        }
+        program.apply_defaults(&caps)?;
         Ok(())
     })();
-
     let finish = program.finish();
     result.and(finish)
 }
 ```
 
-## Applying what the terminal reported
+An application can also retain keys in its own queue.
+Handle resize, paste, and other application events during collection, or retain them for the normal loop.
+Replay queued events after collection so the startup reader does not read them again.
 
-Call `program.apply_capabilities(&probe, &caps)?` when `record` returns `true`,
-or at any later time. Pass the probe that sent the batch. It acts on the record
-as follows:
+## Collect and apply replies
 
-- It adopts synchronized output, grapheme clusters, and in-band resize when the
-  terminal reports them. Each one is gated by a `Probe` field that
-  defaults to `true`: `synchronized_output`,
-  `grapheme_clusters`, and `in_band_resize`.
-- It sets how the decoder reads Backspace from a Backarrow mode report, until
-  `set_backspace_mode` selects a mode.
-- It applies the measured East Asian Ambiguous width to the screen.
-- It upgrades the color profile to true color after an `RGB` or `Tc` termcap
-  reply, and for Apple's Terminal.app from version 470.
+`caps.record(&event)` updates the record and returns `()`.
+Your loop detects DA1, records it, then ends startup.
+For multiple probes, broadcast DA1 to every record before you end collection.
+DA1 closes pending measurements in each record.
 
-What adoption does differs by capability. Grapheme-cluster mode and in-band
-resize are terminal modes, so adopting one emits the mode, records it in the
-program's emitted-mode set, and `finish()` undoes it. Synchronized output is a
-render property: adoption only tells the screen to start wrapping frames in the
-2026 markers, so nothing is written at adoption time and there is nothing for
-`finish()` to undo. An explicit `enable_*` or `disable_*` call settles a mode,
-and adoption leaves a settled mode as it is. The ambiguous width and the color
-profile follow the record on each call, so set your own values after it.
+Use a deadline even when you request DA1. Some terminals leave queries unanswered.
+A DA1 reply is a useful startup boundary, but multiplexers can forward replies in a different order.
+Keep identified late replies recordable after startup.
+A timeout ends your wait; the terminal can still send the answer.
+Unknown values stay unknown. Boolean helpers mean confirmed support.
 
-Text measured before the call keeps its old widths. Rewrite text after a change
-to grapheme clusters or the ambiguous width.
+Call `program.apply_defaults(&caps)?` after collection.
+It adopts confirmed features according to `ProgramOptions`:
+`prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
+These preferences default to `true` with `ProgramOptions::default()`.
+`ProgramOptions::new()` sets them to `false`.
+They take effect through `apply_defaults` after support replies arrive.
+Initialization applies the immediate settings, such as bracketed paste and mouse tracking.
+Explicit program mode choices keep their selected values. The options remain unchanged.
 
-## Keeping the record
+The method also applies measured ambiguous width, Backarrow state, and color evidence.
+Rewrite existing text after a width policy change.
+Domain managers use their own capability records.
+For Glyph Protocol discovery, select `uncurses_glyph::Probe::support` and collect its record
+beside the core record. See [Custom probes]({{< relref "custom-probes.md" >}}) for the batch pattern.
 
-The record accepts every reply that describes the terminal, not only the ones
-`query_capabilities` asks for. Keep passing events to it, and a
-`request_background_color` answered mid-session updates it too. Keep the record
-wherever your application keeps its other state.
+## Measure width with cursor replies
 
-Sizes are not part of the record, because every resize changes them.
-`program.get_window_size()?` asks the operating system for the current size in
-cells (and in pixels, where the platform reports them). When you need a pixel
-size from the terminal, keep the `WindowPixelSize` or `CellPixelSize` event in
-your own state, as shown in [Mouse input]({{< relref "mouse-input.md" >}}).
+`Probe::new(env)` sets `eaw_width` to `false`.
+Select it explicitly because the measurement changes terminal content and the cursor position.
+The core `eaw_width` query measures the ellipsis character.
+It writes a carriage return, the ellipsis, a cursor request, another carriage return, and an erase of two cells.
+The cursor ends at column zero. Use a blank row before the first frame.
+Check that the terminal has at least three columns before you select this query.
+A plain writer has byte access; the application supplies geometry and screen bookkeeping.
+Invalidate erased content and the tracked cursor after direct cursor changes.
 
-Each size reply carries a [`Size`](/api/uncurses/layout/struct.Size.html) value.
-`WindowCellSize(size)` reports `size.width` columns by `size.height` rows.
-`WindowPixelSize(size)` reports the text-area pixel dimensions, width by height.
-Window decorations and the scrollbar are outside the text area.
-`CellPixelSize(size)` reports one cell's pixel width and height.
-`Resize(Winsize)` reports a size change with both cell and pixel dimensions.
-Its pixel dimensions are zero when unknown.
-Run `cargo run --example query` to see the three size replies that your terminal supports.
+On a blank row, replace the probe setup and write block in the complete startup example with this fragment:
 
-## Asking one question
+```rust
+let mut probe = Probe::new(program.env());
+probe.eaw_width = program.screen().size().width >= 3;
+let mut caps = {
+    let screen = program.screen_mut();
+    let caps = probe.query_capabilities(screen, true)?;
+    if probe.eaw_width {
+        screen.invalidate();
+        screen.invalidate_tracked_cursor();
+    }
+    screen.flush()?;
+    caps
+};
+```
 
-`Program` also has `request_*` methods for common queries. Each one sends the
-request and flushes; the reply shows up later as an `Event` you match on in your
-loop.
+Use the startup loop above to collect replies with `caps.record(&event)`.
+For this measurement, suppress ambiguous F3 events until the cursor reply arrives, as explained below.
+Read the result with `caps.eaw_width()`: `Some(1)` or `Some(2)` reports the measured width.
+`None` means the measurement is unknown, including when the terminal is too narrow or sends no reply.
+Call `program.apply_defaults(&caps)?` before the first frame to adopt the measured width.
+The [width example](https://github.com/aymanbagabas/uncurses/blob/main/examples/examples/eaw_width.rs)
+contains a complete application.
+Run `cargo run -p examples --example eaw_width` on a blank terminal row to print the result.
+
+Cursor reports carry coordinates and a page number. They identify their request through application-controlled order.
+Read earlier cursor replies before the batch. Keep later cursor requests outside the collection phase.
+When several selected probes request the cursor, use an application counter based on their documented order.
+The [custom probe example]({{< relref "custom-probes.md" >}}) routes two requests this way.
+
+A missing, late, or stray cursor report can break that ordering assumption.
+Its coordinates alone cannot establish its owner.
+Treat the measurement as unknown when ownership is uncertain.
+The deadline does not cancel pending reports.
+
+A standard report on row 1 can also spell modified F3.
+The decoder emits the F3 key first, then `Event::CursorPosition`.
+During a known standard cursor request, suppress that ambiguous F3.
+A real modified F3 can have the same bytes and can also be suppressed during this interval.
+The examples preserve other keys.
+
+## Ask one question
+
+The `Program::request_*` methods write a request and flush.
+Match the reply in your normal event loop.
+For example, `request_background_color()` produces `Event::BackgroundColor`.
+`request_extended_cursor_position()` requests DECXCPR, whose reply has a distinct wire form.
+See the [Program API](/api/uncurses/program/struct.Program.html) for each request and reply.
+
+This complete example collects one background-color reply and preserves keys:
 
 ```rust
 use std::time::{Duration, Instant};
-
 use uncurses::event::Event;
 use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init()?;
-    program.request_background_color()?;
-
-    let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(timeout))? {
-            break;
-        }
-        while let Some(ev) = program.try_read_event()? {
-            if let Event::BackgroundColor(color) = ev {
-                let _ = color;
-                break 'wait;
+    let mut background = None;
+    let result = (|| {
+        program.init()?;
+        program.request_background_color()?;
+        let mut keys = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                match event {
+                    Event::BackgroundColor(color) => {
+                        background = Some(color);
+                        break 'wait;
+                    }
+                    Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
+                    _ => {}
+                }
             }
         }
-    }
-
-    program.finish()
+        for event in keys.into_iter().rev() {
+            program.unread_event(event);
+        }
+        Ok(())
+    })();
+    let finish = program.finish();
+    result.and(finish)?;
+    println!("Background: {background:?}");
+    Ok(())
 }
 ```
 
-These cover the everyday questions: the foreground, background, cursor, and
-palette colors; the cell and window pixel size; the cursor position; the color
-scheme (dark or light); terminal visibility; mode state; clipboard contents; and
-feature probes like kitty keyboard and modify-other-keys. For the complete set,
-scan the `request_*` methods on
-[`Program`](/api/uncurses/program/struct.Program.html) in the API
-reference; each one documents the exact `Event` variant used for its reply.
+In an application, retain the result and continue the normal loop before cleanup.
+Process other application events during collection, or retain them for that loop.
 
-For cursor reports distinct from modified F3, use
-`program.request_extended_cursor_position()?` on terminals that support DECXCPR.
-The reply arrives as `Event::CursorPosition { position, page }`.
-`position` holds zero-based cell coordinates.
-`page` holds the reported one-based page number, or zero when absent.
+Cursor replies arrive as `Event::CursorPosition { position, page }`.
+The coordinates are zero-based. The page number is one-based, or zero when absent.
 `request_cursor_position()` requests standard CPR.
-Run `cargo run --example query -- --extended` to try the extended request.
+Run `cargo run --example query -- --extended` to try DECXCPR.
+Use `set_origin` for a report that answers your `request_origin` call.
+The [mouse guide]({{< relref "mouse-input.md#clicks-in-inline-mode" >}})
+shows the origin-request counter and the F3 ambiguity.
 
-A standard report on row 1, column 1 to 16, has the same bytes as legacy
-modified F3. For that report, you get a `KeyPress` for F3 first, and then the
-`CursorPosition` event. While a standard request is open, drop F3 key presses
-in your loop. A real modified F3 can have the same bytes, so this can drop that
-key while the request waits. Store the position for your cursor query. Call
-`set_origin` only when the reply matches a `request_origin` call:
+Store current dimensions in application state.
+`WindowCellSize` reports columns and rows.
+`WindowPixelSize` reports the text area in pixels.
+`CellPixelSize` reports one cell's pixel dimensions.
+`Resize` supplies changed dimensions; zero pixel dimensions mean unknown.
+Use `program.get_window_size()?` for the operating system's current size.
+See [Mouse input]({{< relref "mouse-input.md" >}}) for pixel conversion.
+Run `cargo run --example query` to see the size replies your terminal supports.
+
+## Keep domain and runtime state
+
+Set `probe.program_status = true` for OSC 7501 discovery.
+Core `Capabilities` records that support. See [Program status]({{< relref "program-status.md" >}}).
+`caps.clipboard_write()` reports confirmed clipboard-write support from DA1.
+The raw DA1 attributes also remain available for application interpretation.
+
+## Ask for a current setting
+
+DECRQSS reports current settings through `Event::SettingReport`.
+Use `uncurses::ansi::status::write_decrqss` to write the request through your chosen writer.
+`SettingReport::Sgr(report).style()` converts text attributes into a `Style`.
+`SettingReport::CursorStyle` reports the cursor style.
+Keep current settings in application state.
+Send one DECRQSS at a time when you need to identify an unrecognized-setting reply.
+Run `cargo run --example sgr_report` for an output-only conversion example.
+
+This complete example requests the current text attributes with DECRQSS:
 
 ```rust
-let cursor_position = match event {
-    Event::KeyPress(key) if waiting_for_cursor && key.code == KeyCode::F(3) => None,
-    Event::CursorPosition { position, .. } if waiting_for_cursor => {
-        waiting_for_cursor = false;
-        Some(position)
-    }
-    _ => None,
-};
+use std::io::Write;
+use std::time::{Duration, Instant};
+use uncurses::ansi::status::write_decrqss;
+use uncurses::event::{Event, SettingReport};
+use uncurses::program::Program;
+
+fn main() -> std::io::Result<()> {
+    let mut program = Program::stdio()?;
+    let mut sgr = None;
+    let result = (|| {
+        program.init()?;
+        write_decrqss(program.screen_mut(), "m")?;
+        program.screen_mut().flush()?;
+        let mut keys = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                match event {
+                    Event::SettingReport(SettingReport::Sgr(report)) => {
+                        sgr = Some(report.style());
+                        break 'wait;
+                    }
+                    Event::SettingReport(SettingReport::Unrecognized) => break 'wait,
+                    Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
+                    _ => {}
+                }
+            }
+        }
+        for event in keys.into_iter().rev() {
+            program.unread_event(event);
+        }
+        Ok(())
+    })();
+    let finish = program.finish();
+    result.and(finish)?;
+    println!("Text attributes: {sgr:?}");
+    Ok(())
+}
 ```
 
-`examples/examples/calculator.rs` uses this pattern for its origin requests.
+`SettingReport::Sgr` holds an `ansi::sgr::Sgr` value.
+Its `params` field contains semicolon-separated groups of colon-separated `u16` values.
+Omitted values become zero.
+The `style()` helper applies these parameters to the default `Style`.
+Unknown parameters remain in `params` and leave the style unchanged.
+
+Other settings arrive as `SettingReport::Raw`, with the complete CSI body.
+A refusal arrives as `SettingReport::Unrecognized` and identifies no setting.
+Send one DECRQSS at a time, or track request order to identify refusals.
+Keep current settings in application state alongside the capability record.
 
 ## Read a clipboard reply
 
@@ -308,134 +376,23 @@ deadline and terminal cleanup.
 It reports the byte and chunk counts, rather than clipboard contents.
 Add `-- --no-idle-timeout` to disable idle recovery in that example.
 
-## Extra queries in the capability batch
+## Compose application probes
 
-If you want your own query to share the Primary DA sentinel, pass its bytes as
-`extra`. uncurses writes them after the default capability queries and before the
-sentinel, so the same drain loop covers both the built-in replies and yours.
+A local probe owns query selection and returns its own record.
+Write it beside core and domain probes, then flush once.
+Use typed core events and ANSI helpers to implement the protocol.
+The [Custom probes guide]({{< relref "custom-probes.md" >}}) contains a complete local module.
+Run `cargo run --example probe_batch` for the executable counterpart.
+Add `-- --replay` to use deterministic replies with an in-memory writer.
 
-Replace the empty `MY_EXTRA_QUERY` placeholder with your query bytes.
-Handle its reply in the loop alongside `caps.record(&event)`.
+## Query through a writer
 
-```rust
-use std::time::{Duration, Instant};
+Core, Glyph, and application probes accept any `std::io::Write`.
+Use an `EventSource` to decode replies when your application owns terminal setup.
+The [`ansi` module](/api/uncurses/ansi/index.html) supplies named request constants and protocol writers.
+Append DA1 after the selected queries when you want that collection boundary.
+Flush the writer and use an application deadline.
 
-use uncurses::program::{Probe, Program};
-
-const MY_EXTRA_QUERY: &[u8] = b"";
-
-fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
-        let probe = Probe {
-            eaw_width: false,
-            ..Probe::default()
-        };
-        let mut caps = probe.query_capabilities(&mut program, MY_EXTRA_QUERY)?;
-
-        let deadline = Instant::now() + Duration::from_millis(300);
-        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(timeout))? {
-                break;
-            }
-            while let Some(event) = program.try_read_event()? {
-                // Handle your extra query's reply here.
-                if caps.record(&event) {
-                    break 'wait;
-                }
-            }
-        }
-
-        program.apply_capabilities(&probe, &caps)?;
-        Ok(())
-    })();
-
-    let finish = program.finish();
-    result.and(finish)
-}
-```
-
-## Asking for a current setting
-
-The queries above ask what a terminal can do. DECRQSS asks what it is doing
-right now: the active text attributes, the current cursor style. That makes it a
-different kind of question, so it sits outside the default capability set and you
-send it as an extra query.
-
-```rust
-use std::time::{Duration, Instant};
-
-use uncurses::ansi::status::write_decrqss;
-use uncurses::event::{Event, SettingReport};
-use uncurses::program::{Probe, Program};
-
-fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
-
-        let mut query = Vec::new();
-        write_decrqss(&mut query, "m")?; // "m" is SGR, the active text attributes
-        let probe = Probe {
-            eaw_width: false,
-            ..Probe::default()
-        };
-        let mut caps = probe.query_capabilities(&mut program, &query)?;
-
-        let mut sgr = None;
-        let deadline = Instant::now() + Duration::from_millis(300);
-        'wait: while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(timeout))? {
-                break;
-            }
-            while let Some(event) = program.try_read_event()? {
-                if caps.record(&event) {
-                    break 'wait;
-                }
-                match event {
-                    Event::SettingReport(SettingReport::Sgr(report)) => {
-                        sgr = Some(report.style())
-                    }
-                    Event::SettingReport(SettingReport::Unrecognized) => sgr = None,
-                    _ => {}
-                }
-            }
-        }
-
-        program.apply_capabilities(&probe, &caps)?;
-        let _ = sgr;
-        Ok(())
-    })();
-
-    let finish = program.finish();
-    result.and(finish)
-}
-```
-
-`SettingReport::Sgr` holds an `ansi::sgr::Sgr` value. Its `params` field contains
-semicolon-separated groups of colon-separated `u16` values. Omitted values
-become zero. The `style()` helper applies these parameters to the default
-`Style`. Unknown parameters remain in `params` and do not change the style.
-The `sgr_report` example shows the conversion without a terminal:
-`cargo run --example sgr_report`.
-
-The other typed setting reply is `SettingReport::CursorStyle`.
-Other settings arrive as `SettingReport::Raw`, with the complete CSI body.
-A refusal arrives as `SettingReport::Unrecognized` and identifies no setting.
-Send one DECRQSS at a time, or track request order to identify refusals.
-Keep current settings in your application state alongside the capability record.
-
-## Asking without a Program
-
-Without `Program`, a request is just bytes you write to the terminal, and the
-reply comes back through an `EventSource`. The
-[`ansi`](/api/uncurses/ansi/index.html) module has named constants for common
-requests, but any escape you write works the same way. Send Primary DA last if
-you want a terminator, and use a deadline for terminals that do not answer.
-
-The `query` example (`cargo run --example query`) shows this raw-byte pattern.
-The `gradient` example shows the usual app pattern: call
-`probe.query_capabilities(&mut program, &[])?`, pass each event in the normal
-loop to the record, and apply the record when the batch completes. The
-`async_screen` example shows the same pattern in a `tokio::select!` loop.
+The `query` example shows direct requests and typed replies.
+The `gradient` example applies color evidence through `Program`.
+The `async_screen` example collects replies in a `tokio::select!` loop.

@@ -138,7 +138,8 @@ the idle timeout. Its display includes the completion flag.
 
 Bracketed paste is enabled by default. To start without it, pass
 `ProgramOptions { bracketed_paste: false, ..ProgramOptions::default() }` to
-`program.init_with`. At runtime, toggle it with
+`Program::with_options(terminal, options)`, then call `program.init()`.
+At runtime, toggle it with
 `program.enable_bracketed_paste()` and `program.disable_bracketed_paste()`. With
 it off, pasted text comes through as ordinary key events instead.
 
