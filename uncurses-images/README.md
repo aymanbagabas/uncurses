@@ -42,7 +42,8 @@ true color. Kitty versions from 0.28 and known Ghostty and Rio identities
 support the placeholder protocol before feature queries were added. It selects
 symbols otherwise.
 `PlaceholderImages::from_capabilities(&caps)` forwards image commands through
-tmux. In GNU Screen, the probe selects symbols.
+tmux and keeps complete coordinates in each cell for pane overlays. In GNU
+Screen, the probe selects symbols.
 
 On an indexed color profile, symbols use Floyd-Steinberg dithering in Oklab.
 Set `ImageOptions::dither` to `false` to turn it off.

@@ -240,11 +240,15 @@ impl PlaceholderImages {
     ///
     /// A placeholder cell that continues the cell on its left omits its
     /// diacritics on the wire. The terminal infers them from that neighbor.
+    /// In tmux, cells keep their coordinates so pane overlays can clip them.
     /// Only cells of recorded images change. The desired screen keeps the
     /// complete cells after the call, also after an error. Use this in place
     /// of [`Screen::render`].
     pub fn render<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
         self.resume(screen)?;
+        if self.tmux {
+            return screen.render();
+        }
         let originals = self.compress(screen);
         let result = screen.render();
         for (position, cell) in originals {
@@ -645,6 +649,25 @@ mod tests {
         let commands = [image.upload(), &image.delete()].concat();
         assert_eq!(out, kitty::wrap_tmux(&commands).unwrap());
         assert!(out.starts_with(b"\x1bPtmux;\x1b\x1b_G"));
+    }
+
+    #[test]
+    fn tmux_render_keeps_coordinates_for_downstream_overlays() {
+        let env = uncurses::terminal::EnvList::from_pairs([("TMUX", "session")]);
+        let caps = crate::Probe::new(&env, uncurses::terminal::Winsize::default())
+            .query_capabilities(&mut Vec::new(), false)
+            .unwrap();
+        let mut images = PlaceholderImages::from_capabilities(&caps);
+        let image = placeholder(5, (3, 1)).unwrap();
+        let mut screen = screen();
+        images.upload(&mut Vec::new(), &image).unwrap();
+        image.cells().draw(&mut screen, (1, 1).into());
+        images.render(&mut screen).unwrap();
+
+        let expected = (0..3)
+            .map(|x| image.cells().cell((x, 0).into()).unwrap().content())
+            .collect::<String>();
+        assert!(String::from_utf8_lossy(screen.writer()).contains(&expected));
     }
 
     #[test]
