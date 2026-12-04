@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 
-use uncurses::ansi::ctrl::{REQUEST_PRIMARY_DA, REQUEST_XTVERSION};
+use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
+use uncurses::ansi::graphics::KITTY_PLACEHOLDER_DIACRITICS;
 use uncurses::ansi::passthrough::write_tmux_passthrough;
 use uncurses::ansi::winop::{
     REQUEST_CELL_PIXEL_SIZE, REQUEST_WINDOW_PIXEL_SIZE, op, write_window_op,
@@ -15,8 +16,6 @@ use crate::options::DEFAULT_CELL_PIXELS;
 /// The Kitty graphics query. Its image id identifies the reply.
 const KITTY_QUERY: &[u8] = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
 const KITTY_QUERY_ID: &str = "31";
-const KITTY_PLACEHOLDER_QUERY: &[u8] = b"\x1b_Ga=q,i=32,e=T,U=1;AAAA\x1b\\";
-const KITTY_PLACEHOLDER_QUERY_ID: &str = "32";
 
 /// Selected image queries.
 ///
@@ -30,14 +29,11 @@ pub struct Probe {
     /// In tmux, the query passes through to the outer terminal. Enable
     /// `allow-passthrough` in tmux. GNU Screen uses symbol output.
     pub kitty_graphics: bool,
-    /// Send a Kitty feature query for Unicode placeholder support.
-    pub kitty_placeholders: bool,
     /// Request the cell size, and the window size in pixels and in cells.
     pub cell_pixels: bool,
     apple_terminal: bool,
     tmux: bool,
     screen: bool,
-    legacy_placeholders: bool,
     size: Winsize,
 }
 
@@ -57,27 +53,19 @@ impl Probe {
         let term = env.get("TERM").unwrap_or_default();
         let tmux = set("TMUX") || term.starts_with("tmux");
         let screen = !tmux && (set("STY") || term.starts_with("screen"));
-        let term_program = env.get("TERM_PROGRAM").unwrap_or_default();
-        let legacy_placeholders = !screen
-            && (matches!(term.as_str(), "xterm-ghostty" | "xterm-rio" | "rio")
-                || ["Ghostty", "Rio"]
-                    .iter()
-                    .any(|name| term_program.eq_ignore_ascii_case(name)));
         Self {
             kitty_graphics: true,
-            kitty_placeholders: true,
             cell_pixels: true,
             apple_terminal: is_apple_terminal(env),
             tmux,
             screen,
-            legacy_placeholders,
             size,
         }
     }
 
     /// Write the selected queries and return capabilities with the initial cell size estimate.
     ///
-    /// The order is the Kitty graphics queries and terminal version request,
+    /// The order is the Kitty graphics query,
     /// then the cell size, window pixel size, and window cell size requests.
     /// Apple Terminal gets no Kitty query because it mishandles APC strings.
     /// If `terminator` is `true`, append one Primary DA request.
@@ -96,16 +84,8 @@ impl Probe {
         if self.kitty_graphics && !self.apple_terminal && !self.screen {
             if self.tmux {
                 write_tmux_passthrough(writer, KITTY_QUERY)?;
-                if self.kitty_placeholders {
-                    write_tmux_passthrough(writer, KITTY_PLACEHOLDER_QUERY)?;
-                }
-                write_tmux_passthrough(writer, REQUEST_XTVERSION)?;
             } else {
                 writer.write_all(KITTY_QUERY)?;
-                if self.kitty_placeholders {
-                    writer.write_all(KITTY_PLACEHOLDER_QUERY)?;
-                }
-                writer.write_all(REQUEST_XTVERSION)?;
             }
         }
         if self.cell_pixels {
@@ -118,8 +98,6 @@ impl Probe {
         }
         let mut caps = Capabilities {
             tmux: self.tmux,
-            legacy_placeholders: self.legacy_placeholders,
-            allow_kitty_version: !self.screen && !self.apple_terminal,
             ..Capabilities::default()
         };
         caps.record(&Event::Resize(self.size));
@@ -144,9 +122,6 @@ pub enum Protocol {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
     kitty_graphics: bool,
-    kitty_placeholders: Option<bool>,
-    legacy_placeholders: bool,
-    allow_kitty_version: bool,
     cell_pixels: Option<Size>,
     window_pixels: Option<Size>,
     window_cells: Option<Size>,
@@ -157,7 +132,7 @@ pub struct Capabilities {
 impl Capabilities {
     /// Record a reply, including updates after the query deadline.
     ///
-    /// An `OK` reply to the Kitty graphics query confirms Kitty graphics. A
+    /// An `OK` reply to the Kitty graphics query confirms placeholder support. A
     /// nonzero cell size report replaces the cell size. Window size replies
     /// and [`Event::Resize`] update the window size in pixels and in cells.
     /// Other events leave this record unchanged.
@@ -170,26 +145,6 @@ impl Capabilities {
                         .any(|(key, value)| key == "i" && value == KITTY_QUERY_ID) =>
             {
                 self.kitty_graphics = true;
-            }
-            Event::KittyGraphics { options, payload }
-                if options
-                    .iter()
-                    .any(|(key, value)| key == "i" && value == KITTY_PLACEHOLDER_QUERY_ID)
-                    && options
-                        .iter()
-                        .any(|(key, value)| key == "e" && value == "T") =>
-            {
-                self.kitty_placeholders = Some(
-                    payload == b"OK"
-                        && options
-                            .iter()
-                            .any(|(key, value)| key == "U" && value == "1"),
-                );
-            }
-            Event::TerminalName(name) if self.allow_kitty_version => {
-                if let Some(supported) = Self::kitty_placeholder_version(name) {
-                    self.legacy_placeholders = supported;
-                }
             }
             Event::CellPixelSize(size) => self.cell_pixels = nonzero(*size).or(self.cell_pixels),
             Event::WindowPixelSize(size) => self.window_pixels = nonzero(*size),
@@ -210,29 +165,21 @@ impl Capabilities {
         self.kitty_graphics
     }
 
-    /// Select an image output for the screen's color profile.
+    /// Select an image output for the color profile and destination size in cells.
     ///
-    /// Kitty placeholders need confirmed graphics and placeholder support,
-    /// plus true color. Symbols are selected otherwise.
-    /// Known terminal identities and Kitty versions support placeholders
-    /// without a feature reply.
-    pub fn protocol(&self, profile: Profile) -> Protocol {
+    /// A successful Kitty graphics reply selects placeholders with true color.
+    /// Each axis must fit the placeholder diacritic table (297 cells).
+    /// Symbols are selected otherwise. The caller's color profile stays unchanged.
+    pub fn protocol(&self, profile: Profile, size: Size) -> Protocol {
         if self.kitty_graphics
-            && self.kitty_placeholders.unwrap_or(self.legacy_placeholders)
             && profile == Profile::TrueColor
+            && usize::from(size.width) <= KITTY_PLACEHOLDER_DIACRITICS.len()
+            && usize::from(size.height) <= KITTY_PLACEHOLDER_DIACRITICS.len()
         {
             Protocol::KittyPlaceholders
         } else {
             Protocol::Symbols
         }
-    }
-
-    fn kitty_placeholder_version(name: &str) -> Option<bool> {
-        let version = name.strip_prefix("kitty(")?.strip_suffix(')')?;
-        let mut parts = version.split('.');
-        let major = parts.next()?.parse::<u32>().ok()?;
-        let minor = parts.next()?.parse::<u32>().ok()?;
-        Some((major, minor) >= (0, 28))
     }
 
     /// The cell size in pixels.
@@ -257,7 +204,7 @@ impl Capabilities {
     }
 
     /// Whether the probe ran inside tmux.
-    pub fn tmux(&self) -> bool {
+    pub(crate) fn tmux(&self) -> bool {
         self.tmux
     }
 }
@@ -305,26 +252,10 @@ mod tests {
     fn queries_follow_the_environment() {
         let kitty = KITTY_QUERY.to_vec();
         let cell = b"\x1b[16t\x1b[14t\x1b[18t".to_vec();
-        assert_eq!(
-            written(&[], false),
-            [
-                &kitty[..],
-                KITTY_PLACEHOLDER_QUERY,
-                REQUEST_XTVERSION,
-                &cell
-            ]
-            .concat()
-        );
+        assert_eq!(written(&[], false), [&kitty[..], &cell].concat());
         assert_eq!(
             written(&[], true),
-            [
-                &kitty[..],
-                KITTY_PLACEHOLDER_QUERY,
-                REQUEST_XTVERSION,
-                &cell,
-                REQUEST_PRIMARY_DA
-            ]
-            .concat()
+            [&kitty[..], &cell, REQUEST_PRIMARY_DA].concat()
         );
         for env in [
             [("TERM_PROGRAM", "Apple_Terminal")],
@@ -335,8 +266,6 @@ mod tests {
         }
         let tmux = [
             &b"\x1bPtmux;\x1b\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\x1b\\\x1b\\"[..],
-            &b"\x1bPtmux;\x1b\x1b_Ga=q,i=32,e=T,U=1;AAAA\x1b\x1b\\\x1b\\"[..],
-            &b"\x1bPtmux;\x1b\x1b[>q\x1b\\"[..],
             &cell,
         ]
         .concat();
@@ -360,10 +289,9 @@ mod tests {
         assert_eq!(writer.bytes, REQUEST_PRIMARY_DA);
 
         probe.kitty_graphics = true;
-        probe.kitty_placeholders = false;
         writer.bytes.clear();
         probe.query_capabilities(&mut writer, false).unwrap();
-        assert_eq!(writer.bytes, [KITTY_QUERY, REQUEST_XTVERSION].concat());
+        assert_eq!(writer.bytes, KITTY_QUERY);
     }
 
     #[test]
@@ -387,7 +315,10 @@ mod tests {
         caps.record(&reply("31", b"EINVAL:unsupported format"));
         caps.record(&Event::CellPixelSize(Size::new(0, 16)));
         assert!(!caps.kitty_graphics());
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
+        assert_eq!(
+            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
+            Protocol::Symbols
+        );
         assert_eq!(caps.cell_pixels(), Size::new(8, 20));
 
         caps.record(&Event::WindowPixelSize(Size::new(800, 480)));
@@ -405,20 +336,15 @@ mod tests {
         assert_eq!(caps.cell_pixels(), Size::new(12, 24));
 
         caps.record(&reply("31", b"OK"));
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::KittyGraphics {
-            options: vec![
-                ("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into()),
-                ("e".into(), "T".into()),
-                ("U".into(), "1".into()),
-            ],
-            payload: b"OK".to_vec(),
-        });
+        assert_eq!(
+            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
+            Protocol::KittyPlaceholders
+        );
         caps.record(&Event::CellPixelSize(Size::new(8, 16)));
         caps.record(&Event::CellPixelSize(Size::new(10, 20)));
         assert!(caps.kitty_graphics());
         assert_eq!(
-            caps.protocol(Profile::TrueColor),
+            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
             Protocol::KittyPlaceholders
         );
         assert_eq!(caps.cell_pixels(), Size::new(10, 20));
@@ -427,102 +353,31 @@ mod tests {
     #[test]
     fn protocol_uses_a_confirmed_kitty_reply_and_true_color() {
         let mut caps = Capabilities::default();
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
+        assert_eq!(
+            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
+            Protocol::Symbols
+        );
         assert_eq!(caps.cell_pixels(), Size::new(8, 16));
 
         caps.record(&Event::KittyGraphics {
             options: vec![("i".into(), KITTY_QUERY_ID.into())],
             payload: b"OK".to_vec(),
         });
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::KittyGraphics {
-            options: vec![
-                ("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into()),
-                ("e".into(), "T".into()),
-            ],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::KittyGraphics {
-            options: vec![
-                ("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into()),
-                ("e".into(), "T".into()),
-                ("U".into(), "1".into()),
-            ],
-            payload: b"OK".to_vec(),
-        });
         assert_eq!(
-            caps.protocol(Profile::TrueColor),
+            caps.protocol(Profile::TrueColor, Size::new(297, 297)),
             Protocol::KittyPlaceholders
         );
+        for size in [Size::new(298, 1), Size::new(1, 298)] {
+            assert_eq!(caps.protocol(Profile::TrueColor, size), Protocol::Symbols);
+        }
         for profile in [
             Profile::Disabled,
             Profile::Ascii,
             Profile::Ansi,
             Profile::Ansi256,
         ] {
-            assert_eq!(caps.protocol(profile), Protocol::Symbols);
+            assert_eq!(caps.protocol(profile, Size::new(1, 1)), Protocol::Symbols);
         }
-    }
-
-    #[test]
-    fn kitty_version_controls_legacy_placeholder_support() {
-        let env = EnvList::from_pairs([("TERM", "xterm-kitty")]);
-        let probe = Probe::new(&env, Winsize::default());
-        let mut caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
-        caps.record(&Event::KittyGraphics {
-            options: vec![("i".into(), KITTY_QUERY_ID.into())],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::TerminalName("kitty(0.27.1)".into()));
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::TerminalName("kitty(0.28.0)".into()));
-        assert_eq!(
-            caps.protocol(Profile::TrueColor),
-            Protocol::KittyPlaceholders
-        );
-        caps.record(&Event::KittyGraphics {
-            options: vec![("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into())],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(
-            caps.protocol(Profile::TrueColor),
-            Protocol::KittyPlaceholders
-        );
-        caps.record(&Event::KittyGraphics {
-            options: vec![
-                ("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into()),
-                ("e".into(), "T".into()),
-            ],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-        caps.record(&Event::TerminalName("kitty(0.49.2)".into()));
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
-
-        for (key, value) in [("TERM", "xterm-ghostty"), ("TERM_PROGRAM", "Rio")] {
-            let env = EnvList::from_pairs([(key, value)]);
-            let probe = Probe::new(&env, Winsize::default());
-            let mut caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
-            caps.record(&Event::KittyGraphics {
-                options: vec![("i".into(), KITTY_QUERY_ID.into())],
-                payload: b"OK".to_vec(),
-            });
-            assert_eq!(
-                caps.protocol(Profile::TrueColor),
-                Protocol::KittyPlaceholders
-            );
-        }
-
-        let env = EnvList::from_pairs([("TERM", "screen-256color"), ("TERM_PROGRAM", "kitty")]);
-        let probe = Probe::new(&env, Winsize::default());
-        let mut caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
-        caps.record(&Event::KittyGraphics {
-            options: vec![("i".into(), KITTY_QUERY_ID.into())],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
     }
 
     #[test]

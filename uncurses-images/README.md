@@ -36,11 +36,11 @@ Cell size reports take priority. Otherwise, the record divides window pixels
 by window cells, with the latest resize estimate as a fallback. If no size is
 known, it uses 8 by 16 pixels.
 
-`Capabilities::protocol(screen.color_profile())` selects Kitty placeholders
-when the Kitty graphics and placeholder queries succeed and the screen uses
-true color. Kitty versions from 0.28 and known Ghostty and Rio identities
-support the placeholder protocol before feature queries were added. It selects
-symbols otherwise.
+`Capabilities::protocol(screen.color_profile(), size)` selects Kitty placeholders
+when the Kitty graphics query succeeds and the screen uses true color.
+The destination size in cells must fit the diacritic table: 297 rows and
+297 columns. Larger destinations use symbols. The screen's color profile
+stays unchanged.
 `PlaceholderImages::from_capabilities(&caps)` forwards image commands through
 tmux and keeps complete coordinates in each cell for pane overlays. In GNU
 Screen, the probe selects symbols.

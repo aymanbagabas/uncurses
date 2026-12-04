@@ -212,7 +212,7 @@ fn paint<W: Write>(
     if !state.shown {
         images.remove(screen, IMAGE_ID)?;
         screen.set_str((x, 2), "Automatic: removed", Style::EMPTY);
-    } else if caps.protocol(screen.color_profile()) == Protocol::KittyPlaceholders {
+    } else if caps.protocol(screen.color_profile(), BLOCK) == Protocol::KittyPlaceholders {
         screen.set_str((x, 2), "Automatic: Kitty", Style::EMPTY);
         if state.prepared.is_none() || !images.contains(IMAGE_ID) {
             let image = source.kitty_placeholder(
@@ -372,14 +372,6 @@ mod tests {
 
         caps.record(&Event::KittyGraphics {
             options: vec![("i".into(), "31".into())],
-            payload: b"OK".to_vec(),
-        });
-        caps.record(&Event::KittyGraphics {
-            options: vec![
-                ("i".into(), "32".into()),
-                ("e".into(), "T".into()),
-                ("U".into(), "1".into()),
-            ],
             payload: b"OK".to_vec(),
         });
         screen.writer_mut().clear();
