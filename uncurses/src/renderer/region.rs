@@ -253,11 +253,13 @@ impl RegionState {
         }
     }
 
-    /// Return the order in which the regions draw. A region draws before
-    /// each region whose cells are in its area. Regions that cover each
-    /// other in turn keep the scan order.
+    /// Return the order in which the dirty regions draw. A region draws
+    /// before each region whose cells are in its area. Regions that cover
+    /// each other in turn keep the scan order.
     fn draw_order(&self) -> Vec<usize> {
-        let mut left: Vec<usize> = (0..self.frame.len()).collect();
+        let mut left: Vec<usize> = (0..self.frame.len())
+            .filter(|&index| self.frame[index].dirty)
+            .collect();
         let mut order = Vec::with_capacity(left.len());
         while !left.is_empty() {
             let pick = left
@@ -332,7 +334,7 @@ impl Renderer {
             // A clear can erase the text in its area.
             let columns = usize::from(old.origin.x)..usize::from(old.columns().end.min(width));
             for y in old.rows().take_while(|&y| y < height) {
-                self.put_uncovered(out, new_buf, y, columns.clone())?;
+                self.put_uncovered(out, new_buf, y, columns.clone(), None)?;
             }
         }
         self.regions.drawn = kept;
@@ -353,9 +355,6 @@ impl Renderer {
 
         for index in self.regions.draw_order() {
             let area = &self.regions.frame[index];
-            if !area.dirty {
-                continue;
-            }
             let region = area.region.clone();
             let ctx = DrawContext {
                 origin: area.origin,
@@ -382,7 +381,7 @@ impl Renderer {
                 let (rows, columns) = (area.rows(), area.columns());
                 let columns = usize::from(columns.start)..usize::from(columns.end);
                 for y in rows {
-                    self.put_uncovered(out, new_buf, y, columns.clone())?;
+                    self.put_uncovered(out, new_buf, y, columns.clone(), None)?;
                 }
             }
         }
@@ -424,12 +423,17 @@ impl Renderer {
     /// covers. Each run starts from an absolute move, so text right of a
     /// region keeps the column that the payload leaves free. A run ends
     /// after each cluster of uncertain width.
+    ///
+    /// With `shown`, the row that the terminal shows, a covered cell is
+    /// also written, as a blank, unless `shown` holds the same cell. This
+    /// erases old text under a new payload and keeps a payload that stays.
     pub(in crate::renderer) fn put_uncovered(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
         y: u16,
         columns: Range<usize>,
+        shown: Option<&[Cell]>,
     ) -> io::Result<()> {
         let Some(line) = new_buf.line(y) else {
             return Ok(());
@@ -440,6 +444,7 @@ impl Renderer {
         }
         let covered = |state: &RegionState, x: usize| {
             state.covers(&line[x], Position::new(x as u16, y)).is_some()
+                && shown.is_none_or(|shown| shown.get(x) == Some(&line[x]))
         };
         let mut x = cluster_start(line, columns.start);
         while x < end {
@@ -742,6 +747,37 @@ mod tests {
         let out = frame(&mut screen);
         let clear = out.find("<clear 4>").expect(&out);
         assert!(out[clear..].starts_with("<clear 4>\x1b[3Cef"), "{out:?}");
+    }
+
+    #[test]
+    fn blanks_old_text_under_a_new_region_past_an_uncertain_cluster() {
+        let mut screen = new_screen(8, 2);
+        screen.set_str((0, 0), "abcdefgh", crate::style::Style::default());
+        screen.set_cell((0, 0), &Cell::new("\u{2764}\u{fe0f}", 1));
+        frame(&mut screen);
+
+        // The row ends in a placement cell, so the repaint cannot erase it.
+        screen.set_str((1, 0), "X", crate::style::Style::default());
+        screen.place(Position::new(4, 0), Probe::new(1, 4, 1));
+        screen.set_cell((6, 0), &Cell::new("Z", 1));
+        let out = frame(&mut screen);
+        assert!(out.contains("Xcd  Z "), "{out:?}");
+    }
+
+    #[test]
+    fn keeps_a_payload_out_of_a_repaint_past_an_uncertain_cluster() {
+        let mut screen = new_screen(8, 2);
+        screen.set_str((0, 0), "abcdefgh", crate::style::Style::default());
+        screen.set_cell((0, 0), &Cell::new("\u{2764}\u{fe0f}", 1));
+        screen.place(Position::new(4, 0), Probe::new(1, 2, 1));
+        frame(&mut screen);
+
+        // The repaint skips the payload, so no text lands in it before its
+        // clear.
+        screen.set_str((1, 0), "X", crate::style::Style::default());
+        screen.set_str((6, 0), "GH", crate::style::Style::default());
+        let out = frame(&mut screen);
+        assert!(out.contains("Xcd\x1b[1;7HGH"), "{out:?}");
     }
 
     #[test]

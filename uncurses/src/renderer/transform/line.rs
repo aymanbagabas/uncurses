@@ -136,7 +136,7 @@ impl Renderer {
                 self.move_to(out, new_buf, y, first as u16)?;
                 self.put_range(out, new_buf, cur_slice, new_line, y, first, bail - 1)?;
             }
-            self.repaint_tail(out, new_buf, new_line, y, bail)?;
+            self.repaint_tail(out, new_buf, cur_slice, new_line, y, bail)?;
             return Ok(Some(first));
         }
 
