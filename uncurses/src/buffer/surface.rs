@@ -339,10 +339,10 @@ pub trait SurfaceMut: Surface {
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 let mut cell = Cell::BLANK;
-                cell.set_placement(Some(crate::region::Placement::new(
+                cell.set_placement(crate::region::Placement::new(
                     region.clone(),
                     Position::new(x - at.x, y - at.y),
-                )));
+                ));
                 self.set_cell(Position::new(x, y), &cell);
             }
         }
