@@ -51,23 +51,17 @@ impl Renderer {
     /// # Errors
     ///
     /// Returns the first error from a [`Region`](crate::region::Region)
-    /// payload. The frame is complete, and the region that failed shows
-    /// blanks. The next render draws it again.
+    /// callback. The frame is complete without the bytes of that call.
     ///
     /// # Usage notes
     ///
     /// No output is produced when the dimensions match, the buffer has
-    /// no touched rows, a force-clear is not pending, and no region payload
-    /// failed in the last frame.
+    /// no touched rows, and a force-clear is not pending.
     pub fn render(&mut self, out: &mut Vec<u8>, new_buf: &mut RenderBuffer) -> io::Result<()> {
         let width = new_buf.width();
         let height = new_buf.height();
 
-        if !self.force_clear
-            && !new_buf.has_changes()
-            && !self.size_changed(width, height)
-            && !self.regions.retry
-        {
+        if !self.force_clear && !new_buf.has_changes() && !self.size_changed(width, height) {
             return Ok(());
         }
 

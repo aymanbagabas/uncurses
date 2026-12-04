@@ -28,13 +28,12 @@
 //!   text. It writes text that overlaps the region's area after the payload.
 //!   [`DrawContext::complete`] tells the payload when text covers part of
 //!   the area.
-//! - An error from `draw` or `clear` drops that call's bytes. The region
-//!   shows blanks, the frame completes, and
-//!   [`Screen::render`](crate::screen::Screen::render) returns the error.
-//!   After a `clear` error, the old payload can stay on the screen. The
-//!   next `render` calls `clear` again, and the region draws after that
-//!   `clear` succeeds. After a `draw` error, the next `render` calls `draw`
-//!   again. These retries happen even when no cell changes.
+//! - An error from `draw` or `clear` drops the bytes of that call. The
+//!   renderer keeps the first error, writes the rest of the frame, and
+//!   counts the region as drawn or cleared.
+//!   [`Screen::render`](crate::screen::Screen::render) returns the error
+//!   after it flushes the frame. To draw the region again, call
+//!   [`Screen::invalidate`](crate::screen::Screen::invalidate).
 //! - The renderer redraws rows instead of scrolling them while a region is
 //!   on the screen.
 //!
