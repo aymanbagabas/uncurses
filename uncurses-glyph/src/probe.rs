@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
 use uncurses::ansi::glyph::REQUEST_GLYPH_SUPPORT;
 use uncurses::event::{Event, GlyphReply, GlyphSupport};
-use uncurses::terminal::Env;
+use uncurses::terminal::{Env, is_apple_terminal};
 
 /// Selected Glyph Protocol queries.
 ///
@@ -24,7 +24,7 @@ impl Probe {
     pub fn new(env: &dyn Env) -> Self {
         Self {
             support: true,
-            apple_terminal: env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"),
+            apple_terminal: is_apple_terminal(env),
         }
     }
 
