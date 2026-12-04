@@ -37,7 +37,7 @@
 //! ```
 
 use super::Color;
-use crate::terminal::{Env, ProcessEnv};
+use crate::terminal::{Env, ProcessEnv, is_apple_terminal};
 
 /// Terminal color capability profile.
 ///
@@ -263,7 +263,7 @@ fn colorterm_says_truecolor(env: &dyn Env) -> bool {
 }
 
 fn apple_terminal_supports_truecolor(env: &dyn Env) -> bool {
-    if env.get("TERM_PROGRAM").as_deref() != Some("Apple_Terminal") {
+    if !is_apple_terminal(env) {
         return false;
     }
     env.get("TERM_PROGRAM_VERSION")
