@@ -3,10 +3,10 @@
 //! Run with `cargo run -p examples --example session_state`.
 //! Press `e` to enable keyboard enhancements and paste, `d` to disable them,
 //! `b` to switch buffers, `r` to request reports, and `q` to exit.
-//! The probe selects resize, Backarrow, and Kitty keyboard queries. The screen
+//! The probe selects resize, Backarrow, Sixel, and Kitty keyboard queries. The screen
 //! also shows the mode queries sent and support reported by Primary DA.
 
-use std::io;
+use std::io::{self, Write};
 
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
@@ -14,24 +14,21 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
-use uncurses::terminal::{TtyInput, TtyOutput};
+use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
-    program.init_with(ProgramOptions {
-        bracketed_paste: true,
-        ..ProgramOptions::new()
-    })?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.autoresize()?;
-    let probe = Probe {
-        modes: vec![Mode::IN_BAND_RESIZE, Mode::BACKARROW_KEY],
-        kitty_keyboard: true,
-        grapheme_clusters: true,
-        in_band_resize: true,
-        synchronized_output: true,
-        ..Probe::new()
-    };
+    let mut probe = Probe::new(program.env());
+    probe.modes = vec![
+        Mode::IN_BAND_RESIZE,
+        Mode::BACKARROW_KEY,
+        Mode::SIXEL_DISPLAY,
+        Mode::SIXEL_CURSOR_RIGHT,
+    ];
+    probe.kitty_keyboard = true;
     let mut reports = Capabilities::default();
     let mut waiting_for_reports = false;
     loop {
@@ -55,8 +52,13 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 reports.mode(Mode::BACKARROW_KEY)
             ),
             format!(
-                "DA1 reports Sixel: {}, clipboard write: {}",
-                reports.sixel(),
+                "reported Sixel display: {:?}, cursor right: {:?}",
+                reports.mode(Mode::SIXEL_DISPLAY),
+                reports.mode(Mode::SIXEL_CURSOR_RIGHT)
+            ),
+            format!(
+                "DA1: {:?}, clipboard write: {}",
+                reports.primary_device_attributes(),
                 reports.clipboard_write()
             ),
             if waiting_for_reports {
@@ -72,9 +74,10 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
         }
         screen.render()?;
         let event = program.read_event()?;
-        if reports.record(&event) {
+        reports.record(&event);
+        if waiting_for_reports && matches!(event, Event::PrimaryDeviceAttributes(_)) {
             waiting_for_reports = false;
-            program.apply_capabilities(&probe, &reports)?;
+            program.apply_defaults(&reports)?;
         }
         match event {
             Event::KeyPress(Key {
@@ -120,7 +123,8 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 ..
             }) => {
                 if !waiting_for_reports {
-                    reports = probe.query_capabilities(program, &[])?;
+                    reports = probe.query_capabilities(program.screen_mut(), true)?;
+                    program.screen_mut().flush()?;
                     waiting_for_reports = true;
                 }
             }
@@ -131,7 +135,16 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let mut program = Program::open()?;
+    let mut program = Program::with_options(
+        Terminal::open()?,
+        ProgramOptions {
+            bracketed_paste: true,
+            prefer_grapheme_clusters: true,
+            prefer_in_band_resize: true,
+            prefer_synchronized_output: true,
+            ..ProgramOptions::new()
+        },
+    )?;
     let result = run(&mut program);
     let cleanup = program.finish();
     result.and(cleanup)?;

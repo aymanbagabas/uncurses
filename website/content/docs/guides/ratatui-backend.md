@@ -46,9 +46,9 @@ fn run(_: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 gives you the terminal directly. There are `*_with_options` variants when you
 want to pass Ratatui `TerminalOptions` and uncurses `ProgramOptions`.
 `ProgramOptions` is re-exported from `uncurses_ratatui` and defined in
-`uncurses::program`. Its fields are `bracketed_paste`, `mouse`, and
-`legacy_keys`. Capability queries and the modes to adopt from their replies
-live on a separate `Probe`, also re-exported from `uncurses_ratatui`.
+`uncurses::program`. It selects bracketed paste, mouse input, and legacy keys.
+It also holds adoption preferences for grapheme clusters, in-band resize, and synchronized output.
+A separate `Probe` selects queries. `uncurses_ratatui` re-exports that type.
 
 ```rust
 use std::io;
@@ -115,11 +115,11 @@ other guides, including [mouse input]({{< relref "mouse-input.md" >}}),
 and [terminal queries]({{< relref "querying-the-terminal.md" >}}), work through the backend.
 
 {{< callout type="info" >}}
-`init` and `try_init` do not probe the terminal, and no replies are drained.
-Querying is opt-in with `probe.query_capabilities(backend.program_mut(), &[])?`,
-which returns a record. Pass each event to `caps.record(&ev)`, then call
-`backend.program_mut().apply_capabilities(&probe, &caps)?` when it returns
-`true`.
+Select queries on `Probe::new(backend.program().env())`.
+Write the probe through `backend.program_mut().screen_mut()`, then flush once.
+Pass identified replies to `caps.record(&ev)`.
+The application detects DA1 and owns the deadline.
+Apply the core record with `backend.program_mut().apply_defaults(&caps)?`.
 {{< /callout >}}
 
 ## Cursor reports
@@ -132,38 +132,49 @@ cursor report carries no
 request ID, so an earlier request that still waits for its reply gives the
 backend the wrong position.
 
-A width probe sends its own cursor request. Disable it for a bounded capability
-wait before `draw`, because a timeout can leave its reply pending.
-Query after you build the terminal:
+A selected width measurement sends its own cursor request.
+Use queries without cursor measurements for a bounded wait before `draw`.
+A timeout leaves cursor replies pending.
+This current-source fragment selects terminal-name discovery after terminal setup:
 
 ```rust
 use std::time::{Duration, Instant};
+use std::io::Write;
 
 use uncurses_ratatui::Probe;
+use uncurses::event::Event;
 
 let program = terminal.backend_mut().program_mut();
-let probe = Probe {
-    eaw_width: false,
-    ..Probe::default()
-};
-let mut caps = probe.query_capabilities(program, &[])?;
+let mut probe = Probe::new(program.env());
+probe.terminal_name = true;
+let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+program.screen_mut().flush()?;
+let mut keys = Vec::new();
 let deadline = Instant::now() + Duration::from_millis(300);
 'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
     if !program.poll_event(Some(remaining))? {
         break;
     }
     while let Some(event) = program.try_read_event()? {
-        if caps.record(&event) {
-            program.apply_capabilities(&probe, &caps)?;
-            break 'wait;
+        caps.record(&event);
+        match event {
+            Event::PrimaryDeviceAttributes(_) => break 'wait,
+            Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
+            _ => {}
         }
     }
 }
+for event in keys.into_iter().rev() {
+    program.unread_event(event);
+}
+program.apply_defaults(&caps)?;
 terminal.draw(|frame| frame.render_widget("ready", frame.area()))?;
 ```
 
 Apply the same rule to your own cursor requests: read each reply before the
 next `draw`. See `examples/examples/ratatui_inline.rs` for this order.
+Process other application events during collection, or retain them for the normal loop.
+Keep identified late replies recordable after the deadline.
 
 ## Async input
 

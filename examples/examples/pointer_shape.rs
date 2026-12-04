@@ -23,7 +23,7 @@ use uncurses::event::{Event, Key};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const LINKS: [(&str, &str); 3] = [
@@ -57,13 +57,16 @@ impl Link {
 }
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
     // `MOTION` enables any-event tracking so we get hover moves with no button
     // held, which is what tells us when the pointer enters or leaves a link.
-    program.init_with(ProgramOptions {
-        mouse: Some(MouseTracking::MOTION),
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::MOTION),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

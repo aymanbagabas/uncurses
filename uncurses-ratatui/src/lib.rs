@@ -83,6 +83,14 @@
 //! With the `async` feature, use [`UncursesBackend::event_stream`] when an
 //! asynchronous loop is more convenient. It yields the same events.
 //!
+//! For discovery, create [`Probe::new`](Probe::new) from the program's
+//! environment and select each query. Write probes through the program's
+//! screen, then flush once. Route identified replies to each record.
+//! The application owns the deadline and detects the final DA1 reply.
+//! Apply the core record with [`Program::apply_defaults`](uncurses::program::Program::apply_defaults).
+//! Use queries without cursor measurements before a bounded startup wait:
+//! Ratatui also requests cursor reports during inline setup and resized draws.
+//!
 //! ## Manual setup
 //!
 //! The constructors are inert: they do not enter raw mode, choose a viewport,
@@ -91,11 +99,11 @@
 //! instead of stdio, or custom setup ordering.
 //!
 //! ```rust,ignore
-//! use uncurses_ratatui::{ProgramOptions, UncursesBackend};
+//! use uncurses_ratatui::UncursesBackend;
 //!
 //! fn main() -> std::io::Result<()> {
 //!     let mut backend = UncursesBackend::stdio()?;
-//!     backend.init_with(ProgramOptions::default())?;
+//!     backend.init()?;
 //!     // Build ratatui::Terminal with `backend`, then restore the backend
 //!     // when the session ends.
 //!     Ok(())

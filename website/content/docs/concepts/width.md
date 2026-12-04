@@ -109,9 +109,9 @@ wide primaries and their continuations for you.
 carries the same mode so it measures the way the terminal does. Keeping the two
 in step is the [program]({{< relref "program.md" >}})'s job:
 `enable_grapheme_clusters` emits the terminal mode and switches the screen's
-measurement together. `program.apply_capabilities(&probe, &caps)` also enables
-the mode when the record reports support and `Probe::grapheme_clusters` is
-`true`, its default. Set that field to `false` to keep per-code-point
+measurement together. `program.apply_defaults(&caps)` also enables
+the mode when the record reports support and `ProgramOptions::prefer_grapheme_clusters` is
+`true`, its default. Set that preference to `false` to keep per-code-point
 measurement. For raw measurement:
 
 ```rust
