@@ -170,12 +170,12 @@ impl Capabilities {
             Event::KittyGraphics { options, payload }
                 if options
                     .iter()
-                    .any(|(key, value)| key == "i" && value == KITTY_PLACEHOLDER_QUERY_ID) =>
-            {
-                self.kitty_placeholders = payload == b"OK"
+                    .any(|(key, value)| key == "i" && value == KITTY_PLACEHOLDER_QUERY_ID)
                     && options
                         .iter()
-                        .any(|(key, value)| key == "e" && value == "T")
+                        .any(|(key, value)| key == "e" && value == "T") =>
+            {
+                self.kitty_placeholders = payload == b"OK"
                     && options
                         .iter()
                         .any(|(key, value)| key == "U" && value == "1");
@@ -443,10 +443,22 @@ mod tests {
             options: vec![("i".into(), KITTY_QUERY_ID.into())],
             payload: b"OK".to_vec(),
         });
+        caps.record(&Event::KittyGraphics {
+            options: vec![("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into())],
+            payload: b"OK".to_vec(),
+        });
         assert_eq!(
             caps.protocol(Profile::TrueColor),
             Protocol::KittyPlaceholders
         );
+        caps.record(&Event::KittyGraphics {
+            options: vec![
+                ("i".into(), KITTY_PLACEHOLDER_QUERY_ID.into()),
+                ("e".into(), "T".into()),
+            ],
+            payload: b"OK".to_vec(),
+        });
+        assert_eq!(caps.protocol(Profile::TrueColor), Protocol::Symbols);
 
         let env = EnvList::from_pairs([("TERM", "screen-256color"), ("TERM_PROGRAM", "kitty")]);
         let probe = Probe::new(&env, Winsize::default());
