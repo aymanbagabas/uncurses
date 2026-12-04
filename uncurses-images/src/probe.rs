@@ -31,7 +31,7 @@ pub struct Probe {
     apple_terminal: bool,
     tmux: bool,
     screen: bool,
-    estimated_cell_pixels: Option<Size>,
+    size: Winsize,
 }
 
 impl Probe {
@@ -55,7 +55,7 @@ impl Probe {
             apple_terminal: is_apple_terminal(env),
             tmux,
             screen: !tmux && (set("STY") || term.starts_with("screen")),
-            estimated_cell_pixels: size.estimated_cell_pixel_size(),
+            size,
         }
     }
 
@@ -91,11 +91,12 @@ impl Probe {
         if terminator {
             writer.write_all(REQUEST_PRIMARY_DA)?;
         }
-        Ok(Capabilities {
+        let mut caps = Capabilities {
             tmux: self.tmux,
-            cell_pixels: self.estimated_cell_pixels,
             ..Capabilities::default()
-        })
+        };
+        caps.record(&Event::Resize(self.size));
+        Ok(caps)
     }
 }
 
@@ -107,6 +108,7 @@ impl Probe {
 pub struct Capabilities {
     kitty_graphics: bool,
     cell_pixels: Option<Size>,
+    estimated_cell_pixels: Option<Size>,
     window_pixels: Option<Size>,
     window_cells: Option<Size>,
     tmux: bool,
@@ -136,6 +138,7 @@ impl Capabilities {
                 // A resize without pixels makes the earlier pixel size stale.
                 self.window_pixels = nonzero(Size::new(size.xpixel, size.ypixel));
                 self.window_cells = nonzero(Size::new(size.col, size.row));
+                self.estimated_cell_pixels = size.estimated_cell_pixel_size();
             }
             _ => {}
         }
@@ -150,17 +153,22 @@ impl Capabilities {
 
     /// The cell size in pixels.
     ///
-    /// The latest cell size report replaces the initial window size estimate.
-    /// Without either, the window size in pixels divided by the window size
-    /// in cells gives the cell size. `None` means that neither source is known.
+    /// The latest cell size report takes priority. Otherwise, window reports
+    /// give the cell size, with the latest resize estimate as a fallback.
+    /// `None` means that no source is known.
     pub fn cell_pixels(&self) -> Option<Size> {
-        self.cell_pixels.or_else(|| {
-            let (pixels, cells) = (self.window_pixels?, self.window_cells?);
-            nonzero(Size::new(
-                pixels.width / cells.width,
-                pixels.height / cells.height,
-            ))
-        })
+        self.cell_pixels
+            .or_else(|| {
+                let (pixels, cells) = (self.window_pixels?, self.window_cells?);
+                Winsize {
+                    col: cells.width,
+                    row: cells.height,
+                    xpixel: pixels.width,
+                    ypixel: pixels.height,
+                }
+                .estimated_cell_pixel_size()
+            })
+            .or(self.estimated_cell_pixels)
     }
 
     /// Whether the probe ran inside tmux.
@@ -274,8 +282,19 @@ mod tests {
         assert!(!caps.kitty_graphics());
         assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
 
-        caps.record(&Event::Resize(Winsize::default()));
+        caps.record(&Event::WindowPixelSize(Size::new(800, 480)));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(10, 20)));
+        caps.record(&Event::WindowCellSize(Size::new(0, 0)));
         assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
+        caps.record(&Event::Resize(Winsize {
+            col: 100,
+            row: 30,
+            xpixel: 1200,
+            ypixel: 720,
+        }));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(12, 24)));
+        caps.record(&Event::WindowPixelSize(Size::new(0, 0)));
+        assert_eq!(caps.cell_pixels(), Some(Size::new(12, 24)));
 
         caps.record(&reply("31", b"OK"));
         caps.record(&Event::CellPixelSize(Size::new(8, 16)));

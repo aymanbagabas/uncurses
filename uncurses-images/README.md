@@ -24,9 +24,9 @@ the cell size in pixels, and the window size in pixels and in cells. Its
 `Capabilities` record starts with the cell size estimate from `size`.
 It follows the core probe pattern: write
 it after the core probe, append one Primary DA terminator, flush once, and pass
-each reply to its `Capabilities` record. Pass `Event::Resize` events too. When
-neither a cell size report nor an initial estimate exists, the record divides
-the window size in pixels by the window size in cells.
+each reply to its `Capabilities` record. Pass `Event::Resize` events too.
+Cell size reports take priority. Otherwise, the record divides window pixels
+by window cells, with the latest resize estimate as a fallback.
 
 In tmux, the Kitty query passes through to the outer terminal. GNU Screen gets
 no Kitty query, because it drops the underline color that carries the image ID
