@@ -67,23 +67,34 @@ mod cursor {
     }
 }
 
-fn record_reply(
-    event: &Event,
+fn record_replies(
+    events: &[Event],
     core: &mut Capabilities,
     extra: &mut cursor::Capabilities,
     width_requested: bool,
-    cursor_reports: &mut usize,
+    cursor_count: usize,
 ) {
-    if matches!(event, Event::CursorPosition { .. }) {
-        *cursor_reports += 1;
-        if width_requested && *cursor_reports == 1 {
-            core.record(event);
+    let complete = events
+        .iter()
+        .filter(|event| matches!(event, Event::CursorPosition { .. }))
+        .count()
+        == cursor_count;
+    let mut cursor_reports = 0;
+    for event in events {
+        if matches!(event, Event::CursorPosition { .. }) {
+            if !complete {
+                continue;
+            }
+            if width_requested && cursor_reports == 0 {
+                core.record(event);
+            } else {
+                extra.record(event);
+            }
+            cursor_reports += 1;
         } else {
+            core.record(event);
             extra.record(event);
         }
-    } else {
-        core.record(event);
-        extra.record(event);
     }
 }
 
@@ -102,8 +113,7 @@ fn replay() -> io::Result<()> {
         .windows(3)
         .filter(|s| *s == b"\x1b[c")
         .count();
-    let mut cursor_reports = 0;
-    for event in [
+    let events = [
         Event::CursorPosition {
             position: Position::new(2, 2),
             page: 0,
@@ -113,15 +123,12 @@ fn replay() -> io::Result<()> {
             page: 0,
         },
         Event::PrimaryDeviceAttributes(vec![Some(62)]),
-    ] {
-        record_reply(
-            &event,
-            &mut core,
-            &mut extra,
-            core_probe.eaw_width,
-            &mut cursor_reports,
-        );
-    }
+    ];
+    record_replies(&events, &mut core, &mut extra, core_probe.eaw_width, 2);
+    let cursor_reports = events
+        .iter()
+        .filter(|event| matches!(event, Event::CursorPosition { .. }))
+        .count();
     if terminators != 1
         || cursor_reports != 2
         || core.eaw_width() != Some(2)
@@ -147,6 +154,7 @@ fn query(program: &mut Program<Stdin, Stdout>) -> io::Result<(Capabilities, curs
     core_probe.eaw_width = program.screen().size().width >= 3;
     let mut extra_probe = cursor::Probe::new(program.env());
     extra_probe.position = true;
+    let cursor_count = usize::from(core_probe.eaw_width) + usize::from(extra_probe.position);
     let screen = program.screen_mut();
     let mut core = core_probe.query_capabilities(screen, false)?;
     let mut extra = extra_probe.query_capabilities(screen, true)?;
@@ -158,7 +166,7 @@ fn query(program: &mut Program<Stdin, Stdout>) -> io::Result<(Capabilities, curs
     }
     screen.flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);
-    let mut cursor_reports = 0;
+    let mut replies = Vec::new();
     let mut input = Vec::new();
     let result = (|| {
         'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -166,21 +174,29 @@ fn query(program: &mut Program<Stdin, Stdout>) -> io::Result<(Capabilities, curs
                 break;
             }
             while let Some(event) = program.try_read_event()? {
-                record_reply(
-                    &event,
-                    &mut core,
-                    &mut extra,
-                    core_probe.eaw_width,
-                    &mut cursor_reports,
-                );
-                match event {
-                    Event::PrimaryDeviceAttributes(_) => break 'wait,
-                    Event::KeyPress(ref key) if key.code == KeyCode::F(3) => {}
-                    Event::CursorPosition { .. } => {}
-                    _ => input.push(event),
+                match &event {
+                    Event::PrimaryDeviceAttributes(_) => {
+                        replies.push(event);
+                        break 'wait;
+                    }
+                    Event::KeyPress(key)
+                        if replies.len() < cursor_count && key.code == KeyCode::F(3) => {}
+                    Event::CursorPosition { .. } => replies.push(event),
+                    _ => {
+                        core.record(&event);
+                        extra.record(&event);
+                        input.push(event);
+                    }
                 }
             }
         }
+        record_replies(
+            &replies,
+            &mut core,
+            &mut extra,
+            core_probe.eaw_width,
+            cursor_count,
+        );
         program.apply_defaults(&core)
     })();
     for event in input.into_iter().rev() {
@@ -206,4 +222,34 @@ fn main() -> io::Result<()> {
     println!("Core ambiguous width: {:?}", core.eaw_width());
     println!("Extra cursor position: {:?}", extra.position);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatched_cursor_replies_leave_measurements_unknown() {
+        let env = EnvList::new();
+        let mut core_probe = Probe::new(&env);
+        core_probe.eaw_width = true;
+        let mut extra_probe = cursor::Probe::new(&env);
+        extra_probe.position = true;
+        for reply_count in [1, 3] {
+            let mut writer = Vec::new();
+            let mut core = core_probe.query_capabilities(&mut writer, false).unwrap();
+            let mut extra = extra_probe.query_capabilities(&mut writer, true).unwrap();
+            let mut events = vec![
+                Event::CursorPosition {
+                    position: Position::new(1, 0),
+                    page: 0,
+                };
+                reply_count
+            ];
+            events.push(Event::PrimaryDeviceAttributes(vec![Some(62)]));
+            record_replies(&events, &mut core, &mut extra, true, 2);
+            assert_eq!(core.eaw_width(), None);
+            assert_eq!(extra.position, None);
+        }
+    }
 }

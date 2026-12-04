@@ -9,10 +9,17 @@ use std::time::{Duration, Instant};
 
 use uncurses::event::Event;
 use uncurses::layout::Position;
-use uncurses::program::{Probe, Program};
+use uncurses::program::{Probe, Program, ProgramOptions};
+use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            prefer_in_band_resize: false,
+            ..ProgramOptions::default()
+        },
+    )?;
     let result: io::Result<_> = (|| {
         program.init()?;
         let mut probe = Probe::new(program.env());

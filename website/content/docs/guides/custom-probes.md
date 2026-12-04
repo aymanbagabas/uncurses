@@ -90,7 +90,7 @@ The optional value preserves the distinction between an answer and silence.
 
 Append this fragment after the module above to make a complete application.
 Core writes its cursor request first. The local probe writes its request second.
-The application counter follows that selected order.
+The application collects cursor replies before it assigns them in request order.
 The application checks the geometry before it selects either measurement.
 
 ```rust
@@ -123,7 +123,8 @@ fn main() -> std::io::Result<()> {
             (core, local)
         };
 
-        let mut cursor_reply = 0;
+        let mut cursor_replies = Vec::new();
+        let mut terminator = None;
         let mut keys = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(300);
         'startup: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -133,28 +134,32 @@ fn main() -> std::io::Result<()> {
             while let Some(event) = program.try_read_event()? {
                 match &event {
                     Event::PrimaryDeviceAttributes(_) => {
-                        core_caps.record(&event);
-                        local_caps.record(&event);
+                        terminator = Some(event);
                         break 'startup;
                     }
-                    Event::CursorPosition { .. } if cursor_reply < cursor_count => {
-                        if core_cursor && cursor_reply == 0 {
-                            core_caps.record(&event);
-                        } else {
-                            local_caps.record(&event);
-                        }
-                        cursor_reply += 1;
-                    }
+                    Event::CursorPosition { .. } => cursor_replies.push(event),
                     Event::KeyPress(key)
-                        if cursor_reply < cursor_count && key.code == KeyCode::F(3) => {}
+                        if cursor_replies.len() < cursor_count && key.code == KeyCode::F(3) => {}
                     Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
-                    Event::CursorPosition { .. } => {}
                     _ => {
                         core_caps.record(&event);
                         local_caps.record(&event);
                     }
                 }
             }
+        }
+        if cursor_replies.len() == cursor_count {
+            for (index, event) in cursor_replies.iter().enumerate() {
+                if core_cursor && index == 0 {
+                    core_caps.record(event);
+                } else {
+                    local_caps.record(event);
+                }
+            }
+        }
+        if let Some(event) = terminator {
+            core_caps.record(&event);
+            local_caps.record(&event);
         }
         for event in keys.into_iter().rev() {
             program.unread_event(event);
@@ -175,7 +180,10 @@ It preserves ordinary keys for the next input loop.
 An application with paste or mouse input also retains or processes those events.
 The row-1 CPR ambiguity can suppress a real modified F3 during the cursor wait.
 
-The counter assumes each request receives one reply in order.
+The assignment assumes each request receives one reply in order.
+The example assigns measurements only when the final count matches the number of requests.
+It then broadcasts DA1 before it applies the results.
+An incomplete or extra set leaves both measurements unknown.
 Missing, late, or stray CPR has no request identity.
 Treat measurements as unknown whenever that assumption fails.
 A timeout stops collection but leaves terminal requests active.
