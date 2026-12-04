@@ -193,10 +193,13 @@ impl Renderer {
     /// tail covers was placed by the terminal rather than by this, so the
     /// tracked column is a guess from `from` on, and a carriage return is
     /// the one horizontal move that replaces a guess with a fact.
+    ///
+    /// `old_line` is the row that the terminal shows.
     pub(super) fn repaint_tail(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
+        old_line: Option<&[Cell]>,
         new_line: &[Cell],
         y: u16,
         from: usize,
@@ -244,7 +247,15 @@ impl Renderer {
         // the margin keeps the disagreement inside the row that caused it.
         ansi::mode::Mode::AUTO_WRAP.reset(out)?;
         if self.regions.drawing {
-            self.put_uncovered(out, new_buf, y, from..last + 1)?;
+            // The row may end in a cell that the erase cannot draw, so a new
+            // payload gets blanks over the old text.
+            self.put_uncovered(
+                out,
+                new_buf,
+                y,
+                from..last + 1,
+                Some(old_line.unwrap_or(&[])),
+            )?;
         } else {
             self.emit_range(out, new_buf, new_line, from, last, true)?;
         }
