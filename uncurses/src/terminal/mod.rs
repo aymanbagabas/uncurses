@@ -69,7 +69,7 @@ mod size;
 mod stdio;
 mod tty;
 
-pub use env::{Env, EnvList, ProcessEnv};
+pub use env::{Env, EnvList, ProcessEnv, is_apple_terminal};
 pub use handle::Terminal;
 pub use raw::{State, has_vt_input};
 pub use size::Winsize;
