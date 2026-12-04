@@ -61,6 +61,9 @@ for row in (2, 23):
     require(text(screen, text_row).rstrip() == "     ab", ("row text", row, text(screen, text_row)))
     require((screen.cursor.x, screen.cursor.y) == (0, text_row), ("cursor", row, screen.cursor.x, screen.cursor.y))
     require(all(text(screen, y).strip() == "" for y in range(24) if y != text_row), "probe residue")
+    # Kitty writes multicell text as OSC 66, so this finds sized blanks too.
+    sized = [y for y in range(24) if "\x1b]66;" in screen.line(y).as_ansi()]
+    require(sized == [], ("sized probe residue", row, sized))
 
 # Frames replay in order on one screen, as the renderer wrote them.
 screen = Screen(None, 24, 80, 100, 8, 16)
