@@ -91,10 +91,6 @@ impl<'a> PreparedImage<'a> {
         self.exact_indices.as_deref()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-    )]
     fn validate(&self, context: QuantizeContext<'_>) -> io::Result<()> {
         if !std::ptr::eq(self.pixels, context.pixels) {
             return Err(invalid("prepared image must use the requested source"));
@@ -102,10 +98,6 @@ impl<'a> PreparedImage<'a> {
         color::validate_palette(&self.palette, context.max_colors)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-    )]
     fn round_sixel_palette(&mut self) -> io::Result<()> {
         if round_sixel_palette(&mut self.palette) {
             self.exact_indices = None;
@@ -124,10 +116,6 @@ pub struct IndexedImage {
 }
 
 impl IndexedImage {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-    )]
     fn validate(&self, context: QuantizeContext<'_>) -> io::Result<()> {
         if (self.width, self.height) != context.pixels.dimensions() {
             return Err(invalid("quantized dimensions must match the source"));
@@ -468,10 +456,6 @@ fn exact(context: QuantizeContext<'_>, indexed: bool) -> Option<(Vec<[u8; 3]>, V
     Some((palette, indices))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-)]
 pub(crate) fn sixel(pixels: &RgbImage, options: &ImageOptions) -> io::Result<IndexedImage> {
     options.validate_color()?;
     let context = QuantizeContext {
@@ -497,10 +481,6 @@ pub(crate) fn sixel(pixels: &RgbImage, options: &ImageOptions) -> io::Result<Ind
     Ok(image)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-)]
 fn round_sixel_palette(palette: &mut [[u8; 3]]) -> bool {
     let mut changed = false;
     for color in palette {

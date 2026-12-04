@@ -15,7 +15,8 @@ const KITTY_QUERY_ID: &str = "31";
 ///
 /// [`new`](Self::new) captures the environment and selects
 /// [`kitty_graphics`](Self::kitty_graphics) and
-/// [`cell_pixels`](Self::cell_pixels).
+/// [`cell_pixels`](Self::cell_pixels). The record also reads the terminal
+/// name and the Primary DA reply that the core probe requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     /// Send a Kitty graphics query, except in Apple Terminal.
@@ -27,6 +28,9 @@ pub struct Probe {
     pub cell_pixels: bool,
     apple_terminal: bool,
     tmux: bool,
+    screen: bool,
+    term_program: Option<String>,
+    term: Option<String>,
 }
 
 impl Probe {
@@ -40,6 +44,9 @@ impl Probe {
             cell_pixels: true,
             apple_terminal: is_apple_terminal(env),
             tmux: env.get("TMUX").is_some_and(|value| !value.is_empty()),
+            screen: env.get("STY").is_some_and(|value| !value.is_empty()),
+            term_program: env.get("TERM_PROGRAM"),
+            term: env.get("TERM"),
         }
     }
 
@@ -75,6 +82,9 @@ impl Probe {
         }
         Ok(Capabilities {
             tmux: self.tmux,
+            screen: self.screen,
+            term_program: self.term_program.clone(),
+            term: self.term.clone(),
             ..Capabilities::default()
         })
     }
@@ -88,7 +98,12 @@ impl Probe {
 pub struct Capabilities {
     kitty_graphics: bool,
     cell_pixels: Option<Size>,
-    tmux: bool,
+    pub(crate) terminal_name: Option<String>,
+    pub(crate) primary_da: Option<Vec<Option<u32>>>,
+    pub(crate) tmux: bool,
+    pub(crate) screen: bool,
+    pub(crate) term_program: Option<String>,
+    pub(crate) term: Option<String>,
 }
 
 impl Capabilities {
@@ -96,7 +111,8 @@ impl Capabilities {
     ///
     /// An `OK` reply to the Kitty graphics query confirms Kitty graphics. A
     /// nonzero cell size report replaces the cell size, so a request after
-    /// a resize updates it. Other events leave this record unchanged.
+    /// a resize updates it. The terminal name and Primary DA replies
+    /// replace earlier ones. Other events leave this record unchanged.
     pub fn record(&mut self, event: &Event) {
         match event {
             Event::KittyGraphics { options, payload }
@@ -109,6 +125,10 @@ impl Capabilities {
             }
             Event::CellPixelSize(size) if size.width > 0 && size.height > 0 => {
                 self.cell_pixels = Some(*size);
+            }
+            Event::TerminalName(name) => self.terminal_name = Some(name.clone()),
+            Event::PrimaryDeviceAttributes(attributes) => {
+                self.primary_da = Some(attributes.clone());
             }
             _ => {}
         }

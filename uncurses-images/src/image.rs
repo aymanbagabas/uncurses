@@ -185,6 +185,10 @@ impl Image {
         &self.pixels
     }
 
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pixels, &other.pixels)
+    }
+
     /// Rasterize at the supplied physical cell resolution.
     ///
     /// Transparent pixels and unused space use `options.background`.

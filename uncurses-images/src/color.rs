@@ -55,10 +55,6 @@ impl Mapping {
         Ok(map)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Sixel output consumes the palette pipeline")
-    )]
     pub(crate) fn replace_palette(&mut self, palette: &[[u8; 3]]) -> io::Result<()> {
         self.palette = palette_colors(palette)?;
         self.update_nearest();
