@@ -10,6 +10,8 @@
 //! cargo run -p examples --example images -- [image]
 //! ```
 //!
+//! Pass a PNG or JPEG with an embedded ICC profile to show its sRGB colors.
+//!
 //! Space moves the selected image, `r` removes or restores it, `s` changes
 //! the symbol set, and `q` quits. `--dump` writes the placeholder frames as
 //! hexadecimal records for `examples/tests/images_placeholders_native.py`.

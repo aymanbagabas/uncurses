@@ -6,6 +6,10 @@ Image processing and cell-based terminal images for [`uncurses`](../uncurses/).
 crops, fits, scales, and rasterizes the pixels for a block of cells. Options
 stay unchanged when you pass them to an image method.
 
+Embedded RGB and grayscale ICC profiles are converted to sRGB. Profiles can
+be at most 1 MiB. The decoded pixels must match the profile's color space.
+For PNG, a CICP tag takes priority over an ICC profile.
+
 Two outputs draw an image as ordinary cells, so normal composition, clipping,
 and diffing apply:
 

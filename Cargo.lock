@@ -2158,6 +2158,7 @@ dependencies = [
  "bitflags 2.11.1",
  "font8x8",
  "image",
+ "moxcms",
  "quantette",
  "uncurses",
 ]

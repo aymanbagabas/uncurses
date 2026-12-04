@@ -26,6 +26,7 @@ webp = ["image/webp"]
 # Version must track workspace.package.version for crates.io publish
 uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+moxcms = { version = "0.8.1", default-features = false }
 base64.workspace = true
 quantette = { version = "0.6", default-features = false }
 bitflags.workspace = true

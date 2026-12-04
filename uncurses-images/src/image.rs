@@ -8,6 +8,7 @@ use std::{
 };
 
 use image::{DynamicImage, ImageDecoder, Rgb, RgbImage, RgbaImage, imageops, metadata::Cicp};
+use moxcms::{ColorProfile, DataColorSpace, Layout, ParsingOptions, TransformOptions};
 use uncurses::layout::Size;
 
 use crate::{ImageOptions, geometry, invalid};
@@ -16,8 +17,8 @@ use crate::{ImageOptions, geometry, invalid};
 ///
 /// Source images accept at most 16,777,216 pixels and 16,384 pixels per axis.
 /// Decoding reserves space for decoded pixels, RGBA conversion, and orientation
-/// within a 256 MiB budget. Decoder-specific working memory remains subject to
-/// the image library's best-effort limits.
+/// within a 256 MiB budget. Decoder and color conversion working memory remain
+/// subject to their libraries' limits.
 /// Rasterization counts the complete retained source, even with a smaller crop.
 /// CICP-tagged decoded pixels use the image library's sRGB conversion.
 #[derive(Clone, Debug)]
@@ -105,7 +106,9 @@ impl Image {
 
     /// Decode bytes with the enabled `image` formats and apply EXIF orientation.
     ///
-    /// PNG CICP tags select the source color space before conversion to sRGB.
+    /// PNG CICP tags and embedded ICC profiles select the source color space
+    /// before conversion to sRGB. PNG CICP tags take precedence.
+    /// ICC profiles accept at most 1 MiB and must match the decoded pixel format.
     /// Conversion preserves the decoded sample precision until the final RGBA8 output.
     /// Unsupported CICP values return `Unsupported`; corrupt tags return an input error.
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
@@ -133,7 +136,7 @@ impl Image {
         if bytes.len() as u64 > Self::MAX_ENCODED_BYTES {
             return Err(invalid("encoded image exceeds the input limit"));
         }
-        let color_space = png_color_space(bytes)?;
+        let (color_space, png_icc) = png_color_space(bytes)?;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(Self::MAX_DIMENSION);
         limits.max_image_height = Some(Self::MAX_DIMENSION);
@@ -144,7 +147,7 @@ impl Image {
         };
         reader.limits(limits.clone());
         let decoder = reader.into_decoder().map_err(io::Error::other)?;
-        Self::decode_pixels(decoder, limits, bytes.len() as u64, color_space)
+        Self::decode_pixels(decoder, limits, bytes.len() as u64, color_space, png_icc)
     }
 
     fn decode_pixels(
@@ -152,6 +155,7 @@ impl Image {
         mut limits: image::Limits,
         encoded_bytes: u64,
         color_space: Option<Cicp>,
+        png_icc: bool,
     ) -> io::Result<Self> {
         let (width, height) = decoder.dimensions();
         let count = pixel_count(width, height, Self::MAX_PIXELS)?;
@@ -162,13 +166,35 @@ impl Image {
             .and_then(|()| limits.reserve(count * 8))
             .and_then(|()| limits.reserve(encoded_bytes * 2))
             .map_err(io::Error::other)?;
-        decoder.set_limits(limits).map_err(io::Error::other)?;
+        decoder
+            .set_limits(limits.clone())
+            .map_err(io::Error::other)?;
+        let profile = if color_space.is_none() {
+            let profile = decoder.icc_profile().map_err(io::Error::other)?;
+            if png_icc && profile.is_none() {
+                return Err(invalid("PNG ICC profile could not be decoded"));
+            }
+            if let Some(profile) = &profile {
+                if profile.len() > MAX_ICC_BYTES {
+                    return Err(invalid("ICC profile exceeds the input limit"));
+                }
+                limits
+                    .reserve(profile.len() as u64 * 2)
+                    .map_err(io::Error::other)?;
+            }
+            profile
+        } else {
+            None
+        };
         let orientation = decoder.orientation().map_err(io::Error::other)?;
         let mut decoded = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
         if let Some(color_space) = color_space {
             decoded
                 .set_color_space(color_space)
                 .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
+        }
+        if let Some(profile) = profile {
+            decoded = convert_icc(decoded, &profile)?;
         }
         let mut rgba = DynamicImage::ImageRgba8(Self::srgb_pixels(decoded)?);
         rgba.apply_orientation(orientation);
@@ -289,11 +315,83 @@ fn check_raster_budget(
     )
 }
 
-fn png_color_space(bytes: &[u8]) -> io::Result<Option<Cicp>> {
+const MAX_ICC_BYTES: usize = 1024 * 1024;
+
+fn convert_icc(image: DynamicImage, bytes: &[u8]) -> io::Result<DynamicImage> {
+    let profile = ColorProfile::new_from_slice_with_options(
+        bytes,
+        ParsingOptions {
+            max_profile_size: MAX_ICC_BYTES + 1,
+            max_allowed_clut_size: 262_144,
+            ..ParsingOptions::default()
+        },
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let (layout, expected, is_16) = match &image {
+        DynamicImage::ImageLuma8(_) => (Layout::Gray, DataColorSpace::Gray, false),
+        DynamicImage::ImageLumaA8(_) => (Layout::GrayAlpha, DataColorSpace::Gray, false),
+        DynamicImage::ImageRgb8(_) => (Layout::Rgb, DataColorSpace::Rgb, false),
+        DynamicImage::ImageRgba8(_) => (Layout::Rgba, DataColorSpace::Rgb, false),
+        DynamicImage::ImageLuma16(_) => (Layout::Gray, DataColorSpace::Gray, true),
+        DynamicImage::ImageLumaA16(_) => (Layout::GrayAlpha, DataColorSpace::Gray, true),
+        DynamicImage::ImageRgb16(_) => (Layout::Rgb, DataColorSpace::Rgb, true),
+        DynamicImage::ImageRgba16(_) => (Layout::Rgba, DataColorSpace::Rgb, true),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported ICC pixel format",
+            ));
+        }
+    };
+    if profile.color_space != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "ICC profile does not match the decoded pixel format",
+        ));
+    }
+    let srgb = ColorProfile::new_srgb();
+    let width = image.width();
+    let height = image.height();
+    let count = usize::try_from(u64::from(width) * u64::from(height))
+        .map_err(|_| invalid("image dimensions exceed the address space"))?;
+    if is_16 {
+        let source = match &image {
+            DynamicImage::ImageLuma16(pixels) => pixels.as_raw(),
+            DynamicImage::ImageLumaA16(pixels) => pixels.as_raw(),
+            DynamicImage::ImageRgb16(pixels) => pixels.as_raw(),
+            DynamicImage::ImageRgba16(pixels) => pixels.as_raw(),
+            _ => unreachable!(),
+        };
+        let transform = profile
+            .create_transform_16bit(layout, &srgb, Layout::Rgba, TransformOptions::default())
+            .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
+        let mut output = vec![0u16; count * 4];
+        transform
+            .transform(source, &mut output)
+            .map_err(io::Error::other)?;
+        let pixels = image::ImageBuffer::from_raw(width, height, output)
+            .ok_or_else(|| invalid("invalid ICC output buffer"))?;
+        Ok(DynamicImage::ImageRgba16(pixels))
+    } else {
+        let transform = profile
+            .create_transform_8bit(layout, &srgb, Layout::Rgba, TransformOptions::default())
+            .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
+        let mut output = vec![0u8; count * 4];
+        transform
+            .transform(image.as_bytes(), &mut output)
+            .map_err(io::Error::other)?;
+        let pixels = RgbaImage::from_raw(width, height, output)
+            .ok_or_else(|| invalid("invalid ICC output buffer"))?;
+        Ok(DynamicImage::ImageRgba8(pixels))
+    }
+}
+
+fn png_color_space(bytes: &[u8]) -> io::Result<(Option<Cicp>, bool)> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Ok(None);
+        return Ok((None, false));
     }
     let mut color_space = None;
+    let mut icc = false;
     let mut pixels_started = false;
     let mut chunks = &bytes[8..];
     while chunks.len() >= 12 {
@@ -312,13 +410,14 @@ fn png_color_space(bytes: &[u8]) -> io::Result<Option<Cicp>> {
             }
             color_space = Some(cicp_from_bytes(chunks[8..12].try_into().unwrap())?);
         }
+        icc |= &chunks[4..8] == b"iCCP";
         pixels_started |= &chunks[4..8] == b"IDAT";
         if &chunks[4..8] == b"IEND" {
             break;
         }
         chunks = &chunks[chunk_length..];
     }
-    Ok(color_space)
+    Ok((color_space, icc))
 }
 
 fn png_crc32(bytes: &[u8]) -> u32 {
@@ -614,8 +713,114 @@ mod tests {
         );
     }
 
+    fn p3_profile() -> Vec<u8> {
+        use base64::Engine;
+        // Generated with LittleCMS from Display P3 primaries and gamma 2.2.
+        base64::engine::general_purpose::STANDARD
+            .decode(concat!(
+                "AAACOGxjbXMEQAAAbW50clJHQiBYWVogB+oADAAEABYAIAAQYWNzcEFQUEwAAAAA",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAA",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALZGVzYwAAAQgAAAA0",
+                "Y3BydAAAATwAAABMd3RwdAAAAYgAAAAUY2hhZAAAAZwAAAAsclhZWgAAAcgAAAAU",
+                "YlhZWgAAAdwAAAAUZ1hZWgAAAfAAAAAUclRSQwAAAgQAAAAQZ1RSQwAAAgQAAAAQ",
+                "YlRSQwAAAgQAAAAQY2hybQAAAhQAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAY",
+                "AAAAHABSAEcAQgAgAGIAdQBpAGwAdAAtAGkAbm1sdWMAAAAAAAAAAQAAAAxlblVT",
+                "AAAAMAAAABwATgBvACAAYwBvAHAAeQByAGkAZwBoAHQALAAgAHUAcwBlACAAZgBy",
+                "AGUAZQBsAHlYWVogAAAAAAAA9tYAAQAAAADTLXNmMzIAAAAAAAEMQgAABd7///Ml",
+                "AAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAAAAAAAIPfAAA9v////7tYWVog",
+                "AAAAAAAAKDgAABELAADIuVhZWiAAAAAAAABKvwAAsTcAAAq5cGFyYQAAAAAAAAAA",
+                "AAIzM2Nocm0AAAAAAAMAAAAArhQAAFHsAABD1wAAsKQAACZmAAAPXA=="
+            ))
+            .unwrap()
+    }
+
     #[test]
-    fn png_icc_profiles_use_image_decoding() {
+    fn png_icc_profile_converts_to_srgb() {
+        use image::ImageEncoder;
+
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(p3_profile()).unwrap();
+        encoder
+            .write_image(&[255, 100, 0, 128], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        assert_eq!(
+            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            [255, 85, 0, 128]
+        );
+        let mut chunk = vec![0, 0, 0, 4, b'c', b'I', b'C', b'P', 1, 13, 0, 1];
+        chunk.extend(png_crc32(&chunk[4..]).to_be_bytes());
+        png.splice(33..33, chunk);
+        assert_eq!(
+            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            [255, 100, 0, 128]
+        );
+    }
+
+    #[test]
+    fn png_icc_conversion_preserves_sixteen_bit_precision() {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(p3_profile()).unwrap();
+        let samples: Vec<_> = (20u16..100)
+            .flat_map(|value| {
+                let red = value * 257;
+                [
+                    red - 100,
+                    80 * 257,
+                    10 * 257,
+                    32768,
+                    red + 100,
+                    80 * 257,
+                    10 * 257,
+                    32768,
+                ]
+            })
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        encoder
+            .write_image(&samples, 160, 1, image::ExtendedColorType::Rgba16)
+            .unwrap();
+        let image = Image::decode(&png).unwrap();
+        assert!(image.pixels().pixels().all(|pixel| pixel[3] == 128));
+        assert!(
+            (0..80)
+                .any(|x| image.pixels().get_pixel(x * 2, 0)
+                    != image.pixels().get_pixel(x * 2 + 1, 0))
+        );
+    }
+
+    #[test]
+    fn grayscale_icc_profile_preserves_alpha() {
+        use base64::Engine;
+        use image::ImageEncoder;
+
+        // Generated with LittleCMS from a D65 white point and gamma 2.2.
+        let profile = base64::engine::general_purpose::STANDARD
+            .decode(concat!(
+                "AAABXGxjbXMEQAAAbW50ckdSQVlYWVogB+oADAAEABYAIQAEYWNzcEFQUEwAAAAA",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAA",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEZGVzYwAAALQAAAA2",
+                "Y3BydAAAAOwAAABMd3RwdAAAATgAAAAUa1RSQwAAAUwAAAAQbWx1YwAAAAAAAAAB",
+                "AAAADGVuVVMAAAAaAAAAHABnAHIAYQB5ACAAYgB1AGkAbAB0AC0AaQBuAABtbHVj",
+                "AAAAAAAAAAEAAAAMZW5VUwAAADAAAAAcAE4AbwAgAGMAbwBwAHkAcgBpAGcAaAB0",
+                "ACwAIAB1AHMAZQAgAGYAcgBlAGUAbAB5WFlaIAAAAAAAAPNRAAEAAAABFsxwYXJh",
+                "AAAAAAAAAAAAAjMz"
+            ))
+            .unwrap();
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder
+            .write_image(&[128, 75], 1, 1, image::ExtendedColorType::La8)
+            .unwrap();
+        let [red, green, blue, alpha] = Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0;
+        assert_eq!((red, green, blue, alpha), (129, 129, 129, 75));
+    }
+
+    #[test]
+    fn png_rejects_an_invalid_icc_profile() {
         use image::ImageEncoder;
         let profile = b"sRGB is only a name, not a verified color profile".to_vec();
         let mut png = Vec::new();
@@ -624,55 +829,73 @@ mod tests {
         encoder
             .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let mut decoder = image::ImageReader::new(io::Cursor::new(&png))
-            .with_guessed_format()
-            .unwrap()
-            .into_decoder()
-            .unwrap();
-        assert_eq!(decoder.icc_profile().unwrap(), Some(profile));
-        let expected = DynamicImage::from_decoder(decoder).unwrap().into_rgba8();
-        for decoded in [
-            Image::decode(&png).unwrap(),
-            Image::decode_with_format(&png, image::ImageFormat::Png).unwrap(),
+        for result in [
+            Image::decode(&png),
+            Image::decode_with_format(&png, image::ImageFormat::Png),
         ] {
-            assert_eq!(decoded.pixels(), &expected);
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
         let path = format!("uncurses-icc-{}.png", std::process::id());
         std::fs::write(&path, &png).unwrap();
         let decoded = Image::open(&path);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(decoded.unwrap().pixels(), &expected);
+        assert_eq!(decoded.unwrap_err().kind(), io::ErrorKind::InvalidData);
+
+        let mut profile = p3_profile();
+        profile[16..20].copy_from_slice(b"CMYK");
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder
+            .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        assert_eq!(
+            Image::decode(&png).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(vec![0; MAX_ICC_BYTES + 1]).unwrap();
+        encoder
+            .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        assert_eq!(
+            Image::decode(&png).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[cfg(feature = "jpeg")]
     #[test]
-    fn jpeg_icc_profiles_use_image_decoding() {
+    fn jpeg_icc_profile_converts_to_srgb() {
         use image::ImageEncoder;
-        let profile = b"sRGB is only a name, not a verified color profile".to_vec();
         let mut jpeg = Vec::new();
         let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
-        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder.set_icc_profile(p3_profile()).unwrap();
         encoder
-            .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .write_image(&[255, 100, 0], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let mut decoder = image::ImageReader::new(io::Cursor::new(&jpeg))
-            .with_guessed_format()
-            .unwrap()
-            .into_decoder()
-            .unwrap();
-        assert_eq!(decoder.icc_profile().unwrap(), Some(profile));
-        let expected = DynamicImage::from_decoder(decoder).unwrap().into_rgba8();
         for decoded in [
             Image::decode(&jpeg).unwrap(),
             Image::decode_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap(),
         ] {
-            assert_eq!(decoded.pixels(), &expected);
+            let pixel = decoded.pixels().get_pixel(0, 0).0;
+            assert!(
+                pixel[0] >= 253
+                    && (83..=87).contains(&pixel[1])
+                    && pixel[2] <= 2
+                    && pixel[3] == 255
+            );
         }
         let path = format!("uncurses-icc-{}.jpg", std::process::id());
         std::fs::write(&path, &jpeg).unwrap();
         let decoded = Image::open(&path);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(decoded.unwrap().pixels(), &expected);
+        let pixel = decoded.unwrap().pixels().get_pixel(0, 0).0;
+        assert!(
+            pixel[0] >= 253 && (83..=87).contains(&pixel[1]) && pixel[2] <= 2 && pixel[3] == 255
+        );
     }
 
     #[test]
@@ -763,7 +986,7 @@ mod tests {
         }
         let mut limits = image::Limits::default();
         limits.max_alloc = Some(Image::MAX_BUFFER_BYTES);
-        let error = Image::decode_pixels(LargeDecoder, limits, 0, None).unwrap_err();
+        let error = Image::decode_pixels(LargeDecoder, limits, 0, None, false).unwrap_err();
         let source = error
             .get_ref()
             .unwrap()
