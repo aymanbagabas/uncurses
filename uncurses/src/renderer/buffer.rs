@@ -316,8 +316,7 @@ impl RenderBuffer {
         let is_default_blank = |cell: &Cell| {
             cell.width() == 1
                 && cell.content == Cell::BLANK.content
-                && cell.extra.is_none()
-                && cell.style().is_empty()
+                && cell.matches_style(&crate::style::Style::EMPTY, None)
         };
         for y in 0..self.height() {
             let line = self.buffer.line_mut(y).unwrap();
