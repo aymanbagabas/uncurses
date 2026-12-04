@@ -85,7 +85,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test libraries without example feature unification
-        run: cargo test -p uncurses -p uncurses-ratatui --locked ${{ matrix.features.flags }}
+        run: cargo test -p uncurses -p uncurses-ratatui -p uncurses-sizedtext --locked ${{ matrix.features.flags }}
       - name: Check synchronous examples
         run: cargo check -p examples --examples --locked --no-default-features --features ${{ matrix.features.backend }}
 

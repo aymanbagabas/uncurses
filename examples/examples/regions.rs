@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
-use uncurses::ansi::text_sizing::{TextSizing, write_sized_text};
+use uncurses::ansi::text_sizing::TextSizing;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::{Position, Size};
@@ -24,6 +24,7 @@ use uncurses::region::{ClearContext, DrawContext, Region};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
+use uncurses_sizedtext::SizedText;
 
 const IMAGE_PIXELS: u32 = 64;
 
@@ -85,43 +86,6 @@ impl Region for Image {
     }
 }
 
-/// Text that Kitty draws at twice the normal size.
-#[derive(Debug)]
-struct SizedText {
-    text: &'static str,
-    sizing: TextSizing,
-}
-
-impl Region for SizedText {
-    fn id(&self) -> u64 {
-        1 << 32
-    }
-
-    fn size(&self) -> Size {
-        let scale = u16::from(self.sizing.scale);
-        Size::new(scale * u16::from(self.sizing.width), scale)
-    }
-
-    fn draw(&self, out: &mut dyn Write, ctx: &DrawContext) -> io::Result<()> {
-        // Sized text cannot share its cells with other text.
-        if ctx.complete {
-            out.write_all(b"\x1b7")?;
-            write_sized_text(out, self.text, self.sizing)?;
-            out.write_all(b"\x1b8")?;
-        }
-        out.write_all(b"\x1b[C")
-    }
-
-    fn clear(&self, out: &mut dyn Write, ctx: &ClearContext) -> io::Result<()> {
-        // An erase at the top-left cell removes the whole block. Away from
-        // that cell, the erase would remove other text.
-        if ctx.at_origin {
-            out.write_all(b"\x1b[X")?;
-        }
-        Ok(())
-    }
-}
-
 fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
     let result = run(&mut program);
@@ -138,14 +102,16 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
         size: Size::new(16, 8),
         sent: AtomicBool::new(false),
     });
-    let title = Arc::new(SizedText {
-        text: "Regions",
-        sizing: TextSizing {
+    // Text that Kitty draws at twice the normal size.
+    let title = Arc::new(SizedText::new(
+        1 << 32,
+        "Regions",
+        TextSizing {
             scale: 2,
             width: 7,
             ..TextSizing::default()
         },
-    });
+    )?);
     let mut at = Position::new(4, 4);
     let mut overlay = false;
 
