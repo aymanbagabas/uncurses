@@ -33,7 +33,6 @@ use uncurses_images::{Image, ImageOptions, PlaceholderImage, PlaceholderImages, 
 
 type StdProgram = Program<Stdin, Stdout>;
 
-const KITTY_QUERY: &[u8] = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
 const IMAGE_ID: u32 = 1;
 const BLOCK: Size = Size::new(24, 8);
 const SYMBOL_SETS: [(&str, SymbolSet); 4] = [
@@ -93,43 +92,43 @@ struct State {
 fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
-    let tmux = program.env().get("TMUX").is_some_and(|v| !v.is_empty());
-    // Apple Terminal mishandles APC strings, so it gets no Kitty query.
-    let apple = program.env().get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal");
-    let mut query = Vec::new();
-    if tmux && !apple {
-        uncurses::ansi::passthrough::write_tmux_passthrough(&mut query, KITTY_QUERY)?;
-    } else if !apple {
-        query.extend_from_slice(KITTY_QUERY);
-    }
-    let probe = Probe::default();
-    let mut caps = probe.query_capabilities(program, &query)?;
-    program.request_cell_pixel_size()?;
-    let mut reported = None;
-    let mut complete = false;
+    let core_probe = Probe::new(program.env());
+    let images_probe = uncurses_images::Probe::new(program.env());
+    let screen = program.screen_mut();
+    let mut core = core_probe.query_capabilities(screen, false)?;
+    let mut image_caps = images_probe.query_capabilities(screen, true)?;
+    screen.flush()?;
+    let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
-    'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            if let Event::CellPixelSize(size) = event {
-                reported = Some(size);
+    let result = (|| {
+        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
+                break;
             }
-            complete |= caps.record(&event);
-            if complete && reported.is_some() {
-                break 'wait;
+            while let Some(event) = program.try_read_event()? {
+                core.record(&event);
+                image_caps.record(&event);
+                match event {
+                    Event::PrimaryDeviceAttributes(_) => break 'wait,
+                    Event::KittyGraphics { .. } | Event::CellPixelSize(_) => {}
+                    event => input.push(event),
+                }
             }
         }
+        program.apply_defaults(&core)
+    })();
+    for event in input.into_iter().rev() {
+        program.unread_event(event);
     }
-    program.apply_capabilities(&probe, &caps)?;
+    result?;
 
     let mut images = PlaceholderImages::new();
-    images.set_tmux_passthrough(tmux);
+    images.set_tmux_passthrough(image_caps.tmux());
     let estimated = program.get_window_size()?.estimated_cell_pixel_size();
     let mut state = State {
-        placeholders: caps.kitty_graphics(),
-        cell_pixels: reported
+        placeholders: image_caps.kitty_graphics(),
+        cell_pixels: image_caps
+            .cell_pixels()
             .or(estimated)
             .filter(|size| size.width > 0 && size.height > 0)
             .unwrap_or(Size::new(8, 16)),
@@ -141,7 +140,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     paint(program.screen_mut(), &mut images, source, &mut state)?;
     loop {
         let event = program.read_event()?;
-        caps.record(&event);
+        image_caps.record(&event);
         match event {
             Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
             Event::KeyPress(key) if key.matches("space") => state.moved = !state.moved,
@@ -161,7 +160,7 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             }
             _ => {}
         }
-        state.placeholders |= caps.kitty_graphics();
+        state.placeholders |= image_caps.kitty_graphics();
         paint(program.screen_mut(), &mut images, source, &mut state)?;
     }
     let screen = program.screen_mut();

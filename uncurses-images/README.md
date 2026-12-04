@@ -18,6 +18,11 @@ and diffing apply:
   all uploads again after the terminal loses its graphics state. Kitty
   placeholders need a true-color profile.
 
+`Probe` queries Kitty graphics support and the cell size in pixels. It follows
+the core probe pattern: write it after the core probe, append one Primary DA
+terminator, flush once, and pass each reply to its `Capabilities` record. In
+tmux, the Kitty query passes through to the outer terminal.
+
 The `dither` and `quant` modules map pixels to palettes. They include ordered
 and error-diffusion dithering, plus Wu and k-means palette generation.
 
