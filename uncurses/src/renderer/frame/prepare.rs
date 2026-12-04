@@ -107,9 +107,7 @@ impl Renderer {
             self.clear_below(out, new_buf, 0)?;
         } else {
             self.clear_screen(out)?;
-            if self.regions.active(new_buf) {
-                self.regions.erased = true;
-            }
+            self.regions.erased = true;
         }
 
         // Force the post-clear transform pass to repaint every row.

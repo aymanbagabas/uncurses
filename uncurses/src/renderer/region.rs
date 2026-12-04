@@ -196,9 +196,7 @@ impl RegionState {
                 let cur_line = cur_buf.and_then(|buf| buf.line(y));
                 for x in area.columns() {
                     let cell = &new_line[usize::from(x)];
-                    let owner = self
-                        .covers(cell, Position::new(x, y))
-                        .then(|| cell.placement().unwrap().region().id());
+                    let owner = self.covers(cell, Position::new(x, y));
                     complete &= owner == Some(id);
                     if let Some(other) = owner.filter(|&other| other != id)
                         && !above.contains(&other)
@@ -271,20 +269,21 @@ impl RegionState {
         order
     }
 
-    /// Return whether `cell` at `pos` is part of a drawable region.
-    pub(crate) fn covers(&self, cell: &Cell, pos: Position) -> bool {
-        let Some(placement) = cell.placement() else {
-            return false;
-        };
+    /// Return the ID of the drawable region that `cell` at `pos` is part of.
+    pub(crate) fn covers(&self, cell: &Cell, pos: Position) -> Option<u64> {
+        let placement = cell.placement()?;
         let id = placement.region().id();
         let offset = placement.offset();
-        self.frame.iter().any(|area| {
-            area.id() == id
-                && offset.x < area.size.width
-                && offset.y < area.size.height
-                && area.origin.x.checked_add(offset.x) == Some(pos.x)
-                && area.origin.y.checked_add(offset.y) == Some(pos.y)
-        })
+        self.frame
+            .iter()
+            .any(|area| {
+                area.id() == id
+                    && offset.x < area.size.width
+                    && offset.y < area.size.height
+                    && area.origin.x.checked_add(offset.x) == Some(pos.x)
+                    && area.origin.y.checked_add(offset.y) == Some(pos.y)
+            })
+            .then_some(id)
     }
 }
 
@@ -364,9 +363,6 @@ impl Renderer {
         }
 
         let state = &mut self.regions;
-        for area in &mut state.frame {
-            area.dirty = false;
-        }
         state.drawn = std::mem::take(&mut state.frame);
         state.erased = false;
         state.drawing = false;
@@ -416,8 +412,9 @@ impl Renderer {
         if columns.start >= end {
             return Ok(());
         }
-        let covered =
-            |state: &RegionState, x: usize| state.covers(&line[x], Position::new(x as u16, y));
+        let covered = |state: &RegionState, x: usize| {
+            state.covers(&line[x], Position::new(x as u16, y)).is_some()
+        };
         let mut x = cluster_start(line, columns.start);
         while x < end {
             if covered(&self.regions, x) {
