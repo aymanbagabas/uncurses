@@ -189,7 +189,11 @@ fn paint<W: Write>(
         return images.render(screen);
     }
     screen.set_str((2, 2), &format!("Symbols ({name})"), Style::EMPTY);
-    let cells = source.symbols(BLOCK, &ImageOptions::default(), symbols.clone(), screen)?;
+    let options = ImageOptions {
+        cell_pixels: (state.cell_pixels.width, state.cell_pixels.height),
+        ..ImageOptions::default()
+    };
+    let cells = source.symbols(BLOCK, &options, symbols.clone(), screen)?;
     cells.draw(screen, (2, 3).into());
 
     let x = 28;
