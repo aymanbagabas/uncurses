@@ -28,13 +28,12 @@
 //!   text. It writes text that overlaps the region's area after the payload.
 //!   [`DrawContext::complete`] tells the payload when text covers part of
 //!   the area.
-//! - An error from `draw` or `clear` drops that call's bytes. The region
-//!   shows blanks, the frame completes, and
-//!   [`Screen::render`](crate::screen::Screen::render) returns the error.
-//!   After a `clear` error, the old payload can stay on the screen. The
-//!   next `render` calls `clear` again, and the region draws after that
-//!   `clear` succeeds. After a `draw` error, the next `render` calls `draw`
-//!   again. These retries happen even when no cell changes.
+//! - An error from `draw` or `clear` drops the bytes of that call. The
+//!   renderer keeps the first error, writes the rest of the frame, and
+//!   counts the region as drawn or cleared.
+//!   [`Screen::render`](crate::screen::Screen::render) returns the error
+//!   after it flushes the frame. To draw the region again, call
+//!   [`Screen::invalidate`](crate::screen::Screen::invalidate).
 //! - The renderer redraws rows instead of scrolling them while a region is
 //!   on the screen.
 //!
@@ -42,9 +41,12 @@
 //!
 //! The renderer moves the cursor to the region's origin before `draw`.
 //! `draw` leaves it one column to the right of the origin, or at the last
-//! column when the origin is at the right margin. `clear` leaves it at the
-//! position where the call started. Both callbacks leave the cursor without
-//! pending wrap and the pen at its default state with no hyperlink open.
+//! column when the origin is at the right margin. Before `clear`, the
+//! cursor is at the origin when [`ClearContext::at_origin`] is `true`, and
+//! the next printed character lands in its column. `clear` leaves it at the
+//! position where the
+//! call started. Both callbacks leave the cursor without pending wrap and
+//! the pen at its default state with no hyperlink open.
 //! The payload must not scroll the screen, so a Sixel image must not reach
 //! the last row unless the terminal leaves the cursor in place after it.
 
@@ -97,7 +99,7 @@ pub trait Region: fmt::Debug + Send + Sync + UnwindSafe + RefUnwindSafe {
 /// A cell's link to the region that covers it.
 ///
 /// Two placements are equal when their regions have the same
-/// [`Region::id`] and their offsets are equal.
+/// [`Region::id`] and [`Region::size`], and their offsets are equal.
 #[derive(Clone, Debug)]
 pub struct Placement {
     region: Arc<dyn Region>,
@@ -138,8 +140,6 @@ impl Eq for Placement {}
 pub struct DrawContext {
     /// The screen position of the region's top-left cell.
     pub origin: Position,
-    /// The erase that the renderer wrote earlier in this frame.
-    pub cleared: Cleared,
     /// `true` when every cell in the region's area carries this region.
     /// `false` when other cells cover part of the area. Kitty sized text
     /// cannot share its cells with other text, so a sized-text payload
@@ -156,20 +156,4 @@ pub struct ClearContext {
     /// screen shrinks. Then the cursor is at an unrelated cell, so a clear
     /// that erases at the cursor must write nothing.
     pub at_origin: bool,
-    /// The known cursor position before `clear` in zero-based screen
-    /// coordinates, or `None` when it is unknown. The cursor has no pending
-    /// wrap.
-    pub cursor: Option<Position>,
-}
-
-/// An erase that the renderer wrote before a draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Cleared {
-    /// The renderer did not erase the screen in this frame.
-    #[default]
-    None,
-    /// The renderer erased the whole screen with ED 2. Kitty removes image
-    /// placements on this erase.
-    Screen,
 }

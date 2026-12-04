@@ -251,7 +251,7 @@ impl<W: Write> Screen<W> {
     pub fn render(&mut self) -> io::Result<()> {
         let changed = self.renderer.sync_front(&mut self.front_buf);
         let mut frame = Ok(());
-        if changed || self.cursor_move_pending() || self.renderer.regions_need_retry() {
+        if changed || self.cursor_move_pending() {
             frame = self.write_frame();
         }
         self.flush()?;
