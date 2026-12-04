@@ -71,6 +71,7 @@ impl Renderer {
         let regions = self.regions.active(new_buf);
         if regions {
             self.regions.plan(new_buf, self.cur_buf.as_ref());
+            self.clear_regions(out, new_buf)?;
         }
         self.diff_frame(out, new_buf, width, height)?;
         if regions {

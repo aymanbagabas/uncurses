@@ -345,8 +345,12 @@ impl Renderer {
                 // cluster whose continuation sits at `first_cell + 1`.
                 // Close the range so the emitter sees the whole glyph
                 // and its cursor lands past it, not on the second half.
+                // A region frame skips an equal placement cell, which keeps
+                // its payload.
                 let last = super::emit::cluster_end(new_line, first_cell);
-                self.emit_range(out, new_buf, new_line, first_cell, last, false)?;
+                if self.put_range(out, new_buf, cur_slice, new_line, y, first_cell, last)? {
+                    self.move_to(out, new_buf, y, (last + 1) as u16)?;
+                }
             }
             self.clear_to_end(out, cur_slice, blank, width, false)?;
         } else if n_last != o_last && new_line.get(n_last) != cur_slice.and_then(|c| c.get(o_last))
