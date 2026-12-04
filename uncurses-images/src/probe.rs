@@ -31,7 +31,8 @@ pub struct Probe {
     apple_terminal: bool,
     tmux: bool,
     screen: bool,
-    size: Winsize,
+    window_pixels: Option<Size>,
+    window_cells: Option<Size>,
 }
 
 impl Probe {
@@ -55,11 +56,12 @@ impl Probe {
             apple_terminal: is_apple_terminal(env),
             tmux,
             screen: !tmux && (set("STY") || term.starts_with("screen")),
-            size,
+            window_pixels: nonzero(Size::new(size.xpixel, size.ypixel)),
+            window_cells: nonzero(Size::new(size.col, size.row)),
         }
     }
 
-    /// Write the selected queries and return an empty capability record.
+    /// Write the selected queries and return capabilities with the initial window dimensions.
     ///
     /// The order is the Kitty graphics query, then the cell size, window
     /// pixel size, and window cell size requests. Apple Terminal gets no
@@ -91,12 +93,12 @@ impl Probe {
         if terminator {
             writer.write_all(REQUEST_PRIMARY_DA)?;
         }
-        let mut caps = Capabilities {
+        Ok(Capabilities {
             tmux: self.tmux,
+            window_pixels: self.window_pixels,
+            window_cells: self.window_cells,
             ..Capabilities::default()
-        };
-        caps.record(&Event::Resize(self.size));
-        Ok(caps)
+        })
     }
 }
 
