@@ -169,7 +169,7 @@ fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
                 SymbolSet::ALL - SymbolSet::WIDE,
             ] {
                 for width in [1, 2, 3, 5] {
-                    for dither in [None, options().dither] {
+                    for dither in [false, true] {
                         let opts = ImageOptions {
                             dither,
                             ..options()
@@ -243,7 +243,7 @@ fn ambiguous_half_blocks_use_two_cells_and_keep_their_shape() {
         .unwrap();
     let image = glyph_image(expected);
     let opts = ImageOptions {
-        dither: None,
+        dither: false,
         ..options()
     };
     for (mode, eaw_wide) in catalog::POLICIES {
@@ -308,11 +308,14 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
         buffer.encode_with(&mut bytes, Profile::TrueColor).unwrap();
         bytes
     };
-    let image = Image::from_rgb(16, 8, vec![128; 16 * 8 * 3]).unwrap();
+    let gradient = (0..8u8)
+        .flat_map(|_| (0..16u8).flat_map(|x| [x * 16; 3]))
+        .collect();
+    let image = Image::from_rgb(16, 8, gradient).unwrap();
     for symbols in [SymbolSet::BRAILLE, SymbolSet::UPPER_LOWER] {
         let size = Size::new(8, 4);
         let mut options = options();
-        options.dither = None;
+        options.dither = false;
         let plain = image
             .symbols_with_policy(
                 size,
@@ -335,22 +338,8 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
             )
             .map(encoded)
             .unwrap();
-        let algorithms: [std::sync::Arc<dyn crate::dither::Dither>; 3] = [
-            std::sync::Arc::new(crate::dither::Bayer8x8 {
-                grain: (4, 4),
-                ..Default::default()
-            }),
-            std::sync::Arc::new(crate::dither::FloydSteinberg {
-                grain: (4, 4),
-                ..Default::default()
-            }),
-            std::sync::Arc::new(crate::dither::Noise {
-                grain: (4, 4),
-                ..Default::default()
-            }),
-        ];
-        for algorithm in algorithms {
-            options.dither = Some(algorithm);
+        {
+            options.dither = true;
             let before = options.clone();
             let cells = image
                 .symbols_with_policy(

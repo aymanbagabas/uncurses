@@ -94,7 +94,7 @@ impl Image {
             return Err(invalid("select at least one supported symbol family"));
         }
         if symbols == SymbolSet::UPPER_LOWER
-            && (options.dither.is_none() || profile == Profile::TrueColor)
+            && (!options.dither || profile == Profile::TrueColor)
             && [" ", "\u{2580}", "\u{2584}", "\u{2588}"]
                 .iter()
                 .all(|glyph| mode.grapheme_width(glyph, eaw_wide) == 1)
@@ -106,9 +106,7 @@ impl Image {
             options,
             (u32::from(size.width) * 8, u32::from(size.height) * 8),
         )?;
-        if let Some(dither) = &options.dither
-            && profile != Profile::TrueColor
-        {
+        if options.dither && profile != Profile::TrueColor {
             let palette = if profile < Profile::Ansi {
                 vec![[0, 0, 0], [255, 255, 255]]
             } else {
@@ -120,13 +118,7 @@ impl Image {
                     })
                     .collect()
             };
-            let indices = crate::dither::map(
-                dither.as_ref(),
-                crate::dither::DitherContext::new(&pixels, &palette),
-            )?;
-            for (pixel, index) in pixels.pixels_mut().zip(indices) {
-                pixel.0 = palette[usize::from(index)];
-            }
+            crate::color::dither(&mut pixels, &palette)?;
         }
         let selected: Vec<_> = catalog::glyphs(mode, eaw_wide)
             .iter()

@@ -13,7 +13,6 @@
 //! each reply to its [`Capabilities`] record.
 
 mod color;
-pub mod dither;
 mod geometry;
 mod image;
 mod options;

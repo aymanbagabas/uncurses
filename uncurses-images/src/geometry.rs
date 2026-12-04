@@ -30,7 +30,6 @@ pub(crate) fn resolve_with_canvas(
     canvas: (u32, u32),
     options: &ImageOptions,
 ) -> io::Result<Geometry> {
-    options.validate_color()?;
     if cells.width == 0
         || cells.height == 0
         || samples.0 == 0

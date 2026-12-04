@@ -1,56 +1,37 @@
-//! Shared palette validation and Oklab mapping.
+//! Palette mapping for symbol output on indexed color profiles.
 
-use std::{any::Any, io};
+use std::io;
 
 use image::RgbImage;
 use quantette::{
-    PaletteBuf,
-    color_map::NearestNeighborColorMap,
-    color_space::srgb8_to_oklab,
-    deps::palette::{Oklab, Srgb},
+    ImageRef, PaletteBuf, color_map::NearestNeighborColorMap, color_space::srgb8_to_oklab,
+    deps::palette::Srgb, dither::FloydSteinberg,
 };
 
 use crate::invalid;
 
-pub(crate) type ColorMap = NearestNeighborColorMap<Oklab, f32, 3>;
-
-pub(crate) fn same<T: Any + PartialEq>(value: &T, other: &dyn Any) -> bool {
-    other.downcast_ref::<T>() == Some(value)
-}
-
-pub(crate) fn validate_palette(palette: &[[u8; 3]]) -> io::Result<()> {
-    if palette.is_empty() || palette.len() > 256 {
-        return Err(invalid("palette must contain 1 through 256 colors"));
+/// Replace each pixel with a palette color through Floyd-Steinberg
+/// diffusion in Oklab.
+pub(crate) fn dither(pixels: &mut RgbImage, palette: &[[u8; 3]]) -> io::Result<()> {
+    let oklab = |colors: &mut dyn Iterator<Item = [u8; 3]>| {
+        srgb8_to_oklab(
+            &colors
+                .map(|[r, g, b]| Srgb::new(r, g, b))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let map = NearestNeighborColorMap::new(
+        PaletteBuf::new(oklab(&mut palette.iter().copied()))
+            .map_err(|error| invalid(&error.to_string()))?,
+    );
+    let colors = oklab(&mut pixels.pixels().map(|pixel| pixel.0));
+    let image = ImageRef::new(pixels.width(), pixels.height(), &colors)
+        .map_err(|error| invalid(&error.to_string()))?;
+    let (_, indices) = FloydSteinberg::default()
+        .dither_image_to_indexed(image, &map)
+        .into_parts();
+    for (pixel, index) in pixels.pixels_mut().zip(indices) {
+        pixel.0 = palette[usize::from(index)];
     }
     Ok(())
-}
-
-pub(crate) fn validate_indices(indices: &[u8], count: usize, palette_len: usize) -> io::Result<()> {
-    if indices.len() != count || indices.iter().any(|&i| usize::from(i) >= palette_len) {
-        return Err(invalid(
-            "mapping must return one valid palette index per pixel",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn colors(pixels: &RgbImage) -> Vec<Oklab> {
-    let rgb: Vec<_> = pixels
-        .pixels()
-        .map(|c| Srgb::new(c[0], c[1], c[2]))
-        .collect();
-    srgb8_to_oklab(&rgb)
-}
-
-pub(crate) fn color_map(palette: &[[u8; 3]]) -> io::Result<ColorMap> {
-    Ok(ColorMap::new(palette_colors(palette)?))
-}
-
-fn palette_colors(palette: &[[u8; 3]]) -> io::Result<PaletteBuf<Oklab>> {
-    validate_palette(palette)?;
-    let rgb: Vec<_> = palette
-        .iter()
-        .map(|c| Srgb::new(c[0], c[1], c[2]))
-        .collect();
-    PaletteBuf::new(srgb8_to_oklab(&rgb)).map_err(|error| invalid(error.to_string().as_str()))
 }

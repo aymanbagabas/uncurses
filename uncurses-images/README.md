@@ -23,8 +23,8 @@ the core probe pattern: write it after the core probe, append one Primary DA
 terminator, flush once, and pass each reply to its `Capabilities` record. In
 tmux, the Kitty query passes through to the outer terminal.
 
-The `dither` module maps pixels to a terminal palette for symbols. It includes
-ordered and error-diffusion dithering.
+On an indexed color profile, symbols use Floyd-Steinberg dithering in Oklab.
+Set `ImageOptions::dither` to `false` to turn it off.
 
 Run `cargo run -p examples --example images -- [image]` to show an image both
 ways.
