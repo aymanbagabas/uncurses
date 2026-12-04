@@ -28,7 +28,7 @@ fn kitty_uploads_once_and_clear_keeps_the_pixels_until_remove() {
             &ImageOptions::default(),
         )
         .unwrap();
-    let placement = "\x1b_Ga=p,i=7,p=1,c=3,r=2,C=1,z=-1073741825,q=2\x1b\\\x1b[C";
+    let placement = "\x1b_Ga=p,i=7,p=1,c=3,r=2,C=1,z=";
     let delete_placement = "\x1b_Ga=d,d=i,i=7,p=1,q=2\x1b\\";
     let mut screen = Screen::new(Vec::new(), (10, 4));
 
@@ -57,6 +57,32 @@ fn kitty_uploads_once_and_clear_keeps_the_pixels_until_remove() {
     image.invalidate();
     place(&mut screen, (2, 1), image.clone());
     assert_eq!(frame(&mut screen).matches("a=t,").count(), 1);
+}
+
+#[test]
+fn kitty_stacks_a_later_region_above_a_lower_image_id() {
+    let image = |id| {
+        source()
+            .kitty(
+                id,
+                Size::new(2, 1),
+                Size::new(2, 4),
+                &ImageOptions::default(),
+            )
+            .unwrap()
+    };
+    let mut screen = Screen::new(Vec::new(), (6, 2));
+    screen.place(Position::new(0, 0), Arc::new(image(2)));
+    screen.place(Position::new(1, 0), Arc::new(image(1)));
+    let out = frame(&mut screen);
+    let z = |id: u32| -> i64 {
+        let start = out.find(&format!("a=p,i={id},p=1,")).unwrap();
+        let tail = &out[start..];
+        let z = &tail[tail.find(",z=").unwrap() + 3..];
+        z[..z.find(',').unwrap()].parse().unwrap()
+    };
+    assert!(z(1) > z(2), "{out:?}");
+    assert!(z(1) < -1_073_741_824, "{out:?}");
 }
 
 #[test]

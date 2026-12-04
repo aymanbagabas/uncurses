@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use uncurses::layout::Size;
 use uncurses::region::{ClearContext, DrawContext, Region};
@@ -17,9 +17,20 @@ use crate::{Image, ImageOptions, invalid};
 
 use super::{iterm2, kitty, sixel};
 
-/// Keep `z` below the cell layer that has a non-default background, so text
-/// with a background color hides the image.
-const KITTY_Z_INDEX: i32 = -1_073_741_825;
+/// The number of `z` values below the cell layer that has a non-default
+/// background. Text with a background color hides the image.
+const KITTY_Z_SPAN: u32 = 1 << 30;
+
+/// The draw count that sets the next `z`.
+///
+/// Kitty stacks equal `z` values by image ID. The renderer draws
+/// overlapping regions from the bottom, so a higher `z` for each draw keeps
+/// the last draw on top. The order starts again after 2^30 draws.
+static KITTY_DRAWS: AtomicU32 = AtomicU32::new(0);
+
+fn next_kitty_z() -> i32 {
+    i32::MIN + (KITTY_DRAWS.fetch_add(1, Ordering::Relaxed) % KITTY_Z_SPAN) as i32
+}
 
 /// The placement ID of the virtual placement that keeps an upload alive.
 ///
@@ -148,8 +159,12 @@ impl KittyImage {
     fn place(&self, out: &mut dyn Write) -> io::Result<()> {
         write!(
             out,
-            "\x1b_Ga=p,i={},p={},c={},r={},C=1,z={KITTY_Z_INDEX},q=2\x1b\\\x1b[C",
-            self.id, self.placement, self.size.width, self.size.height,
+            "\x1b_Ga=p,i={},p={},c={},r={},C=1,z={},q=2\x1b\\\x1b[C",
+            self.id,
+            self.placement,
+            self.size.width,
+            self.size.height,
+            next_kitty_z(),
         )
     }
 }
