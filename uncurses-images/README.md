@@ -18,8 +18,10 @@ and diffing apply:
   all uploads again after the terminal loses its graphics state. Kitty
   placeholders need a true-color profile.
 
-`Probe` queries Kitty graphics support, the cell size in pixels, and the
-window size in pixels and in cells. It follows the core probe pattern: write
+`Probe::new(env, size)` takes the environment and the current window size,
+such as `program.get_window_size()?`. The probe queries Kitty graphics support,
+the cell size in pixels, and the window size in pixels and in cells. Its
+`Capabilities` record starts from `size`. It follows the core probe pattern: write
 it after the core probe, append one Primary DA terminator, flush once, and pass
 each reply to its `Capabilities` record. Pass `Event::Resize` events too. When
 no cell size report arrives, the record divides the window size in pixels by

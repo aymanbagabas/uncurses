@@ -93,12 +93,11 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     let core_probe = Probe::new(program.env());
-    let images_probe = uncurses_images::Probe::new(program.env());
+    let images_probe = uncurses_images::Probe::new(program.env(), program.get_window_size()?);
     let screen = program.screen_mut();
     let mut core = core_probe.query_capabilities(screen, false)?;
     let mut image_caps = images_probe.query_capabilities(screen, true)?;
     screen.flush()?;
-    image_caps.record(&Event::Resize(program.get_window_size()?));
     let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
     let result = (|| {

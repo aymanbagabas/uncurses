@@ -7,7 +7,7 @@ use uncurses::ansi::winop::{
 };
 use uncurses::event::Event;
 use uncurses::layout::Size;
-use uncurses::terminal::{Env, is_apple_terminal};
+use uncurses::terminal::{Env, Winsize, is_apple_terminal};
 
 /// The Kitty graphics query. Its image id identifies the reply.
 const KITTY_QUERY: &[u8] = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
@@ -15,7 +15,7 @@ const KITTY_QUERY_ID: &str = "31";
 
 /// Selected image queries.
 ///
-/// [`new`](Self::new) captures the environment and selects
+/// [`new`](Self::new) captures the environment and the window size, and selects
 /// [`kitty_graphics`](Self::kitty_graphics) and
 /// [`cell_pixels`](Self::cell_pixels).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,17 +31,21 @@ pub struct Probe {
     apple_terminal: bool,
     tmux: bool,
     screen: bool,
+    size: Winsize,
 }
 
 impl Probe {
     /// Select both queries and capture the terminal facts from `env`.
     ///
+    /// `size` is the current window size, such as
+    /// `program.get_window_size()?`. The returned [`Capabilities`] start from
+    /// it, so a window size in pixels gives the cell size before any reply.
     /// The probe owns the values that it reads and does not retain `env`.
     /// Set a field to `false` to omit its query.
     ///
     /// `TMUX` or a `tmux` `TERM` prefix selects tmux. Otherwise, `STY` or a
     /// `screen` `TERM` prefix selects GNU Screen.
-    pub fn new(env: &dyn Env) -> Self {
+    pub fn new(env: &dyn Env, size: Winsize) -> Self {
         let set = |name| env.get(name).is_some_and(|value| !value.is_empty());
         let term = env.get("TERM").unwrap_or_default();
         let tmux = set("TMUX") || term.starts_with("tmux");
@@ -51,6 +55,7 @@ impl Probe {
             apple_terminal: is_apple_terminal(env),
             tmux,
             screen: !tmux && (set("STY") || term.starts_with("screen")),
+            size,
         }
     }
 
@@ -86,10 +91,12 @@ impl Probe {
         if terminator {
             writer.write_all(REQUEST_PRIMARY_DA)?;
         }
-        Ok(Capabilities {
+        let mut caps = Capabilities {
             tmux: self.tmux,
             ..Capabilities::default()
-        })
+        };
+        caps.record(&Event::Resize(self.size));
+        Ok(caps)
     }
 }
 
@@ -192,7 +199,10 @@ mod tests {
     }
 
     fn written(env: &[(&str, &str)], terminator: bool) -> Vec<u8> {
-        let probe = Probe::new(&EnvList::from_pairs(env.iter().copied()));
+        let probe = Probe::new(
+            &EnvList::from_pairs(env.iter().copied()),
+            Winsize::default(),
+        );
         let original = probe.clone();
         let mut writer = Writer::default();
         probe.query_capabilities(&mut writer, terminator).unwrap();
@@ -232,7 +242,7 @@ mod tests {
 
     #[test]
     fn disabled_queries_write_only_an_optional_terminator() {
-        let mut probe = Probe::new(&EnvList::new());
+        let mut probe = Probe::new(&EnvList::new(), Winsize::default());
         probe.kitty_graphics = false;
         probe.cell_pixels = false;
         let mut writer = Writer::default();
@@ -244,7 +254,13 @@ mod tests {
 
     #[test]
     fn record_accepts_the_query_reply_and_cell_sizes() {
-        let probe = Probe::new(&EnvList::from_pairs([("TMUX", "session")]));
+        let size = Winsize {
+            col: 80,
+            row: 24,
+            xpixel: 640,
+            ypixel: 480,
+        };
+        let probe = Probe::new(&EnvList::from_pairs([("TMUX", "session")]), size);
         let mut caps = probe
             .query_capabilities(&mut Writer::default(), false)
             .unwrap();
@@ -257,7 +273,7 @@ mod tests {
         caps.record(&reply("31", b"EINVAL:unsupported format"));
         caps.record(&Event::CellPixelSize(Size::new(0, 16)));
         assert!(!caps.kitty_graphics());
-        assert_eq!(caps.cell_pixels(), None);
+        assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
 
         caps.record(&reply("31", b"OK"));
         caps.record(&Event::CellPixelSize(Size::new(8, 16)));
@@ -275,7 +291,7 @@ mod tests {
         assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
 
         let resize = |col, row, xpixel, ypixel| {
-            Event::Resize(uncurses::terminal::Winsize {
+            Event::Resize(Winsize {
                 col,
                 row,
                 xpixel,
