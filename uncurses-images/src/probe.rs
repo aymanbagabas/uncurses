@@ -5,7 +5,7 @@ use uncurses::ansi::passthrough::write_tmux_passthrough;
 use uncurses::ansi::winop::REQUEST_CELL_PIXEL_SIZE;
 use uncurses::event::Event;
 use uncurses::layout::Size;
-use uncurses::terminal::Env;
+use uncurses::terminal::{Env, is_apple_terminal};
 
 /// The Kitty graphics query. Its image id identifies the reply.
 const KITTY_QUERY: &[u8] = b"\x1b_Ga=q,i=31,s=1,v=1,t=d,f=24;AAAA\x1b\\";
@@ -38,7 +38,7 @@ impl Probe {
         Self {
             kitty_graphics: true,
             cell_pixels: true,
-            apple_terminal: env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"),
+            apple_terminal: is_apple_terminal(env),
             tmux: env.get("TMUX").is_some_and(|value| !value.is_empty()),
         }
     }
