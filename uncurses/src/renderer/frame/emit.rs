@@ -86,7 +86,22 @@ impl Renderer {
             y,
             x,
             PenPolicy::ResetBeforeScroll,
+            true,
         )
+    }
+
+    /// Move with control sequences only. The move prints no cell and does
+    /// not walk an uncertain cluster, so the cursor lands at the named
+    /// column. The region pass uses it to reach a clear and the text around
+    /// it, which can run before the diff, when the screen differs from the
+    /// desired grid.
+    pub(crate) fn move_to_by_sequence(
+        &mut self,
+        out: &mut Vec<u8>,
+        y: u16,
+        x: u16,
+    ) -> io::Result<()> {
+        self.move_to_with_pen(out, None, y, x, PenPolicy::ResetBeforeScroll)
     }
 
     /// Like [`Renderer::move_to`], but leaves the pen alone.
@@ -119,7 +134,16 @@ impl Renderer {
         x: u16,
         pen: PenPolicy,
     ) -> io::Result<()> {
-        self.move_to_sized(out, buf, self.last_width, self.last_height, y, x, pen)
+        self.move_to_sized(
+            out,
+            buf,
+            self.last_width,
+            self.last_height,
+            y,
+            x,
+            pen,
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -132,6 +156,7 @@ impl Renderer {
         y: u16,
         x: u16,
         pen: PenPolicy,
+        walk: bool,
     ) -> io::Result<()> {
         let mut y = y;
         let mut x = x;
@@ -170,7 +195,7 @@ impl Renderer {
             }
         }
 
-        if buf.is_none() && !self.force_clear {
+        if walk && !self.force_clear {
             // Use the displayed snapshot, never the desired or staging grid.
             // Restore it even if the walk reports an output error.
             let current = self.cur_buf.take();

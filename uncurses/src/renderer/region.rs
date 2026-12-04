@@ -8,17 +8,21 @@
 //! 1. [`RegionState::plan`] finds the regions that the new frame can draw
 //!    and marks the dirty ones: a region that is new, moved, or has a cell
 //!    that changes between the region and other content.
-//! 2. The diff loop writes changed rows as usual. It jumps over each run of
+//! 2. [`Renderer::clear_regions`] spreads the damage to each region that
+//!    overlaps a dirty region or an old area that the frame clears. It
+//!    calls [`Region::clear`] for each region that left, moved, or is
+//!    dirty, and writes the cells of those areas again. The clears go
+//!    before the diff, because a terminal can move text that lands in a
+//!    payload.
+//! 3. The diff loop writes changed rows as usual. It jumps over each run of
 //!    equal cells, erases and overwrite moves do not cross placement cells,
 //!    and the distinct offsets of the covered cells keep line shifts from
 //!    matching across a region. A row repaint that crosses a region marks
 //!    the region dirty and writes around its cells.
-//! 3. [`Renderer::end_regions`] spreads the damage to each region that
-//!    overlaps a dirty region or an old area that the frame clears. It
-//!    calls [`Region::clear`] for each region that left, moved, or is
-//!    dirty, and writes the cells of those areas again. Then it draws each
-//!    dirty payload at its top-left cell from the bottom region up, and
-//!    writes the cells that other content covers in those areas.
+//! 4. [`Renderer::end_regions`] clears the regions that the diff damages in
+//!    the same way. Then it draws each dirty payload at its top-left cell
+//!    from the bottom region up, and writes the cells that other content
+//!    covers in those areas.
 //!
 //! An error from a region drops the bytes of that call. The frame goes on,
 //! the region counts as drawn or cleared, and [`Renderer::render`] returns
@@ -32,6 +36,7 @@ use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::ansi;
 use crate::cell::Cell;
 use crate::layout::{Position, Size};
 use crate::region::{ClearContext, DrawContext, Region};
@@ -298,8 +303,44 @@ impl Renderer {
         }
     }
 
-    /// Clear the old payloads, draw the dirty regions, then write the
-    /// cells over them.
+    /// Clear the old payloads that this frame replaces, and forget them.
+    ///
+    /// The frame calls this before the diff, because a terminal can move
+    /// text that lands in a payload, such as text in the lower rows of sized
+    /// text. It calls this again after the diff for the regions that the
+    /// diff damages.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn clear_regions(
+        &mut self,
+        out: &mut Vec<u8>,
+        new_buf: &RenderBuffer,
+    ) -> io::Result<()> {
+        self.regions.spread();
+        // A screen erase removed the payloads already.
+        if self.regions.erased {
+            return Ok(());
+        }
+        let (width, height) = (new_buf.width(), new_buf.height());
+        let mut kept = Vec::new();
+        for old in std::mem::take(&mut self.regions.drawn) {
+            if !self.regions.clears(&old) {
+                kept.push(old);
+                continue;
+            }
+            self.clear_region(out, new_buf, &old)?;
+            // A clear can erase the text in its area.
+            let columns = usize::from(old.origin.x)..usize::from(old.columns().end.min(width));
+            for y in old.rows().take_while(|&y| y < height) {
+                self.put_uncovered(out, new_buf, y, columns.clone())?;
+            }
+        }
+        self.regions.drawn = kept;
+        Ok(())
+    }
+
+    /// Clear the regions that the diff damages, draw the dirty regions,
+    /// then write the cells over them.
     #[cold]
     #[inline(never)]
     pub(super) fn end_regions(
@@ -307,24 +348,8 @@ impl Renderer {
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
     ) -> io::Result<()> {
-        let (width, height) = (new_buf.width(), new_buf.height());
-        self.regions.spread();
-
-        let drawn = std::mem::take(&mut self.regions.drawn);
-        // A screen erase removed the payloads already.
-        if !self.regions.erased {
-            for old in &drawn {
-                if !self.regions.clears(old) {
-                    continue;
-                }
-                self.clear_region(out, new_buf, old)?;
-                // A clear can erase the text in its area.
-                let columns = usize::from(old.origin.x)..usize::from(old.columns().end.min(width));
-                for y in old.rows().take_while(|&y| y < height) {
-                    self.put_uncovered(out, new_buf, y, columns.clone())?;
-                }
-            }
-        }
+        let width = new_buf.width();
+        self.clear_regions(out, new_buf)?;
 
         for index in self.regions.draw_order() {
             let area = &self.regions.frame[index];
@@ -381,7 +406,8 @@ impl Renderer {
         let origin = area.origin;
         let at_origin = !area.split && origin.x < new_buf.width() && origin.y < new_buf.height();
         if at_origin {
-            self.move_to(out, new_buf, origin.y, origin.x)?;
+            // Before the diff, the cells of `new_buf` are not on the screen.
+            self.move_to_by_sequence(out, origin.y, origin.x)?;
         } else if self.cur.at_phantom || self.cur.x.is_none() {
             // The contract promises a cursor without pending wrap.
             self.reanchor_to_row_start(out);
@@ -431,8 +457,22 @@ impl Renderer {
             {
                 last += 1;
             }
-            self.move_to(out, new_buf, y, x as u16)?;
+            self.move_to_by_sequence(out, y, x as u16)?;
+            // A wider cluster at the right margin wraps onto the next row
+            // unless auto-wrap is off.
+            let wraps =
+                last + 1 == line.len() && self.width_is_uncertain(&line[cluster_start(line, last)]);
+            if wraps {
+                ansi::mode::Mode::AUTO_WRAP.reset(out)?;
+            }
             self.emit_range(out, new_buf, line, x, last, true)?;
+            if wraps {
+                ansi::mode::Mode::AUTO_WRAP.set(out)?;
+            }
+            // The diff compares with these cells.
+            if let Some(cur) = self.cur_buf.as_mut().and_then(|buf| buf.line_mut(y)) {
+                cur[x..=last].clone_from_slice(&line[x..=last]);
+            }
             self.cur.x = None;
             x = last + 1;
         }
@@ -623,6 +663,100 @@ mod tests {
         let heart = out.find('\u{fe0f}').expect(&out);
         let b = heart + out[heart..].find('b').expect(&out);
         assert!(out[heart..b].contains("\x1b["), "{out:?}");
+    }
+
+    #[test]
+    fn keeps_a_payload_when_the_row_around_it_clears() {
+        let mut screen = new_screen(20, 2);
+        screen.set_cell((0, 0), &Cell::new("A", 1));
+        screen.place(Position::new(5, 0), Probe::new(1, 1, 1));
+        screen.set_cell((15, 0), &Cell::new("B", 1));
+        frame(&mut screen);
+
+        screen.set_cell((0, 0), &Cell::BLANK);
+        screen.set_cell((15, 0), &Cell::BLANK);
+        let out = frame(&mut screen);
+        // The blank at column 4 moves the cursor, and CUF steps over the
+        // payload at column 5.
+        assert_eq!(out, "\x1b[?25l\x1b[5G\x1b[1K \x1b[C\x1b[K\x1b[?25h");
+    }
+
+    #[test]
+    fn clips_an_uncertain_cluster_at_the_margin_over_a_region() {
+        let mut screen = new_screen(10, 2);
+        screen.place(Position::new(7, 0), Probe::new(1, 3, 1));
+        screen.set_cell((9, 0), &Cell::new("\u{2764}\u{fe0f}", 1));
+        let out = frame(&mut screen);
+        // The redraw after the payload writes the cluster again, and a
+        // terminal that draws it two columns wide wraps unless auto-wrap is
+        // off.
+        let redraw = &out[out.find("<draw").expect(&out)..];
+        let heart = redraw.find('\u{2764}').expect(&out);
+        let off = redraw[..heart].rfind("\x1b[?7l").expect(&out);
+        assert!(!redraw[off..heart].contains("\x1b[?7h"), "{out:?}");
+        assert!(redraw[heart..].contains("\x1b[?7h"), "{out:?}");
+    }
+
+    #[test]
+    fn clears_a_payload_before_text_lands_in_it() {
+        let mut screen = new_screen(10, 3);
+        screen.place(Position::new(0, 0), Probe::new(1, 4, 2));
+        frame(&mut screen);
+
+        // Kitty moves text that lands in the lower row of sized text past
+        // the block, so the clear goes first.
+        screen.set_cell((1, 1), &Cell::new("X", 1));
+        let out = frame(&mut screen);
+        let clear = out.find("<clear 1>").expect(&out);
+        assert!(!out[..clear].contains('X'), "{out:?}");
+    }
+
+    #[test]
+    fn moves_to_a_clear_without_printing_new_text() {
+        let mut screen = new_screen(20, 2);
+        screen.set_str((0, 0), "abcdefghij", crate::style::Style::default());
+        screen.place(Position::new(12, 0), Probe::new(1, 1, 1));
+        screen.set_cursor_position((9, 0));
+        frame(&mut screen);
+
+        screen.set_str((0, 0), "bcdefghij ", crate::style::Style::default());
+        screen.set_cell((12, 0), &Cell::BLANK);
+        let out = frame(&mut screen);
+        // A move that prints the cells on its way writes text that the
+        // diff has not compared yet.
+        let clear = out.find("<clear 1>").expect(&out);
+        assert!(!out[..clear].contains(' '), "{out:?}");
+    }
+
+    #[test]
+    fn writes_a_split_area_without_printing_new_text() {
+        let mut screen = Screen::new(Vec::new(), (8, 3));
+        screen.place(Position::new(4, 0), Probe::new(4, 2, 2));
+        screen.set_cursor_position((1, 1));
+        frame(&mut screen);
+
+        // The commit splits the region, so the clear is not at its origin.
+        screen.commit_rows(1).unwrap();
+        screen.set_str((0, 0), "abcdefgh", crate::style::Style::default());
+        screen.set_cursor_position((1, 0));
+        let out = frame(&mut screen);
+        let clear = out.find("<clear 4>").expect(&out);
+        assert!(out[clear..].starts_with("<clear 4>\x1b[3Cef"), "{out:?}");
+    }
+
+    #[test]
+    fn moves_to_a_clear_past_an_uncertain_cluster() {
+        let mut screen = new_screen(12, 2);
+        screen.set_cell((0, 0), &Cell::new("\u{2764}\u{fe0f}", 1));
+        screen.place(Position::new(1, 0), Probe::new(1, 3, 1));
+        frame(&mut screen);
+
+        screen.set_str((1, 0), "abc", crate::style::Style::default());
+        let out = frame(&mut screen);
+        // A walk over the cluster ends where the terminal draws it, which
+        // can be past the payload's column.
+        let clear = out.find("<clear 1>").expect(&out);
+        assert!(!out[..clear].contains('\u{2764}'), "{out:?}");
     }
 
     #[test]
