@@ -28,9 +28,9 @@ An installed copy of this skill can be separate from the uncurses checkout.
   `program.screen_mut()`, then call `render()` to diff and flush the frame.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
-  Capability discovery starts when you call
-  `probe.query_capabilities(&mut program, &[])?` on a `Probe`, which returns a
-  `Capabilities` record that the application owns.
+  Select queries on `Probe::new(program.env())`.
+  `probe.query_capabilities(program.screen_mut(), true)?` writes requests and
+  returns an application-owned `Capabilities` record. Flush the screen afterward.
 - `program.finish()` consumes the program and restores the terminal. Call it
   after both success and failure, including a failed initialization.
 - The default session draws **inline**, with a visible cursor. Use
@@ -101,29 +101,58 @@ Cursor and Primary DA replies carry no request ID. Keep at most one such
 request in flight, or match replies in request order yourself. A standard
 cursor report on row 1, column 1 to 16, also spells modified F3: the decoder
 emits an F3 `KeyPress`, then the `CursorPosition`. The code that owns the open
-request drops that F3. `caps.record` ignores it during a capability batch.
+request suppresses that F3. A real modified F3 can also match during this interval.
 
 - `read_event(&mut self)` blocks until an event arrives.
 - `try_read_event(&mut self)` returns `io::Result<Option<Event>>`.
   `Ok(None)` means the queue is empty. Reads never write to the terminal.
 - `poll_event(&self, timeout)` drives input and reports availability. Follow
   `Ok(true)` with a read to remove the event.
-- `probe.query_capabilities(&mut program, &[])` writes requests without waiting
-  for replies and returns a `Capabilities` record. Pass every event from
-  the loop, sync or async, to `caps.record(&ev)`; the event stays with the
-  application. `record` returns `true` at the batch's final Primary DA reply.
-  Bound a dedicated wait with `poll_event`; a terminal can ignore a query. Drain
-  pending replies before teardown, or the shell can receive them as input. Read
-  all replies to earlier cursor and Primary DA requests before the call, and
-  send no such request until the batch completes.
-- `program.apply_capabilities(&probe, &caps)?` acts on a record: it adopts
+- `Probe::new(env)` captures relevant environment values by value.
+  It selects session modes, keyboard protocols,
+  and terminal identity.
+  It selects `RGB`/`Tc` queries when the environment does not establish truecolor.
+  Program color overrides do not affect that selection.
+  `termcap: None` selects automatic discovery; `Some(names)` selects exact names.
+  `Some(vec![])` skips termcap queries.
+  Clear mode lists or set flags to `false` to omit other queries.
+  Select cursor measurements and color-value queries explicitly.
+  Each termcap name produces one XTGETTCAP request.
+- Configure probes before you borrow the screen.
+  Write several probes through the same screen writer.
+  Set `terminator = true` on the final probe to append DA1.
+  Flush once, then end the screen borrow before collection.
+- `caps.record(&ev)` updates identified replies and returns `()`.
+  Broadcast DA1 to all records before the application ends startup.
+  Use a deadline and preserve keys in an application queue or replay them afterward.
+  A timeout leaves requests active. Identified late replies remain recordable.
+  Multiplexers can deliver replies after DA1.
+- For `eaw_width`, check that the terminal has at least three columns.
+  Use a blank row: the query writes an ellipsis and erases two cells.
+  It leaves the cursor at column zero.
+  Invalidate erased content and the tracked cursor after direct cursor changes.
+  Route multiple CPR replies with an application counter based on selected query order.
+  Missing, late, or stray CPR has no request identity.
+- `program.apply_defaults(&caps)?` acts on a core record: it adopts
   preferred modes, sets Backspace decoding, applies the ambiguous width, and
   upgrades to true color. Explicit mode and Backspace choices win over the
   record.
-- `ProgramOptions` holds initialization settings. `Probe` holds query choices
-  and mode preferences: its query fields select what `query_capabilities`
-  sends, and its mode fields (`grapheme_clusters`, `in_band_resize`,
-  `synchronized_output`) control adoption in `apply_capabilities`.
+- `ProgramOptions` holds initialization settings and adoption preferences.
+  Pass custom options to `Program::with_options(terminal, options)`.
+  `new(terminal)`, `stdio()`, and `open()` store default options.
+  `with_event_source(terminal, source, options)` accepts explicit options.
+  `init()` applies the stored startup settings.
+  Its adoption fields are `prefer_grapheme_clusters`, `prefer_in_band_resize`,
+  and `prefer_synchronized_output`.
+  The preferences default to true; `ProgramOptions::new()` sets them to false.
+  They guide `apply_defaults` after confirmed support, rather than initialization.
+  `Probe` holds query choices. Caller configuration stays unchanged.
+- Optional capability values stay unknown until a reply supplies evidence.
+  Boolean helpers report confirmed support.
+  Domain records belong to domain libraries; managers consume their own records.
+  Keep changing runtime values in separate application state.
+  See the [custom probe guide](https://uncurses.org/docs/guides/custom-probes/)
+  and `examples/examples/probe_batch.rs` for composition.
 - Call `program.autoresize()?` on `Event::Resize` to refit the managed area.
   `program.get_window_size()?` asks the operating system for the full size.
   Inline, it preserves the managed height; on the alt screen, it uses the full
@@ -214,13 +243,13 @@ See `examples/examples/async_screen.rs` for an event loop with a frame timer.
 `uncurses-ratatui::UncursesBackend` wraps a `Program`. Access it through
 `program()` / `program_mut()`. Sync backend reads and the async backend stream
 yield the same events. Start explicit discovery with
-`probe.query_capabilities(backend.program_mut(), &[])?` after you build the
-terminal. Ratatui asks for the cursor position during inline setup and on a
+`probe.query_capabilities(backend.program_mut().screen_mut(), true)?` after you build the
+terminal, then flush the screen. Ratatui asks for the cursor position during inline setup and on a
 resized draw. The backend sends the request, waits up to 100 ms for the first
 cursor report, drops the F3 key that a row-1 report also spells, and puts the
-other events back for your loop. A capability batch sends a cursor request, so
-complete the batch before the next `draw`. Read the replies to your own cursor
-requests before the next `draw` too.
+other events back for your loop. Use capability queries without cursor measurements
+for a bounded wait before `draw`. A timeout leaves cursor replies pending.
+Read replies to your own cursor requests before the next `draw`.
 
 See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.
 
@@ -245,8 +274,10 @@ terminal requirements.
 
 To draw custom vector icons without a patched font, use the
 [Glyph Protocol API](https://uncurses.org/api/uncurses/ansi/glyph/) and
-`examples/examples/glyph.rs`. Set `Probe::glyph_protocol`, and send
-registrations only after `caps.glyph_protocol()` returns a reply. Print a
+`examples/examples/glyph.rs`. Select `uncurses_glyph::Probe::support`.
+Its constructor captures the environment by value and applies Apple Terminal APC safety rules.
+Batch it beside the core probe and record identified Glyph events in `uncurses_glyph::Capabilities`.
+Send registrations after `caps.support()` confirms support. Print a
 registered codepoint as ordinary text, and keep a fallback character for
 terminals without support. See the [protocol specification](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md).
 

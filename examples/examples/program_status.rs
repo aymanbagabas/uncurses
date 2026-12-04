@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::program_status::{
     ProgramStatus, ProgramStatusKind, ProgramStatusState, write_program_status,
 };
-use uncurses::event::ProgramStatusCapabilities;
+use uncurses::event::{Event, ProgramStatusCapabilities};
 use uncurses::program::{Probe, Program};
 
 fn main() -> io::Result<()> {
@@ -70,11 +70,10 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
     let mut program = Program::stdio()?;
     let result: io::Result<Option<ProgramStatusCapabilities>> = (|| {
         program.init()?;
-        let probe = Probe {
-            program_status: true,
-            ..Probe::default()
-        };
-        let mut caps = probe.query_capabilities(&mut program, &[])?;
+        let mut probe = Probe::new(program.env());
+        probe.program_status = true;
+        let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+        program.screen_mut().flush()?;
 
         let deadline = Instant::now() + Duration::from_millis(300);
         'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -82,7 +81,8 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
                 break;
             }
             while let Some(event) = program.try_read_event()? {
-                if caps.record(&event) {
+                caps.record(&event);
+                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
                     break 'wait;
                 }
             }

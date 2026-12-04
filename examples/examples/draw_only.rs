@@ -20,21 +20,24 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::program::{Program, ProgramOptions};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const FRAMES: u32 = 160;
 const FRAME_TIME: Duration = Duration::from_millis(40);
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
     // Output-only: no input loop, so skip the paste mode. `init` never probes
     // on its own, which suits this example: nothing would read the replies. The
     // env color profile is still applied so colors downsample correctly.
-    program.init_with(ProgramOptions {
-        bracketed_paste: false,
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            bracketed_paste: false,
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

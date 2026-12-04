@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
 use uncurses::event::{Event, GlyphQueryTarget, GlyphReply};
-use uncurses::program::{Probe, Program};
+use uncurses::program::{Probe as CoreProbe, Program};
 use uncurses::terminal::{Stdin, Stdout};
+use uncurses_glyph::Probe;
 
 type StdProgram = Program<Stdin, Stdout>;
 
@@ -151,13 +152,19 @@ fn main() -> io::Result<()> {
 
 fn run(program: &mut StdProgram, icons: &[Icon]) -> io::Result<Outcome> {
     program.init()?;
-    let probe = Probe {
-        glyph_protocol: true,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
-    read_until(program, |event| caps.record(event))?;
-    let Some(support) = caps.glyph_protocol() else {
+    let core_probe = CoreProbe::new(program.env());
+    let mut probe = Probe::new(program.env());
+    probe.support = true;
+    let mut core_caps = core_probe.query_capabilities(program.screen_mut(), false)?;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
+    read_until(program, |event| {
+        core_caps.record(event);
+        caps.record(event);
+        matches!(event, Event::PrimaryDeviceAttributes(_))
+    })?;
+    program.apply_defaults(&core_caps)?;
+    let Some(support) = caps.support() else {
         return Ok(Outcome::Unsupported);
     };
     let format = icons[0].payload.format();
@@ -191,10 +198,10 @@ fn read_until(program: &mut StdProgram, mut done: impl FnMut(&Event) -> bool) ->
         if !program.poll_event(Some(remaining))? {
             break;
         }
-        while let Some(event) = program.try_read_event()? {
-            if done(&event) {
-                return Ok(());
-            }
+        if let Some(event) = program.try_read_event()?
+            && done(&event)
+        {
+            return Ok(());
         }
     }
     Ok(())

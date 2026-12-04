@@ -39,7 +39,7 @@ use uncurses::event::{Event, Key, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const PREVIEW_LIMIT: usize = 64 * 1024;
@@ -436,13 +436,16 @@ impl App {
 
         let state = ExplorerState::new(start_dir);
 
-        let mut program = Program::stdio()?;
         // Begin a session with SGR-encoded mouse tracking (clicks + wheel);
         // the screen picks the best mode and encoding the terminal supports.
-        program.init_with(ProgramOptions {
-            mouse: Some(MouseTracking::empty()),
-            ..ProgramOptions::default()
-        })?;
+        let mut program = Program::with_options(
+            Terminal::stdio(),
+            ProgramOptions {
+                mouse: Some(MouseTracking::empty()),
+                ..ProgramOptions::default()
+            },
+        )?;
+        program.init()?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 

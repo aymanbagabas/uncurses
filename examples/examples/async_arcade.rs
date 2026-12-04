@@ -36,7 +36,7 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode};
 use uncurses::layout::Position;
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -120,7 +120,7 @@ async fn main() -> io::Result<()> {
     drop(ui_tx);
 
     let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions::default())?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

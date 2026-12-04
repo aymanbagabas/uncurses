@@ -33,6 +33,11 @@ asking the terminal any questions both wait for you to ask.
 - `Program::open()` talks to the terminal directly, which is what you want when
   input or output has been redirected.
 - `Program::new(terminal)` builds on a terminal you already have.
+- `Program::with_options(terminal, options)` stores custom session settings.
+- `Program::with_event_source(terminal, source, options)` shares an existing input source and stores custom settings.
+
+The short constructors store default options. `init()` applies the stored startup settings.
+Capability adoption uses the stored preferences when you call `apply_defaults(&caps)`.
 
 ## A minimal session
 
@@ -139,9 +144,8 @@ inline area for mouse mapping.
 things like bracketed paste or mouse reporting are on before your first frame
 rather than being separate calls after it.
 
-A separate `Probe` selects the capability queries, and three of its fields act
-on what the terminal reports about itself instead of being emitted outright.
-They take effect when you apply a capability record. That
-story lives with the rest of discovery in
-[Capabilities]({{< relref "capabilities.md" >}}), along with everything a
-terminal can tell you and how to ask.
+A separate `Probe` selects capability queries.
+`ProgramOptions` also holds preferences for grapheme clusters, in-band resize,
+and synchronized output. `program.apply_defaults(&caps)` adopts those features
+when the record confirms support. Explicit mode choices keep their selected values.
+See [Capabilities]({{< relref "capabilities.md" >}}) for the discovery model.
