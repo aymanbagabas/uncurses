@@ -108,9 +108,9 @@ impl Probe {
 pub struct Capabilities {
     kitty_graphics: bool,
     cell_pixels: Option<Size>,
-    estimated_cell_pixels: Option<Size>,
     window_pixels: Option<Size>,
     window_cells: Option<Size>,
+    winsize: Option<Winsize>,
     tmux: bool,
 }
 
@@ -135,10 +135,9 @@ impl Capabilities {
             Event::WindowPixelSize(size) => self.window_pixels = nonzero(*size),
             Event::WindowCellSize(size) => self.window_cells = nonzero(*size),
             Event::Resize(size) => {
-                // A resize without pixels makes the earlier pixel size stale.
+                self.winsize = Some(*size);
                 self.window_pixels = nonzero(Size::new(size.xpixel, size.ypixel));
                 self.window_cells = nonzero(Size::new(size.col, size.row));
-                self.estimated_cell_pixels = size.estimated_cell_pixel_size();
             }
             _ => {}
         }
@@ -153,8 +152,8 @@ impl Capabilities {
 
     /// The cell size in pixels.
     ///
-    /// The latest cell size report takes priority. Otherwise, window reports
-    /// give the cell size, with the latest resize estimate as a fallback.
+    /// A cell size report takes priority. Otherwise, window dimensions give
+    /// the size, with the latest `Winsize` estimate as a fallback.
     /// `None` means that no source is known.
     pub fn cell_pixels(&self) -> Option<Size> {
         self.cell_pixels
@@ -168,7 +167,7 @@ impl Capabilities {
                 }
                 .estimated_cell_pixel_size()
             })
-            .or(self.estimated_cell_pixels)
+            .or_else(|| self.winsize?.estimated_cell_pixel_size())
     }
 
     /// Whether the probe ran inside tmux.
