@@ -31,8 +31,7 @@ pub struct Probe {
     apple_terminal: bool,
     tmux: bool,
     screen: bool,
-    window_pixels: Option<Size>,
-    window_cells: Option<Size>,
+    estimated_cell_pixels: Option<Size>,
 }
 
 impl Probe {
@@ -56,12 +55,11 @@ impl Probe {
             apple_terminal: is_apple_terminal(env),
             tmux,
             screen: !tmux && (set("STY") || term.starts_with("screen")),
-            window_pixels: nonzero(Size::new(size.xpixel, size.ypixel)),
-            window_cells: nonzero(Size::new(size.col, size.row)),
+            estimated_cell_pixels: size.estimated_cell_pixel_size(),
         }
     }
 
-    /// Write the selected queries and return capabilities with the initial window dimensions.
+    /// Write the selected queries and return capabilities with the initial cell size estimate.
     ///
     /// The order is the Kitty graphics query, then the cell size, window
     /// pixel size, and window cell size requests. Apple Terminal gets no
@@ -95,8 +93,7 @@ impl Probe {
         }
         Ok(Capabilities {
             tmux: self.tmux,
-            window_pixels: self.window_pixels,
-            window_cells: self.window_cells,
+            cell_pixels: self.estimated_cell_pixels,
             ..Capabilities::default()
         })
     }
@@ -153,9 +150,9 @@ impl Capabilities {
 
     /// The cell size in pixels.
     ///
-    /// The latest cell size report comes first. Without one, the window size
-    /// in pixels divided by the window size in cells gives the cell size.
-    /// `None` means that neither source is known.
+    /// The latest cell size report replaces the initial window size estimate.
+    /// Without either, the window size in pixels divided by the window size
+    /// in cells gives the cell size. `None` means that neither source is known.
     pub fn cell_pixels(&self) -> Option<Size> {
         self.cell_pixels.or_else(|| {
             let (pixels, cells) = (self.window_pixels?, self.window_cells?);
@@ -275,6 +272,9 @@ mod tests {
         caps.record(&reply("31", b"EINVAL:unsupported format"));
         caps.record(&Event::CellPixelSize(Size::new(0, 16)));
         assert!(!caps.kitty_graphics());
+        assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
+
+        caps.record(&Event::Resize(Winsize::default()));
         assert_eq!(caps.cell_pixels(), Some(Size::new(8, 20)));
 
         caps.record(&reply("31", b"OK"));

@@ -21,11 +21,12 @@ and diffing apply:
 `Probe::new(env, size)` takes the environment and the current window size,
 such as `program.get_window_size()?`. The probe queries Kitty graphics support,
 the cell size in pixels, and the window size in pixels and in cells. Its
-`Capabilities` record starts from `size`. It follows the core probe pattern: write
+`Capabilities` record starts with the cell size estimate from `size`.
+It follows the core probe pattern: write
 it after the core probe, append one Primary DA terminator, flush once, and pass
 each reply to its `Capabilities` record. Pass `Event::Resize` events too. When
-no cell size report arrives, the record divides the window size in pixels by
-the window size in cells.
+neither a cell size report nor an initial estimate exists, the record divides
+the window size in pixels by the window size in cells.
 
 In tmux, the Kitty query passes through to the outer terminal. GNU Screen gets
 no Kitty query, because it drops the underline color that carries the image ID
