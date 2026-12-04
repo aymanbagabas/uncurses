@@ -9,7 +9,7 @@ use uncurses::event::{Event, Key, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 /// Click-counter app: owns a self-managing [`Program`] plus its own UI
@@ -26,13 +26,16 @@ struct App {
 
 impl App {
     fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
         // Begin a session and enable plain (click) mouse tracking; the
         // screen picks the best mode and encoding the terminal supports.
-        program.init_with(ProgramOptions {
-            mouse: Some(MouseTracking::empty()),
-            ..ProgramOptions::default()
-        })?;
+        let mut program = Program::with_options(
+            Terminal::stdio(),
+            ProgramOptions {
+                mouse: Some(MouseTracking::empty()),
+                ..ProgramOptions::default()
+            },
+        )?;
+        program.init()?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 

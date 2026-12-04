@@ -22,7 +22,7 @@ use uncurses::{
     program::{MouseTracking, Program, ProgramOptions},
     region::Region,
     style::Style,
-    terminal::{Stdin, Stdout},
+    terminal::{Stdin, Stdout, Terminal},
     text::TextSurface,
 };
 use uncurses_images::{Image, ImageOptions, KittyImage};
@@ -44,7 +44,13 @@ fn main() -> io::Result<()> {
                 .collect(),
         )?,
     };
-    let mut program = Program::stdio()?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::MOTION),
+            ..ProgramOptions::default()
+        },
+    )?;
     let result = run(&mut program, &source);
     let finish = program.finish();
     result.and(finish)
@@ -99,10 +105,7 @@ fn cell_pixels(program: &mut StdProgram) -> io::Result<Size> {
 }
 
 fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
-    program.init_with(ProgramOptions {
-        mouse: Some(MouseTracking::MOTION),
-        ..ProgramOptions::default()
-    })?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
     let mut regions = Regions::new(source, cell_pixels(program)?)?;

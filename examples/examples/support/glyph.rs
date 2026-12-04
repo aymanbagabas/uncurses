@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::{Event, GlyphReply};
-use uncurses::program::{Probe, Program};
+use uncurses::program::{Probe as CoreProbe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
-use uncurses_glyph::GlyphMap;
 use uncurses_glyph::vg::Glyph;
+use uncurses_glyph::{GlyphMap, Probe};
 
 type StdProgram = Program<Stdin, Stdout>;
 
@@ -32,13 +32,18 @@ pub fn show(names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
 
 fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
     program.init()?;
-    let probe = Probe {
-        glyph_protocol: true,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
-    read_until(program, |event| caps.record(event))?;
-    program.apply_capabilities(&probe, &caps)?;
+    let core_probe = CoreProbe::new(program.env());
+    let mut probe = Probe::new(program.env());
+    probe.support = true;
+    let mut core_caps = core_probe.query_capabilities(program.screen_mut(), false)?;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
+    read_until(program, |event| {
+        core_caps.record(event);
+        caps.record(event);
+        matches!(event, Event::PrimaryDeviceAttributes(_))
+    })?;
+    program.apply_defaults(&core_caps)?;
 
     let mut glyphs = GlyphMap::new();
     let mut codepoints = Vec::new();
@@ -47,7 +52,7 @@ fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io:
     }
 
     let vg = caps
-        .glyph_protocol()
+        .support()
         .is_some_and(|support| support.formats.iter().any(|format| format == "vg"));
     let mut registered = BTreeSet::new();
     if vg {
@@ -96,10 +101,10 @@ fn read_until(program: &mut StdProgram, mut done: impl FnMut(&Event) -> bool) ->
         if !program.poll_event(Some(remaining))? {
             break;
         }
-        while let Some(event) = program.try_read_event()? {
-            if done(&event) {
-                return Ok(());
-            }
+        if let Some(event) = program.try_read_event()?
+            && done(&event)
+        {
+            return Ok(());
         }
     }
     Ok(())

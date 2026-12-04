@@ -18,12 +18,17 @@
 //!
 //! [`ImageCapabilities`] reads the terminal support, and [`Images`] selects
 //! a protocol for each image automatically.
+//!
+//! [`Probe`] queries Kitty graphics support and the cell size in pixels.
+//! Compose it with the core probe under one Primary DA terminator, and pass
+//! each reply to its [`Capabilities`] record.
 
 mod color;
 pub mod dither;
 mod geometry;
 mod image;
 mod options;
+mod probe;
 mod protocols;
 pub mod quant;
 mod selection;
@@ -31,6 +36,7 @@ mod selection;
 pub use ::image::{ImageFormat, imageops::FilterType};
 pub use image::Image;
 pub use options::{Crop, Fit, ImageOptions};
+pub use probe::{Capabilities, Probe};
 pub use protocols::kitty_placeholders::{PlaceholderImage, PlaceholderImages};
 pub use protocols::native::{Iterm2Image, KittyImage, SixelImage};
 pub use protocols::symbols::SymbolSet;

@@ -24,7 +24,7 @@ use std::time::Duration;
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
@@ -47,7 +47,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions::default())?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 

@@ -726,9 +726,9 @@ impl<W: Write> Screen<W> {
     /// repaint. Terminals that don't support 2026 ignore the markers.
     ///
     /// This setter directly controls frame wrapping.
-    /// [`Program::apply_capabilities`](crate::program::Program::apply_capabilities)
+    /// [`Program::apply_defaults`](crate::program::Program::apply_defaults)
     /// also enables it when the record reports mode 2026 support and
-    /// [`Probe::synchronized_output`](crate::program::Probe::synchronized_output)
+    /// [`ProgramOptions::prefer_synchronized_output`](crate::program::ProgramOptions::prefer_synchronized_output)
     /// is `true`. Call this setter afterward to choose another value.
     ///
     /// Enabling it also changes how the cursor is handled per frame. With sync
@@ -795,7 +795,7 @@ impl<W: Write> Screen<W> {
     /// [`Program`](crate::program::Program) turns it on only once the
     /// terminal has reported 2026 support, which takes an explicit
     /// [`Probe::query_capabilities`](crate::program::Probe::query_capabilities)
-    /// and [`apply_capabilities`](crate::program::Program::apply_capabilities).
+    /// and [`apply_defaults`](crate::program::Program::apply_defaults).
     /// An application that never asks never gets scroll optimization,
     /// whatever its terminal supports.
     ///
