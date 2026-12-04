@@ -62,6 +62,21 @@ impl<T: Env + ?Sized> Env for Box<T> {
     }
 }
 
+/// Return whether `env` identifies Apple Terminal.
+///
+/// Matches `TERM_PROGRAM` exactly against `Apple_Terminal`.
+/// Callers select protocol restrictions and version-dependent behavior.
+///
+/// ```
+/// use uncurses::terminal::{EnvList, is_apple_terminal};
+///
+/// let env = EnvList::from_pairs([("TERM_PROGRAM", "Apple_Terminal")]);
+/// assert!(is_apple_terminal(&env));
+/// ```
+pub fn is_apple_terminal(env: &dyn Env) -> bool {
+    env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal")
+}
+
 /// The live process environment.
 ///
 /// Every lookup reads through to [`std::env::var`], so a variable changed after
@@ -198,6 +213,27 @@ impl Env for EnvList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_terminal_detection_uses_exact_program_name() {
+        for program in [
+            None,
+            Some(""),
+            Some("Apple_Terminal"),
+            Some("apple_terminal"),
+            Some("iTerm.app"),
+        ] {
+            let mut env = EnvList::from_pairs([("TERM", "Apple_Terminal")]);
+            if let Some(program) = program {
+                env.set("TERM_PROGRAM", program);
+            }
+            assert_eq!(
+                is_apple_terminal(&env),
+                program == Some("Apple_Terminal"),
+                "TERM_PROGRAM={program:?}"
+            );
+        }
+    }
 
     #[test]
     fn duplicate_keys_last_wins() {

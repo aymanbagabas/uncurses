@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use super::Capabilities;
 use crate::ansi::mode::Mode;
 use crate::color::Profile;
-use crate::terminal::Env;
+use crate::terminal::{Env, is_apple_terminal};
 
 /// Select the terminal queries to write.
 ///
@@ -96,7 +96,7 @@ impl Probe {
             cursor_color: false,
             palette_colors: Vec::new(),
             program_status: false,
-            apple_terminal: env.get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"),
+            apple_terminal: is_apple_terminal(env),
             env_truecolor: Profile::detect_from(env, true) == Profile::TrueColor,
         }
     }

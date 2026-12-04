@@ -14,7 +14,7 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
-use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
+use uncurses::terminal::{Terminal, TtyInput, TtyOutput, is_apple_terminal};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
@@ -31,6 +31,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
     probe.kitty_keyboard = true;
     let mut reports = Capabilities::default();
     let mut waiting_for_reports = false;
+    let apple_terminal = is_apple_terminal(program.env());
     loop {
         let selected = program.state();
         let alternate = selected.alt_screen();
@@ -41,6 +42,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
         };
         let lines = [
             "Session state: e enable, d disable, b buffer, r reports, q quit".to_owned(),
+            format!("Apple Terminal: {apple_terminal}"),
             format!("buffer: {}", if alternate { "alternate" } else { "normal" }),
             format!("keyboard: {keyboard}"),
             format!("paste choice: {:?}", selected.mode(Mode::BRACKETED_PASTE)),
