@@ -301,6 +301,7 @@ fn dump_placeholders(source: &Image) -> io::Result<()> {
     screen.resize((40, 10));
     screen.clear();
     screen.invalidate();
+    images.reset_pending();
     images.upload_all(&mut screen)?;
     first.cells().draw(&mut screen, (26, 5).into());
     images.render(&mut screen)?;

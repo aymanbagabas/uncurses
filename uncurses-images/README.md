@@ -16,7 +16,10 @@ and diffing apply:
   ID that the application supplies. `PlaceholderImages` uploads the pixels
   before the frame that shows the cells, deletes them on request, and sends
   all uploads again after the terminal loses its graphics state. Kitty
-  placeholders need a true-color profile.
+  placeholders need a true-color profile. After a partial write error,
+  complete an image operation on the same stream before writing other bytes.
+  If the terminal resets or the stream changes, call `reset_pending` before
+  `upload_all`.
 
 `Probe::new(env, size)` takes the environment and the current window size,
 such as `program.get_window_size()?`. The probe queries Kitty graphics support,

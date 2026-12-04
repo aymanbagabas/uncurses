@@ -146,6 +146,14 @@ impl Image {
 pub struct PlaceholderImages {
     uploads: BTreeMap<u32, Arc<[u8]>>,
     tmux: bool,
+    pending: Option<Pending>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    bytes: Arc<[u8]>,
+    offset: usize,
+    delete: Option<u32>,
 }
 
 impl PlaceholderImages {
@@ -170,26 +178,31 @@ impl PlaceholderImages {
     /// Call this before the frame that first shows the cells. A recorded ID
     /// takes the new pixels. The map records the image before the write,
     /// so [`upload_all`](Self::upload_all) sends it again after an error.
+    /// Continue with the same stream and do not write other bytes until the
+    /// next image operation completes.
     pub fn upload<W: Write + ?Sized>(
         &mut self,
         writer: &mut W,
         image: &PlaceholderImage,
     ) -> io::Result<()> {
+        self.resume(writer)?;
         self.uploads.insert(image.id, image.upload.clone());
-        self.write(writer, &image.upload)
+        self.write(writer, image.upload.clone(), None)
     }
 
     /// Write the delete command for `id` and forget it.
     ///
     /// Clear the cells of the image before or in the same frame. Returns
-    /// `false` and writes nothing when the map does not contain `id`.
+    /// `false` when the map does not contain `id`.
     /// After a write error, the map keeps `id` so a retry can delete it.
     pub fn remove<W: Write + ?Sized>(&mut self, writer: &mut W, id: u32) -> io::Result<bool> {
+        if self.resume(writer)? == Some(id) {
+            return Ok(true);
+        }
         if !self.uploads.contains_key(&id) {
             return Ok(false);
         }
-        self.write(writer, &kitty::delete_resource(id))?;
-        self.uploads.remove(&id);
+        self.write(writer, kitty::delete_resource(id).into(), Some(id))?;
         Ok(true)
     }
 
@@ -197,11 +210,20 @@ impl PlaceholderImages {
     ///
     /// Use this after the terminal loses its graphics state, for example
     /// after a resume or a full reset.
-    pub fn upload_all<W: Write + ?Sized>(&self, writer: &mut W) -> io::Result<()> {
-        for upload in self.uploads.values() {
-            self.write(writer, upload)?;
+    pub fn upload_all<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.resume(writer)?;
+        let uploads: Vec<_> = self.uploads.values().cloned().collect();
+        for upload in uploads {
+            self.write(writer, upload, None)?;
         }
         Ok(())
+    }
+
+    /// Forget an interrupted command after replacing or resetting the terminal.
+    ///
+    /// Call this only when the old stream cannot receive its remaining bytes.
+    pub fn reset_pending(&mut self) {
+        self.pending = None;
     }
 
     /// Report whether the map contains `id`.
@@ -221,7 +243,8 @@ impl PlaceholderImages {
     /// Only cells of recorded images change. The desired screen keeps the
     /// complete cells after the call, also after an error. Use this in place
     /// of [`Screen::render`].
-    pub fn render<W: Write>(&self, screen: &mut Screen<W>) -> io::Result<()> {
+    pub fn render<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
+        self.resume(screen)?;
         let originals = self.compress(screen);
         let result = screen.render();
         for (position, cell) in originals {
@@ -260,12 +283,55 @@ impl PlaceholderImages {
             .collect()
     }
 
-    fn write<W: Write + ?Sized>(&self, writer: &mut W, bytes: &[u8]) -> io::Result<()> {
-        if self.tmux {
-            writer.write_all(&kitty::wrap_tmux(bytes)?)
+    fn write<W: Write + ?Sized>(
+        &mut self,
+        writer: &mut W,
+        bytes: Arc<[u8]>,
+        delete: Option<u32>,
+    ) -> io::Result<()> {
+        let bytes = if self.tmux {
+            kitty::wrap_tmux(&bytes)?.into()
         } else {
-            writer.write_all(bytes)
+            bytes
+        };
+        self.pending = Some(Pending {
+            bytes,
+            offset: 0,
+            delete,
+        });
+        self.resume(writer).map(|_| ())
+    }
+
+    fn resume<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<Option<u32>> {
+        while let Some(pending) = &mut self.pending {
+            match writer.write(&pending.bytes[pending.offset..]) {
+                Ok(0) => {
+                    if pending.offset == 0 {
+                        self.pending = None;
+                    }
+                    return Err(io::Error::from(io::ErrorKind::WriteZero));
+                }
+                Ok(written) => {
+                    pending.offset += written;
+                    if pending.offset == pending.bytes.len() {
+                        let deleted = pending.delete;
+                        self.pending = None;
+                        if let Some(id) = deleted {
+                            self.uploads.remove(&id);
+                        }
+                        return Ok(deleted);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    if pending.offset == 0 {
+                        self.pending = None;
+                    }
+                    return Err(error);
+                }
+            }
         }
+        Ok(None)
     }
 }
 
@@ -430,6 +496,113 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    struct PartialFailure {
+        bytes: Vec<u8>,
+        remaining: usize,
+        failed: bool,
+    }
+
+    impl Write for PartialFailure {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if !self.failed && self.remaining == 0 {
+                self.failed = true;
+                return Err(io::Error::other("interrupted output"));
+            }
+            let count = if self.failed {
+                bytes.len()
+            } else {
+                bytes.len().min(self.remaining)
+            };
+            self.bytes.extend_from_slice(&bytes[..count]);
+            if !self.failed {
+                self.remaining -= count;
+            }
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn interrupted_uploads_resume_before_replay() {
+        let image = placeholder(9, (50, 50)).unwrap();
+        for tmux in [false, true] {
+            let upload = if tmux {
+                kitty::wrap_tmux(image.upload()).unwrap()
+            } else {
+                image.upload().to_vec()
+            };
+            for remaining in [3, upload.len() / 2] {
+                let mut images = PlaceholderImages {
+                    tmux,
+                    ..PlaceholderImages::new()
+                };
+                let mut out = PartialFailure {
+                    bytes: Vec::new(),
+                    remaining,
+                    failed: false,
+                };
+                assert!(images.upload(&mut out, &image).is_err());
+                images.upload_all(&mut out).unwrap();
+                assert_eq!(out.bytes, [&upload[..], &upload].concat());
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_deletion_finishes_before_the_next_operation() {
+        let image = placeholder(9, (2, 1)).unwrap();
+        for tmux in [false, true] {
+            for retry_remove in [false, true] {
+                let mut images = PlaceholderImages {
+                    tmux,
+                    ..PlaceholderImages::new()
+                };
+                images.upload(&mut Vec::new(), &image).unwrap();
+                let mut out = PartialFailure {
+                    bytes: Vec::new(),
+                    remaining: 3,
+                    failed: false,
+                };
+                assert!(images.remove(&mut out, 9).is_err());
+                assert!(images.contains(9));
+                if retry_remove {
+                    assert!(images.remove(&mut out, 9).unwrap());
+                } else {
+                    images.upload_all(&mut out).unwrap();
+                }
+                assert!(!images.contains(9));
+                let delete = image.delete();
+                assert_eq!(
+                    out.bytes,
+                    if tmux {
+                        kitty::wrap_tmux(&delete).unwrap()
+                    } else {
+                        delete
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_reset_discards_an_interrupted_command() {
+        let image = placeholder(9, (2, 1)).unwrap();
+        let mut images = PlaceholderImages::new();
+        let mut out = PartialFailure {
+            bytes: Vec::new(),
+            remaining: 3,
+            failed: false,
+        };
+        assert!(images.upload(&mut out, &image).is_err());
+        images.reset_pending();
+        let mut new_stream = Vec::new();
+        images.upload_all(&mut new_stream).unwrap();
+        assert_eq!(new_stream, image.upload());
     }
 
     #[test]
