@@ -6,11 +6,10 @@
 //! screen's renderer calls the region when its area changes, and the region
 //! writes or erases the block.
 //!
-//! [`query`] and [`Detector`] test whether the terminal supports the
-//! protocol. The test draws blank sized text and compares cursor position
-//! reports, as the
-//! [text sizing protocol](https://sw.kovidgoyal.net/kitty/text-sizing-protocol/)
-//! recommends.
+//! [`Probe`] tests whether the terminal supports the protocol. The test
+//! draws blank sized text and compares cursor position reports in a
+//! [`Capabilities`] record. Compose it with the core probe under one Primary
+//! DA terminator.
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -36,8 +35,8 @@
 //! # }
 //! ```
 
-mod detect;
+mod probe;
 mod region;
 
-pub use detect::{Detector, Support, query};
+pub use probe::{Capabilities, Probe, Support};
 pub use region::SizedText;

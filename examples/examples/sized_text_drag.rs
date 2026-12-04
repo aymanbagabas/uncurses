@@ -24,9 +24,9 @@ use uncurses::layout::{Position, Size};
 use uncurses::program::{Probe, Program};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{EnvList, Stdin, Stdout};
 use uncurses::text::TextSurface;
-use uncurses_sizedtext::{Detector, SizedText, Support, query};
+use uncurses_sizedtext::{SizedText, Support};
 
 const TEXT: &str = "Drag";
 const SIZING: TextSizing = TextSizing {
@@ -82,7 +82,9 @@ fn dump() -> io::Result<()> {
         }
         writeln!(output)
     };
-    record("query", &query())?;
+    let mut query = Vec::new();
+    uncurses_sizedtext::Probe::new(&EnvList::new()).query_capabilities(&mut query, false)?;
+    record("query", &query)?;
     let mut screen = Screen::new(Vec::new(), (80, 24));
     let status = format!("Sized text: {:?}", Support::Full);
     for (name, at, covered) in [
@@ -99,33 +101,47 @@ fn dump() -> io::Result<()> {
 }
 
 fn detect(program: &mut Program<Stdin, Stdout>) -> io::Result<Support> {
-    let probe = Probe {
-        in_band_resize: false,
-        ..Probe::default()
-    };
+    let core_probe = Probe::new(program.env());
+    let mut sized_probe = uncurses_sizedtext::Probe::new(program.env());
     // The query needs five columns. A narrower window skips it.
-    let extra = if program.screen().size().width >= 5 {
-        query()
-    } else {
-        Vec::new()
-    };
-    let mut caps = probe.query_capabilities(program, &extra)?;
-    let mut detector = Detector::new();
+    sized_probe.support = program.screen().size().width >= 5;
+    let screen = program.screen_mut();
+    let mut core = core_probe.query_capabilities(screen, false)?;
+    let mut sized = sized_probe.query_capabilities(screen, true)?;
+    if sized_probe.support {
+        screen.invalidate();
+        screen.invalidate_tracked_cursor();
+    }
+    screen.flush()?;
+    let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(500);
-    // Key presses before the decision can be cursor reports, so drop them.
-    'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            caps.record(&event);
-            if detector.record(&event).is_some() {
-                break 'wait;
+    let result = (|| {
+        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !program.poll_event(Some(remaining))? {
+                break;
+            }
+            while let Some(event) = program.try_read_event()? {
+                core.record(&event);
+                sized.record(&event);
+                match event {
+                    Event::PrimaryDeviceAttributes(_) => break 'wait,
+                    // A cursor report on the first row can arrive as F3 first.
+                    Event::KeyPress(key)
+                        if sized_probe.support
+                            && sized.support().is_none()
+                            && key.code == KeyCode::F(3) => {}
+                    Event::CursorPosition { .. } => {}
+                    event => input.push(event),
+                }
             }
         }
+        program.apply_defaults(&core)
+    })();
+    for event in input.into_iter().rev() {
+        program.unread_event(event);
     }
-    program.apply_capabilities(&probe, &caps)?;
-    Ok(detector.support().unwrap_or(Support::Unsupported))
+    result?;
+    Ok(sized.support().unwrap_or(Support::Unsupported))
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {

@@ -47,7 +47,7 @@ stages = [name for name, _ in records]
 require(stages == ["query", "start", "moved", "covered", "margin"], stages)
 frames = {name: bytes.fromhex(encoded) for name, encoded in records}
 
-# The query reports support, keeps other text, and restores the cursor.
+# The query reports support, keeps other text, and ends at column zero.
 for row in (2, 23):
     child = Child()
     screen = Screen(child, 24, 80, 100, 8, 16, 0, child)
@@ -59,7 +59,7 @@ for row in (2, 23):
     # The last row scrolls by one row to fit the two-row blank.
     text_row = row if row < 23 else row - 1
     require(text(screen, text_row).rstrip() == "     ab", ("row text", row, text(screen, text_row)))
-    require((screen.cursor.x, screen.cursor.y) == (7, row), ("cursor", row, screen.cursor.x, screen.cursor.y))
+    require((screen.cursor.x, screen.cursor.y) == (0, text_row), ("cursor", row, screen.cursor.x, screen.cursor.y))
     require(all(text(screen, y).strip() == "" for y in range(24) if y != text_row), "probe residue")
 
 # Frames replay in order on one screen, as the renderer wrote them.
