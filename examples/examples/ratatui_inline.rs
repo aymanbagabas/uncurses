@@ -12,7 +12,7 @@
 //! so this demo skips the capability batch's cursor-based width probe.
 //! It queries after the terminal exists and waits before the first draw.
 
-use std::io;
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
@@ -37,11 +37,10 @@ fn main() -> io::Result<()> {
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     let program = terminal.backend_mut().program_mut();
-    let probe = Probe {
-        eaw_width: false,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut probe = Probe::new(program.env());
+    probe.terminal_name = true;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);
     let mut exit_requested = false;
     'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -52,9 +51,10 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             if matches!(event, Event::KeyPress(_)) {
                 exit_requested = true;
             }
-            if caps.record(&event) {
+            caps.record(&event);
+            if matches!(event, Event::PrimaryDeviceAttributes(_)) {
                 if !exit_requested {
-                    program.apply_capabilities(&probe, &caps)?;
+                    program.apply_defaults(&caps)?;
                 }
                 break 'wait;
             }

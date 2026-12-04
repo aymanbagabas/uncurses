@@ -44,9 +44,9 @@ Events cover everything the terminal reports, not just keys:
   bracketed-paste events: `PasteStart`, `PasteChunk`, and `PasteEnd`.
 - **Replies**: answers to questions you asked the terminal, like
   `CursorPosition`, `BackgroundColor`, `PrimaryDeviceAttributes`, or
-  `ColorScheme`. Capability probing is opt-in through
-  `probe.query_capabilities(&mut program, &[])?`; replies arrive on the same
-  stream as user input.
+  `ColorScheme`. A selected probe writes queries through a writer.
+  Their replies arrive on the same stream as user input.
+  See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}}).
 - **Unknown**: anything the decoder recognizes the shape of but not the meaning,
   handed back as an `Unknown` event with its sequence kind and bytes. Long
   unknown strings, such as a large OSC reply, stream through `StringStart`,

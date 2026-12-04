@@ -22,7 +22,7 @@ use uncurses::layout::Rect;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::{Stdin, Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const BTN_W: u16 = 8;
@@ -274,13 +274,16 @@ impl Calc {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
     // Inline (no alt screen), so clicks arrive in whole-screen coordinates and
     // have to be mapped into the surface.
-    program.init_with(ProgramOptions {
-        mouse: Some(MouseTracking::empty()),
-        ..ProgramOptions::default()
-    })?;
+    let mut program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::empty()),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.init()?;
     let (cols, rows) = (program.screen().width(), program.screen().height());
     fit(program.screen_mut(), cols, rows);
     program.hide_cursor()?;

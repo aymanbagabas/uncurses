@@ -128,10 +128,11 @@ The closure stores the session result instead of returning from `main` on an
 error. `finish()` then attempts restoration, including after an initialization
 error. `result.and(finish)` preserves the session error if both operations fail.
 
-If you want terminal capability discovery, it is explicit: call
-`Probe::default().query_capabilities(&mut program, &[])?` to get a record, then
-pass each event you read to `caps.record(&event)`. It returns `true` when the
-batch is complete. Use your own timeout for a terminal that does not answer.
+For terminal discovery, select queries on `Probe::new(program.env())`.
+Write the probe through the screen and flush once.
+Pass identified replies to `caps.record(&event)`.
+Your loop owns the deadline and detects the final DA1 reply.
+See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}}) for a complete example.
 
 ## Going fullscreen
 

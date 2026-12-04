@@ -60,15 +60,21 @@ Restoration runs after setup, drawing, or input errors. `try_restore()` reports
 restoration errors when the session succeeds.
 
 The backend exposes the wrapped program as `program()` and `program_mut()`.
+The discovery API described here follows the current checkout.
 `try_read_event()` returns `io::Result<Option<Event>>`, and the async
-`event_stream()` yields the same events. Setup does not probe the terminal; call
-`probe.query_capabilities(backend.program_mut(), &[])?` with a `Probe` for a
-record, pass events to `caps.record(&ev)`, and apply it with
-`backend.program_mut().apply_capabilities(&probe, &caps)?`. Ratatui asks for the
+`event_stream()` yields the same events. Select queries on
+`Probe::new(backend.program().env())`, then write through
+`backend.program_mut().screen_mut()`. Flush once after all probes.
+Pass identified replies to `caps.record(&ev)` and detect DA1 in your loop.
+Use a deadline and preserve keys for the application.
+Apply the core record with `backend.program_mut().apply_defaults(&caps)?`.
+Ratatui asks for the
 cursor position during inline setup and on a resized draw. The backend sends the
 request and waits for the first cursor report. It drops the F3 key that a row-1
 report also spells, and puts other events back for your loop. So query after you
-build the terminal, and complete the batch before the next `draw`.
+build the terminal. Select capability queries without cursor measurements for
+a bounded wait before `draw`. A timeout leaves cursor replies pending.
+Read replies to your own cursor requests before the next `draw`.
 
 That's the shape of it; the full API and guides live at
 [uncurses.org](https://uncurses.org).

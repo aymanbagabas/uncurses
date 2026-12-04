@@ -49,7 +49,7 @@ use tokio_stream::StreamExt;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -60,7 +60,7 @@ const FRAME: Duration = Duration::from_millis(16);
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
-    program.init_with(ProgramOptions::default())?;
+    program.init()?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;
 
@@ -120,41 +120,51 @@ goes to whichever consumer drains it first, not both.
 
 ## Capability queries in an async loop
 
-Capability replies are ordinary events, so the record works in a `select!` loop
-too. Call `probe.query_capabilities` before the loop, pass each streamed event
-to the record, and apply the record when its batch completes. The loop keeps
-drawing and handling keys while the terminal answers.
+Capability replies are ordinary events. Write selected queries before the loop
+and flush once. Use an async deadline for startup.
+The application detects DA1 and keeps keys for its normal loop.
+This current-source function uses Tokio's timeout:
 
 ```rust
+use std::io::Write;
+use std::time::Duration;
 use tokio_stream::StreamExt;
+use uncurses::event::Event;
 use uncurses::program::{Probe, Program};
 use uncurses::terminal::{Stdin, Stdout};
 
 async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
-    let probe = Probe {
-        eaw_width: false,
-        ..Probe::default()
-    };
-    let mut caps = probe.query_capabilities(program, &[])?;
+    let mut probe = Probe::new(program.env());
+    probe.terminal_name = true;
+    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    program.screen_mut().flush()?;
     let mut events = program.event_stream();
-    while let Some(ev) = events.next().await {
-        let ev = ev?;
-        if caps.record(&ev) {
-            program.apply_capabilities(&probe, &caps)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    let mut keys = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
+        let event = event?;
+        caps.record(&event);
+        match event {
+            Event::PrimaryDeviceAttributes(_) => break,
+            Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
+            _ => {}
         }
-        // handle input
     }
+    for event in keys.into_iter().rev() {
+        program.unread_event(event);
+    }
+    program.apply_defaults(&caps)?;
     Ok(())
 }
 ```
 
-The width probe can also produce a modified F3 key event. This sample skips it
-so the input handler does not treat a reply as a key.
-
-Send no other cursor position or Primary DA request while the batch is open.
-The record takes the first such replies after `query_capabilities` as its
-own. The `async_screen.rs` example shows the terminal name in its status line
-after the batch completes.
+This sample selects terminal-name discovery.
+Handle resize, paste, and other application events in the collection loop, or retain them for later.
+For cursor measurements, route replies according to selected query order and
+account for row-1 F3 ambiguity.
+See [Querying the terminal]({{< relref "querying-the-terminal.md" >}}) for those requirements.
+A timeout leaves requests active. Keep identified late replies recordable.
+The `async_screen.rs` example combines discovery with a frame timer.
 
 ## Worker requests and wakes
 
