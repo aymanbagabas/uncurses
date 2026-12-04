@@ -123,12 +123,40 @@ beside the core record. See [Custom probes]({{< relref "custom-probes.md" >}}) f
 
 ## Measure width with cursor replies
 
+`Probe::new(env)` sets `eaw_width` to `false`.
+Select it explicitly because the measurement changes terminal content and the cursor position.
 The core `eaw_width` query measures the ellipsis character.
 It writes a carriage return, the ellipsis, a cursor request, another carriage return, and an erase of two cells.
 The cursor ends at column zero. Use a blank row before the first frame.
 Check that the terminal has at least three columns before you select this query.
 A plain writer has byte access; the application supplies geometry and screen bookkeeping.
 Invalidate erased content and the tracked cursor after direct cursor changes.
+
+On a blank row, replace the probe setup and write block in the complete startup example with this fragment:
+
+```rust
+let mut probe = Probe::new(program.env());
+probe.eaw_width = program.screen().size().width >= 3;
+let mut caps = {
+    let screen = program.screen_mut();
+    let caps = probe.query_capabilities(screen, true)?;
+    if probe.eaw_width {
+        screen.invalidate();
+        screen.invalidate_tracked_cursor();
+    }
+    screen.flush()?;
+    caps
+};
+```
+
+Use the startup loop above to collect replies with `caps.record(&event)`.
+For this measurement, suppress ambiguous F3 events until the cursor reply arrives, as explained below.
+Read the result with `caps.eaw_width()`: `Some(1)` or `Some(2)` reports the measured width.
+`None` means the measurement is unknown, including when the terminal is too narrow or sends no reply.
+Call `program.apply_defaults(&caps)?` before the first frame to adopt the measured width.
+The [width example](https://github.com/aymanbagabas/uncurses/blob/main/examples/examples/eaw_width.rs)
+contains a complete application.
+Run `cargo run -p examples --example eaw_width` on a blank terminal row to print the result.
 
 Cursor reports carry coordinates and a page number. They identify their request through application-controlled order.
 Read earlier cursor replies before the batch. Keep later cursor requests outside the collection phase.
