@@ -61,6 +61,9 @@ struct Area {
     /// The region's size, or less after its top rows moved into
     /// scrollback. A smaller size never matches a new placement.
     size: Size,
+    /// `true` when the region's top rows moved into scrollback, so its
+    /// top-left cell is off the screen.
+    split: bool,
     dirty: bool,
     complete: bool,
     /// The regions whose cells are in this area. They draw after it.
@@ -101,10 +104,13 @@ impl RegionState {
 
     /// Forget the regions above the first `count` rows, which moved into
     /// scrollback, and move the others up. A region that the cut splits
-    /// keeps its lower rows, so the next frame clears and redraws it.
+    /// keeps its lower rows, so the next frame clears it.
+    ///
+    /// Returns the number of top rows that a split region still covers.
     #[cold]
     #[inline(never)]
-    pub(crate) fn commit_rows(&mut self, count: u16) {
+    pub(crate) fn commit_rows(&mut self, count: u16) -> u16 {
+        let mut cut = 0;
         self.drawn.retain_mut(|area| {
             if let Some(y) = area.origin.y.checked_sub(count) {
                 area.origin.y = y;
@@ -115,8 +121,11 @@ impl RegionState {
             };
             area.origin.y = 0;
             area.size.height = height;
+            area.split = true;
+            cut = cut.max(height);
             true
         });
+        cut
     }
 
     /// Mark the drawable regions that reach column `from` or past it on
@@ -164,6 +173,7 @@ impl RegionState {
                         region: region.clone(),
                         origin,
                         size,
+                        split: false,
                         dirty: false,
                         complete: false,
                         above: Vec::new(),
@@ -373,7 +383,7 @@ impl Renderer {
     ) -> io::Result<()> {
         self.reset_pen(out)?;
         let origin = area.origin;
-        let at_origin = origin.x < new_buf.width() && origin.y < new_buf.height();
+        let at_origin = !area.split && origin.x < new_buf.width() && origin.y < new_buf.height();
         if at_origin {
             self.move_to(out, new_buf, origin.y, origin.x)?;
         } else if self.cur.at_phantom || self.cur.x.is_none() {
@@ -531,6 +541,16 @@ mod tests {
             results.push((placed, draws, calls, out.matches("<clear 1>").count()));
         }
         assert_eq!(results, vec![(true, 1, 1, 1); 4]);
+    }
+
+    #[test]
+    fn records_a_placement_from_a_bulk_fill() {
+        let mut source = Buffer::new(1, 1);
+        source.place(Position::ORIGIN, Probe::new(1, 1, 1));
+        let fill = source.cell(Position::ORIGIN).unwrap().clone();
+        let mut buffer = RenderBuffer::new(2, 1);
+        SurfaceMut::fill_rect(&mut buffer, crate::layout::Rect::new(0, 0, 1, 1), &fill);
+        assert!(buffer.may_have_placements());
     }
 
     #[test]
@@ -933,11 +953,28 @@ mod tests {
     }
 
     #[test]
+    fn clears_a_region_that_a_commit_splits() {
+        let mut screen = Screen::new(Vec::new(), (4, 3));
+        let probe = Probe::new(4, 2, 2);
+        screen.place(Position::ORIGIN, probe.clone());
+        frame(&mut screen);
+
+        screen.writer_mut().clear();
+        screen.commit_rows(1).unwrap();
+        let out = frame(&mut screen);
+        assert!(out.contains("<clear 4>"), "{out:?}");
+        assert!(!out.contains("<draw"), "{out:?}");
+        let clears = probe.clears.lock().unwrap();
+        assert!(!clears[0].at_origin, "{clears:?}");
+    }
+
+    #[test]
     fn commit_rows_drops_regions_above_the_cut() {
         let area = |id, y, height| Area {
             region: Probe::new(id, 1, height),
             origin: Position::new(0, y),
             size: Size::new(1, height),
+            split: false,
             dirty: false,
             complete: true,
             above: Vec::new(),
@@ -946,12 +983,12 @@ mod tests {
             drawn: vec![area(1, 0, 1), area(2, 2, 1), area(3, 0, 3)],
             ..RegionState::default()
         };
-        state.commit_rows(1);
+        assert_eq!(state.commit_rows(1), 2);
         let ids: Vec<_> = state.drawn.iter().map(Area::id).collect();
         assert_eq!(ids, [2, 3]);
         assert_eq!(state.drawn[0].origin.y, 1);
-        // The split region keeps its lower rows, and its smaller size
-        // makes the next frame clear and redraw it.
+        // The split region keeps its lower rows, and the next frame
+        // clears it.
         let cut = &state.drawn[1];
         assert!(cut.origin.y == 0 && cut.size.height == 2);
         let redrawn = area(3, 0, 3);

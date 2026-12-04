@@ -561,6 +561,7 @@ impl SurfaceMut for RenderBuffer {
             let last = self.owned_through(Position::new(last_col, y));
             self.touch_line(y, first, last);
         }
+        self.placements |= cell.has_placement();
         self.buffer.fill_rect(rect, cell);
     }
 
