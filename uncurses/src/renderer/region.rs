@@ -400,8 +400,8 @@ impl Renderer {
 
     /// Write the cells of `columns` on row `y` that no drawable region
     /// covers. Each run starts from an absolute move, so text right of a
-    /// region keeps the column that the payload leaves free, even when the
-    /// terminal measures a cluster in the run differently.
+    /// region keeps the column that the payload leaves free. A run ends
+    /// after each cluster of uncertain width.
     pub(in crate::renderer) fn put_uncovered(
         &mut self,
         out: &mut Vec<u8>,
@@ -424,8 +424,14 @@ impl Renderer {
                 x += 1;
                 continue;
             }
+            // A cluster that the terminal can draw wider ends the run, so
+            // the next cell starts from its own move and stays in the row.
             let mut last = x;
-            while last + 1 < end && !covered(&self.regions, last + 1) {
+            while last + 1 < end
+                && !covered(&self.regions, last + 1)
+                && (line[last + 1].is_continuation()
+                    || !self.width_is_uncertain(&line[cluster_start(line, last)]))
+            {
                 last += 1;
             }
             self.move_to(out, new_buf, y, x as u16)?;
@@ -606,6 +612,19 @@ mod tests {
             !out.contains("\x1b[K") && !out.contains("\x1b[0K"),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn moves_after_an_uncertain_cluster_over_a_region() {
+        let mut screen = new_screen(10, 3);
+        screen.place(Position::new(6, 0), Probe::new(1, 4, 2));
+        for (x, text) in [(6, "a"), (7, "\u{2764}\u{fe0f}"), (8, "b"), (9, "c")] {
+            screen.set_cell((x, 1), &Cell::new(text, 1));
+        }
+        let out = frame(&mut screen);
+        let heart = out.find('\u{fe0f}').expect(&out);
+        let b = heart + out[heart..].find('b').expect(&out);
+        assert!(out[heart..b].contains("\x1b["), "{out:?}");
     }
 
     #[test]
