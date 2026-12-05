@@ -72,20 +72,21 @@ pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Positi
             if cell.is_continuation() {
                 continue;
             }
-            let columns = (x..x.saturating_add(u16::from(cell.width())))
-                .map(|cx| Some((cx, at.x.checked_add(cx)?, at.y.checked_add(y)?)))
-                .collect::<Option<Vec<_>>>();
-            let Some(columns) = columns else {
+            let width = u16::from(cell.width());
+            let (Some(sx), Some(sy)) = (at.x.checked_add(x), at.y.checked_add(y)) else {
                 continue;
             };
-            let matches = columns.iter().all(|&(cx, sx, sy)| {
+            if sx.checked_add(width - 1).is_none() || x.checked_add(width - 1).is_none() {
+                continue;
+            }
+            let matches = (0..width).all(|dx| {
                 screen
-                    .cell(Position::new(sx, sy))
-                    .is_none_or(|shown| Some(shown) == cells.cell(Position::new(cx, y)))
+                    .cell(Position::new(sx + dx, sy))
+                    .is_none_or(|shown| Some(shown) == cells.cell(Position::new(x + dx, y)))
             });
             if matches {
-                for &(_, sx, sy) in &columns {
-                    screen.set_cell(Position::new(sx, sy), &Cell::BLANK);
+                for dx in 0..width {
+                    screen.set_cell(Position::new(sx + dx, sy), &Cell::BLANK);
                 }
             }
         }
