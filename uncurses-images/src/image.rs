@@ -263,7 +263,8 @@ impl Source {
     /// Transparent pixels and unused space use `options.background`.
     /// A canvas larger than [`Self::MAX_RASTER_PIXELS`] pixels or
     /// [`Self::MAX_DIMENSION`] on an axis shrinks to fit and keeps its aspect
-    /// ratio. The canvas keeps at least one pixel for each cell.
+    /// ratio. The canvas keeps at least one pixel for each cell, and sizes
+    /// still use the physical cell pixels.
     /// The resized image accepts at most [`Self::MAX_RASTER_PIXELS`] pixels.
     /// Cover and zoom resize the source crop before clipping it to the canvas.
     /// The buffer budget includes retained source pixels, the opaque crop,
@@ -275,15 +276,22 @@ impl Source {
         cell_pixels: Size,
         options: &ImageOptions,
     ) -> io::Result<RgbImage> {
-        let (width, height) = fit_canvas(
+        let canvas = (
             u32::from(size.width) * u32::from(cell_pixels.width),
             u32::from(size.height) * u32::from(cell_pixels.height),
         );
+        let (width, height) = fit_canvas(canvas.0, canvas.1);
         if width < u32::from(size.width) || height < u32::from(size.height) {
             return Err(invalid("image dimensions exceed the supported range"));
         }
         let count = pixel_count(width, height, Self::MAX_RASTER_PIXELS)?;
-        let geometry = geometry::resolve(self.dimensions(), size, (width, height), options)?;
+        let geometry = geometry::resolve_with_canvas(
+            self.dimensions(),
+            size,
+            (width, height),
+            canvas,
+            options,
+        )?;
         self.sample_geometry((width, height), count, geometry, options)
     }
 
@@ -1172,6 +1180,24 @@ mod tests {
             .rasterize((1024, 1).into(), (32, 16).into(), &ImageOptions::default())
             .unwrap();
         assert_eq!(pixels.dimensions(), (Source::MAX_DIMENSION, 8));
+        // The original size stays in physical pixels: 128 of 2400 become
+        // 109 of 2048 samples.
+        let image = Source::from_rgba(128, 128, vec![255; 128 * 128 * 4]).unwrap();
+        let options = ImageOptions {
+            fit: crate::Fit::Original,
+            ..ImageOptions::default()
+        };
+        let pixels = image
+            .rasterize((100, 50).into(), (24, 48).into(), &options)
+            .unwrap();
+        assert_eq!(pixels.dimensions(), (2048, 2048));
+        let lit = |pixels: &RgbImage| {
+            pixels
+                .rows()
+                .filter(|row| row.clone().any(|p| p.0 != [0; 3]))
+                .count()
+        };
+        assert_eq!(lit(&pixels), 109);
     }
 
     #[test]
