@@ -324,6 +324,16 @@ fn undithered_dark_pixels_use_ansi256_colors() {
 }
 
 #[test]
+fn dither_palettes_hold_only_colors_that_the_profile_emits() {
+    for profile in [Profile::Ansi, Profile::Ansi256] {
+        for [r, g, b] in super::render::dither_palette(profile) {
+            let color = profile.convert(Color::Rgb(r, g, b)).unwrap();
+            assert_eq!(color.to_rgb(), (r, g, b), "{profile:?}");
+        }
+    }
+}
+
+#[test]
 fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
     use uncurses::text::Encode;
     let encoded = |buffer: uncurses::buffer::Buffer| {
