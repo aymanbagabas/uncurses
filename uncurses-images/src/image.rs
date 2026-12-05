@@ -94,13 +94,20 @@ impl Source {
     }
 
     /// Copy and convert a borrowed source.
+    ///
+    /// The limits apply before the copy.
     pub(crate) fn from_dynamic(image: &DynamicImage) -> io::Result<Self> {
+        Self::check_limits(image)?;
         Self::new(image.clone())
     }
 
-    fn srgb_pixels(mut image: DynamicImage) -> io::Result<RgbaImage> {
+    fn check_limits(image: &DynamicImage) -> io::Result<()> {
         let count = pixel_count(image.width(), image.height(), Self::MAX_PIXELS)?;
-        check_budget(image.as_bytes().len() as u64 + count * 4)?;
+        check_budget(image.as_bytes().len() as u64 + count * 4)
+    }
+
+    fn srgb_pixels(mut image: DynamicImage) -> io::Result<RgbaImage> {
+        Self::check_limits(&image)?;
         if image.color_space() != Cicp::SRGB {
             image
                 .convert_color_space(Cicp::SRGB, Default::default(), image::ColorType::Rgba8)
