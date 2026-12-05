@@ -86,15 +86,22 @@ fn gradient() -> io::Result<DynamicImage> {
     Ok(image)
 }
 
-/// The prepared automatic image and the inputs that selected it.
-struct Prepared {
-    image: AnyImage,
+/// A prepared image and the inputs that built it.
+struct Prepared<I> {
+    image: I,
     protocol: Protocol,
     symbols: usize,
 }
 
+impl<I> Prepared<I> {
+    fn matches(&self, protocol: &Protocol, symbols: usize) -> bool {
+        self.protocol == *protocol && self.symbols == symbols
+    }
+}
+
 struct State {
-    prepared: Option<Prepared>,
+    reference: Option<Prepared<SymbolImage>>,
+    prepared: Option<Prepared<AnyImage>>,
     shown: bool,
     moved: bool,
     symbols: usize,
@@ -138,34 +145,40 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
     result?;
 
     let mut state = State {
+        reference: None,
         prepared: None,
         shown: true,
         moved: false,
         symbols: 0,
     };
-    paint(program.screen_mut(), source, &image_caps, &mut state)?;
-    loop {
-        let event = program.read_event()?;
-        image_caps.record(&event);
-        match event {
-            Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
-            Event::KeyPress(key) if key.matches("space") => state.moved = !state.moved,
-            Event::KeyPress(key) if key.matches("r") => state.shown = !state.shown,
-            Event::KeyPress(key) if key.matches("s") => {
-                state.symbols = (state.symbols + 1) % SYMBOL_SETS.len();
-            }
-            Event::Resize(_) => {
-                program.autoresize()?;
-                program.request_cell_pixel_size()?;
-            }
-            _ => {}
-        }
+    let result = (|| {
         paint(program.screen_mut(), source, &image_caps, &mut state)?;
-    }
+        loop {
+            let event = program.read_event()?;
+            image_caps.record(&event);
+            match event {
+                Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => {
+                    return Ok(());
+                }
+                Event::KeyPress(key) if key.matches("space") => state.moved = !state.moved,
+                Event::KeyPress(key) if key.matches("r") => state.shown = !state.shown,
+                Event::KeyPress(key) if key.matches("s") => {
+                    state.symbols = (state.symbols + 1) % SYMBOL_SETS.len();
+                }
+                Event::Resize(_) => {
+                    program.autoresize()?;
+                    program.request_cell_pixel_size()?;
+                }
+                _ => {}
+            }
+            paint(program.screen_mut(), source, &image_caps, &mut state)?;
+        }
+    })();
+    // Delete the uploaded pixels after an error too.
     let screen = program.screen_mut();
     screen.clear();
-    remove(screen, &mut state)?;
-    screen.render()
+    let cleanup = remove(screen, &mut state).and_then(|()| screen.render());
+    result.and(cleanup)
 }
 
 fn remove<W: Write>(screen: &mut Screen<W>, state: &mut State) -> io::Result<()> {
@@ -202,7 +215,20 @@ fn paint<W: Write>(
         symbols: symbols.clone(),
         ..ImageOptions::default()
     };
-    SymbolImage::new(SYMBOLS_ID, source, BLOCK, &options, screen)?.draw(screen, (2, 3))?;
+    if !state
+        .reference
+        .as_ref()
+        .is_some_and(|reference| reference.matches(&protocol, state.symbols))
+    {
+        state.reference = Some(Prepared {
+            image: SymbolImage::new(SYMBOLS_ID, source, BLOCK, &options, screen)?,
+            protocol: protocol.clone(),
+            symbols: state.symbols,
+        });
+    }
+    if let Some(reference) = &mut state.reference {
+        reference.image.draw(screen, (2, 3))?;
+    }
 
     let x = 28;
     let y = if state.moved { 5 } else { 3 };
@@ -214,7 +240,7 @@ fn paint<W: Write>(
     let current = state
         .prepared
         .as_ref()
-        .is_some_and(|prepared| prepared.protocol == protocol && prepared.symbols == state.symbols);
+        .is_some_and(|prepared| prepared.matches(&protocol, state.symbols));
     if !current {
         remove(screen, state)?;
         let image = protocol.image(IMAGE_ID, source, BLOCK, &options)?;
@@ -350,6 +376,7 @@ mod tests {
         let mut screen = Screen::new(Vec::new(), (54, 14));
         screen.set_color_profile(Profile::TrueColor);
         let mut state = State {
+            reference: None,
             prepared: None,
             shown: true,
             moved: false,
