@@ -13,6 +13,44 @@ use uncurses::layout::Size;
 
 use crate::{ImageOptions, geometry, invalid};
 
+/// Decode a file into sRGB RGBA pixels and apply its EXIF orientation.
+///
+/// The file can contain at most 32 MiB. All [`decode`] limits apply.
+pub fn open(path: impl AsRef<Path>) -> io::Result<DynamicImage> {
+    Source::open(path).map(Source::into_dynamic)
+}
+
+/// Decode bytes into sRGB RGBA pixels and apply EXIF orientation.
+///
+/// The enabled `image` format features select the decoder.
+/// PNG CICP tags and embedded ICC profiles select the source color space
+/// before conversion to sRGB. PNG CICP tags take precedence.
+/// ICC profiles accept at most 1 MiB and must match the decoded pixel format.
+/// Unsupported CICP values return `Unsupported`; corrupt tags return an input error.
+///
+/// Sources accept at most 16,777,216 pixels and 16,384 pixels per axis.
+/// Decoding reserves its buffers within a 256 MiB budget.
+pub fn decode(bytes: &[u8]) -> io::Result<DynamicImage> {
+    Source::decode(bytes).map(Source::into_dynamic)
+}
+
+/// Decode bytes with an explicit image format.
+///
+/// The enabled format features and all [`decode`] limits apply.
+///
+/// ```
+/// use uncurses_images::ImageFormat;
+///
+/// let mut png = std::io::Cursor::new(Vec::new());
+/// image::DynamicImage::new_rgb8(2, 3).write_to(&mut png, ImageFormat::Png)?;
+/// let decoded = uncurses_images::decode_with_format(png.get_ref(), ImageFormat::Png)?;
+/// assert_eq!((decoded.width(), decoded.height()), (2, 3));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn decode_with_format(bytes: &[u8], format: image::ImageFormat) -> io::Result<DynamicImage> {
+    Source::decode_with_format(bytes, format).map(Source::into_dynamic)
+}
+
 /// Immutable RGBA source pixels, shared by clones.
 ///
 /// Source images accept at most 16,777,216 pixels and 16,384 pixels per axis.
@@ -22,21 +60,21 @@ use crate::{ImageOptions, geometry, invalid};
 /// Rasterization counts the complete retained source, even with a smaller crop.
 /// CICP-tagged decoded pixels use the image library's sRGB conversion.
 #[derive(Clone, Debug)]
-pub struct Image {
+pub(crate) struct Source {
     pixels: Arc<RgbaImage>,
 }
 
-impl Image {
+impl Source {
     /// Maximum encoded file length: 32 MiB.
-    pub const MAX_ENCODED_BYTES: u64 = 32 * 1024 * 1024;
+    pub(crate) const MAX_ENCODED_BYTES: u64 = 32 * 1024 * 1024;
     /// Maximum source pixel count.
-    pub const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+    pub(crate) const MAX_PIXELS: u64 = 16 * 1024 * 1024;
     /// Maximum raster pixel count.
-    pub const MAX_RASTER_PIXELS: u64 = 4 * 1024 * 1024;
+    pub(crate) const MAX_RASTER_PIXELS: u64 = 4 * 1024 * 1024;
     /// Budget for explicit decode and raster buffers: 256 MiB.
-    pub const MAX_BUFFER_BYTES: u64 = 256 * 1024 * 1024;
+    pub(crate) const MAX_BUFFER_BYTES: u64 = 256 * 1024 * 1024;
     /// Maximum source or raster dimension in pixels.
-    pub const MAX_DIMENSION: u32 = 16_384;
+    pub(crate) const MAX_DIMENSION: u32 = 16_384;
 
     /// Adopt decoded pixels and convert them to sRGB RGBA.
     ///
@@ -45,10 +83,19 @@ impl Image {
     /// Supported CICP color spaces use color conversion before alpha compositing.
     /// Unsupported color spaces return `Unsupported`.
     /// The budget includes the source and the converted RGBA buffer.
-    pub fn new(image: DynamicImage) -> io::Result<Self> {
+    pub(crate) fn new(image: DynamicImage) -> io::Result<Self> {
         Ok(Self {
             pixels: Arc::new(Self::srgb_pixels(image)?),
         })
+    }
+
+    fn into_dynamic(self) -> DynamicImage {
+        DynamicImage::ImageRgba8(Arc::unwrap_or_clone(self.pixels))
+    }
+
+    /// Copy and convert a borrowed source.
+    pub(crate) fn from_dynamic(image: &DynamicImage) -> io::Result<Self> {
+        Self::new(image.clone())
     }
 
     fn srgb_pixels(mut image: DynamicImage) -> io::Result<RgbaImage> {
@@ -65,7 +112,8 @@ impl Image {
     /// Convert tightly packed sRGB bytes in RGB row order.
     ///
     /// The byte count must equal `width * height * 3`.
-    pub fn from_rgb(width: u32, height: u32, pixels: Vec<u8>) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn from_rgb(width: u32, height: u32, pixels: Vec<u8>) -> io::Result<Self> {
         let count = pixel_count(width, height, Self::MAX_PIXELS)?;
         if pixels.len() as u64 != count * 3 {
             return Err(invalid("RGB data must match the image dimensions"));
@@ -78,7 +126,8 @@ impl Image {
     /// Adopt tightly packed sRGB bytes in RGBA row order.
     ///
     /// The byte count must equal `width * height * 4`.
-    pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> io::Result<Self> {
         let count = pixel_count(width, height, Self::MAX_PIXELS)?;
         if pixels.len() as u64 != count * 4 {
             return Err(invalid("RGBA data must match the image dimensions"));
@@ -93,7 +142,7 @@ impl Image {
     /// Decode a file and apply its EXIF orientation.
     ///
     /// Reads at most [`Self::MAX_ENCODED_BYTES`] plus one byte before rejection.
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+    pub(crate) fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = File::open(path)?;
         if file.metadata()?.len() > Self::MAX_ENCODED_BYTES {
             return Err(invalid("encoded image exceeds the input limit"));
@@ -111,24 +160,14 @@ impl Image {
     /// ICC profiles accept at most 1 MiB and must match the decoded pixel format.
     /// Conversion preserves the decoded sample precision until the final RGBA8 output.
     /// Unsupported CICP values return `Unsupported`; corrupt tags return an input error.
-    pub fn decode(bytes: &[u8]) -> io::Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
         Self::decode_format(bytes, None)
     }
 
     /// Decode bytes with an explicit image format and apply EXIF orientation.
     ///
     /// The enabled format features and all [`decode`](Self::decode) limits apply.
-    ///
-    /// ```
-    /// use uncurses_images::{Image, ImageFormat};
-    ///
-    /// let mut png = std::io::Cursor::new(Vec::new());
-    /// image::DynamicImage::new_rgb8(2, 3).write_to(&mut png, ImageFormat::Png)?;
-    /// let decoded = Image::decode_with_format(png.get_ref(), ImageFormat::Png)?;
-    /// assert_eq!(decoded.dimensions(), (2, 3));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn decode_with_format(bytes: &[u8], format: image::ImageFormat) -> io::Result<Self> {
+    pub(crate) fn decode_with_format(bytes: &[u8], format: image::ImageFormat) -> io::Result<Self> {
         Self::decode_format(bytes, Some(format))
     }
 
@@ -202,12 +241,13 @@ impl Image {
     }
 
     /// Source dimensions in pixels, after orientation.
-    pub fn dimensions(&self) -> (u32, u32) {
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
         self.pixels.dimensions()
     }
 
     /// Borrow the immutable source pixels.
-    pub fn pixels(&self) -> &RgbaImage {
+    #[cfg(test)]
+    pub(crate) fn pixels(&self) -> &RgbaImage {
         &self.pixels
     }
 
@@ -219,7 +259,7 @@ impl Image {
     /// The buffer budget includes retained source pixels, the opaque crop,
     /// the destination, the resize result, the float intermediate, and filter weights.
     /// Options remain unchanged.
-    pub fn rasterize(
+    pub(crate) fn rasterize(
         &self,
         size: Size,
         cell_pixels: Size,
@@ -279,8 +319,8 @@ fn pixel_count(width: u32, height: u32, maximum: u64) -> io::Result<u64> {
     let count = u64::from(width) * u64::from(height);
     if width == 0
         || height == 0
-        || width > Image::MAX_DIMENSION
-        || height > Image::MAX_DIMENSION
+        || width > Source::MAX_DIMENSION
+        || height > Source::MAX_DIMENSION
         || count > maximum
     {
         return Err(invalid("image dimensions exceed the supported range"));
@@ -289,7 +329,7 @@ fn pixel_count(width: u32, height: u32, maximum: u64) -> io::Result<u64> {
 }
 
 fn check_budget(bytes: u64) -> io::Result<()> {
-    if bytes > Image::MAX_BUFFER_BYTES {
+    if bytes > Source::MAX_BUFFER_BYTES {
         return Err(invalid("image buffers exceed the allocation limit"));
     }
     Ok(())
@@ -300,7 +340,7 @@ fn check_raster_budget(
     canvas_pixels: u64,
     geometry: &geometry::Geometry,
 ) -> io::Result<()> {
-    let resized_count = pixel_count(geometry.width, geometry.height, Image::MAX_RASTER_PIXELS)?;
+    let resized_count = pixel_count(geometry.width, geometry.height, Source::MAX_RASTER_PIXELS)?;
     let source = geometry.source;
     let source_count = u64::from(source.width) * u64::from(source.height);
     let filter_bytes = u64::from(source.width.max(source.height).next_power_of_two().max(4)) * 4;
@@ -547,7 +587,7 @@ mod tests {
         source
             .set_color_space(image::metadata::Cicp::SRGB_LINEAR)
             .unwrap();
-        let image = Image::new(source).unwrap();
+        let image = Source::new(source).unwrap();
         assert_eq!(image.pixels().get_pixel(0, 0).0, [188, 188, 188, 128]);
         assert_eq!(image.pixels().color_space(), image::metadata::Cicp::SRGB);
         let raster = image
@@ -561,7 +601,7 @@ mod tests {
         let source =
             DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, image::Rgba([128, 64, 32, 17])));
         assert_eq!(
-            Image::new(source).unwrap().pixels().get_pixel(0, 0).0,
+            Source::new(source).unwrap().pixels().get_pixel(0, 0).0,
             [128, 64, 32, 17]
         );
         let mut linear = DynamicImage::ImageRgba32F(image::Rgba32FImage::from_pixel(
@@ -571,7 +611,7 @@ mod tests {
         ));
         linear.set_color_space(Cicp::SRGB_LINEAR).unwrap();
         assert_eq!(
-            Image::new(linear).unwrap().pixels().get_pixel(0, 0).0,
+            Source::new(linear).unwrap().pixels().get_pixel(0, 0).0,
             [10, 10, 10, 128]
         );
     }
@@ -585,7 +625,7 @@ mod tests {
         let mut png = png.into_inner();
         png.splice(33..33, b"\0\0\0\x01sRGB\0\xae\xce\x1c\xe9".iter().copied());
         assert_eq!(
-            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            Source::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
             [128, 128, 128, 255]
         );
     }
@@ -608,8 +648,8 @@ mod tests {
             ],
         );
         for decoded in [
-            Image::decode(&png).unwrap(),
-            Image::decode_with_format(&png, image::ImageFormat::Png).unwrap(),
+            Source::decode(&png).unwrap(),
+            Source::decode_with_format(&png, image::ImageFormat::Png).unwrap(),
         ] {
             assert_eq!(decoded.pixels().get_pixel(0, 0).0, [188, 188, 188, 128]);
             assert_eq!(
@@ -623,7 +663,7 @@ mod tests {
         }
         let path = format!("uncurses-cicp-{}.png", std::process::id());
         std::fs::write(&path, &png).unwrap();
-        let decoded = Image::open(&path);
+        let decoded = Source::open(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(
             decoded.unwrap().pixels().get_pixel(0, 0).0,
@@ -652,11 +692,11 @@ mod tests {
         let png = png_with_cicp(source.clone(), [12, 13, 0, 1]);
         let mut expected = source;
         expected.set_color_space(Cicp::DISPLAY_P3).unwrap();
-        let expected = Image::new(expected).unwrap();
+        let expected = Source::new(expected).unwrap();
         assert_ne!(expected.pixels().get_pixel(0, 0).0, [200, 100, 50, 128]);
         for decoded in [
-            Image::decode(&png).unwrap(),
-            Image::decode_with_format(&png, image::ImageFormat::Png).unwrap(),
+            Source::decode(&png).unwrap(),
+            Source::decode_with_format(&png, image::ImageFormat::Png).unwrap(),
         ] {
             assert_eq!(decoded.pixels(), expected.pixels());
             assert_eq!(decoded.pixels().color_space(), Cicp::SRGB);
@@ -670,7 +710,7 @@ mod tests {
             [1, 8, 0, 1],
         );
         assert_eq!(
-            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            Source::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
             [10, 10, 10, 128],
         );
     }
@@ -688,8 +728,8 @@ mod tests {
         ] {
             let png = png_with_cicp(DynamicImage::new_rgb8(1, 1), tag);
             for result in [
-                Image::decode(&png),
-                Image::decode_with_format(&png, image::ImageFormat::Png),
+                Source::decode(&png),
+                Source::decode_with_format(&png, image::ImageFormat::Png),
             ] {
                 assert_eq!(
                     result.unwrap_err().kind(),
@@ -700,7 +740,7 @@ mod tests {
         }
         let mut png = png_with_cicp(DynamicImage::new_rgb8(1, 1), [1, 8, 0, 1]);
         png[48] ^= 1;
-        assert!(Image::decode(&png).is_err());
+        assert!(Source::decode(&png).is_err());
     }
 
     #[test]
@@ -708,7 +748,7 @@ mod tests {
         let mut source = DynamicImage::new_rgb8(1, 1);
         source.set_rgb_primaries(image::metadata::CicpColorPrimaries::Unspecified);
         assert_eq!(
-            Image::new(source).unwrap_err().kind(),
+            Source::new(source).unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
     }
@@ -745,14 +785,14 @@ mod tests {
             .write_image(&[255, 100, 0, 128], 1, 1, image::ExtendedColorType::Rgba8)
             .unwrap();
         assert_eq!(
-            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            Source::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
             [255, 85, 0, 128]
         );
         let mut chunk = vec![0, 0, 0, 4, b'c', b'I', b'C', b'P', 1, 13, 0, 1];
         chunk.extend(png_crc32(&chunk[4..]).to_be_bytes());
         png.splice(33..33, chunk);
         assert_eq!(
-            Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
+            Source::decode(&png).unwrap().pixels().get_pixel(0, 0).0,
             [255, 100, 0, 128]
         );
     }
@@ -782,7 +822,7 @@ mod tests {
         encoder
             .write_image(&samples, 160, 1, image::ExtendedColorType::Rgba16)
             .unwrap();
-        let image = Image::decode(&png).unwrap();
+        let image = Source::decode(&png).unwrap();
         assert!(image.pixels().pixels().all(|pixel| pixel[3] == 128));
         assert!(
             (0..80)
@@ -815,7 +855,7 @@ mod tests {
         encoder
             .write_image(&[128, 75], 1, 1, image::ExtendedColorType::La8)
             .unwrap();
-        let [red, green, blue, alpha] = Image::decode(&png).unwrap().pixels().get_pixel(0, 0).0;
+        let [red, green, blue, alpha] = Source::decode(&png).unwrap().pixels().get_pixel(0, 0).0;
         assert_eq!((red, green, blue, alpha), (129, 129, 129, 75));
     }
 
@@ -830,14 +870,14 @@ mod tests {
             .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
         for result in [
-            Image::decode(&png),
-            Image::decode_with_format(&png, image::ImageFormat::Png),
+            Source::decode(&png),
+            Source::decode_with_format(&png, image::ImageFormat::Png),
         ] {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
         let path = format!("uncurses-icc-{}.png", std::process::id());
         std::fs::write(&path, &png).unwrap();
-        let decoded = Image::open(&path);
+        let decoded = Source::open(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(decoded.unwrap_err().kind(), io::ErrorKind::InvalidData);
 
@@ -850,7 +890,7 @@ mod tests {
             .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
         assert_eq!(
-            Image::decode(&png).unwrap_err().kind(),
+            Source::decode(&png).unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
 
@@ -861,7 +901,7 @@ mod tests {
             .write_image(&[128; 3], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
         assert_eq!(
-            Image::decode(&png).unwrap_err().kind(),
+            Source::decode(&png).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
     }
@@ -877,8 +917,8 @@ mod tests {
             .write_image(&[255, 100, 0], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
         for decoded in [
-            Image::decode(&jpeg).unwrap(),
-            Image::decode_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap(),
+            Source::decode(&jpeg).unwrap(),
+            Source::decode_with_format(&jpeg, image::ImageFormat::Jpeg).unwrap(),
         ] {
             let pixel = decoded.pixels().get_pixel(0, 0).0;
             assert!(
@@ -890,7 +930,7 @@ mod tests {
         }
         let path = format!("uncurses-icc-{}.jpg", std::process::id());
         std::fs::write(&path, &jpeg).unwrap();
-        let decoded = Image::open(&path);
+        let decoded = Source::open(&path);
         std::fs::remove_file(&path).unwrap();
         let pixel = decoded.unwrap().pixels().get_pixel(0, 0).0;
         assert!(
@@ -900,15 +940,15 @@ mod tests {
 
     #[test]
     fn raw_pixels_validate_dimensions_and_length() {
-        let image = Image::from_rgb(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        let image = Source::from_rgb(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
         assert_eq!(image.pixels().as_raw(), &[1, 2, 3, 255, 4, 5, 6, 255]);
         for (width, height) in [(0, 1), (1, 0), (u32::MAX, u32::MAX), (5000, 5000)] {
-            assert!(Image::from_rgb(width, height, vec![]).is_err());
-            assert!(Image::from_rgba(width, height, vec![]).is_err());
+            assert!(Source::from_rgb(width, height, vec![]).is_err());
+            assert!(Source::from_rgba(width, height, vec![]).is_err());
         }
-        assert!(Image::from_rgb(1, 1, vec![0; 4]).is_err());
-        assert!(Image::from_rgba(1, 1, vec![0; 3]).is_err());
-        assert!(Image::new(DynamicImage::new_rgb8(0, 1)).is_err());
+        assert!(Source::from_rgb(1, 1, vec![0; 4]).is_err());
+        assert!(Source::from_rgba(1, 1, vec![0; 3]).is_err());
+        assert!(Source::new(DynamicImage::new_rgb8(0, 1)).is_err());
     }
 
     #[test]
@@ -918,20 +958,20 @@ mod tests {
         DynamicImage::ImageRgba8(source.clone())
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        assert_eq!(Image::decode(png.get_ref()).unwrap().pixels(), &source);
+        assert_eq!(Source::decode(png.get_ref()).unwrap().pixels(), &source);
         assert_eq!(
-            Image::decode_with_format(png.get_ref(), image::ImageFormat::Png)
+            Source::decode_with_format(png.get_ref(), image::ImageFormat::Png)
                 .unwrap()
                 .pixels(),
             &source,
         );
         for bytes in [&[][..], b"not an image", &png.get_ref()[..20]] {
-            assert!(Image::decode(bytes).is_err());
-            assert!(Image::decode_with_format(bytes, image::ImageFormat::Png).is_err());
+            assert!(Source::decode(bytes).is_err());
+            assert!(Source::decode_with_format(bytes, image::ImageFormat::Png).is_err());
         }
-        let oversized = vec![0; Image::MAX_ENCODED_BYTES as usize + 1];
+        let oversized = vec![0; Source::MAX_ENCODED_BYTES as usize + 1];
         assert_eq!(
-            Image::decode(&oversized).unwrap_err().kind(),
+            Source::decode(&oversized).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
     }
@@ -958,10 +998,10 @@ mod tests {
             .unwrap();
         file.write_all(png.get_ref()).unwrap();
         file.flush().unwrap();
-        assert_eq!(Image::open(&file_guard.0).unwrap().dimensions(), (2, 3));
-        file.set_len(Image::MAX_ENCODED_BYTES + 1).unwrap();
+        assert_eq!(Source::open(&file_guard.0).unwrap().dimensions(), (2, 3));
+        file.set_len(Source::MAX_ENCODED_BYTES + 1).unwrap();
         assert_eq!(
-            Image::open(&file_guard.0).unwrap_err().kind(),
+            Source::open(&file_guard.0).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
         drop(file);
@@ -985,8 +1025,8 @@ mod tests {
             }
         }
         let mut limits = image::Limits::default();
-        limits.max_alloc = Some(Image::MAX_BUFFER_BYTES);
-        let error = Image::decode_pixels(LargeDecoder, limits, 0, None, false).unwrap_err();
+        limits.max_alloc = Some(Source::MAX_BUFFER_BYTES);
+        let error = Source::decode_pixels(LargeDecoder, limits, 0, None, false).unwrap_err();
         let source = error
             .get_ref()
             .unwrap()
@@ -997,7 +1037,7 @@ mod tests {
 
     #[test]
     fn rasterize_composites_alpha_and_leaves_options_unchanged() {
-        let image = Image::from_rgba(1, 1, vec![255, 0, 0, 128]).unwrap();
+        let image = Source::from_rgba(1, 1, vec![255, 0, 0, 128]).unwrap();
         let options = ImageOptions {
             fit: Fit::Stretch,
             background: [0, 0, 255],
@@ -1014,7 +1054,7 @@ mod tests {
 
     #[test]
     fn crop_fit_and_background_have_exact_pixels() {
-        let image = Image::from_rgb(2, 1, vec![255, 0, 0, 0, 0, 255]).unwrap();
+        let image = Source::from_rgb(2, 1, vec![255, 0, 0, 0, 0, 255]).unwrap();
         let options = ImageOptions {
             fit: Fit::Stretch,
             filter: imageops::FilterType::Nearest,
@@ -1063,7 +1103,7 @@ mod tests {
                     0,
                 ])
             });
-            let image = Image::new(DynamicImage::ImageRgb8(pixels)).unwrap();
+            let image = Source::new(DynamicImage::ImageRgb8(pixels)).unwrap();
             let options = ImageOptions {
                 fit,
                 scale,
@@ -1089,7 +1129,7 @@ mod tests {
 
     #[test]
     fn invalid_raster_requests_return_errors() {
-        let image = Image::from_rgba(1, 1, vec![255; 4]).unwrap();
+        let image = Source::from_rgba(1, 1, vec![255; 4]).unwrap();
         for size in [
             Size::ZERO,
             Size::new(0, 1),
@@ -1180,7 +1220,7 @@ mod tests {
         jpeg[marker + 5..marker + 7].copy_from_slice(&5000u16.to_be_bytes());
         jpeg[marker + 7..marker + 9].copy_from_slice(&5000u16.to_be_bytes());
         assert!(jpeg.len() < 4096);
-        let error = Image::decode(&jpeg).unwrap_err();
+        let error = Source::decode(&jpeg).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             error.to_string(),
@@ -1192,14 +1232,14 @@ mod tests {
     #[test]
     fn jpeg_exif_orientation_is_applied() {
         let mut jpeg = small_jpeg();
-        let plain = Image::decode(&jpeg).unwrap();
+        let plain = Source::decode(&jpeg).unwrap();
         // Little-endian TIFF with one orientation entry: rotate 90 degrees.
         let exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
         let mut app1 = vec![0xff, 0xe1];
         app1.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
         app1.extend_from_slice(exif);
         jpeg.splice(2..2, app1);
-        let oriented = Image::decode(&jpeg).unwrap();
+        let oriented = Source::decode(&jpeg).unwrap();
         assert_eq!(oriented.dimensions(), (4, 8));
         assert_eq!(*oriented.pixels(), imageops::rotate90(plain.pixels()));
     }

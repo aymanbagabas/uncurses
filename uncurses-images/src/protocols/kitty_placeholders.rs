@@ -1,121 +1,106 @@
 //! Kitty Unicode placeholders as ordinary cells with app-owned image IDs.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::sync::Arc;
 
+use ::image::DynamicImage;
 use uncurses::ansi::graphics::KITTY_PLACEHOLDER_DIACRITICS as DIACRITICS;
-use uncurses::buffer::{Buffer, Surface, SurfaceMut};
+use uncurses::buffer::{Buffer, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::layout::{Position, Size};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 
-use crate::{Capabilities, Image, ImageOptions, invalid};
+use crate::protocol::{erase, place};
+use crate::{Image, ImageOptions, image::Source, invalid};
 
 use super::kitty;
 
-pub(crate) mod compression;
-
-/// Kitty placeholder cells and the commands that upload their pixels.
+/// Kitty Unicode placeholder cells and the commands that upload their pixels.
 ///
-/// Draw [`cells`](Self::cells) through the ordinary buffer API, for example
-/// with [`Surface::draw`]. The terminal shows the pixels only after it
-/// receives the upload. Use [`PlaceholderImages`] to send the upload before
-/// the frame that shows the cells, and to delete the image later.
+/// The first [`draw`](Image::draw) sends the pixels and a virtual placement.
+/// Each draw copies ordinary cells that the terminal replaces with the
+/// pixels. Each cell encodes the complete image ID, row, and column, so
+/// clipping and partial overlays keep the visible cells correct.
+/// [`clear`](Image::clear) deletes the pixels of this image ID.
 ///
 /// Kitty placeholders require [`uncurses::color::Profile::TrueColor`] and
-/// underline-color support. Clones share the cells and the upload bytes.
-/// This value performs no terminal I/O.
-#[derive(Clone, Debug)]
+/// underline-color support.
+#[derive(Debug)]
 pub struct PlaceholderImage {
     id: u32,
-    cells: Arc<Buffer>,
-    upload: Arc<[u8]>,
+    cells: Buffer,
+    upload: Vec<u8>,
+    tmux: bool,
+    uploaded: bool,
+    shown: Option<Position>,
 }
 
 impl PlaceholderImage {
-    /// The image ID that the application supplied.
-    pub fn id(&self) -> u32 {
-        self.id
-    }
-
-    /// The size of the placeholder block in cells.
-    pub fn size(&self) -> Size {
-        Size::new(self.cells.width(), self.cells.height())
-    }
-
-    /// Borrow the ordinary cells for composition or clipped copies.
-    pub fn cells(&self) -> &Buffer {
-        &self.cells
-    }
-
-    /// Raw commands that upload the pixels and create the virtual placement.
-    ///
-    /// [`PlaceholderImages::upload`] writes these bytes and records the image.
-    pub fn upload(&self) -> &[u8] {
-        &self.upload
-    }
-
-    /// Raw command that deletes this image and its placements.
-    pub fn delete(&self) -> Vec<u8> {
-        kitty::delete_resource(self.id)
-    }
-}
-
-impl Image {
-    /// Prepare Kitty placeholder cells and the commands for one image ID.
+    /// Prepare placeholder cells and upload commands for one image ID.
     ///
     /// The application supplies `id`, a nonzero Kitty image ID. A new upload
     /// with the same ID replaces the image in the terminal. `size` is the
     /// cell footprint and must contain 1 through 297 cells on each axis.
     /// `cell_pixels` is the physical cell size in pixels.
-    ///
-    /// Each cell encodes the complete image ID, row, and column, so ordinary
-    /// clipping and partial overlays keep the visible cells correct. The
-    /// high byte of the ID uses a fourth diacritic only when it is nonzero.
+    /// The high byte of the ID uses a fourth diacritic only when it is nonzero.
     /// Caller options remain unchanged.
     ///
-    /// ```
-    /// use uncurses::{buffer::Surface, color::Profile, screen::Screen};
-    /// use uncurses_images::{Image, ImageOptions, PlaceholderImages};
+    /// [`Protocol::image`](crate::Protocol::image) also prepares this type,
+    /// and adds tmux passthrough when the probe ran inside tmux.
     ///
-    /// let source = Image::from_rgb(1, 1, vec![255, 0, 0])?;
-    /// let image = source.kitty_placeholder(
-    ///     7, (2, 1).into(), (8, 16).into(), &ImageOptions::default(),
+    /// ```
+    /// use image::{DynamicImage, Rgb, RgbImage};
+    /// use uncurses::{color::Profile, screen::Screen};
+    /// use uncurses_images::{Image, ImageOptions, PlaceholderImage, Protocol};
+    ///
+    /// let source = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])));
+    /// let mut image = PlaceholderImage::new(
+    ///     7, &source, (2, 1).into(), (8, 16).into(), &ImageOptions::default(),
     /// )?;
     /// let mut screen = Screen::new(Vec::new(), (8, 4));
     /// screen.set_color_profile(Profile::TrueColor);
-    /// let mut images = PlaceholderImages::new();
-    /// images.upload(&mut screen, &image)?;
-    /// image.cells().draw(&mut screen, (1, 1).into());
-    /// images.render(&mut screen)?;
+    /// image.draw(&mut screen, (1, 1))?;
+    /// screen.render()?;
     /// let output = String::from_utf8_lossy(screen.writer());
     /// assert!(output.contains("a=t,"));
     /// assert!(output.contains('\u{10eeee}'));
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    pub fn kitty_placeholder(
-        &self,
+    pub fn new(
         id: u32,
+        image: &DynamicImage,
         size: Size,
         cell_pixels: Size,
         options: &ImageOptions,
-    ) -> io::Result<PlaceholderImage> {
+    ) -> io::Result<Self> {
+        Self::from_source(
+            id,
+            &Source::from_dynamic(image)?,
+            size,
+            cell_pixels,
+            options,
+            false,
+        )
+    }
+
+    pub(crate) fn from_source(
+        id: u32,
+        source: &Source,
+        size: Size,
+        cell_pixels: Size,
+        options: &ImageOptions,
+        tmux: bool,
+    ) -> io::Result<Self> {
         if id == 0 {
             return Err(invalid("Kitty image IDs must be nonzero"));
         }
-        if size.width == 0
-            || size.height == 0
-            || usize::from(size.width) > DIACRITICS.len()
-            || usize::from(size.height) > DIACRITICS.len()
-        {
+        if !fits(size) || size.width == 0 || size.height == 0 {
             return Err(invalid(
                 "placeholder dimensions must be between 1 and 297 cells",
             ));
         }
-        let pixels = self.rasterize(size, cell_pixels, options)?;
+        let pixels = source.rasterize(size, cell_pixels, options)?;
         let mut upload = kitty::encode(&pixels, id)?;
         write!(
             upload,
@@ -124,234 +109,75 @@ impl Image {
             size.width,
             size.height,
         )?;
-        Ok(PlaceholderImage {
+        if tmux {
+            upload = kitty::wrap_tmux(&upload)?;
+        }
+        Ok(Self {
             id,
-            cells: Arc::new(placeholder_cells(size, id)),
-            upload: upload.into(),
+            cells: placeholder_cells(size, id),
+            upload,
+            tmux,
+            uploaded: false,
+            shown: None,
         })
     }
+
+    /// Borrow the ordinary cells for composition or clipped copies.
+    pub fn cells(&self) -> &Buffer {
+        &self.cells
+    }
 }
 
-/// Uploaded Kitty placeholder images for one terminal session.
-///
-/// The map records each upload by image ID. It writes commands through a
-/// writer that the caller supplies, such as a [`Screen`], which orders them
-/// before the next frame. Share one map with all widgets that use the same
-/// terminal session.
-///
-/// After [`Program::resume`](uncurses::program::Program::resume) or another
-/// loss of terminal graphics state, call [`upload_all`](Self::upload_all)
-/// before the next frame.
-#[derive(Debug, Default)]
-pub struct PlaceholderImages {
-    uploads: BTreeMap<u32, Arc<[u8]>>,
-    tmux: bool,
-    pending: Option<Pending>,
-}
-
-#[derive(Debug)]
-struct Pending {
-    bytes: Arc<[u8]>,
-    offset: usize,
-    delete: Option<u32>,
-}
-
-impl PlaceholderImages {
-    /// Create an empty map that writes commands directly.
-    pub fn new() -> Self {
-        Self::default()
+impl Image for PlaceholderImage {
+    fn id(&self) -> u32 {
+        self.id
     }
 
-    /// Create an empty map for the probed terminal.
-    ///
-    /// In tmux, enable `allow-passthrough` so image commands reach the outer
-    /// terminal. The cells stay ordinary pane text.
-    pub fn from_capabilities(caps: &Capabilities) -> Self {
-        Self {
-            tmux: caps.tmux(),
-            ..Self::new()
-        }
+    fn size(&self) -> Size {
+        Size::new(self.cells.width(), self.cells.height())
     }
 
-    /// Write the upload commands of `image` and record its ID.
+    /// Send the pixels on first use, then copy the placeholder cells.
     ///
-    /// Call this before the frame that first shows the cells. A recorded ID
-    /// takes the new pixels. The map records the image before the write,
-    /// so [`upload_all`](Self::upload_all) sends it again after an error.
-    /// Continue with the same stream and do not write other bytes until the
-    /// next image operation completes.
-    pub fn upload<W: Write + ?Sized>(
+    /// An upload with the same ID replaces the pixels in the terminal.
+    fn draw<W: Write>(
         &mut self,
-        writer: &mut W,
-        image: &PlaceholderImage,
+        screen: &mut Screen<W>,
+        at: impl Into<Position>,
     ) -> io::Result<()> {
-        self.resume(writer)?;
-        self.uploads.insert(image.id, image.upload.clone());
-        self.write(writer, image.upload.clone(), None)
-    }
-
-    /// Write the delete command for `id` and forget it.
-    ///
-    /// Clear the cells of the image before or in the same frame. Returns
-    /// `false` when the map does not contain `id`.
-    /// After a write error, the map keeps `id` so a retry can delete it.
-    pub fn remove<W: Write + ?Sized>(&mut self, writer: &mut W, id: u32) -> io::Result<bool> {
-        if self.resume(writer)? == Some(id) {
-            return Ok(true);
+        if !self.uploaded {
+            screen.write_all(&self.upload)?;
+            self.uploaded = true;
         }
-        if !self.uploads.contains_key(&id) {
-            return Ok(false);
-        }
-        self.write(writer, kitty::delete_resource(id).into(), Some(id))?;
-        Ok(true)
-    }
-
-    /// Write the upload commands of every recorded image again.
-    ///
-    /// Use this after the terminal loses its graphics state, for example
-    /// after a resume or a full reset.
-    pub fn upload_all<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.resume(writer)?;
-        let uploads: Vec<_> = self.uploads.values().cloned().collect();
-        for upload in uploads {
-            self.write(writer, upload, None)?;
-        }
+        place(&self.cells, screen, &mut self.shown, at.into());
         Ok(())
     }
 
-    /// Forget an interrupted command after replacing or resetting the terminal.
-    ///
-    /// Call this only when the old stream cannot receive its remaining bytes.
-    pub fn reset_pending(&mut self) {
-        self.pending = None;
-    }
-
-    /// Report whether the map contains `id`.
-    pub fn contains(&self, id: u32) -> bool {
-        self.uploads.contains_key(&id)
-    }
-
-    /// Iterate over the recorded image IDs in ascending order.
-    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.uploads.keys().copied()
-    }
-
-    /// Render `screen` with compact placeholder output.
-    ///
-    /// A placeholder cell that continues the cell on its left omits its
-    /// diacritics on the wire. The terminal infers them from that neighbor.
-    /// In tmux, cells keep their coordinates so pane overlays can clip them.
-    /// Only cells of recorded images change. The desired screen keeps the
-    /// complete cells after the call, also after an error. Use this in place
-    /// of [`Screen::render`].
-    pub fn render<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
-        self.resume(screen)?;
-        if self.tmux {
-            return screen.render();
+    /// Blank the placeholder cells and delete the pixels of this image ID.
+    fn clear<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
+        if let Some(at) = self.shown.take() {
+            erase(&self.cells, screen, at);
         }
-        let originals = self.compress(screen);
-        let result = screen.render();
-        for (position, cell) in originals {
-            screen.set_cell(position, &cell);
-        }
-        result
-    }
-
-    fn compress<W: Write>(&self, screen: &mut Screen<W>) -> Vec<(Position, Cell)> {
-        if self.uploads.is_empty() {
-            return Vec::new();
-        }
-        let size = screen.size();
-        let mut replacements = Vec::new();
-        for y in 0..size.height {
-            for x in 1..size.width {
-                let position = Position::new(x, y);
-                let (Some(previous), Some(current)) =
-                    (screen.cell(Position::new(x - 1, y)), screen.cell(position))
-                else {
-                    continue;
-                };
-                if image_id(current).is_some_and(|id| self.uploads.contains_key(&id))
-                    && let Some(cell) = compression::compressed(previous, current)
-                {
-                    replacements.push((position, current.clone(), cell));
-                }
+        if self.uploaded {
+            let mut delete = kitty::delete_resource(self.id);
+            if self.tmux {
+                delete = kitty::wrap_tmux(&delete)?;
             }
+            screen.write_all(&delete)?;
+            self.uploaded = false;
         }
-        replacements
-            .into_iter()
-            .map(|(position, original, compressed)| {
-                screen.set_cell(position, &compressed);
-                (position, original)
-            })
-            .collect()
+        Ok(())
     }
+}
 
-    fn write<W: Write + ?Sized>(
-        &mut self,
-        writer: &mut W,
-        bytes: Arc<[u8]>,
-        delete: Option<u32>,
-    ) -> io::Result<()> {
-        let bytes = if self.tmux {
-            kitty::wrap_tmux(&bytes)?.into()
-        } else {
-            bytes
-        };
-        self.pending = Some(Pending {
-            bytes,
-            offset: 0,
-            delete,
-        });
-        self.resume(writer).map(|_| ())
-    }
-
-    fn resume<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<Option<u32>> {
-        while let Some(pending) = &mut self.pending {
-            match writer.write(&pending.bytes[pending.offset..]) {
-                Ok(0) => {
-                    if pending.offset == 0 {
-                        self.pending = None;
-                    }
-                    return Err(io::Error::from(io::ErrorKind::WriteZero));
-                }
-                Ok(written) => {
-                    pending.offset += written;
-                    if pending.offset == pending.bytes.len() {
-                        let deleted = pending.delete;
-                        self.pending = None;
-                        if let Some(id) = deleted {
-                            self.uploads.remove(&id);
-                        }
-                        return Ok(deleted);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    if pending.offset == 0 {
-                        self.pending = None;
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(None)
-    }
+/// Report whether each axis of `size` fits the placeholder diacritic table.
+pub(crate) fn fits(size: Size) -> bool {
+    usize::from(size.width) <= DIACRITICS.len() && usize::from(size.height) <= DIACRITICS.len()
 }
 
 fn placement_id(id: u32) -> u8 {
-    // Separate zero and nonzero high bytes so omitted zero cannot inherit a neighboring image's nonzero byte.
+    // Keep zero and nonzero high bytes distinct in the underline color.
     1 + u8::from(id >> 24 == 0)
-}
-
-fn image_id(cell: &Cell) -> Option<u32> {
-    let (_, _, high) = compression::coordinates(cell)?;
-    let high = DIACRITICS[..256].binary_search(&high).ok()? as u8;
-    let Some(Color::Rgb(red, green, blue)) = cell.style().fg else {
-        return None;
-    };
-    let id = u32::from_be_bytes([high, red, green, blue]);
-    (cell.style().underline_color == Some(Color::Rgb(0, 0, placement_id(id)))).then_some(id)
 }
 
 fn placeholder_cells(size: Size, id: u32) -> Buffer {
@@ -381,16 +207,18 @@ fn placeholder_cells(size: Size, id: u32) -> Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uncurses::buffer::Surface;
     use uncurses::color::Profile;
     use uncurses::screen::Optimizations;
-    use uncurses::text::TextSurface;
-
-    fn image() -> Image {
-        Image::from_rgb(1, 1, vec![255, 0, 0]).unwrap()
-    }
 
     fn placeholder(id: u32, size: (u16, u16)) -> io::Result<PlaceholderImage> {
-        image().kitty_placeholder(id, size.into(), (1, 1).into(), &ImageOptions::default())
+        placeholder_in(id, size, false)
+    }
+
+    fn placeholder_in(id: u32, size: (u16, u16), tmux: bool) -> io::Result<PlaceholderImage> {
+        let source = Source::from_rgb(1, 1, vec![255, 0, 0]).unwrap();
+        let options = ImageOptions::default();
+        PlaceholderImage::from_source(id, &source, size.into(), (1, 1).into(), &options, tmux)
     }
 
     fn screen() -> Screen<Vec<u8>> {
@@ -416,7 +244,7 @@ mod tests {
         );
         assert_eq!(cell.style().fg, Some(Color::Rgb(255, 255, 255)));
         assert_eq!(cell.style().underline_color, Some(Color::Rgb(0, 0, 1)));
-        assert_eq!(image_id(cell), Some(u32::MAX));
+        assert_eq!(cell.style().fg, Some(Color::Rgb(255, 255, 255)));
     }
 
     #[test]
@@ -435,21 +263,17 @@ mod tests {
             high.content().chars().collect::<Vec<_>>(),
             ['\u{10eeee}', DIACRITICS[0], DIACRITICS[0], DIACRITICS[1]],
         );
-        assert_eq!(
-            (image_id(low), image_id(high)),
-            (Some(1), Some(0x0100_0001))
-        );
+        assert_eq!(low.style().underline_color, Some(Color::Rgb(0, 0, 2)));
+        assert_eq!(high.style().underline_color, Some(Color::Rgb(0, 0, 1)));
     }
 
     #[test]
     fn uploads_precede_cells_that_encode_the_supplied_id() {
         let id = 0x0102_0304;
-        let image = placeholder(id, (3, 2)).unwrap();
+        let mut image = placeholder(id, (3, 2)).unwrap();
         assert_eq!((image.id(), image.size()), (id, Size::new(3, 2)));
         let mut screen = screen();
-        let mut images = PlaceholderImages::new();
-        images.upload(&mut screen, &image).unwrap();
-        image.cells().draw(&mut screen, (1, 1).into());
+        image.draw(&mut screen, (1, 1)).unwrap();
         screen.render().unwrap();
         let output = String::from_utf8_lossy(screen.writer());
         assert_eq!(output.matches("a=t,").count(), 1);
@@ -466,13 +290,17 @@ mod tests {
                     chars[1..3],
                     [DIACRITICS[usize::from(y)], DIACRITICS[usize::from(x)]]
                 );
-                assert_eq!(image_id(cell), Some(id));
+                assert_eq!(cell.style().fg, Some(Color::Rgb(2, 3, 4)));
+                assert_eq!(
+                    cell.style().underline_color,
+                    Some(Color::Rgb(0, 0, placement_id(id)))
+                );
             }
         }
     }
 
     #[test]
-    fn invalid_ids_and_dimensions_are_errors_and_clones_share_data() {
+    fn invalid_ids_and_dimensions_are_errors() {
         for (id, size) in [
             (0, (1, 1)),
             (1, (0, 1)),
@@ -485,245 +313,22 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
-        let image = placeholder(1, (297, 1)).unwrap();
-        let copy = image.clone();
-        assert!(Arc::ptr_eq(&copy.cells, &image.cells));
-        assert!(Arc::ptr_eq(&copy.upload, &image.upload));
-    }
-
-    struct Failing;
-
-    impl Write for Failing {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::other("closed"))
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    struct PartialFailure {
-        bytes: Vec<u8>,
-        remaining: usize,
-        failed: bool,
-    }
-
-    impl Write for PartialFailure {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if !self.failed && self.remaining == 0 {
-                self.failed = true;
-                return Err(io::Error::other("interrupted output"));
-            }
-            let count = if self.failed {
-                bytes.len()
-            } else {
-                bytes.len().min(self.remaining)
-            };
-            self.bytes.extend_from_slice(&bytes[..count]);
-            if !self.failed {
-                self.remaining -= count;
-            }
-            Ok(count)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn interrupted_uploads_resume_before_replay() {
-        let image = placeholder(9, (50, 50)).unwrap();
-        for tmux in [false, true] {
-            let upload = if tmux {
-                kitty::wrap_tmux(image.upload()).unwrap()
-            } else {
-                image.upload().to_vec()
-            };
-            for remaining in [3, upload.len() / 2] {
-                let mut images = PlaceholderImages {
-                    tmux,
-                    ..PlaceholderImages::new()
-                };
-                let mut out = PartialFailure {
-                    bytes: Vec::new(),
-                    remaining,
-                    failed: false,
-                };
-                assert!(images.upload(&mut out, &image).is_err());
-                images.upload_all(&mut out).unwrap();
-                assert_eq!(out.bytes, [&upload[..], &upload].concat());
-            }
-        }
-    }
-
-    #[test]
-    fn interrupted_deletion_finishes_before_the_next_operation() {
-        let image = placeholder(9, (2, 1)).unwrap();
-        for tmux in [false, true] {
-            for retry_remove in [false, true] {
-                let mut images = PlaceholderImages {
-                    tmux,
-                    ..PlaceholderImages::new()
-                };
-                images.upload(&mut Vec::new(), &image).unwrap();
-                let mut out = PartialFailure {
-                    bytes: Vec::new(),
-                    remaining: 3,
-                    failed: false,
-                };
-                assert!(images.remove(&mut out, 9).is_err());
-                assert!(images.contains(9));
-                if retry_remove {
-                    assert!(images.remove(&mut out, 9).unwrap());
-                } else {
-                    images.upload_all(&mut out).unwrap();
-                }
-                assert!(!images.contains(9));
-                let delete = image.delete();
-                assert_eq!(
-                    out.bytes,
-                    if tmux {
-                        kitty::wrap_tmux(&delete).unwrap()
-                    } else {
-                        delete
-                    }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_reset_discards_an_interrupted_command() {
-        let image = placeholder(9, (2, 1)).unwrap();
-        let mut images = PlaceholderImages::new();
-        let mut out = PartialFailure {
-            bytes: Vec::new(),
-            remaining: 3,
-            failed: false,
-        };
-        assert!(images.upload(&mut out, &image).is_err());
-        images.reset_pending();
-        let mut new_stream = Vec::new();
-        images.upload_all(&mut new_stream).unwrap();
-        assert_eq!(new_stream, image.upload());
-    }
-
-    #[test]
-    fn map_uploads_resends_and_deletes_by_id() {
-        let first = placeholder(1, (2, 1)).unwrap();
-        let second = placeholder(2, (2, 1)).unwrap();
-        let mut images = PlaceholderImages::from_capabilities(&Capabilities::default());
-        let mut out = Vec::new();
-        images.upload(&mut out, &first).unwrap();
-        images.upload(&mut out, &second).unwrap();
-        assert_eq!(out, [first.upload(), second.upload()].concat());
-        assert_eq!(images.ids().collect::<Vec<_>>(), [1, 2]);
-
-        out.clear();
-        images.upload_all(&mut out).unwrap();
-        assert_eq!(out, [first.upload(), second.upload()].concat());
-
-        assert!(images.remove(&mut Failing, 1).is_err());
-        assert!(images.contains(1));
-        out.clear();
-        assert!(images.remove(&mut out, 1).unwrap());
-        assert_eq!(out, first.delete());
-        out.clear();
-        assert!(!images.remove(&mut out, 1).unwrap());
-        assert!(out.is_empty());
-        images.upload_all(&mut out).unwrap();
-        assert_eq!(out, second.upload());
+        assert!(placeholder(1, (297, 1)).is_ok());
     }
 
     #[test]
     fn tmux_passthrough_wraps_each_command() {
-        let image = placeholder(9, (2, 1)).unwrap();
-        let env = uncurses::terminal::EnvList::from_pairs([("TMUX", "session")]);
-        let probe = crate::Probe::new(&env, uncurses::terminal::Winsize::default());
-        let caps = probe.query_capabilities(&mut Vec::new(), false).unwrap();
-        let mut images = PlaceholderImages::from_capabilities(&caps);
-        let mut out = Vec::new();
-        images.upload(&mut out, &image).unwrap();
-        images.remove(&mut out, 9).unwrap();
-        let commands = [image.upload(), &image.delete()].concat();
-        assert_eq!(out, kitty::wrap_tmux(&commands).unwrap());
-        assert!(out.starts_with(b"\x1bPtmux;\x1b\x1b_G"));
-    }
-
-    #[test]
-    fn tmux_render_keeps_coordinates_for_downstream_overlays() {
-        let env = uncurses::terminal::EnvList::from_pairs([("TMUX", "session")]);
-        let caps = crate::Probe::new(&env, uncurses::terminal::Winsize::default())
-            .query_capabilities(&mut Vec::new(), false)
-            .unwrap();
-        let mut images = PlaceholderImages::from_capabilities(&caps);
-        let image = placeholder(5, (3, 1)).unwrap();
+        let plain = placeholder(9, (2, 1)).unwrap();
+        let mut image = placeholder_in(9, (2, 1), true).unwrap();
+        assert_eq!(image.upload, kitty::wrap_tmux(&plain.upload).unwrap());
+        assert!(image.upload.starts_with(b"\x1bPtmux;\x1b\x1b_G"));
         let mut screen = screen();
-        images.upload(&mut Vec::new(), &image).unwrap();
-        image.cells().draw(&mut screen, (1, 1).into());
-        images.render(&mut screen).unwrap();
-
-        let expected = (0..3)
-            .map(|x| image.cells().cell((x, 0).into()).unwrap().content())
-            .collect::<String>();
-        assert!(String::from_utf8_lossy(screen.writer()).contains(&expected));
-    }
-
-    #[test]
-    fn render_compresses_runs_and_keeps_complete_cells() {
-        let image = placeholder(5, (4, 2)).unwrap();
-        let mut plain = screen();
-        image.cells().draw(&mut plain, (1, 1).into());
-        plain.render().unwrap();
-
-        let mut screen = screen();
-        let mut images = PlaceholderImages::new();
-        images.upload(&mut Vec::new(), &image).unwrap();
-        image.cells().draw(&mut screen, (1, 1).into());
-        images.render(&mut screen).unwrap();
-        let output = String::from_utf8_lossy(screen.writer()).into_owned();
-        let mut saved = 0;
-        for y in 0..2 {
-            let anchor = image.cells().cell((0, y).into()).unwrap().content();
-            assert!(output.contains(&format!("{anchor}{}", "\u{10eeee}".repeat(3))));
-            for x in 0..4 {
-                let cell = image.cells().cell((x, y).into()).unwrap();
-                assert_eq!(screen.cell((1 + x, 1 + y).into()), Some(cell));
-                if x > 0 {
-                    saved += cell.content().len() - "\u{10eeee}".len();
-                }
-            }
-        }
-        assert_eq!(plain.writer().len(), screen.writer().len() + saved);
-
+        image.draw(&mut screen, (0, 0)).unwrap();
+        screen.render().unwrap();
         screen.writer_mut().clear();
-        images.render(&mut screen).unwrap();
-        assert!(screen.writer().is_empty());
-
-        // An overlay breaks the run, so the next cell carries its coordinates.
-        screen.set_str((2, 1), "X", Style::default());
-        images.render(&mut screen).unwrap();
-        let next = image
-            .cells()
-            .cell((2, 0).into())
-            .unwrap()
-            .content()
-            .to_owned();
-        let output = String::from_utf8_lossy(screen.writer());
-        let after = &output[output.find('X').unwrap()..];
-        assert!(after[after.find('\u{10eeee}').unwrap()..].starts_with(&next));
-    }
-
-    #[test]
-    fn render_leaves_unrecorded_images_complete() {
-        let image = placeholder(5, (3, 1)).unwrap();
-        let mut plain = screen();
-        image.cells().draw(&mut plain, (0, 0).into());
-        plain.render().unwrap();
-        let mut screen = screen();
-        image.cells().draw(&mut screen, (0, 0).into());
-        PlaceholderImages::new().render(&mut screen).unwrap();
-        assert_eq!(screen.writer(), plain.writer());
+        image.clear(&mut screen).unwrap();
+        screen.flush().unwrap();
+        let delete = kitty::wrap_tmux(&kitty::delete_resource(9)).unwrap();
+        assert_eq!(screen.writer().as_slice(), delete.as_slice());
     }
 }

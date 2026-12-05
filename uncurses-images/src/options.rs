@@ -2,6 +2,8 @@
 
 use ::image::imageops::FilterType;
 
+use crate::SymbolSet;
+
 pub(crate) const DEFAULT_CELL_PIXELS: (u16, u16) = (8, 16);
 
 /// How the source occupies the destination rectangle.
@@ -34,8 +36,7 @@ pub struct Crop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageOptions {
     /// Physical cell width and height for symbol sampling. Defaults to `(8, 16)`.
-    /// [`Image::rasterize`](crate::Image::rasterize) and Kitty placeholders
-    /// use their explicit `cell_pixels` argument instead.
+    /// Kitty placeholders use their explicit cell size instead.
     pub cell_pixels: (u16, u16),
     /// The fit mode. Defaults to containment.
     pub fit: Fit,
@@ -51,6 +52,9 @@ pub struct ImageOptions {
     pub background: [u8; 3],
     /// Resampling filter. Defaults to triangle filtering.
     pub filter: FilterType,
+    /// Glyph families for [`SymbolImage`](crate::SymbolImage).
+    /// Defaults to [`SymbolSet::default`].
+    pub symbols: SymbolSet,
     /// Floyd-Steinberg dithering for symbols on an indexed color profile.
     /// True-color output uses the original raster. Defaults to `true`.
     pub dither: bool,
@@ -66,6 +70,7 @@ impl Default for ImageOptions {
             crop: None,
             background: [0, 0, 0],
             filter: FilterType::Triangle,
+            symbols: SymbolSet::default(),
             dither: true,
         }
     }

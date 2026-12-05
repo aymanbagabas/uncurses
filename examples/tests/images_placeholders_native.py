@@ -106,7 +106,7 @@ for name, encoded in records:
     require(screen.grman.image_count == count, (name, "incorrect resource count"))
     if name == "unchanged":
         require(not payload, "unchanged frame emitted bytes")
-    require((b"d=I," in payload) == (name in ("second removed", "symbols", "removed")),
+    require((b"d=I," in payload) == (name in ("second removed", "resized", "symbols", "removed")),
             (name, "incorrect resource deletion"))
 
-print("Verified 15 compressed placeholder frames, including overlays, source offsets, resize, and cleanup.")
+print("Verified 15 placeholder frames, including overlays, source offsets, resize, and cleanup.")

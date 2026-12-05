@@ -1,12 +1,10 @@
 use std::io::{self, Write};
 
 use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
-use uncurses::ansi::graphics::KITTY_PLACEHOLDER_DIACRITICS;
 use uncurses::ansi::passthrough::write_tmux_passthrough;
 use uncurses::ansi::winop::{
     REQUEST_CELL_PIXEL_SIZE, REQUEST_WINDOW_PIXEL_SIZE, op, write_window_op,
 };
-use uncurses::color::Profile;
 use uncurses::event::Event;
 use uncurses::layout::Size;
 use uncurses::terminal::{Env, Winsize, is_apple_terminal};
@@ -105,16 +103,6 @@ impl Probe {
     }
 }
 
-/// An image output selected from terminal capabilities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Protocol {
-    /// Kitty Unicode placeholder cells.
-    KittyPlaceholders,
-    /// Text symbol cells.
-    Symbols,
-}
-
 /// Image support from terminal replies.
 ///
 /// No reply means that support is unknown. The application owns query
@@ -163,23 +151,6 @@ impl Capabilities {
     /// `false` means that support is unconfirmed.
     pub fn kitty_graphics(&self) -> bool {
         self.kitty_graphics
-    }
-
-    /// Select an image output for the color profile and destination size in cells.
-    ///
-    /// A successful Kitty graphics reply selects placeholders with true color.
-    /// Each axis must fit the placeholder diacritic table (297 cells).
-    /// Symbols are selected otherwise. The caller's color profile stays unchanged.
-    pub fn protocol(&self, profile: Profile, size: Size) -> Protocol {
-        if self.kitty_graphics
-            && profile == Profile::TrueColor
-            && usize::from(size.width) <= KITTY_PLACEHOLDER_DIACRITICS.len()
-            && usize::from(size.height) <= KITTY_PLACEHOLDER_DIACRITICS.len()
-        {
-            Protocol::KittyPlaceholders
-        } else {
-            Protocol::Symbols
-        }
     }
 
     /// The cell size in pixels.
@@ -315,10 +286,6 @@ mod tests {
         caps.record(&reply("31", b"EINVAL:unsupported format"));
         caps.record(&Event::CellPixelSize(Size::new(0, 16)));
         assert!(!caps.kitty_graphics());
-        assert_eq!(
-            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
-            Protocol::Symbols
-        );
         assert_eq!(caps.cell_pixels(), Size::new(8, 20));
 
         caps.record(&Event::WindowPixelSize(Size::new(800, 480)));
@@ -336,48 +303,11 @@ mod tests {
         assert_eq!(caps.cell_pixels(), Size::new(12, 24));
 
         caps.record(&reply("31", b"OK"));
-        assert_eq!(
-            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
-            Protocol::KittyPlaceholders
-        );
+        assert!(caps.kitty_graphics());
         caps.record(&Event::CellPixelSize(Size::new(8, 16)));
         caps.record(&Event::CellPixelSize(Size::new(10, 20)));
         assert!(caps.kitty_graphics());
-        assert_eq!(
-            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
-            Protocol::KittyPlaceholders
-        );
         assert_eq!(caps.cell_pixels(), Size::new(10, 20));
-    }
-
-    #[test]
-    fn protocol_uses_a_confirmed_kitty_reply_and_true_color() {
-        let mut caps = Capabilities::default();
-        assert_eq!(
-            caps.protocol(Profile::TrueColor, Size::new(1, 1)),
-            Protocol::Symbols
-        );
-        assert_eq!(caps.cell_pixels(), Size::new(8, 16));
-
-        caps.record(&Event::KittyGraphics {
-            options: vec![("i".into(), KITTY_QUERY_ID.into())],
-            payload: b"OK".to_vec(),
-        });
-        assert_eq!(
-            caps.protocol(Profile::TrueColor, Size::new(297, 297)),
-            Protocol::KittyPlaceholders
-        );
-        for size in [Size::new(298, 1), Size::new(1, 298)] {
-            assert_eq!(caps.protocol(Profile::TrueColor, size), Protocol::Symbols);
-        }
-        for profile in [
-            Profile::Disabled,
-            Profile::Ascii,
-            Profile::Ansi,
-            Profile::Ansi256,
-        ] {
-            assert_eq!(caps.protocol(profile, Size::new(1, 1)), Protocol::Symbols);
-        }
     }
 
     #[test]

@@ -1,65 +1,32 @@
 //! Image sampling, glyph matching, and cell construction.
 
-use std::io::{self, Write};
+use std::io;
 
 use uncurses::buffer::{Buffer, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::{Color, Profile};
 use uncurses::layout::{Position, Size};
-use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::text::{TextSurface, WidthMode};
+use uncurses::text::WidthMode;
 
 use super::{
     SymbolSet,
     catalog::{self, Glyph},
 };
-use crate::{Image, ImageOptions, invalid};
+use crate::{ImageOptions, image::Source, invalid};
 
-impl Image {
-    /// Approximate an image with ordinary character cells.
-    ///
-    /// Families select candidate glyphs, independently of physical cell geometry
-    /// in `options`. The matcher samples an 8-by-8 grid per cell, chooses nearby
-    /// shapes, then fits foreground and background colors to the output profile.
-    /// Wide glyphs compete with two adjacent narrow cells.
-    ///
-    /// `UPPER_LOWER` alone uses the faster two-sample path for undithered
-    /// or true-color output. Active dithering uses the shared 8-by-8 sample grid.
-    /// Dithering maps that grid to the output palette before glyph matching.
-    /// Colorless output assumes light ink on a dark background and emits
-    /// unstyled glyphs. Other profiles compare the actual quantized colors.
-    ///
-    /// The returned buffer uses normal text composition and diffing. Clear its
-    /// old cells explicitly when moving it. Caller options remain unchanged.
-    ///
-    /// The destination screen supplies the color profile and text-width policy.
-    /// Use [`symbols_with_policy`](Self::symbols_with_policy) for an explicit policy.
-    /// Copy the result through [`Surface::draw`](uncurses::buffer::Surface::draw).
-    /// This method leaves the screen and caller options unchanged.
-    ///
-    /// ```
-    /// use uncurses::{buffer::Surface, color::Profile, screen::Screen};
-    /// use uncurses_images::{Image, ImageOptions, SymbolSet};
-    ///
-    /// let image = Image::from_rgb(1, 1, vec![255, 0, 0])?;
-    /// let mut screen = Screen::new(Vec::new(), (8, 4));
-    /// screen.set_color_profile(Profile::TrueColor);
-    /// let cells = image.symbols(
-    ///     (2, 1).into(), &ImageOptions::default(), SymbolSet::UPPER_LOWER, &screen,
-    /// )?;
-    /// cells.draw(&mut screen, (1, 1).into());
-    /// screen.render()?;
-    /// assert!(String::from_utf8_lossy(screen.writer()).contains('▀'));
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn symbols<W: Write>(
+impl Source {
+    /// Approximate the source for the screen's color profile and width policy.
+    #[cfg(test)]
+    pub(crate) fn symbols<W: std::io::Write>(
         &self,
         size: Size,
         options: &ImageOptions,
         symbols: SymbolSet,
-        screen: &Screen<W>,
+        screen: &uncurses::screen::Screen<W>,
     ) -> io::Result<Buffer> {
+        use uncurses::text::TextSurface;
+
         self.symbols_with_policy(
             size,
             options,
@@ -70,18 +37,11 @@ impl Image {
         )
     }
 
-    /// Approximate an image with the supplied text-width policy.
-    ///
-    /// Obtain `mode` and `eaw_wide` from the destination's
-    /// [`TextSurface`](uncurses::text::TextSurface) implementation.
-    /// Glyph widths, masks, and width-based selections follow that policy.
-    /// Two-cell glyphs occupy adjacent columns. An unmatched final column stays blank.
+    /// Approximate the source with an explicit profile and width policy.
     ///
     /// The one-cell half-block fast path applies when every half-block glyph
     /// occupies one cell. Other policies use the shared glyph matcher.
-    /// Sampling, colors, and dithering follow [`symbols`](Self::symbols).
-    /// An empty selection for the supplied policy returns an input error.
-    pub fn symbols_with_policy(
+    pub(crate) fn symbols_with_policy(
         &self,
         size: Size,
         options: &ImageOptions,
@@ -288,7 +248,7 @@ fn fit<'a>(glyph: &'a Glyph, tiles: &[[[u8; 3]; 64]], profile: Profile) -> Match
     }
 }
 
-impl Image {
+impl Source {
     fn vertical_halves(
         &self,
         size: Size,

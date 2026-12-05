@@ -3,7 +3,7 @@ use super::{
     catalog::{self, Glyph},
 };
 use crate::{FilterType, Fit};
-use crate::{Image, ImageOptions};
+use crate::{ImageOptions, image::Source};
 use std::{collections::BTreeSet, io};
 use uncurses::buffer::{Surface, SurfaceMut};
 use uncurses::cell::Cell;
@@ -40,7 +40,7 @@ fn symbol_queries_follow_the_screen_policy_without_output() {
 
 #[test]
 fn screen_symbols_follow_ambiguous_width_policy() {
-    let image = Image::from_rgb(8, 8, vec![255; 8 * 8 * 3]).unwrap();
+    let image = Source::from_rgb(8, 8, vec![255; 8 * 8 * 3]).unwrap();
     let mut screen = Screen::new(Vec::new(), (5, 1));
     for eaw_wide in [false, true, false] {
         screen.set_ambiguous_wide(eaw_wide);
@@ -302,7 +302,7 @@ fn options() -> ImageOptions {
 
 #[test]
 fn undithered_dark_pixels_use_ansi256_colors() {
-    let image = Image::from_rgb(1, 1, vec![5, 5, 5]).unwrap();
+    let image = Source::from_rgb(1, 1, vec![5, 5, 5]).unwrap();
     let options = ImageOptions {
         dither: false,
         ..Default::default()
@@ -334,7 +334,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
     let gradient = (0..8u8)
         .flat_map(|_| (0..16u8).flat_map(|x| [x * 16; 3]))
         .collect();
-    let image = Image::from_rgb(16, 8, gradient).unwrap();
+    let image = Source::from_rgb(16, 8, gradient).unwrap();
     for symbols in [SymbolSet::BRAILLE, SymbolSet::UPPER_LOWER] {
         let size = Size::new(8, 4);
         let mut options = options();
@@ -409,7 +409,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
     }
 }
 
-fn glyph_image(glyph: &Glyph) -> Image {
+fn glyph_image(glyph: &Glyph) -> Source {
     let pixels = (0..8)
         .flat_map(|y| {
             (0..usize::from(glyph.width) * 8).flat_map(move |x| {
@@ -421,7 +421,7 @@ fn glyph_image(glyph: &Glyph) -> Image {
             })
         })
         .collect();
-    Image::from_rgba(u32::from(glyph.width) * 8, 8, pixels).unwrap()
+    Source::from_rgba(u32::from(glyph.width) * 8, 8, pixels).unwrap()
 }
 
 fn glyph(character: char) -> &'static Glyph {
@@ -744,7 +744,7 @@ fn palette_matching_and_geometry_keep_caller_options() {
 
 #[test]
 fn invalid_selection_leaves_the_screen_unchanged() {
-    let image = Image::from_rgba(1, 1, vec![255; 4]).unwrap();
+    let image = Source::from_rgba(1, 1, vec![255; 4]).unwrap();
     let mut screen = Screen::new(Vec::new(), (4, 2));
     screen.set_cell((0, 0), &Cell::new("X", 1));
     assert_eq!(
@@ -796,7 +796,7 @@ fn shared_expression_operations_are_eager_under_every_policy() {
 
 #[test]
 fn symbol_sampling_uses_physical_geometry_at_both_resolutions() {
-    let image = Image::from_rgb(1, 1, vec![255; 3]).unwrap();
+    let image = Source::from_rgb(1, 1, vec![255; 3]).unwrap();
     let options = ImageOptions {
         cell_pixels: (10, 20),
         filter: FilterType::Nearest,

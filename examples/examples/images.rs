@@ -2,9 +2,10 @@
 //!
 //! Both outputs are ordinary cells. Symbols approximate the pixels with glyphs
 //! and colors, so they work in any terminal. Kitty placeholders show the real
-//! pixels in terminals that support the Kitty graphics protocol. A
-//! `PlaceholderImages` map uploads the pixels before the frame that shows the
-//! cells, and deletes them when the application removes the image.
+//! pixels in terminals that support the Kitty graphics protocol. A `Protocol`
+//! from the probed capabilities selects the type for each image. Each image
+//! sends its pixels on its first draw, and deletes them when the application
+//! clears it.
 //!
 //! ```sh
 //! cargo run -p examples --example images -- [image]
@@ -21,10 +22,9 @@ use std::time::{Duration, Instant};
 
 use uncurses::{
     buffer::{Surface, SurfaceMut},
-    cell::Cell,
     color::Profile,
     event::Event,
-    layout::{Rect, Size},
+    layout::Size,
     program::{Probe, Program},
     screen::{Optimizations, Screen},
     style::Style,
@@ -32,12 +32,14 @@ use uncurses::{
     text::TextSurface,
 };
 use uncurses_images::{
-    Capabilities, Image, ImageOptions, PlaceholderImage, PlaceholderImages, Protocol, SymbolSet,
+    AnyImage, Capabilities, DynamicImage, Image, ImageOptions, PlaceholderImage, Protocol,
+    SymbolImage, SymbolSet,
 };
 
 type StdProgram = Program<Stdin, Stdout>;
 
 const IMAGE_ID: u32 = 1;
+const SYMBOLS_ID: u32 = 2;
 const BLOCK: Size = Size::new(24, 8);
 const SYMBOL_SETS: [(&str, SymbolSet); 4] = [
     ("upper_lower", SymbolSet::UPPER_LOWER),
@@ -62,7 +64,7 @@ fn main() -> io::Result<()> {
         }
     }
     let source = match path {
-        Some(path) => Image::open(path)?,
+        Some(path) => uncurses_images::open(path)?,
         None => gradient()?,
     };
     if dump {
@@ -74,25 +76,31 @@ fn main() -> io::Result<()> {
     result.and(finish)
 }
 
-fn gradient() -> io::Result<Image> {
-    Image::from_rgb(
-        16,
-        16,
-        (0..16)
-            .flat_map(|y| (0..16).flat_map(move |x| [x * 16, y * 16, 128]))
-            .collect(),
-    )
+fn gradient() -> io::Result<DynamicImage> {
+    let mut image = DynamicImage::new_rgb8(16, 16);
+    if let Some(pixels) = image.as_mut_rgb8() {
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            pixel.0 = [x as u8 * 16, y as u8 * 16, 128];
+        }
+    }
+    Ok(image)
+}
+
+/// The prepared automatic image and the inputs that selected it.
+struct Prepared {
+    image: AnyImage,
+    protocol: Protocol,
+    symbols: usize,
 }
 
 struct State {
-    cell_pixels: Size,
-    prepared: Option<PlaceholderImage>,
+    prepared: Option<Prepared>,
     shown: bool,
     moved: bool,
     symbols: usize,
 }
 
-fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
+fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     let core_probe = Probe::new(program.env());
@@ -129,21 +137,13 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
     }
     result?;
 
-    let mut images = PlaceholderImages::from_capabilities(&image_caps);
     let mut state = State {
-        cell_pixels: image_caps.cell_pixels(),
         prepared: None,
         shown: true,
         moved: false,
         symbols: 0,
     };
-    paint(
-        program.screen_mut(),
-        &mut images,
-        source,
-        &image_caps,
-        &mut state,
-    )?;
+    paint(program.screen_mut(), source, &image_caps, &mut state)?;
     loop {
         let event = program.read_event()?;
         image_caps.record(&event);
@@ -160,29 +160,24 @@ fn run(program: &mut StdProgram, source: &Image) -> io::Result<()> {
             }
             _ => {}
         }
-        let size = image_caps.cell_pixels();
-        if size != state.cell_pixels {
-            state.cell_pixels = size;
-            state.prepared = None;
-        }
-        paint(
-            program.screen_mut(),
-            &mut images,
-            source,
-            &image_caps,
-            &mut state,
-        )?;
+        paint(program.screen_mut(), source, &image_caps, &mut state)?;
     }
     let screen = program.screen_mut();
     screen.clear();
-    images.remove(screen, IMAGE_ID)?;
-    images.render(screen)
+    remove(screen, &mut state)?;
+    screen.render()
+}
+
+fn remove<W: Write>(screen: &mut Screen<W>, state: &mut State) -> io::Result<()> {
+    match state.prepared.take() {
+        Some(mut prepared) => prepared.image.clear(screen),
+        None => Ok(()),
+    }
 }
 
 fn paint<W: Write>(
     screen: &mut Screen<W>,
-    images: &mut PlaceholderImages,
-    source: &Image,
+    source: &DynamicImage,
     caps: &Capabilities,
     state: &mut State,
 ) -> io::Result<()> {
@@ -193,46 +188,51 @@ fn paint<W: Write>(
         "Space: move. R: remove/restore. S: symbols. Q: quit.",
         Style::EMPTY,
     );
+    let protocol = Protocol::from_screen(caps, screen);
     let size = screen.size();
     if size.width < 54 || size.height < 14 {
-        images.remove(screen, IMAGE_ID)?;
+        remove(screen, state)?;
         screen.set_str((0, 1), "Resize to at least 54x14.", Style::EMPTY);
-        return images.render(screen);
+        return screen.render();
     }
     screen.set_str((2, 2), &format!("Symbols ({name})"), Style::EMPTY);
+    let cell_pixels = caps.cell_pixels();
     let options = ImageOptions {
-        cell_pixels: (state.cell_pixels.width, state.cell_pixels.height),
+        cell_pixels: (cell_pixels.width, cell_pixels.height),
+        symbols: symbols.clone(),
         ..ImageOptions::default()
     };
-    let cells = source.symbols(BLOCK, &options, symbols.clone(), screen)?;
-    cells.draw(screen, (2, 3).into());
+    SymbolImage::new(SYMBOLS_ID, source, BLOCK, &options, screen)?.draw(screen, (2, 3))?;
 
     let x = 28;
     let y = if state.moved { 5 } else { 3 };
     if !state.shown {
-        images.remove(screen, IMAGE_ID)?;
+        remove(screen, state)?;
         screen.set_str((x, 2), "Automatic: removed", Style::EMPTY);
-    } else if caps.protocol(screen.color_profile(), BLOCK) == Protocol::KittyPlaceholders {
-        screen.set_str((x, 2), "Automatic: Kitty", Style::EMPTY);
-        if state.prepared.is_none() || !images.contains(IMAGE_ID) {
-            let image = source.kitty_placeholder(
-                IMAGE_ID,
-                BLOCK,
-                state.cell_pixels,
-                &ImageOptions::default(),
-            )?;
-            images.upload(screen, &image)?;
-            state.prepared = Some(image);
-        }
-        if let Some(image) = &state.prepared {
-            image.cells().draw(screen, (x, y + 1).into());
-        }
-    } else {
-        images.remove(screen, IMAGE_ID)?;
-        screen.set_str((x, 2), "Automatic: symbols", Style::EMPTY);
-        cells.draw(screen, (x, y + 1).into());
+        return screen.render();
     }
-    images.render(screen)
+    let current = state
+        .prepared
+        .as_ref()
+        .is_some_and(|prepared| prepared.protocol == protocol && prepared.symbols == state.symbols);
+    if !current {
+        remove(screen, state)?;
+        let image = protocol.image(IMAGE_ID, source, BLOCK, &options)?;
+        state.prepared = Some(Prepared {
+            image,
+            protocol: protocol.clone(),
+            symbols: state.symbols,
+        });
+    }
+    if let Some(prepared) = &mut state.prepared {
+        let label = match prepared.image {
+            AnyImage::KittyPlaceholders(_) => "Automatic: Kitty",
+            _ => "Automatic: symbols",
+        };
+        screen.set_str((x, 2), label, Style::EMPTY);
+        prepared.image.draw(screen, (x, y + 1))?;
+    }
+    screen.render()
 }
 
 fn record(screen: &mut Screen<Vec<u8>>, name: &str) {
@@ -244,86 +244,78 @@ fn record(screen: &mut Screen<Vec<u8>>, name: &str) {
 }
 
 /// Write the frames that `images_placeholders_native.py` replays.
-fn dump_placeholders(source: &Image) -> io::Result<()> {
+fn dump_placeholders(source: &DynamicImage) -> io::Result<()> {
     let mut screen = Screen::new(Vec::new(), (40, 12));
     screen.set_fullscreen(true);
     screen.set_synchronized_output(true);
     screen.set_color_profile(Profile::TrueColor);
     screen.set_optimizations(screen.optimizations() | Optimizations::REP);
-    let options = ImageOptions::default();
+    let options = ImageOptions {
+        symbols: SymbolSet::UPPER_LOWER,
+        ..ImageOptions::default()
+    };
     let cell_pixels = Size::new(8, 16);
-    let mut images = PlaceholderImages::new();
-    let first = source.kitty_placeholder(1, Size::new(12, 4), cell_pixels, &options)?;
-    let second = source.kitty_placeholder(2, Size::new(4, 2), cell_pixels, &options)?;
-    let area = Rect::new(2, 3, 12, 4);
+    let mut first = PlaceholderImage::new(1, source, Size::new(12, 4), cell_pixels, &options)?;
+    let mut second = PlaceholderImage::new(2, source, Size::new(4, 2), cell_pixels, &options)?;
 
-    images.upload(&mut screen, &first)?;
-    first.cells().draw(&mut screen, (2, 3).into());
-    images.render(&mut screen)?;
+    first.draw(&mut screen, (2, 3))?;
+    screen.render()?;
     record(&mut screen, "shown");
-    images.render(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "unchanged");
 
     screen.set_str((2, 4), "XX", Style::EMPTY);
-    images.render(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "origin covered");
     screen.set_str((6, 5), "TOP", Style::EMPTY);
-    images.render(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "middle covered");
-    images.upload(&mut screen, &second)?;
-    second.cells().draw(&mut screen, (8, 4).into());
-    images.render(&mut screen)?;
+    second.draw(&mut screen, (8, 4))?;
+    screen.render()?;
     record(&mut screen, "second image");
-    screen.fill_rect(Rect::new(8, 4, 4, 2), &Cell::BLANK);
-    images.remove(&mut screen, 2)?;
-    images.render(&mut screen)?;
+    second.clear(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "second removed");
-    first.cells().draw(&mut screen, (2, 3).into());
-    images.render(&mut screen)?;
+    first.draw(&mut screen, (2, 3))?;
+    screen.render()?;
     record(&mut screen, "restored");
 
     // A copied cell keeps its complete coordinates.
     let copied = screen.cell((7, 4).into()).unwrap().clone();
     screen.set_cell((2, 4), &copied);
-    images.render(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "source offset");
-    first.cells().draw(&mut screen, (2, 3).into());
-    images.render(&mut screen)?;
+    first.draw(&mut screen, (2, 3))?;
+    screen.render()?;
     record(&mut screen, "offset restored");
-    screen.fill_rect(area, &Cell::BLANK);
-    first.cells().draw(&mut screen, (2, 5).into());
-    images.render(&mut screen)?;
+    // A move blanks the old cells.
+    first.draw(&mut screen, (2, 5))?;
+    screen.render()?;
     record(&mut screen, "vertical");
-    screen.fill_rect(Rect::new(2, 5, 12, 4), &Cell::BLANK);
-    first.cells().draw(&mut screen, (28, 8).into());
-    images.render(&mut screen)?;
+    first.draw(&mut screen, (28, 8))?;
+    screen.render()?;
     record(&mut screen, "bottom right");
 
-    // A new terminal state needs every upload again.
+    // A new terminal state needs a clear and a new draw.
     screen.resize((40, 10));
     screen.clear();
     screen.invalidate();
-    images.reset_pending();
-    images.upload_all(&mut screen)?;
-    first.cells().draw(&mut screen, (26, 5).into());
-    images.render(&mut screen)?;
+    first.clear(&mut screen)?;
+    first.draw(&mut screen, (26, 5))?;
+    screen.render()?;
     record(&mut screen, "resized");
 
     screen.set_color_profile(Profile::Ansi256);
-    screen.fill_rect(Rect::new(26, 5, 12, 4), &Cell::BLANK);
-    images.remove(&mut screen, 1)?;
-    let symbols = source.symbols(Size::new(12, 4), &options, SymbolSet::UPPER_LOWER, &screen)?;
-    symbols.draw(&mut screen, (26, 5).into());
-    images.render(&mut screen)?;
+    first.clear(&mut screen)?;
+    SymbolImage::new(3, source, Size::new(12, 4), &options, &screen)?.draw(&mut screen, (26, 5))?;
+    screen.render()?;
     record(&mut screen, "symbols");
     screen.set_color_profile(Profile::TrueColor);
-    images.upload(&mut screen, &first)?;
-    first.cells().draw(&mut screen, (26, 5).into());
-    images.render(&mut screen)?;
+    first.draw(&mut screen, (26, 5))?;
+    screen.render()?;
     record(&mut screen, "placeholders restored");
-    screen.clear();
-    images.remove(&mut screen, 1)?;
-    images.render(&mut screen)?;
+    first.clear(&mut screen)?;
+    screen.render()?;
     record(&mut screen, "removed");
     Ok(())
 }
@@ -355,18 +347,16 @@ mod tests {
     fn automatic_output_follows_capabilities_and_cleans_up() -> io::Result<()> {
         let source = gradient()?;
         let mut caps = Capabilities::default();
-        let mut images = PlaceholderImages::from_capabilities(&caps);
         let mut screen = Screen::new(Vec::new(), (54, 14));
         screen.set_color_profile(Profile::TrueColor);
         let mut state = State {
-            cell_pixels: caps.cell_pixels(),
             prepared: None,
             shown: true,
             moved: false,
             symbols: 0,
         };
 
-        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert_eq!(label(&screen), "Automatic: symbols");
         assert_symbol_copy(&screen);
 
@@ -375,9 +365,8 @@ mod tests {
             payload: b"OK".to_vec(),
         });
         screen.writer_mut().clear();
-        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert_eq!(label(&screen), "Automatic: Kitty");
-        assert!(images.contains(IMAGE_ID));
         assert!(
             String::from_utf8_lossy(screen.writer()).contains("\x1b_Ga=t,"),
             "the selected image must upload its pixels"
@@ -392,10 +381,9 @@ mod tests {
 
         screen.set_color_profile(Profile::Ansi256);
         screen.writer_mut().clear();
-        paint(&mut screen, &mut images, &source, &caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert_eq!(label(&screen), "Automatic: symbols");
         assert_symbol_copy(&screen);
-        assert!(!images.contains(IMAGE_ID));
         assert!(
             String::from_utf8_lossy(screen.writer()).contains("\x1b_Ga=d,d=I,i=1,"),
             "the old Kitty pixels must be deleted"
