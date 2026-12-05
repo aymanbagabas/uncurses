@@ -155,6 +155,13 @@ cargo run -p examples --example sized_text_overlap -- --dump |
   kitty +runpy 'import runpy; runpy.run_path("examples/tests/sized_text_overlap_native.py", run_name="__main__")'
 ```
 
+Replay Kitty placeholder output the same way:
+
+```sh
+cargo run -p examples --example images -- --dump |
+  kitty +runpy 'import runpy; runpy.run_path("examples/tests/images_placeholders_native.py", run_name="__main__")'
+```
+
 The drag-and-drop check needs a Kitty build with its drag-and-drop test hooks.
 From the workspace root, build its example into the checkout's `target` directory:
 

@@ -259,7 +259,6 @@ impl Source {
     /// The buffer budget includes retained source pixels, the opaque crop,
     /// the destination, the resize result, the float intermediate, and filter weights.
     /// Options remain unchanged.
-    #[cfg(test)]
     pub(crate) fn rasterize(
         &self,
         size: Size,

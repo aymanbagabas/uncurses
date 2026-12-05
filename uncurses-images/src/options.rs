@@ -36,6 +36,7 @@ pub struct Crop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageOptions {
     /// Physical cell width and height for symbol sampling. Defaults to `(8, 16)`.
+    /// Kitty placeholders use their explicit cell size instead.
     pub cell_pixels: (u16, u16),
     /// The fit mode. Defaults to containment.
     pub fit: Fit,

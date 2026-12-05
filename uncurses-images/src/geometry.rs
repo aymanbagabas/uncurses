@@ -14,7 +14,6 @@ pub(crate) struct Geometry {
     pub height: u32,
 }
 
-#[cfg(test)]
 pub(crate) fn resolve(
     source: (u32, u32),
     cells: Size,
