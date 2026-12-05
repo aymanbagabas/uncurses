@@ -261,7 +261,10 @@ impl Source {
     /// Rasterize at the supplied physical cell resolution.
     ///
     /// Transparent pixels and unused space use `options.background`.
-    /// The canvas and resized image each accept at most [`Self::MAX_RASTER_PIXELS`] pixels.
+    /// A canvas larger than [`Self::MAX_RASTER_PIXELS`] pixels or
+    /// [`Self::MAX_DIMENSION`] on an axis shrinks to fit and keeps its aspect
+    /// ratio. The canvas keeps at least one pixel for each cell.
+    /// The resized image accepts at most [`Self::MAX_RASTER_PIXELS`] pixels.
     /// Cover and zoom resize the source crop before clipping it to the canvas.
     /// The buffer budget includes retained source pixels, the opaque crop,
     /// the destination, the resize result, the float intermediate, and filter weights.
@@ -272,8 +275,13 @@ impl Source {
         cell_pixels: Size,
         options: &ImageOptions,
     ) -> io::Result<RgbImage> {
-        let width = u32::from(size.width) * u32::from(cell_pixels.width);
-        let height = u32::from(size.height) * u32::from(cell_pixels.height);
+        let (width, height) = fit_canvas(
+            u32::from(size.width) * u32::from(cell_pixels.width),
+            u32::from(size.height) * u32::from(cell_pixels.height),
+        );
+        if width < u32::from(size.width) || height < u32::from(size.height) {
+            return Err(invalid("image dimensions exceed the supported range"));
+        }
         let count = pixel_count(width, height, Self::MAX_RASTER_PIXELS)?;
         let geometry = geometry::resolve(self.dimensions(), size, (width, height), options)?;
         self.sample_geometry((width, height), count, geometry, options)
@@ -320,6 +328,23 @@ impl Source {
         imageops::replace(&mut result, &pixels, geometry.x, geometry.y);
         Ok(result)
     }
+}
+
+/// Shrink a canvas to the raster limits and keep its aspect ratio.
+fn fit_canvas(width: u32, height: u32) -> (u32, u32) {
+    let count = u64::from(width) * u64::from(height);
+    let max = f64::from(Source::MAX_DIMENSION);
+    let scale = (Source::MAX_RASTER_PIXELS as f64 / count as f64)
+        .sqrt()
+        .min(max / f64::from(width))
+        .min(max / f64::from(height));
+    if scale >= 1.0 {
+        return (width, height);
+    }
+    (
+        (f64::from(width) * scale) as u32,
+        (f64::from(height) * scale) as u32,
+    )
 }
 
 fn pixel_count(width: u32, height: u32, maximum: u64) -> io::Result<u64> {
@@ -1132,6 +1157,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn large_canvases_shrink_to_the_raster_limit() {
+        let image = Source::from_rgba(1, 1, vec![255; 4]).unwrap();
+        // 297x297 cells of 8x16 pixels need 11,290,752 pixels.
+        let pixels = image
+            .rasterize((297, 297).into(), (8, 16).into(), &ImageOptions::default())
+            .unwrap();
+        assert_eq!(pixels.dimensions(), (1448, 2896));
+        // 1024 cells of 32 pixels exceed the axis limit.
+        let pixels = image
+            .rasterize((1024, 1).into(), (32, 16).into(), &ImageOptions::default())
+            .unwrap();
+        assert_eq!(pixels.dimensions(), (Source::MAX_DIMENSION, 8));
     }
 
     #[test]
