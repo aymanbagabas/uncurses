@@ -62,7 +62,7 @@ fn nearest_cube_index(v: u8, cube: &[u8; 6]) -> u8 {
 
 fn nearest_gray(v: u8) -> u8 {
     // Grayscale ramp: indices 232-255, values 8, 18, 28, ..., 238
-    if v < 4 {
+    if v < 8 {
         // Lowest grayscale-ramp entry; cube black is considered separately.
         return 232;
     }
@@ -104,6 +104,17 @@ mod tests {
     fn test_gray_to_256() {
         let c = rgb_to_ansi256((128, 128, 128));
         assert_eq!(c, Color::Indexed(244));
+    }
+
+    #[test]
+    fn dark_colors_select_the_nearest_ansi256_entry() {
+        for (value, expected) in [(3, 16), (4, 16), (5, 232), (7, 232), (8, 232)] {
+            assert_eq!(
+                rgb_to_ansi256((value, value, value)),
+                Color::Indexed(expected)
+            );
+        }
+        assert_eq!(rgb_to_ansi256((4, 5, 6)), Color::Indexed(232));
     }
 
     #[test]
