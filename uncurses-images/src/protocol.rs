@@ -66,16 +66,32 @@ pub(crate) fn place<W: Write>(
     cells.draw(screen, at);
 }
 
-/// Blank the cells at `at` that still equal the cells of the image.
+/// Blank the glyphs at `at` that still equal the glyphs of the image.
+///
+/// A wide glyph matches only when all of its columns match, and a match
+/// blanks all of them.
 pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Position) {
     for y in 0..cells.height() {
         for x in 0..cells.width() {
-            let (Some(sx), Some(sy)) = (at.x.checked_add(x), at.y.checked_add(y)) else {
+            let Some(cell) = cells.cell(Position::new(x, y)) else {
                 continue;
             };
-            let pos = Position::new(sx, sy);
-            if screen.cell(pos) == cells.cell(Position::new(x, y)) {
-                screen.set_cell(pos, &Cell::BLANK);
+            if cell.is_continuation() {
+                continue;
+            }
+            let columns = (x..x.saturating_add(u16::from(cell.width())))
+                .map(|cx| Some((cx, at.x.checked_add(cx)?, at.y.checked_add(y)?)))
+                .collect::<Option<Vec<_>>>();
+            let Some(columns) = columns else {
+                continue;
+            };
+            let matches = columns.iter().all(|&(cx, sx, sy)| {
+                screen.cell(Position::new(sx, sy)) == cells.cell(Position::new(cx, y))
+            });
+            if matches {
+                for &(_, sx, sy) in &columns {
+                    screen.set_cell(Position::new(sx, sy), &Cell::BLANK);
+                }
             }
         }
     }
@@ -237,6 +253,7 @@ impl Protocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uncurses::buffer::SurfaceMut;
     use uncurses::event::Event;
     use uncurses::style::Style;
     use uncurses::terminal::{EnvList, Winsize};
@@ -407,5 +424,35 @@ mod tests {
         screen.render().unwrap();
         assert!(screen.writer().starts_with(b"\x1bPtmux;\x1b\x1b_G"));
         assert!(String::from_utf8_lossy(screen.writer()).contains(&expected));
+    }
+
+    #[test]
+    fn erase_compares_and_blanks_every_column_of_a_wide_glyph() {
+        let red = Style::default().bg(uncurses::color::Color::Indexed(1));
+        let mut cells = Buffer::new(2, 1);
+        cells.set_cell(Position::new(0, 0), &Cell::new("中", 2).with_style(red));
+        cells.set_cell(Position::new(1, 0), &Cell::CONTINUATION.with_style(red));
+        let mut screen = Screen::new(Vec::new(), (4, 1));
+
+        cells.draw(&mut screen, Position::new(0, 0));
+        erase(&cells, &mut screen, Position::new(0, 0));
+        assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
+        assert_eq!(screen.cell((1, 0).into()), Some(&Cell::BLANK));
+
+        // A replacement glyph with the same continuation stays intact.
+        cells.draw(&mut screen, Position::new(0, 0));
+        screen.set_str((0, 0), "日", red);
+        let replaced = (
+            screen.cell((0, 0).into()).cloned(),
+            screen.cell((1, 0).into()).cloned(),
+        );
+        erase(&cells, &mut screen, Position::new(0, 0));
+        assert_eq!(
+            (
+                screen.cell((0, 0).into()).cloned(),
+                screen.cell((1, 0).into()).cloned()
+            ),
+            replaced
+        );
     }
 }
