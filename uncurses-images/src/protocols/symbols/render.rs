@@ -67,18 +67,7 @@ impl Source {
             (u32::from(size.width) * 8, u32::from(size.height) * 8),
         )?;
         if options.dither && profile != Profile::TrueColor {
-            let palette = if profile < Profile::Ansi {
-                vec![[0, 0, 0], [255, 255, 255]]
-            } else {
-                let count = if profile == Profile::Ansi { 16 } else { 256 };
-                (0..count)
-                    .map(|i| {
-                        let (r, g, b) = Color::Indexed(i as u8).to_rgb();
-                        [r, g, b]
-                    })
-                    .collect()
-            };
-            crate::color::dither(&mut pixels, &palette)?;
+            crate::color::dither(&mut pixels, &dither_palette(profile))?;
         }
         let selected: Vec<_> = catalog::glyphs(mode, eaw_wide)
             .iter()
@@ -201,6 +190,25 @@ fn match_glyph<'a>(
         .take_while(|(d, _)| *d != u32::MAX)
         .map(|&(_, index)| fit(glyphs[index], tiles, profile))
         .min_by_key(|m| m.error)
+}
+
+/// The colors that `profile` emits, for error diffusion.
+pub(super) fn dither_palette(profile: Profile) -> Vec<[u8; 3]> {
+    if profile < Profile::Ansi {
+        return vec![[0, 0, 0], [255, 255, 255]];
+    }
+    // ANSI 256 conversion emits only the cube and the gray ramp.
+    let indices = if profile == Profile::Ansi {
+        0..16
+    } else {
+        16..256
+    };
+    indices
+        .map(|i| {
+            let (r, g, b) = Color::Indexed(i as u8).to_rgb();
+            [r, g, b]
+        })
+        .collect()
 }
 
 fn fit<'a>(glyph: &'a Glyph, tiles: &[[[u8; 3]; 64]], profile: Profile) -> Match<'a> {
