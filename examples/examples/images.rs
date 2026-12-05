@@ -417,4 +417,61 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn moves_removals_and_symbol_sets_keep_kitty_resources_in_step() -> io::Result<()> {
+        let source = gradient()?;
+        let mut caps = Capabilities::default();
+        caps.record(&Event::KittyGraphics {
+            options: vec![("i".into(), "31".into())],
+            payload: b"OK".to_vec(),
+        });
+        let mut screen = Screen::new(Vec::new(), (54, 16));
+        screen.set_color_profile(Profile::TrueColor);
+        let mut state = State {
+            reference: None,
+            prepared: None,
+            shown: true,
+            moved: false,
+            symbols: 0,
+        };
+        let mut paint = |screen: &mut Screen<Vec<u8>>, state: &mut State| {
+            paint(screen, &source, &caps, state)?;
+            let output = String::from_utf8_lossy(screen.writer()).into_owned();
+            screen.writer_mut().clear();
+            io::Result::Ok((
+                output.matches("\x1b_Ga=t,").count(),
+                output.matches("\x1b_Ga=d,d=I,").count(),
+            ))
+        };
+        let row = |screen: &Screen<Vec<u8>>, x: u16, y: u16| {
+            (x..x + BLOCK.width)
+                .map(|x| screen.cell((x, y).into()).unwrap().content())
+                .collect::<String>()
+        };
+        let blank = |text: String| text.trim().is_empty();
+
+        assert_eq!(paint(&mut screen, &mut state)?, (1, 0));
+        let half_blocks = row(&screen, 2, 3);
+
+        state.moved = true;
+        assert_eq!(paint(&mut screen, &mut state)?, (0, 0));
+        assert!(blank(row(&screen, 28, 4)) && blank(row(&screen, 28, 5)));
+        assert!(!blank(row(&screen, 28, 6)));
+
+        state.shown = false;
+        assert_eq!(paint(&mut screen, &mut state)?, (0, 1));
+        assert!((4..14).all(|y| blank(row(&screen, 28, y))));
+        state.shown = true;
+        assert_eq!(paint(&mut screen, &mut state)?, (1, 0));
+        assert!(!blank(row(&screen, 28, 6)));
+
+        // A new symbol set rebuilds the reference and the selected image.
+        state.symbols = 3;
+        assert_eq!(paint(&mut screen, &mut state)?, (1, 1));
+        assert!(row(&screen, 2, 3).is_ascii());
+        assert_ne!(row(&screen, 2, 3), half_blocks);
+        assert_eq!(paint(&mut screen, &mut state)?, (0, 0));
+        Ok(())
+    }
 }
