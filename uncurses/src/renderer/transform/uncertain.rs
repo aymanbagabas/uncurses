@@ -138,6 +138,14 @@ impl Renderer {
             return Ok(false);
         };
         let line = buf.line(y).expect("row scanned above");
+        // A walk writes each cell it crosses, which erases a region payload.
+        // An absolute move does not touch it.
+        if line[from..line.len().min(x as usize)]
+            .iter()
+            .any(Cell::has_placement)
+        {
+            return Ok(false);
+        }
 
         self.move_to(out, buf, y, from as u16)?;
 
@@ -185,10 +193,13 @@ impl Renderer {
     /// tail covers was placed by the terminal rather than by this, so the
     /// tracked column is a guess from `from` on, and a carriage return is
     /// the one horizontal move that replaces a guess with a fact.
+    ///
+    /// `old_line` is the row that the terminal shows.
     pub(super) fn repaint_tail(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
+        old_line: Option<&[Cell]>,
         new_line: &[Cell],
         y: u16,
         from: usize,
@@ -197,6 +208,9 @@ impl Renderer {
         let blank = &new_line[width - 1];
         let bce = self.opts.contains(Optimizations::BCE);
 
+        if self.regions.drawing {
+            self.regions.damage_row(y, from as u16);
+        }
         self.move_to(out, new_buf, y, from as u16)?;
 
         // An erase hands the trailing blanks to the terminal, so emission
@@ -232,7 +246,19 @@ impl Renderer {
         // accounts for it and every later frame inherits it. Clipping at
         // the margin keeps the disagreement inside the row that caused it.
         ansi::mode::Mode::AUTO_WRAP.reset(out)?;
-        self.emit_range(out, new_buf, new_line, from, last, true)?;
+        if self.regions.drawing {
+            // The row may end in a cell that the erase cannot draw, so a new
+            // payload gets blanks over the old text.
+            self.put_uncovered(
+                out,
+                new_buf,
+                y,
+                from..last + 1,
+                Some(old_line.unwrap_or(&[])),
+            )?;
+        } else {
+            self.emit_range(out, new_buf, new_line, from, last, true)?;
+        }
         ansi::mode::Mode::AUTO_WRAP.set(out)?;
         self.reanchor_to_row_start(out);
         Ok(())

@@ -101,6 +101,10 @@ impl Renderer {
             self.back_buf.clear_touched();
         }
 
+        if front.may_have_placements() {
+            self.back_buf.set_may_have_placements(true);
+            front.set_may_have_placements(false);
+        }
         for y in 0..height {
             let Some(span) = front.touched(y) else {
                 continue;
@@ -234,7 +238,7 @@ mod tests {
         let copied = r.back_buf.cell((0, 0).into()).unwrap();
         assert_eq!(copied.content(), text);
         assert_eq!(copied.fg, Some(crate::color::Color::Green));
-        assert_eq!(copied.link.as_deref().unwrap().params, "id=owned");
+        assert_eq!(copied.link().map(|l| &**l).unwrap().params, "id=owned");
     }
 
     #[test]

@@ -134,6 +134,7 @@ pub mod color;
 pub mod event;
 pub mod layout;
 pub mod program;
+pub mod region;
 pub mod renderer;
 pub mod screen;
 pub mod style;

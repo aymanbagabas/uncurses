@@ -319,8 +319,34 @@ pub trait SurfaceMut: Surface {
     /// handle and the surface has no way to observe a write. Callers
     /// must not change the cell's display width through this handle; use
     /// [`Self::set_cell`] for wide-cell writes that need
-    /// continuation-column accounting.
+    /// continuation-column accounting. Use [`Self::set_cell`] or
+    /// [`Self::place`] to store a cell that holds a region placement.
     fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell>;
+
+    /// Place `region` with its top-left cell at `at`.
+    ///
+    /// Each cell of the region area gets a blank cell that carries a
+    /// [`Placement`](crate::region::Placement) with its offset in the area.
+    /// Cells outside the surface are clipped. The renderer draws the region
+    /// only when its top-left cell is present and its whole area fits on
+    /// the screen. Otherwise it writes the cells as blanks.
+    ///
+    /// A later write to a cell of the area replaces that placement cell.
+    /// The renderer then writes the new cell over the region payload.
+    fn place(&mut self, at: Position, region: std::sync::Arc<dyn crate::region::Region>) {
+        let size = region.size();
+        let area = Rect::new(at.x, at.y, size.width, size.height).intersection(self.bounds());
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let mut cell = Cell::BLANK;
+                cell.set_placement(crate::region::Placement::new(
+                    region.clone(),
+                    Position::new(x - at.x, y - at.y),
+                ));
+                self.set_cell(Position::new(x, y), &cell);
+            }
+        }
+    }
 
     /// Fill the entire surface bounds with `cell`.
     ///
