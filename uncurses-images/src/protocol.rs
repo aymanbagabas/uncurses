@@ -68,8 +68,8 @@ pub(crate) fn place<W: Write>(
 
 /// Blank the glyphs at `at` that still equal the glyphs of the image.
 ///
-/// A wide glyph matches only when all of its columns match, and a match
-/// blanks all of them.
+/// A wide glyph matches only when all of its visible columns match, and a
+/// match blanks all of them. A resize can cut off the other columns.
 pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Position) {
     for y in 0..cells.height() {
         for x in 0..cells.width() {
@@ -86,7 +86,9 @@ pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Positi
                 continue;
             };
             let matches = columns.iter().all(|&(cx, sx, sy)| {
-                screen.cell(Position::new(sx, sy)) == cells.cell(Position::new(cx, y))
+                screen
+                    .cell(Position::new(sx, sy))
+                    .is_none_or(|shown| Some(shown) == cells.cell(Position::new(cx, y)))
             });
             if matches {
                 for &(_, sx, sy) in &columns {
@@ -454,5 +456,12 @@ mod tests {
             ),
             replaced
         );
+
+        // A shrink that cuts the glyph leaves only its visible column to compare.
+        cells.draw(&mut screen, Position::new(2, 0));
+        screen.resize((3, 1));
+        assert_eq!(screen.cell((2, 0).into()), cells.cell((0, 0).into()));
+        erase(&cells, &mut screen, Position::new(2, 0));
+        assert_eq!(screen.cell((2, 0).into()), Some(&Cell::BLANK));
     }
 }
