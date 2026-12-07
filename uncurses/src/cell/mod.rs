@@ -74,6 +74,8 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 
+mod placement;
+
 use crate::color::Color;
 use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
 
@@ -217,6 +219,8 @@ impl Cell {
     ///   makes a continuation placeholder whatever the content, so use
     ///   [`Cell::CONTINUATION`] when that is what you mean.
     ///
+    /// The `"\0p"` prefix at width one is reserved for private placement metadata.
+    ///
     /// # Returns
     ///
     /// A cell with the given content and width.
@@ -294,7 +298,7 @@ impl Cell {
     ///
     /// # Returns
     ///
-    /// `true` when [`Cell::width`] is `0`.
+    /// `true` when the stored width is zero.
     ///
     /// # Panics
     ///
@@ -302,10 +306,8 @@ impl Cell {
     ///
     /// # Usage notes
     ///
-    /// Width alone decides, as it does for [`Cell::is_wide`]: a cell that
-    /// claims no column has none to draw in, so whatever it stores is never
-    /// reached. Width `0`, `1`, and `2` or more partition every cell into a
-    /// continuation, a narrow cell, and a wide one.
+    /// Ordinary width-zero content is skipped. Placement markers instead
+    /// occupy one grid position and resolve through the screen's registry.
     #[inline]
     pub fn is_continuation(&self) -> bool {
         self.width == 0
@@ -373,8 +375,8 @@ impl Cell {
     ///
     /// # Usage notes
     ///
-    /// This returns the stored content exactly; it does not derive or append
-    /// the neighboring continuations for multi-column cells.
+    /// This returns the stored content exactly. For a placement cell this
+    /// is metadata; use the screen to render its referenced content.
     #[inline]
     pub fn content(&self) -> &str {
         self.content.as_str()
@@ -385,8 +387,8 @@ impl Cell {
     /// # Returns
     ///
     /// The number of terminal columns owned by this cell: `0` for a
-    /// continuation placeholder, otherwise the width passed to
-    /// [`Cell::new`].
+    /// continuation, `1` for a placement fragment, otherwise the width passed
+    /// to [`Cell::new`].
     ///
     /// # Panics
     ///

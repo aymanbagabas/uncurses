@@ -182,6 +182,9 @@ impl Default for Cursor {
 /// color-profile conversion cache, scroll-detection scratch storage, and
 /// tab-stop tables. It writes only to caller-provided byte buffers; the
 /// caller decides when those bytes are flushed to an I/O sink.
+/// Placement records supply geometry and opaque bytes to the same frame
+/// pipeline. The caller confirms successful output before those records
+/// become the displayed state.
 ///
 /// # Usage notes
 ///
@@ -256,6 +259,11 @@ pub struct Renderer {
     /// differently, and so have to be repainted rather than diffed. See
     /// [`Renderer::width_is_uncertain`].
     pub(super) width_mode: WidthMode,
+    /// Allocated when a placement first needs tracking.
+    pub(crate) placements: Option<Box<super::placements::State>>,
+    pub(super) protected_rows: Vec<bool>,
+    pub(super) invalid_rows: Vec<bool>,
+    pub(super) pen_unknown: bool,
 }
 
 impl Renderer {
@@ -291,6 +299,10 @@ impl Renderer {
             tabs: tabstops::TabStops::default_for(0),
             hashtab: Vec::new(),
             width_mode: WidthMode::default(),
+            placements: None,
+            protected_rows: Vec::new(),
+            invalid_rows: Vec::new(),
+            pen_unknown: false,
         }
     }
 }

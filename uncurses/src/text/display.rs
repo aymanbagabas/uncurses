@@ -72,6 +72,7 @@ pub trait Encode: Surface {
     /// primary already carries the full grapheme cluster. Colors are written
     /// as stored; use [`encode_with`](Self::encode_with) to downsample them to
     /// a color [`Profile`].
+    /// Placement cells become blanks with their stored styles.
     ///
     /// # Errors
     ///
@@ -103,6 +104,8 @@ pub trait Encode: Surface {
     /// when formatted, so `surface.display().to_string()` produces the encoded
     /// string and `write!(w, "{}", surface.display())` writes it to any
     /// [`io::Write`] or [`fmt::Write`] sink.
+    ///
+    /// Placement cells become blanks with their stored styles.
     fn display(&self) -> SurfaceDisplay<'_, Self> {
         SurfaceDisplay {
             surface: self,
@@ -189,7 +192,7 @@ fn encode_impl<const STYLED: bool, const COLORS: bool, S: Surface + ?Sized, W: W
         // row resets to default, so everything past `last_visible` is dropped.
         let last_visible = (bounds.x..x_end).rev().find(|&x| {
             surface.cell(Position::new(x, y)).is_some_and(|cell| {
-                !cell.is_blank()
+                (!cell.is_blank() && !cell.is_placement())
                     || (STYLED
                         && ((if COLORS {
                             !cell.style().is_empty()
@@ -248,7 +251,11 @@ fn encode_impl<const STYLED: bool, const COLORS: bool, S: Surface + ?Sized, W: W
                     link = to_link;
                 }
             }
-            w.write_all(cell.draw_bytes())?;
+            w.write_all(if cell.is_placement() {
+                b" "
+            } else {
+                cell.draw_bytes()
+            })?;
         }
 
         // Return the row to the default style, closing any open SGR state and
@@ -304,6 +311,50 @@ mod tests {
                 format!("{red}{open}ab{blue}c\x1b[1m{close}d{open} \x1b[m{close}"),
                 "{profile:?}"
             );
+        }
+    }
+
+    #[test]
+    fn placement_cells_encode_like_styled_blanks_for_each_profile() {
+        use crate::color::Color;
+        for (style, link) in [
+            (Style::EMPTY, None),
+            (
+                Style::new().bold().bg(Color::Red),
+                Some(crate::style::test_link("https://e.x", "")),
+            ),
+            (
+                Style::EMPTY,
+                Some(crate::style::test_link("https://e.x", "")),
+            ),
+        ] {
+            let mut placements = Buffer::new(6, 2);
+            let mut blanks = Buffer::new(6, 2);
+            for buffer in [&mut placements, &mut blanks] {
+                buffer.set((1, 0), &Cell::new("界", 2));
+                buffer.set((4, 0), &Cell::new("Z", 1));
+            }
+            for pos in [(0, 0), (3, 0), (5, 0), (0, 1), (1, 1)] {
+                let mut placement = Cell::placement(1).with_style(style);
+                placement.set_link(link.clone());
+                placements.set(pos, &placement);
+                let mut blank = Cell::BLANK.with_style(style);
+                blank.set_link(link.clone());
+                blanks.set(pos, &blank);
+            }
+            for profile in [
+                Profile::TrueColor,
+                Profile::Ansi256,
+                Profile::Ansi,
+                Profile::Ascii,
+                Profile::Disabled,
+            ] {
+                let expected = blanks.display_with(profile).to_string();
+                assert_eq!(placements.display_with(profile).to_string(), expected);
+                let mut bytes = Vec::new();
+                placements.encode_with(&mut bytes, profile).unwrap();
+                assert_eq!(bytes, expected.as_bytes());
+            }
         }
     }
 
