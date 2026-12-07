@@ -4,8 +4,6 @@ use ::image::imageops::FilterType;
 
 use crate::SymbolSet;
 
-pub(crate) const DEFAULT_CELL_PIXELS: (u16, u16) = (8, 16);
-
 /// How the source occupies the destination rectangle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fit {
@@ -35,8 +33,6 @@ pub struct Crop {
 /// in the destination. Dimensions refer to physical pixels, not square cells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageOptions {
-    /// Physical cell width and height for symbol sampling. Defaults to `(8, 16)`.
-    pub cell_pixels: (u16, u16),
     /// The fit mode. Defaults to containment.
     pub fit: Fit,
     /// Uniform scale after fitting. Must be finite and greater than zero.
@@ -51,7 +47,7 @@ pub struct ImageOptions {
     pub background: [u8; 3],
     /// Resampling filter. Defaults to triangle filtering.
     pub filter: FilterType,
-    /// Glyph families for [`SymbolImage`](crate::SymbolImage).
+    /// Glyph families for [`Protocol::symbols`](crate::Protocol::symbols).
     /// Defaults to [`SymbolSet::default`].
     pub symbols: SymbolSet,
     /// Floyd-Steinberg dithering for symbols on an indexed color profile.
@@ -62,7 +58,6 @@ pub struct ImageOptions {
 impl Default for ImageOptions {
     fn default() -> Self {
         Self {
-            cell_pixels: DEFAULT_CELL_PIXELS,
             fit: Fit::Contain,
             scale: 1.0,
             aspect_ratio: None,

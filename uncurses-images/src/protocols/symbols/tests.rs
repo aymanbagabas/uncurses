@@ -11,25 +11,26 @@ use uncurses::color::{Color, Profile};
 use uncurses::layout::{Position, Size};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::text::{TextSurface, WidthMode};
+use uncurses::text::{TextSurface, WidthMode, WidthPolicy};
 
 #[test]
 fn symbol_queries_follow_the_screen_policy_without_output() {
     let mut screen = Screen::new(Vec::new(), (2, 1));
     let narrow_half: SymbolSet = "u2580-wide".parse().unwrap();
     for (mode, wide) in catalog::POLICIES {
+        let policy = WidthPolicy::new(mode, wide);
         screen.set_grapheme_clusters(mode == WidthMode::Grapheme);
         screen.set_ambiguous_wide(wide);
-        assert_eq!(narrow_half.contains('\u{2580}', &screen), !wide);
-        assert_eq!(narrow_half.is_empty(&screen), wide);
+        assert_eq!(narrow_half.contains('\u{2580}', policy), !wide);
+        assert_eq!(narrow_half.is_empty(policy), wide);
         for symbols in [SymbolSet::NONE, SymbolSet::NARROW, SymbolSet::WIDE] {
             assert_eq!(
-                symbols.is_empty(&screen),
+                symbols.is_empty(policy),
                 symbols.is_empty_with_policy(mode, wide)
             );
             for glyph in catalog::glyphs(mode, wide) {
                 assert_eq!(
-                    symbols.contains(glyph.character, &screen),
+                    symbols.contains(glyph.character, policy),
                     symbols.contains_with_policy(glyph.character, mode, wide),
                 );
             }
@@ -188,6 +189,7 @@ fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
                         let direct = image
                             .symbols_with_policy(
                                 size,
+                                (8, 16).into(),
                                 &opts,
                                 profile,
                                 symbols.clone(),
@@ -251,6 +253,7 @@ fn ambiguous_half_blocks_use_two_cells_and_keep_their_shape() {
             let cells = image
                 .symbols_with_policy(
                     Size::new(2, 1),
+                    (8, 16).into(),
                     &opts,
                     profile,
                     SymbolSet::UPPER_LOWER,
@@ -311,6 +314,7 @@ fn undithered_dark_pixels_use_ansi256_colors() {
         let cells = image
             .symbols_with_policy(
                 Size::new(1, 1),
+                (8, 16).into(),
                 &options,
                 Profile::Ansi256,
                 symbols,
@@ -352,6 +356,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
         let plain = image
             .symbols_with_policy(
                 size,
+                (8, 16).into(),
                 &options,
                 Profile::Ascii,
                 symbols.clone(),
@@ -363,6 +368,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
         let color = image
             .symbols_with_policy(
                 size,
+                (8, 16).into(),
                 &options,
                 Profile::TrueColor,
                 symbols.clone(),
@@ -377,6 +383,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
             let cells = image
                 .symbols_with_policy(
                     size,
+                    (8, 16).into(),
                     &options,
                     Profile::Ascii,
                     symbols.clone(),
@@ -391,6 +398,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
                 image
                     .symbols_with_policy(
                         size,
+                        (8, 16).into(),
                         &options,
                         Profile::Ascii,
                         symbols.clone(),
@@ -405,6 +413,7 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
                 image
                     .symbols_with_policy(
                         size,
+                        (8, 16).into(),
                         &options,
                         Profile::TrueColor,
                         symbols.clone(),
@@ -500,6 +509,7 @@ fn every_manual_class_selects_real_glyphs() {
             let cells = image
                 .symbols_with_policy(
                     Size::new(u16::from(selected.width), 1),
+                    (8, 16).into(),
                     &options(),
                     profile,
                     selection.clone(),
@@ -648,6 +658,7 @@ fn exact_shapes_survive_monochrome_matching() {
         let cells = glyph_image(expected)
             .symbols_with_policy(
                 Size::new(u16::from(expected.width), 1),
+                (8, 16).into(),
                 &options(),
                 Profile::Ascii,
                 symbols,
@@ -675,6 +686,7 @@ fn mixed_wide_and_narrow_choices_preserve_grid_geometry() {
     let cells = image
         .symbols_with_policy(
             Size::new(3, 1),
+            (8, 16).into(),
             &options(),
             Profile::Ascii,
             SymbolSet::WIDE,
@@ -688,6 +700,7 @@ fn mixed_wide_and_narrow_choices_preserve_grid_geometry() {
     let cells = image
         .symbols_with_policy(
             Size::new(2, 1),
+            (8, 16).into(),
             &options(),
             Profile::Ascii,
             SymbolSet::WIDE | SymbolSet::SPACE,
@@ -727,6 +740,7 @@ fn palette_matching_and_geometry_keep_caller_options() {
     let cells = image
         .symbols_with_policy(
             Size::new(1, 1),
+            (8, 16).into(),
             &opts,
             Profile::TrueColor,
             SymbolSet::DEFAULT,
@@ -808,13 +822,14 @@ fn shared_expression_operations_are_eager_under_every_policy() {
 fn symbol_sampling_uses_physical_geometry_at_both_resolutions() {
     let image = Source::from_rgb(1, 1, vec![255; 3]).unwrap();
     let options = ImageOptions {
-        cell_pixels: (10, 20),
         filter: FilterType::Nearest,
         ..Default::default()
     };
     let original = options.clone();
     for samples in [(4, 8), (32, 32)] {
-        let sampled = image.sample((4, 4).into(), &options, samples).unwrap();
+        let sampled = image
+            .sample((4, 4).into(), (10, 20).into(), &options, samples)
+            .unwrap();
         let first_ink = (0..samples.1)
             .find(|&y| sampled.get_pixel(0, y).0 == [255; 3])
             .unwrap();

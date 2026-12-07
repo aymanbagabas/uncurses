@@ -7,8 +7,6 @@
 //! cargo run -p examples --example images -- [image]
 //! ```
 //!
-//! Pass a PNG or JPEG with an embedded ICC profile to show its sRGB colors.
-//!
 //! Space moves the image, `r` removes or restores it, `s` changes the symbol
 //! set, and `q` quits.
 
@@ -25,11 +23,10 @@ use uncurses::{
     terminal::{Stdin, Stdout},
     text::TextSurface,
 };
-use uncurses_images::{DynamicImage, Image, ImageOptions, SymbolImage, SymbolSet};
+use uncurses_images::{Capabilities, DynamicImage, Image, ImageOptions, Protocol, SymbolSet};
 
 type StdProgram = Program<Stdin, Stdout>;
 
-const IMAGE_ID: u32 = 1;
 const BLOCK: Size = Size::new(48, 16);
 const SYMBOL_SETS: [(&str, SymbolSet); 4] = [
     ("upper_lower", SymbolSet::UPPER_LOWER),
@@ -41,7 +38,9 @@ const SYMBOL_SETS: [(&str, SymbolSet); 4] = [
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let source = match (args.next(), args.next()) {
-        (Some(path), None) if !path.starts_with('-') => uncurses_images::open(path)?,
+        (Some(path), None) if !path.starts_with('-') => {
+            image::open(path).map_err(io::Error::other)?
+        }
         (None, _) => gradient(),
         _ => {
             return Err(io::Error::new(
@@ -68,7 +67,7 @@ fn gradient() -> DynamicImage {
 
 /// The prepared image and the inputs that produced it.
 struct Prepared {
-    image: SymbolImage,
+    image: Image,
     symbols: usize,
 }
 
@@ -82,8 +81,17 @@ struct State {
 fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
-    let probe = Probe::new(program.env());
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let core_probe = Probe::new(program.env());
+    let images_probe = uncurses_images::Probe::new(
+        program.env(),
+        program.get_window_size()?,
+        program.screen().color_profile(),
+        program.screen().width_policy(),
+    );
+    let screen = program.screen_mut();
+    let mut core = core_probe.query_capabilities(screen, false)?;
+    let mut caps = images_probe.query_capabilities(screen, true)?;
+    screen.flush()?;
     program.screen_mut().flush()?;
     let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
@@ -95,6 +103,7 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
             let Some(event) = program.try_read_event()? else {
                 continue;
             };
+            core.record(&event);
             caps.record(&event);
             match event {
                 Event::PrimaryDeviceAttributes(_) => break,
@@ -102,7 +111,7 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
                 event => input.push(event),
             }
         }
-        program.apply_defaults(&caps)
+        program.apply_defaults(&core)
     })();
     for event in input.into_iter().rev() {
         program.unread_event(event);
@@ -115,19 +124,24 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
         moved: false,
         symbols: 0,
     };
-    paint(program.screen_mut(), source, &mut state)?;
+    paint(program.screen_mut(), source, &mut caps, &mut state)?;
     loop {
-        match program.read_event()? {
+        let event = program.read_event()?;
+        caps.record(&event);
+        match event {
             Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
             Event::KeyPress(key) if key.matches("space") => state.moved = !state.moved,
             Event::KeyPress(key) if key.matches("r") => state.shown = !state.shown,
             Event::KeyPress(key) if key.matches("s") => {
                 state.symbols = (state.symbols + 1) % SYMBOL_SETS.len();
             }
-            Event::Resize(_) => program.autoresize()?,
+            Event::Resize(_) => {
+                program.autoresize()?;
+                program.request_cell_pixel_size()?;
+            }
             _ => {}
         }
-        paint(program.screen_mut(), source, &mut state)?;
+        paint(program.screen_mut(), source, &mut caps, &mut state)?;
     }
     Ok(())
 }
@@ -135,9 +149,12 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
 fn paint<W: Write>(
     screen: &mut Screen<W>,
     source: &DynamicImage,
+    caps: &mut Capabilities,
     state: &mut State,
 ) -> io::Result<()> {
     screen.clear();
+    caps.set_color_profile(screen.color_profile());
+    caps.set_width_policy(screen.width_policy());
     let (name, symbols) = &SYMBOL_SETS[state.symbols];
     screen.set_str(
         (0, 0),
@@ -156,17 +173,16 @@ fn paint<W: Write>(
         screen.set_str((2, 2), "Symbols: removed", Style::EMPTY);
         return screen.render();
     }
-    if state
-        .prepared
-        .as_ref()
-        .is_none_or(|prepared| prepared.symbols != state.symbols)
-    {
+    let protocol = Protocol::from(&*caps);
+    if state.prepared.as_ref().is_none_or(|prepared| {
+        prepared.symbols != state.symbols || prepared.image.protocol() != &protocol
+    }) {
         let options = ImageOptions {
             symbols: symbols.clone(),
             ..ImageOptions::default()
         };
         state.prepared = Some(Prepared {
-            image: SymbolImage::new(IMAGE_ID, source, BLOCK, &options, screen)?,
+            image: protocol.new_image(source, BLOCK, &options)?,
             symbols: state.symbols,
         });
     }
@@ -194,6 +210,7 @@ mod tests {
         let source = gradient();
         let mut screen = Screen::new(Vec::new(), (54, 22));
         screen.set_color_profile(Profile::TrueColor);
+        let mut caps = Capabilities::default();
         let mut state = State {
             prepared: None,
             shown: true,
@@ -202,22 +219,30 @@ mod tests {
         };
         let blank = |text: &str| text.trim().is_empty();
 
-        paint(&mut screen, &source, &mut state)?;
+        paint(&mut screen, &source, &mut caps, &mut state)?;
         let half_blocks = row(&screen, 4);
         assert!(!blank(&half_blocks));
 
+        let center = (2 + BLOCK.width / 2, 4 + BLOCK.height / 2).into();
+        assert!(screen.cell(center).unwrap().style().fg.is_some());
+        screen.set_color_profile(Profile::Disabled);
+        paint(&mut screen, &source, &mut caps, &mut state)?;
+        assert!(screen.cell(center).unwrap().style().fg.is_none());
+        screen.set_color_profile(Profile::TrueColor);
+        paint(&mut screen, &source, &mut caps, &mut state)?;
+
         state.symbols = 3;
-        paint(&mut screen, &source, &mut state)?;
+        paint(&mut screen, &source, &mut caps, &mut state)?;
         assert!(row(&screen, 4).is_ascii());
         assert_ne!(row(&screen, 4), half_blocks);
 
         state.moved = true;
-        paint(&mut screen, &source, &mut state)?;
+        paint(&mut screen, &source, &mut caps, &mut state)?;
         assert!(blank(&row(&screen, 4)) && blank(&row(&screen, 5)));
         assert!((6..22).any(|y| !blank(&row(&screen, y))));
 
         state.shown = false;
-        paint(&mut screen, &source, &mut state)?;
+        paint(&mut screen, &source, &mut caps, &mut state)?;
         assert!((4..22).all(|y| blank(&row(&screen, y))));
         Ok(())
     }

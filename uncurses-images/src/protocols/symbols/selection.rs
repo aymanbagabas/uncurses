@@ -1,16 +1,13 @@
 //! Symbol families, set operations, and selector parsing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io;
 use std::ops::{BitOr, Sub};
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use bitflags::bitflags;
-use uncurses::{
-    screen::Screen,
-    text::{TextSurface, WidthMode},
-};
+use uncurses::text::{WidthMode, WidthPolicy};
 
 use super::catalog;
 use crate::invalid;
@@ -100,15 +97,16 @@ bitflags! {
 ///
 /// ```
 /// use uncurses_images::SymbolSet;
+/// use uncurses::text::TextSurface;
 ///
 /// let symbols = (SymbolSet::BLOCK | SymbolSet::BORDER) - SymbolSet::DIAGONAL;
 /// assert_eq!(symbols, "block+border-diagonal".parse::<SymbolSet>()?);
 ///
 /// let mut screen = uncurses::screen::Screen::new(Vec::new(), (2, 1));
 /// let narrow_half: SymbolSet = "u2580-wide".parse()?;
-/// assert!(narrow_half.contains('\u{2580}', &screen));
+/// assert!(narrow_half.contains('\u{2580}', screen.width_policy()));
 /// screen.set_ambiguous_wide(true);
-/// assert!(narrow_half.is_empty(&screen));
+/// assert!(narrow_half.is_empty(screen.width_policy()));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug)]
@@ -220,26 +218,29 @@ impl SymbolSet {
     /// An empty set. Add glyphs before rendering.
     pub const NONE: Self = Self(Selection::Class(Tags::empty()));
 
-    /// Return whether this set contains a glyph under the screen's text-width policy.
-    pub fn contains<W: Write>(&self, character: char, screen: &Screen<W>) -> bool {
-        self.contains_with_policy(character, screen.width_mode(), screen.eaw_wide())
+    /// Return whether this set contains a glyph under the supplied text-width policy.
+    pub fn contains(&self, character: char, policy: WidthPolicy) -> bool {
+        self.contains_with_policy(character, policy.mode, policy.eaw_wide)
     }
 
-    /// Return whether this set contains a glyph under the supplied text-width policy.
-    pub fn contains_with_policy(&self, character: char, mode: WidthMode, eaw_wide: bool) -> bool {
+    pub(crate) fn contains_with_policy(
+        &self,
+        character: char,
+        mode: WidthMode,
+        eaw_wide: bool,
+    ) -> bool {
         let glyphs = catalog::glyphs(mode, eaw_wide);
         glyphs
             .binary_search_by_key(&character, |g| g.character)
             .is_ok_and(|index| self.matches_index(index, &glyphs[index], mode, eaw_wide))
     }
 
-    /// Return whether this set selects zero glyphs under the screen's text-width policy.
-    pub fn is_empty<W: Write>(&self, screen: &Screen<W>) -> bool {
-        self.is_empty_with_policy(screen.width_mode(), screen.eaw_wide())
+    /// Return whether this set selects zero glyphs under the supplied text-width policy.
+    pub fn is_empty(&self, policy: WidthPolicy) -> bool {
+        self.is_empty_with_policy(policy.mode, policy.eaw_wide)
     }
 
-    /// Return whether this set selects zero glyphs under the supplied text-width policy.
-    pub fn is_empty_with_policy(&self, mode: WidthMode, eaw_wide: bool) -> bool {
+    pub(crate) fn is_empty_with_policy(&self, mode: WidthMode, eaw_wide: bool) -> bool {
         match &self.0 {
             Selection::Bits(bits) => bits[policy_index(mode, eaw_wide)].iter().all(|&b| b == 0),
             Selection::Class(_) => !catalog::glyphs(mode, eaw_wide)
