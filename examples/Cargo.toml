@@ -35,7 +35,8 @@ base64.workspace = true
 uncurses = { path = "../uncurses", default-features = false }
 uncurses-ratatui = { path = "../uncurses-ratatui", default-features = false }
 uncurses-glyph = { path = "../uncurses-glyph", default-features = false }
-uncurses-images = { path = "../uncurses-images", default-features = false, features = ["jpeg"] }
+uncurses-images = { path = "../uncurses-images", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 ratatui = { version = "0.30", features = ["underline-color"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tokio-stream = "0.1"

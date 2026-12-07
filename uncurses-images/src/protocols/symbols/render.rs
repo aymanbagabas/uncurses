@@ -29,6 +29,7 @@ impl Source {
 
         self.symbols_with_policy(
             size,
+            (8, 16).into(),
             options,
             screen.color_profile(),
             symbols,
@@ -41,9 +42,14 @@ impl Source {
     ///
     /// The one-cell half-block fast path applies when every half-block glyph
     /// occupies one cell. Other policies use the shared glyph matcher.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The destination policy and cell size are explicit."
+    )]
     pub(crate) fn symbols_with_policy(
         &self,
         size: Size,
+        cell_pixels: Size,
         options: &ImageOptions,
         profile: Profile,
         symbols: SymbolSet,
@@ -59,10 +65,11 @@ impl Source {
                 .iter()
                 .all(|glyph| mode.grapheme_width(glyph, eaw_wide) == 1)
         {
-            return self.vertical_halves(size, options, profile);
+            return self.vertical_halves(size, cell_pixels, options, profile);
         }
         let mut pixels = self.sample(
             size,
+            cell_pixels,
             options,
             (u32::from(size.width) * 8, u32::from(size.height) * 8),
         )?;
@@ -260,11 +267,13 @@ impl Source {
     fn vertical_halves(
         &self,
         size: Size,
+        cell_pixels: Size,
         options: &ImageOptions,
         profile: Profile,
     ) -> io::Result<Buffer> {
         let pixels = self.sample(
             size,
+            cell_pixels,
             options,
             (u32::from(size.width), u32::from(size.height) * 2),
         )?;

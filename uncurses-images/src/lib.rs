@@ -1,27 +1,27 @@
 //! Cell-based terminal images for uncurses.
 //!
-//! Each image type implements [`Image`]: it has an application-supplied
-//! [`id`](Image::id) and a [`size`](Image::size) in cells. It can
-//! [`draw`](Image::draw) itself on a screen and [`clear`](Image::clear)
-//! itself from the screen. Sources are [`DynamicImage`]
-//! values. [`decode`] and [`open`] add bounded decoding, EXIF orientation,
-//! and conversion to sRGB.
+//! [`Probe`] queries the cell and window sizes. Compose it with the core probe
+//! under one Primary DA terminator, and pass each reply to its
+//! [`Capabilities`] record. [`Protocol::from`] captures the capabilities and
+//! selects symbols. [`Protocol::symbols`] selects symbols directly.
 //!
-//! [`SymbolImage`] approximates the pixels with text glyphs and colors. Any
-//! terminal can show the result.
+//! [`Protocol::new_image`] prepares decoded [`DynamicImage`] pixels as an
+//! [`Image`]. Symbols approximate pixels with text glyphs and colors. Any
+//! terminal can show the result. [`Image`] can draw and clear its ordinary cells.
 
 mod color;
 mod geometry;
 mod image;
 mod options;
+mod probe;
 mod protocol;
 mod protocols;
 
 pub use ::image::{DynamicImage, ImageFormat, imageops::FilterType};
-pub use image::{decode, decode_with_format, open};
 pub use options::{Crop, Fit, ImageOptions};
-pub use protocol::Image;
-pub use protocols::symbols::{SymbolImage, SymbolSet};
+pub use probe::{Capabilities, Probe};
+pub use protocol::{Image, Protocol};
+pub use protocols::symbols::SymbolSet;
 
 fn invalid(message: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message)
