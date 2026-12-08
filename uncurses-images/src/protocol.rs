@@ -192,7 +192,7 @@ mod tests {
     use ::image::{DynamicImage, Rgb, RgbImage};
     use uncurses::buffer::Surface;
     use uncurses::cell::Cell;
-    use uncurses::color::Profile;
+    use uncurses::color::{Color, Profile};
 
     use super::*;
 
@@ -211,12 +211,12 @@ mod tests {
             ..ImageOptions::default()
         };
 
-        let id = renderer
+        renderer
             .draw(&mut screen, &pixels(), (1, 1).into(), (0, 0), &options)
             .unwrap();
-        let cell = screen.cell((0, 0).into()).unwrap();
-        assert_eq!(cell.style().fg, cell.style().bg);
-        assert!(renderer.placements.contains_key(&id));
+        let style = screen.cell((0, 0).into()).unwrap().style();
+        let red = Some(Color::Rgb(255, 0, 0));
+        assert_eq!((style.fg, style.bg), (red, red));
     }
 
     #[test]
@@ -263,9 +263,9 @@ mod tests {
     }
 
     #[test]
-    fn delete_clears_a_wide_image_glyph_after_screen_shrinks() {
+    fn delete_clears_a_wide_image_glyph_after_screen_resize() {
         for delete_all in [false, true] {
-            for replaced in [false, true] {
+            for (grow, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
                 let mut screen = Screen::new(Vec::new(), (2, 1));
                 screen.set_color_profile(Profile::TrueColor);
                 let mut renderer = Renderer::new(&Capabilities::default());
@@ -281,19 +281,30 @@ mod tests {
 
                 screen.resize((1, 1));
                 assert_eq!(screen.cell((0, 0).into()).unwrap().width(), 2);
-                let expected = if replaced {
-                    let text = Cell::new("X", 1);
-                    screen.set_cell((0, 0), &text);
-                    text
-                } else {
-                    Cell::BLANK
-                };
+                if grow {
+                    screen.resize((2, 1));
+                    assert!(screen.cell((1, 0).into()).unwrap().is_continuation());
+                }
+                let text = Cell::new("X", 1);
+                let edge = (u16::from(grow), 0);
+                if replaced {
+                    screen.set_cell(edge, &text);
+                }
                 if delete_all {
                     renderer.delete_all(&mut screen).unwrap();
                 } else {
                     renderer.delete(&mut screen, id).unwrap();
                 }
-                assert_eq!(screen.cell((0, 0).into()), Some(&expected));
+                let expected = if replaced { &text } else { &Cell::BLANK };
+                assert_eq!(screen.cell(edge.into()), Some(expected));
+                if grow {
+                    let primary = screen.cell((0, 0).into()).unwrap();
+                    if replaced {
+                        assert!(primary.is_blank());
+                    } else {
+                        assert_eq!(primary, &Cell::BLANK);
+                    }
+                }
             }
         }
     }
