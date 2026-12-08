@@ -9,14 +9,14 @@ mod tests;
 pub use selection::SymbolSet;
 use selection::Tags;
 
-use std::io::{self, Write};
+use std::io;
 
 use uncurses::buffer::Buffer;
-use uncurses::layout::{Position, Size};
-use uncurses::screen::Screen;
+use uncurses::color::Profile;
+use uncurses::layout::Size;
+use uncurses::text::WidthPolicy;
 
-use crate::protocol::{erase, place};
-use crate::{Capabilities, ImageOptions, image::Source};
+use crate::{ImageOptions, image::Source};
 
 /// Text symbols that approximate an image with ordinary cells.
 ///
@@ -28,14 +28,12 @@ use crate::{Capabilities, ImageOptions, image::Source};
 #[derive(Debug)]
 pub(crate) struct SymbolImage {
     cells: Buffer,
-    shown: Option<Position>,
 }
 
 impl SymbolImage {
-    /// Approximate `source` for the destination in `caps`.
+    /// Approximate `source` with the destination cell size and output settings.
     ///
-    /// The capabilities supply the cell size, color profile, and text-width
-    /// policy. Two-cell glyphs occupy adjacent columns. An unmatched final
+    /// Two-cell glyphs occupy adjacent columns. An unmatched final
     /// column stays blank. An empty selection for the policy returns an input
     /// error. `UPPER_LOWER` alone uses a faster two-sample path for undithered
     /// or true-color output. Dithering maps samples to the output palette
@@ -44,41 +42,24 @@ impl SymbolImage {
         source: &Source,
         size: Size,
         options: &ImageOptions,
-        caps: &Capabilities,
+        cell_pixels: Size,
+        profile: Profile,
+        width: WidthPolicy,
     ) -> io::Result<Self> {
-        let policy = caps.width_policy();
         let cells = source.symbols_with_policy(
             size,
-            caps.cell_pixels(),
+            cell_pixels,
             options,
-            caps.color_profile(),
+            profile,
             options.symbols.clone(),
-            policy.mode,
-            policy.eaw_wide,
+            width.mode,
+            width.eaw_wide,
         )?;
-        Ok(Self { cells, shown: None })
+        Ok(Self { cells })
     }
 
     /// Borrow the ordinary cells for composition or clipped copies.
     pub(crate) fn cells(&self) -> &Buffer {
         &self.cells
-    }
-}
-
-impl SymbolImage {
-    pub(crate) fn draw<W: Write>(
-        &mut self,
-        screen: &mut Screen<W>,
-        at: impl Into<Position>,
-    ) -> io::Result<()> {
-        place(&self.cells, screen, &mut self.shown, at.into());
-        Ok(())
-    }
-
-    pub(crate) fn clear<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
-        if let Some(at) = self.shown.take() {
-            erase(&self.cells, screen, at);
-        }
-        Ok(())
     }
 }
