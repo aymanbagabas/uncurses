@@ -79,6 +79,27 @@ impl WidthMode {
     }
 }
 
+/// The complete text-width policy of a surface.
+///
+/// [`mode`](Self::mode) measures grapheme clusters. [`eaw_wide`](Self::eaw_wide)
+/// measures East-Asian Ambiguous code points as two cells when `true`, and as
+/// one cell when `false`. The default is [`WidthMode::Wc`] with one-cell
+/// ambiguous characters.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WidthPolicy {
+    /// The grapheme-cluster width mode.
+    pub mode: WidthMode,
+    /// Whether East-Asian Ambiguous code points occupy two cells.
+    pub eaw_wide: bool,
+}
+
+impl WidthPolicy {
+    /// Create a policy from a width mode and an East-Asian Ambiguous policy.
+    pub const fn new(mode: WidthMode, eaw_wide: bool) -> Self {
+        Self { mode, eaw_wide }
+    }
+}
+
 /// Iterate `s` as `(grapheme_cluster, width)` pairs.
 ///
 /// Segmentation is always by extended grapheme cluster. Width calculation uses

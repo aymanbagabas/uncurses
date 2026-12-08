@@ -31,7 +31,7 @@
 use crate::buffer::{Bounded, Buffer, Surface, SurfaceMut};
 use crate::cell::Cell;
 use crate::layout::{Position, Rect};
-use crate::text::{TextSurface, WidthMode};
+use crate::text::{TextSurface, WidthMode, WidthPolicy};
 
 /// A [`Buffer`] paired with a text-width policy.
 ///
@@ -83,6 +83,12 @@ impl TextBuffer {
     /// Set the East-Asian Ambiguous policy in place.
     pub fn set_eaw_wide(&mut self, eaw_wide: bool) {
         self.eaw_wide = eaw_wide;
+    }
+
+    /// Set the complete text-width policy in place.
+    pub fn set_width_policy(&mut self, policy: WidthPolicy) {
+        self.width_mode = policy.mode;
+        self.eaw_wide = policy.eaw_wide;
     }
 
     /// The width in cells.
@@ -168,6 +174,11 @@ mod tests {
         let wide = TextBuffer::new(4, 1).with_eaw_wide(true);
         assert_eq!(narrow.str_width("…"), 1);
         assert_eq!(wide.str_width("…"), 2);
+
+        let mut set = TextBuffer::new(4, 1);
+        set.set_width_policy(WidthPolicy::new(WidthMode::Grapheme, true));
+        assert_eq!(set.str_width("…"), 2);
+        assert_eq!(set.str_width("\u{270b}\u{fe0e}"), 1);
     }
 
     #[test]
