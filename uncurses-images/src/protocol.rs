@@ -114,7 +114,7 @@ impl Renderer {
 
     /// Delete one image placement and clear its visible cells.
     ///
-    /// Only complete glyphs that still match the drawn image are cleared.
+    /// Only glyphs whose visible cells still match the drawn image are cleared.
     /// Text or images drawn over the placement stay on the screen. An ID that
     /// this renderer does not own has no effect.
     pub fn delete<W: Write>(&mut self, screen: &mut Screen<W>, id: ImageId) -> io::Result<()> {
@@ -136,7 +136,7 @@ impl Renderer {
 }
 
 impl Placement {
-    /// Clear each complete glyph footprint that still shows this placement.
+    /// Clear each visible glyph footprint that still shows this placement.
     fn erase<W: Write>(&self, screen: &mut Screen<W>) {
         for y in 0..self.cells.height() {
             let mut x = 0;
@@ -152,7 +152,9 @@ impl Placement {
                     .zip(self.at.y.checked_add(y))
                     .map(|(x, y)| Position::new(x, y));
                 if let Some(at) = at
-                    && (0..width).all(|dx| {
+                    && at.x < screen.size().width
+                    && at.y < screen.size().height
+                    && (0..width.min(screen.size().width - at.x)).all(|dx| {
                         let drawn = self.cells.cell(Position::new(x + dx, y));
                         drawn.is_some()
                             && at
@@ -258,6 +260,42 @@ mod tests {
         assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
         assert_eq!(screen.cell((1, 0).into()), Some(&text));
         assert_eq!(screen.cell((2, 0).into()), Some(&Cell::BLANK));
+    }
+
+    #[test]
+    fn delete_clears_a_wide_image_glyph_after_screen_shrinks() {
+        for delete_all in [false, true] {
+            for replaced in [false, true] {
+                let mut screen = Screen::new(Vec::new(), (2, 1));
+                screen.set_color_profile(Profile::TrueColor);
+                let mut renderer = Renderer::new(&Capabilities::default());
+                let options = ImageOptions {
+                    symbols: crate::SymbolSet::WIDE,
+                    ..ImageOptions::default()
+                };
+                let id = renderer
+                    .draw(&mut screen, &pixels(), (2, 1).into(), (0, 0), &options)
+                    .unwrap();
+                assert_eq!(screen.cell((0, 0).into()).unwrap().width(), 2);
+                assert!(screen.cell((1, 0).into()).unwrap().is_continuation());
+
+                screen.resize((1, 1));
+                assert_eq!(screen.cell((0, 0).into()).unwrap().width(), 2);
+                let expected = if replaced {
+                    let text = Cell::new("X", 1);
+                    screen.set_cell((0, 0), &text);
+                    text
+                } else {
+                    Cell::BLANK
+                };
+                if delete_all {
+                    renderer.delete_all(&mut screen).unwrap();
+                } else {
+                    renderer.delete(&mut screen, id).unwrap();
+                }
+                assert_eq!(screen.cell((0, 0).into()), Some(&expected));
+            }
+        }
     }
 
     #[test]
