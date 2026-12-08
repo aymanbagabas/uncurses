@@ -1,7 +1,7 @@
 //! Show one image as text symbols.
 //!
-//! Symbols approximate the pixels with glyphs and colors, so they work in
-//! any terminal. The image draws ordinary cells.
+//! Symbols approximate pixels with glyphs and colors, so they work in any
+//! terminal. The renderer draws ordinary cells.
 //!
 //! ```sh
 //! cargo run -p examples --example images -- [image]
@@ -23,7 +23,7 @@ use uncurses::{
     terminal::{Stdin, Stdout},
     text::TextSurface,
 };
-use uncurses_images::{Capabilities, DynamicImage, Image, ImageOptions, Protocol, SymbolSet};
+use uncurses_images::{Capabilities, DynamicImage, ImageId, ImageOptions, Renderer, SymbolSet};
 
 type StdProgram = Program<Stdin, Stdout>;
 
@@ -65,14 +65,9 @@ fn gradient() -> DynamicImage {
     image
 }
 
-/// The prepared image and the inputs that produced it.
-struct Prepared {
-    image: Image,
-    symbols: usize,
-}
-
 struct State {
-    prepared: Option<Prepared>,
+    renderer: Renderer,
+    image_id: Option<ImageId>,
     shown: bool,
     moved: bool,
     symbols: usize,
@@ -82,17 +77,11 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
     program.init()?;
     program.enter_alt_screen()?;
     let core_probe = Probe::new(program.env());
-    let images_probe = uncurses_images::Probe::new(
-        program.env(),
-        program.get_window_size()?,
-        program.screen().color_profile(),
-        program.screen().width_policy(),
-    );
+    let images_probe = uncurses_images::Probe::new(program.env(), program.get_window_size()?);
     let screen = program.screen_mut();
     let mut core = core_probe.query_capabilities(screen, false)?;
     let mut caps = images_probe.query_capabilities(screen, true)?;
     screen.flush()?;
-    program.screen_mut().flush()?;
     let mut input = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(300);
     let result = (|| {
@@ -119,12 +108,13 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
     result?;
 
     let mut state = State {
-        prepared: None,
+        renderer: Renderer::new(&caps),
+        image_id: None,
         shown: true,
         moved: false,
         symbols: 0,
     };
-    paint(program.screen_mut(), source, &mut caps, &mut state)?;
+    paint(program.screen_mut(), source, &caps, &mut state)?;
     loop {
         let event = program.read_event()?;
         caps.record(&event);
@@ -141,55 +131,48 @@ fn run(program: &mut StdProgram, source: &DynamicImage) -> io::Result<()> {
             }
             _ => {}
         }
-        paint(program.screen_mut(), source, &mut caps, &mut state)?;
+        paint(program.screen_mut(), source, &caps, &mut state)?;
     }
-    Ok(())
+    let screen = program.screen_mut();
+    state.renderer.delete_all(screen)?;
+    screen.render()
 }
 
 fn paint<W: Write>(
     screen: &mut Screen<W>,
     source: &DynamicImage,
-    caps: &mut Capabilities,
+    caps: &Capabilities,
     state: &mut State,
 ) -> io::Result<()> {
+    if let Some(id) = state.image_id.take() {
+        state.renderer.delete(screen, id)?;
+    }
     screen.clear();
-    caps.set_color_profile(screen.color_profile());
-    caps.set_width_policy(screen.width_policy());
     let (name, symbols) = &SYMBOL_SETS[state.symbols];
     screen.set_str(
         (0, 0),
         "Space: move. R: remove/restore. S: symbols. Q: quit.",
         Style::EMPTY,
     );
-    let size = screen.size();
-    if size.width < 54 || size.height < 22 {
+    if screen.size().width < 54 || screen.size().height < 22 {
         screen.set_str((0, 1), "Resize to at least 54x22.", Style::EMPTY);
         return screen.render();
     }
-    if !state.shown {
-        if let Some(prepared) = &mut state.prepared {
-            prepared.image.clear(screen)?;
-        }
-        screen.set_str((2, 2), "Symbols: removed", Style::EMPTY);
-        return screen.render();
-    }
-    let protocol = Protocol::from(&*caps);
-    if state.prepared.as_ref().is_none_or(|prepared| {
-        prepared.symbols != state.symbols || prepared.image.protocol() != &protocol
-    }) {
+    screen.set_str((2, 2), &format!("Symbols ({name})"), Style::EMPTY);
+    if state.shown {
         let options = ImageOptions {
+            cell_pixels: caps.cell_pixels(),
             symbols: symbols.clone(),
             ..ImageOptions::default()
         };
-        state.prepared = Some(Prepared {
-            image: protocol.new_image(source, BLOCK, &options)?,
-            symbols: state.symbols,
-        });
-    }
-    screen.set_str((2, 2), &format!("Symbols ({name})"), Style::EMPTY);
-    let y = if state.moved { 6 } else { 4 };
-    if let Some(prepared) = &mut state.prepared {
-        prepared.image.draw(screen, (2, y))?;
+        let y = if state.moved { 6 } else { 4 };
+        state.image_id = Some(
+            state
+                .renderer
+                .draw(screen, source, BLOCK, (2, y), &options)?,
+        );
+    } else {
+        screen.set_str((2, 3), "Image removed", Style::EMPTY);
     }
     screen.render()
 }
@@ -210,39 +193,40 @@ mod tests {
         let source = gradient();
         let mut screen = Screen::new(Vec::new(), (54, 22));
         screen.set_color_profile(Profile::TrueColor);
-        let mut caps = Capabilities::default();
+        let caps = Capabilities::default();
         let mut state = State {
-            prepared: None,
+            renderer: Renderer::new(&caps),
+            image_id: None,
             shown: true,
             moved: false,
             symbols: 0,
         };
         let blank = |text: &str| text.trim().is_empty();
 
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         let half_blocks = row(&screen, 4);
         assert!(!blank(&half_blocks));
 
         let center = (2 + BLOCK.width / 2, 4 + BLOCK.height / 2).into();
         assert!(screen.cell(center).unwrap().style().fg.is_some());
         screen.set_color_profile(Profile::Disabled);
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert!(screen.cell(center).unwrap().style().fg.is_none());
         screen.set_color_profile(Profile::TrueColor);
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
 
         state.symbols = 3;
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert!(row(&screen, 4).is_ascii());
         assert_ne!(row(&screen, 4), half_blocks);
 
         state.moved = true;
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert!(blank(&row(&screen, 4)) && blank(&row(&screen, 5)));
         assert!((6..22).any(|y| !blank(&row(&screen, y))));
 
         state.shown = false;
-        paint(&mut screen, &source, &mut caps, &mut state)?;
+        paint(&mut screen, &source, &caps, &mut state)?;
         assert!((4..22).all(|y| blank(&row(&screen, y))));
         Ok(())
     }

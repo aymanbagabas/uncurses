@@ -1,183 +1,158 @@
-//! Prepared images and shared cell placement.
+//! Image protocols and the renderer that manages images on one screen.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ::image::DynamicImage;
-use uncurses::buffer::{Buffer, Surface};
-use uncurses::cell::Cell;
-use uncurses::layout::{Position, Size};
+use uncurses::buffer::{Surface, SurfaceMut};
+use uncurses::layout::{Position, Rect, Size};
 use uncurses::screen::Screen;
+use uncurses::text::TextSurface;
 
 use crate::image::Source;
 use crate::protocols::symbols::SymbolImage;
 use crate::{Capabilities, ImageOptions};
 
-/// An image protocol and a snapshot of its output settings.
-///
-/// [`Protocol::from`] selects symbols. [`symbols`](Self::symbols) selects
-/// symbols directly. Create a new protocol after the destination settings
-/// change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Protocol {
-    caps: Capabilities,
+/// A protocol for rendering images.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    /// Text glyphs and colors. Any terminal can show symbols.
+    Symbols,
 }
 
-impl From<&Capabilities> for Protocol {
-    fn from(caps: &Capabilities) -> Self {
-        Self::symbols(caps)
-    }
+/// The identity of one image placement owned by a renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageId(u32);
+
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    at: Position,
+    size: Size,
 }
 
-/// A prepared image.
+/// Manage images on one screen.
 ///
-/// [`Protocol::new_image`] encodes the pixels once. One image shows at
-/// one position on a [`Screen`]. [`draw`](Self::draw) shows the image, and
-/// [`clear`](Self::clear) removes its cells.
+/// `draw` places an image in the screen buffer. `delete` clears one placement.
+/// `Screen::render` sends the resulting frame.
 ///
-/// Both methods stage their commands in the screen. The next
-/// [`Screen::render`] writes the commands before the cell changes. A move or
-/// a clear blanks only the cells that still hold the image, so the
-/// application's later changes to those cells stay. After the terminal loses
-/// its graphics state, such as after a resume, clear the image and draw it
-/// again.
+/// ```
+/// use image::{DynamicImage, Rgb, RgbImage};
+/// use uncurses::screen::Screen;
+/// use uncurses_images::{Capabilities, ImageOptions, Renderer};
+///
+/// let pixels = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])));
+/// let mut renderer = Renderer::new(&Capabilities::default());
+/// let mut screen = Screen::new(Vec::new(), (8, 4));
+/// let id = renderer.draw(&mut screen, &pixels, (2, 1).into(), (1, 1), &ImageOptions::default())?;
+/// screen.render()?;
+/// renderer.delete(&mut screen, id)?;
+/// screen.render()?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Debug)]
-pub struct Image {
+pub struct Renderer {
     protocol: Protocol,
-    symbols: SymbolImage,
+    placements: HashMap<ImageId, Placement>,
 }
 
-impl Image {
-    /// The image size in cells.
-    pub fn size(&self) -> Size {
-        let cells = self.cells();
-        Size::new(cells.width(), cells.height())
+impl Renderer {
+    /// Select a protocol from the queried terminal capabilities.
+    pub fn new(_caps: &Capabilities) -> Self {
+        Self::with_protocol(Protocol::Symbols)
     }
 
-    /// The protocol and output settings that prepared this image.
-    pub fn protocol(&self) -> &Protocol {
-        &self.protocol
+    /// Use `protocol` for images drawn by this renderer.
+    pub fn with_protocol(protocol: Protocol) -> Self {
+        Self {
+            protocol,
+            placements: HashMap::new(),
+        }
     }
 
-    /// Borrow the ordinary cells for composition or clipped copies.
-    pub fn cells(&self) -> &Buffer {
-        self.symbols.cells()
+    /// The protocol used by this renderer.
+    pub fn protocol(&self) -> Protocol {
+        self.protocol
     }
 
-    /// Show the image with its top-left cell at `at`.
+    /// Draw `pixels` in an area of `size` cells, with its top-left cell at `at`.
     ///
-    /// The screen clips cells outside its bounds.
+    /// The cell pixel size comes from `options`. Color and text-width settings
+    /// come from `screen`. The screen clips cells outside its bounds.
     pub fn draw<W: Write>(
         &mut self,
         screen: &mut Screen<W>,
-        at: impl Into<Position>,
-    ) -> io::Result<()> {
-        self.symbols.draw(screen, at)
-    }
-
-    /// Remove the image from the screen.
-    ///
-    /// An image that is not on the screen stays unchanged.
-    pub fn clear<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
-        self.symbols.clear(screen)
-    }
-}
-
-impl Protocol {
-    /// Select text glyphs and colors with the output settings from `caps`.
-    ///
-    /// Any terminal can show symbols. [`ImageOptions::symbols`] selects the
-    /// glyph families.
-    pub fn symbols(caps: &Capabilities) -> Self {
-        Self { caps: caps.clone() }
-    }
-
-    /// Prepare `image` as a block of `size` cells with this protocol.
-    ///
-    /// The image uses the captured cell size, color profile, and width policy.
-    /// `image` and `options` stay unchanged. The application supplies decoded
-    /// pixels and applies any file metadata. Supported CICP color spaces
-    /// convert to sRGB before alpha compositing. Sources accept at most
-    /// 16,777,216 pixels and 16,384 pixels per axis. Conversion and raster
-    /// buffers share a 256 MiB budget.
-    ///
-    /// ```
-    /// use image::{DynamicImage, Rgb, RgbImage};
-    /// use uncurses::screen::Screen;
-    /// use uncurses_images::{Capabilities, ImageOptions, Protocol};
-    ///
-    /// let pixels = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])));
-    /// let caps = Capabilities::default();
-    /// let options = ImageOptions::default();
-    /// let protocol = Protocol::from(&caps);
-    /// let mut image = protocol.new_image(&pixels, (2, 1).into(), &options)?;
-    ///
-    /// let mut screen = Screen::new(Vec::new(), (8, 4));
-    /// image.draw(&mut screen, (1, 1))?;
-    /// screen.render()?;
-    /// image.clear(&mut screen)?;
-    /// screen.render()?;
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    pub fn new_image(
-        &self,
-        image: &DynamicImage,
+        pixels: &DynamicImage,
         size: Size,
+        at: impl Into<Position>,
         options: &ImageOptions,
-    ) -> io::Result<Image> {
-        let source = Source::from_dynamic(image)?;
-        Ok(Image {
-            protocol: self.clone(),
-            symbols: SymbolImage::new(&source, size, options, &self.caps)?,
-        })
+    ) -> io::Result<ImageId> {
+        let source = Source::from_dynamic(pixels)?;
+        let image = match self.protocol {
+            Protocol::Symbols => SymbolImage::new(
+                &source,
+                size,
+                options,
+                options.cell_pixels,
+                screen.color_profile(),
+                screen.width_policy(),
+            )?,
+        };
+        let at = at.into();
+        let id = next_image_id()?;
+        image.cells().draw(screen, at);
+        self.placements.insert(
+            id,
+            Placement {
+                at,
+                size: Size::new(image.cells().width(), image.cells().height()),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Delete one image placement and clear its cells.
+    ///
+    /// An ID that this renderer does not own has no effect.
+    pub fn delete<W: Write>(&mut self, screen: &mut Screen<W>, id: ImageId) -> io::Result<()> {
+        if let Some(placement) = self.placements.remove(&id) {
+            screen.clear_rect(Rect::new(
+                placement.at.x,
+                placement.at.y,
+                placement.size.width,
+                placement.size.height,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Delete every image placement owned by this renderer.
+    pub fn delete_all<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
+        for (_, placement) in self.placements.drain() {
+            screen.clear_rect(Rect::new(
+                placement.at.x,
+                placement.at.y,
+                placement.size.width,
+                placement.size.height,
+            ));
+        }
+        Ok(())
     }
 }
 
-/// Copy `cells` to `screen` at `at`, and blank the cells of the previous
-/// position that still hold the image.
-pub(crate) fn place<W: Write>(
-    cells: &Buffer,
-    screen: &mut Screen<W>,
-    shown: &mut Option<Position>,
-    at: Position,
-) {
-    if let Some(old) = shown.replace(at)
-        && old != at
-    {
-        erase(cells, screen, old);
-    }
-    cells.draw(screen, at);
-}
-
-/// Blank the glyphs at `at` that still equal the glyphs of the image.
-///
-/// A wide glyph matches only when all of its visible columns match, and a
-/// match blanks all of them. A resize can cut off the other columns.
-pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Position) {
-    for y in 0..cells.height() {
-        for x in 0..cells.width() {
-            let Some(cell) = cells.cell(Position::new(x, y)) else {
-                continue;
-            };
-            if cell.is_continuation() {
-                continue;
-            }
-            let width = u16::from(cell.width());
-            let (Some(sx), Some(sy)) = (at.x.checked_add(x), at.y.checked_add(y)) else {
-                continue;
-            };
-            if sx.checked_add(width - 1).is_none() || x.checked_add(width - 1).is_none() {
-                continue;
-            }
-            let matches = (0..width).all(|dx| {
-                screen
-                    .cell(Position::new(sx + dx, sy))
-                    .is_none_or(|shown| Some(shown) == cells.cell(Position::new(x + dx, y)))
-            });
-            if matches {
-                for dx in 0..width {
-                    screen.set_cell(Position::new(sx + dx, sy), &Cell::BLANK);
-                }
-            }
+fn next_image_id() -> io::Result<ImageId> {
+    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+    loop {
+        let id = NEXT_ID.load(Ordering::Relaxed);
+        let next = id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("image ID space exhausted"))?;
+        if NEXT_ID
+            .compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return Ok(ImageId(id));
         }
     }
 }
@@ -185,107 +160,104 @@ pub(crate) fn erase<W: Write>(cells: &Buffer, screen: &mut Screen<W>, at: Positi
 #[cfg(test)]
 mod tests {
     use ::image::{DynamicImage, Rgb, RgbImage};
-    use uncurses::buffer::SurfaceMut;
-    use uncurses::style::Style;
-    use uncurses::text::TextSurface;
+    use uncurses::buffer::Surface;
+    use uncurses::cell::Cell;
+    use uncurses::color::Profile;
 
     use super::*;
-    use crate::ImageOptions;
+
+    fn pixels() -> DynamicImage {
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])))
+    }
 
     #[test]
-    fn symbols_capture_the_cell_size_color_profile_and_width_policy() {
-        use uncurses::color::{Color, Profile};
-        use uncurses::event::Event;
-        use uncurses::text::{WidthMode, WidthPolicy};
-
-        let pixels = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])));
-        let original = pixels.clone();
+    fn draw_uses_current_screen_settings_and_option_cell_size() {
+        let mut screen = Screen::new(Vec::new(), (8, 1));
+        screen.set_color_profile(Profile::TrueColor);
+        let mut renderer = Renderer::new(&Capabilities::default());
         let options = ImageOptions {
+            cell_pixels: (8, 8).into(),
             symbols: "u2580-wide".parse().unwrap(),
             ..ImageOptions::default()
         };
-        let mut caps = Capabilities::default();
-        caps.record(&Event::CellPixelSize((8, 8).into()));
-        let saved = caps.clone();
-        let protocol = Protocol::from(&caps);
-        assert_eq!(caps, saved);
 
-        caps.record(&Event::CellPixelSize((8, 16).into()));
-        caps.set_color_profile(Profile::Disabled);
-        caps.set_width_policy(WidthPolicy::new(WidthMode::Wc, true));
-
-        let image = protocol
-            .new_image(&pixels, (1, 1).into(), &options)
+        let id = renderer
+            .draw(&mut screen, &pixels(), (1, 1).into(), (0, 0), &options)
             .unwrap();
-        let cell = image.cells().cell((0, 0).into()).unwrap();
-        assert_eq!(cell.style().fg, Some(Color::Rgb(255, 0, 0)));
-        assert_eq!(cell.style().bg, Some(Color::Rgb(255, 0, 0)));
-        assert_eq!(image.protocol(), &protocol);
-        assert_eq!(pixels, original);
-        assert!(
-            Protocol::from(&caps)
-                .new_image(&pixels, (1, 1).into(), &options)
-                .is_err()
-        );
+        let cell = screen.cell((0, 0).into()).unwrap();
+        assert_eq!(cell.style().fg, cell.style().bg);
+        assert!(renderer.placements.contains_key(&id));
     }
 
     #[test]
-    fn move_and_clear_blank_only_cells_that_hold_the_image() {
-        let source = DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([255, 0, 0])));
-        let mut screen = Screen::new(Vec::new(), (8, 2));
-        let options = ImageOptions::default();
-        let caps = Capabilities::default();
-        let mut image = Protocol::from(&caps)
-            .new_image(&source, (2, 1).into(), &options)
+    fn delete_clears_only_the_owned_placement() {
+        let mut screen = Screen::new(Vec::new(), (8, 1));
+        let mut renderer = Renderer::new(&Capabilities::default());
+        let id = renderer
+            .draw(
+                &mut screen,
+                &pixels(),
+                (2, 1).into(),
+                (1, 0),
+                &ImageOptions::default(),
+            )
             .unwrap();
-        let blank = |screen: &Screen<Vec<u8>>, x| screen.cell((x, 0).into()) == Some(&Cell::BLANK);
+        assert_ne!(screen.cell((1, 0).into()), Some(&Cell::BLANK));
 
-        image.draw(&mut screen, (0, 0)).unwrap();
-        screen.set_str((0, 0), "X", Style::default());
-        image.draw(&mut screen, (4, 0)).unwrap();
-        assert_eq!(screen.cell((0, 0).into()).unwrap().content(), "X");
-        assert!(blank(&screen, 1));
-        assert!(!blank(&screen, 4) && !blank(&screen, 5));
-
-        screen.set_str((5, 0), "Y", Style::default());
-        image.clear(&mut screen).unwrap();
-        assert!(blank(&screen, 4));
-        assert_eq!(screen.cell((5, 0).into()).unwrap().content(), "Y");
-    }
-    #[test]
-    fn erase_compares_and_blanks_every_column_of_a_wide_glyph() {
-        let red = Style::default().bg(uncurses::color::Color::Indexed(1));
-        let mut cells = Buffer::new(2, 1);
-        cells.set_cell(Position::new(0, 0), &Cell::new("中", 2).with_style(red));
-        cells.set_cell(Position::new(1, 0), &Cell::CONTINUATION.with_style(red));
-        let mut screen = Screen::new(Vec::new(), (4, 1));
-
-        cells.draw(&mut screen, Position::new(0, 0));
-        erase(&cells, &mut screen, Position::new(0, 0));
-        assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
+        renderer.delete(&mut screen, id).unwrap();
         assert_eq!(screen.cell((1, 0).into()), Some(&Cell::BLANK));
+        assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
+        assert!(renderer.delete(&mut screen, id).is_ok());
+    }
 
-        // A replacement glyph with the same continuation stays intact.
-        cells.draw(&mut screen, Position::new(0, 0));
-        screen.set_str((0, 0), "日", red);
-        let replaced = (
-            screen.cell((0, 0).into()).cloned(),
-            screen.cell((1, 0).into()).cloned(),
-        );
-        erase(&cells, &mut screen, Position::new(0, 0));
-        assert_eq!(
-            (
-                screen.cell((0, 0).into()).cloned(),
-                screen.cell((1, 0).into()).cloned()
-            ),
-            replaced
-        );
+    #[test]
+    fn delete_all_clears_every_placement() {
+        let mut screen = Screen::new(Vec::new(), (8, 1));
+        let mut renderer = Renderer::new(&Capabilities::default());
+        for x in [0, 4] {
+            renderer
+                .draw(
+                    &mut screen,
+                    &pixels(),
+                    (2, 1).into(),
+                    (x, 0),
+                    &ImageOptions::default(),
+                )
+                .unwrap();
+        }
 
-        // A shrink that cuts the glyph leaves only its visible column to compare.
-        cells.draw(&mut screen, Position::new(2, 0));
-        screen.resize((3, 1));
-        assert_eq!(screen.cell((2, 0).into()), cells.cell((0, 0).into()));
-        erase(&cells, &mut screen, Position::new(2, 0));
-        assert_eq!(screen.cell((2, 0).into()), Some(&Cell::BLANK));
+        renderer.delete_all(&mut screen).unwrap();
+        for x in [0, 1, 4, 5] {
+            assert_eq!(screen.cell((x, 0).into()), Some(&Cell::BLANK));
+        }
+    }
+
+    #[test]
+    fn image_ids_are_unique_across_renderers() {
+        let mut screen = Screen::new(Vec::new(), (8, 1));
+        let mut first = Renderer::new(&Capabilities::default());
+        let mut second = Renderer::new(&Capabilities::default());
+        let first_id = first
+            .draw(
+                &mut screen,
+                &pixels(),
+                (1, 1).into(),
+                (0, 0),
+                &ImageOptions::default(),
+            )
+            .unwrap();
+        let second_id = second
+            .draw(
+                &mut screen,
+                &pixels(),
+                (1, 1).into(),
+                (2, 0),
+                &ImageOptions::default(),
+            )
+            .unwrap();
+        assert_ne!(first_id, second_id);
+
+        first.delete(&mut screen, second_id).unwrap();
+        assert_ne!(screen.cell((2, 0).into()), Some(&Cell::BLANK));
     }
 }

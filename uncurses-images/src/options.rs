@@ -1,6 +1,7 @@
 //! Image geometry and sampling options.
 
 use ::image::imageops::FilterType;
+use uncurses::layout::Size;
 
 use crate::SymbolSet;
 
@@ -29,10 +30,13 @@ pub struct Crop {
 
 /// Image geometry and sampling settings.
 ///
-/// Options remain unchanged when passed to an image method. Images are centered
-/// in the destination. Dimensions refer to physical pixels, not square cells.
+/// Options remain unchanged when passed to `Renderer::draw`. Images are
+/// centered in the destination. Dimensions refer to physical pixels, not
+/// square cells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageOptions {
+    /// The cell size in pixels. Defaults to 8 by 16 pixels.
+    pub cell_pixels: Size,
     /// The fit mode. Defaults to containment.
     pub fit: Fit,
     /// Uniform scale after fitting. Must be finite and greater than zero.
@@ -47,7 +51,7 @@ pub struct ImageOptions {
     pub background: [u8; 3],
     /// Resampling filter. Defaults to triangle filtering.
     pub filter: FilterType,
-    /// Glyph families for [`Protocol::symbols`](crate::Protocol::symbols).
+    /// Glyph families for [`Protocol::Symbols`](crate::Protocol::Symbols).
     /// Defaults to [`SymbolSet::default`].
     pub symbols: SymbolSet,
     /// Floyd-Steinberg dithering for symbols on an indexed color profile.
@@ -58,6 +62,7 @@ pub struct ImageOptions {
 impl Default for ImageOptions {
     fn default() -> Self {
         Self {
+            cell_pixels: (8, 16).into(),
             fit: Fit::Contain,
             scale: 1.0,
             aspect_ratio: None,
