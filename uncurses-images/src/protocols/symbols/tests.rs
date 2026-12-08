@@ -14,29 +14,13 @@ use uncurses::style::Style;
 use uncurses::text::{TextSurface, WidthMode, WidthPolicy};
 
 #[test]
-fn symbol_queries_follow_the_screen_policy_without_output() {
-    let mut screen = Screen::new(Vec::new(), (2, 1));
+fn symbol_queries_follow_the_width_policy() {
     let narrow_half: SymbolSet = "u2580-wide".parse().unwrap();
     for (mode, wide) in catalog::POLICIES {
         let policy = WidthPolicy::new(mode, wide);
-        screen.set_grapheme_clusters(mode == WidthMode::Grapheme);
-        screen.set_ambiguous_wide(wide);
         assert_eq!(narrow_half.contains('\u{2580}', policy), !wide);
         assert_eq!(narrow_half.is_empty(policy), wide);
-        for symbols in [SymbolSet::NONE, SymbolSet::NARROW, SymbolSet::WIDE] {
-            assert_eq!(
-                symbols.is_empty(policy),
-                symbols.is_empty_with_policy(mode, wide)
-            );
-            for glyph in catalog::glyphs(mode, wide) {
-                assert_eq!(
-                    symbols.contains(glyph.character, policy),
-                    symbols.contains_with_policy(glyph.character, mode, wide),
-                );
-            }
-        }
     }
-    assert!(screen.writer().is_empty());
 }
 
 #[test]
@@ -92,11 +76,11 @@ fn catalogs_measure_classify_and_stretch_glyphs_for_each_policy() {
             let text = g.character.to_string();
             assert_eq!(g.width, mode.grapheme_width(&text, eaw_wide), "{text:?}");
             assert_eq!(
-                SymbolSet::NARROW.contains_with_policy(g.character, mode, eaw_wide),
+                SymbolSet::NARROW.contains(g.character, WidthPolicy::new(mode, eaw_wide)),
                 g.width == 1
             );
             assert_eq!(
-                SymbolSet::WIDE.contains_with_policy(g.character, mode, eaw_wide),
+                SymbolSet::WIDE.contains(g.character, WidthPolicy::new(mode, eaw_wide)),
                 g.width == 2
             );
             let original = glyph(g.character);
@@ -134,17 +118,17 @@ fn composed_selectors_keep_width_policy_until_rendering() {
     );
     for (mode, eaw_wide) in catalog::POLICIES {
         assert_eq!(
-            block_without_wide.contains_with_policy('\u{2580}', mode, eaw_wide),
+            block_without_wide.contains('\u{2580}', WidthPolicy::new(mode, eaw_wide)),
             !eaw_wide
         );
-        assert!(block_without_wide.contains_with_policy(' ', mode, eaw_wide));
+        assert!(block_without_wide.contains(' ', WidthPolicy::new(mode, eaw_wide)));
         assert_eq!(
-            upper_without_wide.is_empty_with_policy(mode, eaw_wide),
+            upper_without_wide.is_empty(WidthPolicy::new(mode, eaw_wide)),
             eaw_wide
         );
         for glyph in catalog::glyphs(mode, eaw_wide) {
             assert_eq!(
-                mixed.contains_with_policy(glyph.character, mode, eaw_wide),
+                mixed.contains(glyph.character, WidthPolicy::new(mode, eaw_wide)),
                 glyph.width == 1
             );
         }
@@ -210,10 +194,9 @@ fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
                                         cell.width(),
                                         mode.grapheme_width(cell.content(), eaw_wide)
                                     );
-                                    assert!(symbols.contains_with_policy(
+                                    assert!(symbols.contains(
                                         cell.content().chars().next().unwrap(),
-                                        mode,
-                                        eaw_wide
+                                        WidthPolicy::new(mode, eaw_wide)
                                     ));
                                 }
                                 if cell.width() == 2 {
@@ -489,18 +472,19 @@ fn every_manual_class_selects_real_glyphs() {
     ] {
         let selection: SymbolSet = name.parse().unwrap();
         assert!(
-            !selection.is_empty_with_policy(WidthMode::Wc, false),
+            !selection.is_empty(WidthPolicy::new(WidthMode::Wc, false)),
             "{name}"
         );
         let selected = catalog::GLYPHS
             .iter()
             .find(|g| {
-                selection.contains_with_policy(g.character, WidthMode::Wc, false) && g.mask[0] != 0
+                selection.contains(g.character, WidthPolicy::new(WidthMode::Wc, false))
+                    && g.mask[0] != 0
             })
             .or_else(|| {
-                catalog::GLYPHS
-                    .iter()
-                    .find(|g| selection.contains_with_policy(g.character, WidthMode::Wc, false))
+                catalog::GLYPHS.iter().find(|g| {
+                    selection.contains(g.character, WidthPolicy::new(WidthMode::Wc, false))
+                })
             })
             .unwrap();
         for profile in [
@@ -524,10 +508,9 @@ fn every_manual_class_selects_real_glyphs() {
                 .unwrap();
             let cell = cells.cell(Position::ORIGIN).unwrap();
             assert!(
-                selection.contains_with_policy(
+                selection.contains(
                     cell.content().chars().next().unwrap(),
-                    WidthMode::Wc,
-                    false
+                    WidthPolicy::new(WidthMode::Wc, false)
                 ),
                 "{name}: {cell:?}"
             );
@@ -543,7 +526,7 @@ fn every_manual_class_selects_real_glyphs() {
         "none"
             .parse::<SymbolSet>()
             .unwrap()
-            .is_empty_with_policy(WidthMode::Wc, false)
+            .is_empty(WidthPolicy::new(WidthMode::Wc, false))
     );
 }
 
@@ -565,7 +548,7 @@ fn selectors_apply_ordered_glyph_set_operations() {
         assert!(
             glyphs
                 .into_iter()
-                .all(|glyph| selection.contains_with_policy(glyph, WidthMode::Wc, false))
+                .all(|glyph| selection.contains(glyph, WidthPolicy::new(WidthMode::Wc, false)))
         );
     }
     assert_eq!(
@@ -577,8 +560,8 @@ fn selectors_apply_ordered_glyph_set_operations() {
         SymbolSet::UPPER_LOWER - SymbolSet::LEFT_RIGHT
     );
     let borders = SymbolSet::BORDER - SymbolSet::DIAGONAL;
-    assert!(!borders.contains_with_policy('\u{2571}', WidthMode::Wc, false));
-    assert!(borders.contains_with_policy('\u{2500}', WidthMode::Wc, false));
+    assert!(!borders.contains('\u{2571}', WidthPolicy::new(WidthMode::Wc, false)));
+    assert!(borders.contains('\u{2500}', WidthPolicy::new(WidthMode::Wc, false)));
     assert_eq!(borders, "border-diagonal".parse().unwrap());
     assert_eq!(borders | SymbolSet::DIAGONAL, SymbolSet::BORDER);
     assert_eq!(
@@ -600,8 +583,8 @@ fn selectors_apply_ordered_glyph_set_operations() {
     );
     let escaped: SymbolSet = r"[\]\\]".parse().unwrap();
     assert!(
-        escaped.contains_with_policy(']', WidthMode::Wc, false)
-            && escaped.contains_with_policy('\\', WidthMode::Wc, false)
+        escaped.contains(']', WidthPolicy::new(WidthMode::Wc, false))
+            && escaped.contains('\\', WidthPolicy::new(WidthMode::Wc, false))
     );
     assert_eq!(SymbolSet::QUADRANT, "quad".parse().unwrap());
     for bad in [
@@ -635,7 +618,7 @@ fn mosaic_families_have_complete_distinct_patterns() {
     ] {
         let masks: BTreeSet<_> = catalog::GLYPHS
             .iter()
-            .filter(|g| symbols.contains_with_policy(g.character, WidthMode::Wc, false))
+            .filter(|g| symbols.contains(g.character, WidthPolicy::new(WidthMode::Wc, false)))
             .map(|g| g.mask[0])
             .collect();
         assert_eq!(masks.len(), count, "{symbols:?}");
@@ -733,7 +716,7 @@ fn mixed_wide_and_narrow_choices_preserve_grid_geometry() {
             g.character
         );
     }
-    assert!(!SymbolSet::ALL.contains_with_policy('\u{03a2}', WidthMode::Wc, false));
+    assert!(!SymbolSet::ALL.contains('\u{03a2}', WidthPolicy::new(WidthMode::Wc, false)));
 }
 
 #[test]
@@ -800,8 +783,8 @@ fn long_subtraction_selectors_are_bounded_and_nonrecursive() {
     let selected: SymbolSet = selector.parse().unwrap();
     assert_eq!(selected, SymbolSet::ALL - SymbolSet::SPACE);
     for (mode, wide) in catalog::POLICIES {
-        assert!(!selected.contains_with_policy(' ', mode, wide));
-        assert!(selected.contains_with_policy('A', mode, wide));
+        assert!(!selected.contains(' ', WidthPolicy::new(mode, wide)));
+        assert!(selected.contains('A', WidthPolicy::new(mode, wide)));
     }
 }
 
@@ -816,7 +799,7 @@ fn shared_expression_operations_are_eager_under_every_policy() {
     for (mode, wide) in catalog::POLICIES {
         for glyph in catalog::glyphs(mode, wide) {
             assert_eq!(
-                selected.contains_with_policy(glyph.character, mode, wide),
+                selected.contains(glyph.character, WidthPolicy::new(mode, wide)),
                 glyph.width == 1,
             );
         }

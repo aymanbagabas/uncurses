@@ -96,17 +96,15 @@ bitflags! {
 /// with `\`. Explicit selections must match at least one built-in glyph.
 ///
 /// ```
+/// use uncurses::text::{WidthMode, WidthPolicy};
 /// use uncurses_images::SymbolSet;
-/// use uncurses::text::TextSurface;
 ///
 /// let symbols = (SymbolSet::BLOCK | SymbolSet::BORDER) - SymbolSet::DIAGONAL;
 /// assert_eq!(symbols, "block+border-diagonal".parse::<SymbolSet>()?);
 ///
-/// let mut screen = uncurses::screen::Screen::new(Vec::new(), (2, 1));
 /// let narrow_half: SymbolSet = "u2580-wide".parse()?;
-/// assert!(narrow_half.contains('\u{2580}', screen.width_policy()));
-/// screen.set_ambiguous_wide(true);
-/// assert!(narrow_half.is_empty(screen.width_policy()));
+/// assert!(narrow_half.contains('\u{2580}', WidthPolicy::default()));
+/// assert!(narrow_half.is_empty(WidthPolicy::new(WidthMode::Wc, true)));
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug)]
@@ -218,29 +216,18 @@ impl SymbolSet {
     /// An empty set. Add glyphs before rendering.
     pub const NONE: Self = Self(Selection::Class(Tags::empty()));
 
-    /// Return whether this set contains a glyph under the supplied text-width policy.
+    /// Return whether this set contains a glyph under a text-width policy.
     pub fn contains(&self, character: char, policy: WidthPolicy) -> bool {
-        self.contains_with_policy(character, policy.mode, policy.eaw_wide)
-    }
-
-    pub(crate) fn contains_with_policy(
-        &self,
-        character: char,
-        mode: WidthMode,
-        eaw_wide: bool,
-    ) -> bool {
+        let WidthPolicy { mode, eaw_wide } = policy;
         let glyphs = catalog::glyphs(mode, eaw_wide);
         glyphs
             .binary_search_by_key(&character, |g| g.character)
             .is_ok_and(|index| self.matches_index(index, &glyphs[index], mode, eaw_wide))
     }
 
-    /// Return whether this set selects zero glyphs under the supplied text-width policy.
+    /// Return whether this set selects zero glyphs under a text-width policy.
     pub fn is_empty(&self, policy: WidthPolicy) -> bool {
-        self.is_empty_with_policy(policy.mode, policy.eaw_wide)
-    }
-
-    pub(crate) fn is_empty_with_policy(&self, mode: WidthMode, eaw_wide: bool) -> bool {
+        let WidthPolicy { mode, eaw_wide } = policy;
         match &self.0 {
             Selection::Bits(bits) => bits[policy_index(mode, eaw_wide)].iter().all(|&b| b == 0),
             Selection::Class(_) => !catalog::glyphs(mode, eaw_wide)

@@ -7,7 +7,7 @@ use uncurses::cell::Cell;
 use uncurses::color::{Color, Profile};
 use uncurses::layout::{Position, Size};
 use uncurses::style::Style;
-use uncurses::text::WidthMode;
+use uncurses::text::{WidthMode, WidthPolicy};
 
 use super::{
     SymbolSet,
@@ -56,7 +56,7 @@ impl Source {
         mode: WidthMode,
         eaw_wide: bool,
     ) -> io::Result<Buffer> {
-        if symbols.is_empty_with_policy(mode, eaw_wide) {
+        if symbols.is_empty(WidthPolicy::new(mode, eaw_wide)) {
             return Err(invalid("select at least one supported symbol family"));
         }
         if symbols == SymbolSet::UPPER_LOWER
