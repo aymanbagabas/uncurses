@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ::image::DynamicImage;
-use uncurses::buffer::{Surface, SurfaceMut};
+use uncurses::buffer::{Buffer, Surface, SurfaceMut};
 use uncurses::layout::{Position, Rect, Size};
 use uncurses::screen::Screen;
 use uncurses::text::TextSurface;
@@ -26,10 +26,10 @@ pub enum Protocol {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageId(u32);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Placement {
     at: Position,
-    size: Size,
+    cells: Buffer,
 }
 
 /// Manage images on one screen.
@@ -106,38 +106,66 @@ impl Renderer {
             id,
             Placement {
                 at,
-                size: Size::new(image.cells().width(), image.cells().height()),
+                cells: image.cells().clone(),
             },
         );
         Ok(id)
     }
 
-    /// Delete one image placement and clear its cells.
+    /// Delete one image placement and clear its visible cells.
     ///
-    /// An ID that this renderer does not own has no effect.
+    /// Only complete glyphs that still match the drawn image are cleared.
+    /// Text or images drawn over the placement stay on the screen. An ID that
+    /// this renderer does not own has no effect.
     pub fn delete<W: Write>(&mut self, screen: &mut Screen<W>, id: ImageId) -> io::Result<()> {
         if let Some(placement) = self.placements.remove(&id) {
-            screen.clear_rect(Rect::new(
-                placement.at.x,
-                placement.at.y,
-                placement.size.width,
-                placement.size.height,
-            ));
+            placement.erase(screen);
         }
         Ok(())
     }
 
     /// Delete every image placement owned by this renderer.
+    ///
+    /// Each placement is cleared as [`Renderer::delete`] describes.
     pub fn delete_all<W: Write>(&mut self, screen: &mut Screen<W>) -> io::Result<()> {
         for (_, placement) in self.placements.drain() {
-            screen.clear_rect(Rect::new(
-                placement.at.x,
-                placement.at.y,
-                placement.size.width,
-                placement.size.height,
-            ));
+            placement.erase(screen);
         }
         Ok(())
+    }
+}
+
+impl Placement {
+    /// Clear each complete glyph footprint that still shows this placement.
+    fn erase<W: Write>(&self, screen: &mut Screen<W>) {
+        for y in 0..self.cells.height() {
+            let mut x = 0;
+            while x < self.cells.width() {
+                let width = self
+                    .cells
+                    .cell(Position::new(x, y))
+                    .map_or(1, |cell| u16::from(cell.width().max(1)));
+                let at = self
+                    .at
+                    .x
+                    .checked_add(x)
+                    .zip(self.at.y.checked_add(y))
+                    .map(|(x, y)| Position::new(x, y));
+                if let Some(at) = at
+                    && (0..width).all(|dx| {
+                        let drawn = self.cells.cell(Position::new(x + dx, y));
+                        drawn.is_some()
+                            && at
+                                .x
+                                .checked_add(dx)
+                                .is_some_and(|sx| screen.cell(Position::new(sx, at.y)) == drawn)
+                    })
+                {
+                    screen.clear_rect(Rect::new(at.x, at.y, width, 1));
+                }
+                x = x.saturating_add(width);
+            }
+        }
     }
 }
 
@@ -208,6 +236,28 @@ mod tests {
         assert_eq!(screen.cell((1, 0).into()), Some(&Cell::BLANK));
         assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
         assert!(renderer.delete(&mut screen, id).is_ok());
+    }
+
+    #[test]
+    fn delete_keeps_cells_drawn_over_the_placement() {
+        let mut screen = Screen::new(Vec::new(), (8, 1));
+        let mut renderer = Renderer::new(&Capabilities::default());
+        let id = renderer
+            .draw(
+                &mut screen,
+                &pixels(),
+                (3, 1).into(),
+                (0, 0),
+                &ImageOptions::default(),
+            )
+            .unwrap();
+        let text = Cell::new("X", 1);
+        screen.set_cell((1, 0), &text);
+
+        renderer.delete(&mut screen, id).unwrap();
+        assert_eq!(screen.cell((0, 0).into()), Some(&Cell::BLANK));
+        assert_eq!(screen.cell((1, 0).into()), Some(&text));
+        assert_eq!(screen.cell((2, 0).into()), Some(&Cell::BLANK));
     }
 
     #[test]
