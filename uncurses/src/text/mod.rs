@@ -77,7 +77,7 @@ mod surface;
 mod width;
 
 pub use display::{Encode, SurfaceDisplay};
-pub use mode::{WidthMode, WrapMode, grapheme_cells};
+pub use mode::{WidthMode, WidthPolicy, WrapMode, grapheme_cells};
 pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;

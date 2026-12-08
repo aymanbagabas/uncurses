@@ -329,6 +329,12 @@ fn set_grapheme_clusters_toggles_width_mode() {
         screen.set_grapheme_clusters(false);
         assert!(!screen.grapheme_clusters());
         assert_eq!(screen.width_mode(), WidthMode::Wc);
+
+        let policy = crate::text::WidthPolicy::new(WidthMode::Grapheme, true);
+        screen.set_width_policy(policy);
+        assert_eq!(screen.width_policy(), policy);
+        assert!(screen.grapheme_clusters());
+        assert_eq!(screen.str_width("…"), 2);
         screen.flush().unwrap();
     }
     // DEC 2027 is a terminal mode; the screen only records how to measure.

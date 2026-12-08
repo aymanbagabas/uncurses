@@ -707,6 +707,29 @@ impl<W: Write> Screen<W> {
         }
     }
 
+    /// Set the complete text-width policy.
+    ///
+    /// [`WidthMode::Grapheme`] enables
+    /// [`set_grapheme_clusters`](Self::set_grapheme_clusters), and
+    /// [`WidthPolicy::eaw_wide`](crate::text::WidthPolicy::eaw_wide) sets
+    /// [`set_ambiguous_wide`](Self::set_ambiguous_wide). Both setters only
+    /// change state and emit nothing. Read the policy with
+    /// [`TextSurface::width_policy`].
+    ///
+    /// ```
+    /// use uncurses::screen::Screen;
+    /// use uncurses::text::{TextSurface, WidthMode, WidthPolicy};
+    ///
+    /// let mut screen = Screen::new(Vec::new(), (8, 4));
+    /// let policy = WidthPolicy::new(WidthMode::Grapheme, true);
+    /// screen.set_width_policy(policy);
+    /// assert_eq!(screen.width_policy(), policy);
+    /// ```
+    pub fn set_width_policy(&mut self, policy: crate::text::WidthPolicy) {
+        self.set_grapheme_clusters(policy.mode == WidthMode::Grapheme);
+        self.set_ambiguous_wide(policy.eaw_wide);
+    }
+
     /// Enable or disable synchronized-output frame wrapping.
     ///
     /// When enabled, each non-empty [`render`](Self::render) is wrapped in

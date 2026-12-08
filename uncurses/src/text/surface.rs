@@ -24,7 +24,7 @@
 //! }
 //! ```
 
-use super::{Pen, WidthMode, WrapMode, grapheme_cells};
+use super::{Pen, WidthMode, WidthPolicy, WrapMode, grapheme_cells};
 use crate::buffer::SurfaceMut;
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, overruns};
@@ -59,6 +59,14 @@ pub trait TextSurface: SurfaceMut {
     /// as one. The flag is passed to [`char_width`](super::char_width) and
     /// [`grapheme_width`](super::grapheme_width) by all text operations.
     fn eaw_wide(&self) -> bool;
+
+    /// Return the complete text-width policy for this surface.
+    ///
+    /// The policy combines [`width_mode`](Self::width_mode) and
+    /// [`eaw_wide`](Self::eaw_wide).
+    fn width_policy(&self) -> WidthPolicy {
+        WidthPolicy::new(self.width_mode(), self.eaw_wide())
+    }
 
     /// Paint `s` at `pos`, clipped to the surface bounds.
     ///
