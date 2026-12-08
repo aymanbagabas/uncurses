@@ -13,6 +13,8 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use image::ImageDecoder;
+
 use uncurses::{
     buffer::SurfaceMut,
     event::Event,
@@ -38,9 +40,7 @@ const SYMBOL_SETS: [(&str, SymbolSet); 4] = [
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let source = match (args.next(), args.next()) {
-        (Some(path), None) if !path.starts_with('-') => {
-            image::open(path).map_err(io::Error::other)?
-        }
+        (Some(path), None) if !path.starts_with('-') => open(&path)?,
         (None, _) => gradient(),
         _ => {
             return Err(io::Error::new(
@@ -53,6 +53,18 @@ fn main() -> io::Result<()> {
     let result = run(&mut program, &source);
     let finish = program.finish();
     result.and(finish)
+}
+
+/// Decode an image file and apply its EXIF orientation.
+fn open(path: &str) -> io::Result<DynamicImage> {
+    let mut decoder = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(io::Error::other)?;
+    let orientation = decoder.orientation().map_err(io::Error::other)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 fn gradient() -> DynamicImage {
