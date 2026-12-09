@@ -220,9 +220,9 @@ fn paint<W: Write>(
         return screen.render();
     }
     let y = if state.moved { 5 } else { 3 };
-    let label = match state.renderer.protocol() {
-        Protocol::KittyPlaceholders(_) => "Kitty placeholders",
-        Protocol::Symbols => "Symbols",
+    let label = match (state.renderer.protocol(), screen.color_profile()) {
+        (Protocol::KittyPlaceholders(_), Profile::TrueColor) => "Kitty placeholders",
+        (Protocol::KittyPlaceholders(_) | Protocol::Symbols, _) => "Symbols",
         _ => "Other protocol",
     };
     screen.set_str((x, 2), &format!("{label} ({name})"), Style::EMPTY);
@@ -371,7 +371,7 @@ mod tests {
         let probe = uncurses_images::Probe::new(&EnvList::default(), Winsize::default());
         let mut caps = probe.query_capabilities(&mut Vec::new(), false)?;
         let mut screen = Screen::new(Vec::new(), (54, 14));
-        screen.set_color_profile(Profile::TrueColor);
+        screen.set_color_profile(Profile::Ansi256);
         let mut state = State {
             renderer: Renderer::new(&caps),
             image_id: None,
@@ -391,6 +391,15 @@ mod tests {
                 payload: b"OK".to_vec(),
             },
         ));
+        paint(&mut screen, &source, &caps, &mut state)?;
+        assert!(matches!(
+            state.renderer.protocol(),
+            Protocol::KittyPlaceholders(_)
+        ));
+        assert!(!String::from_utf8_lossy(screen.writer()).contains("a=t,"));
+        assert_eq!(label(&screen), "Symbols (upper_lower)");
+
+        screen.set_color_profile(Profile::TrueColor);
         paint(&mut screen, &source, &caps, &mut state)?;
         assert_eq!(label(&screen), "Kitty placeholders (upper_lower)");
         assert!(String::from_utf8_lossy(screen.writer()).contains("a=t,"));
