@@ -114,8 +114,6 @@ pub struct Screen<W: Write> {
     /// Scratch byte buffer that drawing and property methods stage escape
     /// bytes into before [`io::Write::flush`] drains them to the writer.
     out_buf: Vec<u8>,
-    /// Raw commands staged for the end of the next render frame.
-    frame_tail: Vec<u8>,
     /// Managed area width in cells.
     width: u16,
     /// Managed area height in cells.
@@ -178,7 +176,6 @@ impl<W: Write> Screen<W> {
             front_buf: RenderBuffer::new(0, 0),
             renderer,
             out_buf: Vec::with_capacity(4096),
-            frame_tail: Vec::new(),
             width: 0,
             height: 0,
             eaw_wide: false,
@@ -236,16 +233,6 @@ impl<W: Write> Screen<W> {
         Size::new(self.width, self.height)
     }
 
-    /// Stage terminal commands after the cell diff of the next [`Self::render`].
-    ///
-    /// The commands run inside the frame's synchronized-output bracket when
-    /// enabled, even if the cells did not change. [`Write::flush`] alone leaves
-    /// them staged. Use commands that leave the cursor and tracked cell state
-    /// unchanged.
-    pub fn stage_after_diff(&mut self, commands: &[u8]) {
-        self.frame_tail.extend_from_slice(commands);
-    }
-
     /// Diff the staged frame against the tracked terminal, stage the
     /// minimal escape bytes, and flush them to the writer.
     ///
@@ -255,7 +242,7 @@ impl<W: Write> Screen<W> {
     /// bracket as the cell diff, so it lands atomically and without flicker.
     pub fn render(&mut self) -> io::Result<()> {
         let changed = self.renderer.sync_front(&mut self.front_buf);
-        if changed || self.cursor_move_pending() || !self.frame_tail.is_empty() {
+        if changed || self.cursor_move_pending() {
             self.write_frame();
         }
         self.flush()
@@ -870,9 +857,9 @@ impl<W: Write> Screen<W> {
     // --- Render staging internals ---------------------------------------
 
     /// Stage a single rendered frame into [`out_buf`](Self::out_buf):
-    /// synchronized-output begin, the renderer's cell diff, staged commands,
-    /// the optional declarative cursor move, synchronized-output end. Assumes
-    /// the front buffer was synced.
+    /// synchronized-output begin, the renderer's cell diff, the optional
+    /// declarative cursor move, synchronized-output end. Assumes the front
+    /// buffer was synced.
     ///
     /// A visible cursor is hidden around the diff so it doesn't dance across
     /// cells as the renderer repositions it, *unless* synchronized output is
@@ -896,7 +883,6 @@ impl<W: Write> Screen<W> {
         }
 
         self.renderer.render_back(&mut self.out_buf).unwrap();
-        self.out_buf.append(&mut self.frame_tail);
 
         // Apply the declarative resting position (if any) inside the same
         // bracket as the cell diff, so the cursor lands atomically.
