@@ -117,8 +117,8 @@ impl Renderer {
     /// The cell pixel size comes from `options`. Color and text-width settings
     /// come from `screen`. The screen clips cells outside its bounds.
     ///
-    /// Kitty uploads are staged before the placeholder cells. All terminal
-    /// output is committed by [`Screen::render`]. Kitty placeholders need
+    /// Kitty commands are written to the screen output buffer immediately.
+    /// [`Screen::render`] flushes them with the frame. Kitty placeholders need
     /// true-color screen output and at most 297 cells on each axis. A
     /// renderer from [`Renderer::new`] uses symbols for other draws. A
     /// renderer from [`Renderer::with_protocol`] returns an input error.
@@ -184,7 +184,7 @@ impl Renderer {
             return Ok(());
         };
         if let Some((kitty_id, passthrough)) = placement.kitty {
-            screen.stage_after_diff(&passthrough.wrap(&kitty::delete_resource(kitty_id))?);
+            screen.write_all(&passthrough.wrap(&kitty::delete_resource(kitty_id))?)?;
         }
         placement.erase(screen);
         self.placements.remove(&id);
@@ -201,7 +201,7 @@ impl Renderer {
                 commands.extend_from_slice(&passthrough.wrap(&kitty::delete_resource(kitty_id))?);
             }
         }
-        screen.stage_after_diff(&commands);
+        screen.write_all(&commands)?;
         for (_, placement) in self.placements.drain() {
             placement.erase(screen);
         }
@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn drawing_and_deleting_a_placeholder_queues_owned_commands() {
+    fn drawing_and_deleting_a_placeholder_writes_owned_commands() {
         let mut screen = screen();
         let mut renderer = Renderer::new(&capabilities(&[], &[("e", "T"), ("U", "1")]));
         let id = renderer
@@ -485,54 +485,15 @@ mod tests {
 
         renderer.delete(&mut screen, id).unwrap();
         assert_eq!(screen.cell((1, 1).into()), Some(&Cell::BLANK));
-        assert_eq!(command_counts(&mut screen), (0, 1));
-        renderer.delete(&mut screen, id).unwrap();
-        assert_eq!(command_counts(&mut screen), (0, 0));
-    }
-
-    #[test]
-    fn placeholder_deletion_follows_the_cell_diff_inside_the_sync_frame() {
-        let caps = capabilities(&[], &[("U", "1")]);
-        let mut screen = screen();
-        screen.set_synchronized_output(true);
-        let mut renderer = Renderer::new(&caps);
-        let mut replacement = Renderer::new(&caps);
-        let draw = |renderer: &mut Renderer, screen: &mut Screen<Vec<u8>>| {
-            renderer
-                .draw(
-                    screen,
-                    &source(),
-                    (2, 1).into(),
-                    (1, 1),
-                    &ImageOptions::default(),
-                )
-                .unwrap()
-        };
-        let first = draw(&mut renderer, &mut screen);
-        screen.render().unwrap();
-        screen.writer_mut().clear();
-
-        renderer.delete(&mut screen, first).unwrap();
-        draw(&mut renderer, &mut screen);
-        screen.render().unwrap();
+        screen.flush().unwrap();
         let output = String::from_utf8_lossy(screen.writer());
-        let upload = output.find("\x1b_Ga=t,").unwrap();
-        let begin = output.find("\x1b[?2026h").unwrap();
-        let glyph = output.find('\u{10eeee}').unwrap();
-        let delete = output.find("\x1b_Ga=d,").unwrap();
-        let end = output.find("\x1b[?2026l").unwrap();
-        assert!(upload < begin && begin < glyph && glyph < delete && delete < end);
-
-        draw(&mut replacement, &mut screen);
-        screen.render().unwrap();
+        assert_eq!(output.matches("a=t,").count(), 0);
+        assert_eq!(output.matches("a=d,").count(), 1);
         screen.writer_mut().clear();
-        renderer.delete_all(&mut screen).unwrap();
+
+        renderer.delete(&mut screen, id).unwrap();
         screen.flush().unwrap();
         assert!(screen.writer().is_empty());
-        screen.render().unwrap();
-        let output = String::from_utf8_lossy(screen.writer());
-        assert!(output.starts_with("\x1b[?2026h\x1b_Ga=d,"));
-        assert!(output.ends_with("\x1b[?2026l"));
     }
 
     #[test]
