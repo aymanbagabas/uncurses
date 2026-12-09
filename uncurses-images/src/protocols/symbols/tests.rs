@@ -2,7 +2,7 @@ use super::{
     SymbolSet,
     catalog::{self, Glyph},
 };
-use crate::{FilterType, Fit};
+use crate::{FilterType, Fit, Protocol, Renderer};
 use crate::{ImageOptions, image::Source};
 use std::{collections::BTreeSet, io};
 use uncurses::buffer::{Surface, SurfaceMut};
@@ -153,7 +153,8 @@ fn composed_selectors_keep_width_policy_until_rendering() {
 
 #[test]
 fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
-    let image = glyph_image(glyph('\u{2580}'));
+    let pixels = glyph_pixels(glyph('\u{2580}'));
+    let image = Source::from_dynamic(&pixels).unwrap();
     for (mode, eaw_wide) in catalog::POLICIES {
         for profile in [
             Profile::TrueColor,
@@ -173,6 +174,7 @@ fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
                     for dither in [false, true] {
                         let opts = ImageOptions {
                             dither,
+                            symbols: symbols.clone(),
                             ..options()
                         };
                         let saved = opts.clone();
@@ -182,10 +184,9 @@ fn direct_and_screen_symbols_agree_across_policies_profiles_and_odd_sizes() {
                         screen.set_grapheme_clusters(mode == WidthMode::Grapheme);
                         screen.set_color_profile(profile);
                         screen.set_str((width + 1, 0), "!", Style::default());
-                        image
-                            .symbols(size, &opts, symbols.clone(), &screen)
-                            .unwrap()
-                            .draw(&mut screen, (1, 0).into());
+                        Renderer::with_protocol(Protocol::Symbols)
+                            .draw(&mut screen, &pixels, size, (1, 0), &opts)
+                            .unwrap();
                         let direct = image
                             .symbols_with_policy(
                                 size,
@@ -429,18 +430,22 @@ fn dithering_changes_monochrome_symbols_but_preserves_truecolor_and_options() {
 }
 
 fn glyph_image(glyph: &Glyph) -> Source {
-    let pixels = (0..8)
-        .flat_map(|y| {
-            (0..usize::from(glyph.width) * 8).flat_map(move |x| {
-                if glyph.mask[x / 8] & (1 << (y * 8 + x % 8)) != 0 {
-                    [255, 255, 255, 255]
-                } else {
-                    [0, 0, 0, 255]
-                }
-            })
-        })
-        .collect();
-    Source::from_rgba(u32::from(glyph.width) * 8, 8, pixels).unwrap()
+    Source::new(glyph_pixels(glyph)).unwrap()
+}
+
+fn glyph_pixels(glyph: &Glyph) -> image::DynamicImage {
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(
+        u32::from(glyph.width) * 8,
+        8,
+        |x, y| {
+            let value = if glyph.mask[(x / 8) as usize] & (1 << (y * 8 + x % 8)) != 0 {
+                255
+            } else {
+                0
+            };
+            image::Rgba([value, value, value, 255])
+        },
+    ))
 }
 
 fn glyph(character: char) -> &'static Glyph {
