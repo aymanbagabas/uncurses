@@ -1,0 +1,28 @@
+[package]
+name = "uncurses-images"
+description = "Image processing and cell-based terminal images for uncurses"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.90"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["terminal", "image", "kitty", "tui", "ansi"]
+categories = ["command-line-interface", "rendering", "multimedia::images"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["unicode-rs"]
+unicode-rs = ["uncurses/unicode-rs"]
+icu = ["uncurses/icu"]
+
+[dependencies]
+# Version must track workspace.package.version for crates.io publish
+uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }
+image = { version = "0.25.10", default-features = false }
+quantette = { version = "0.6", default-features = false }
+bitflags.workspace = true
+font8x8 = { version = "0.3.1", default-features = false, features = ["unicode"] }

@@ -1,0 +1,28 @@
+//! Cell-based terminal images for uncurses.
+//!
+//! [`Probe`] queries the cell and window sizes. Compose it with the core probe
+//! under one Primary DA terminator, and pass each reply to its
+//! [`Capabilities`] record.
+//!
+//! [`Renderer`] draws and deletes images on one screen. Call
+//! [`Screen::render`](uncurses::screen::Screen::render) to write the frame.
+//! Symbols approximate pixels with text glyphs and colors. Any terminal can
+//! show the result.
+
+mod color;
+mod geometry;
+mod image;
+mod options;
+mod probe;
+mod protocol;
+mod protocols;
+
+pub use ::image::{DynamicImage, ImageFormat, imageops::FilterType};
+pub use options::{Crop, Fit, ImageOptions};
+pub use probe::{Capabilities, Probe};
+pub use protocol::{ImageId, Protocol, Renderer};
+pub use protocols::symbols::SymbolSet;
+
+fn invalid(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, message)
+}
