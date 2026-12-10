@@ -64,9 +64,9 @@ use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
 use uncurses::terminal::{Stdin, Stdout, Terminal, TtyInput, TtyOutput};
 
 #[doc(no_inline)]
-pub use uncurses::program::MouseTracking;
-#[doc(no_inline)]
 pub use uncurses::probe::Probe;
+#[doc(no_inline)]
+pub use uncurses::program::MouseTracking;
 
 /// A copyable terminal output handle.
 #[cfg(unix)]
@@ -121,6 +121,7 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     raw: bool,
     cursor_visible: bool,
     style_seq: SgrSeq,
+    frame: Vec<u8>,
 }
 
 impl UncursesBackend<Stdin, Stdout> {
@@ -164,6 +165,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             raw: false,
             cursor_visible: true,
             style_seq: SgrSeq::new(),
+            frame: Vec::new(),
         })
     }
 
@@ -326,8 +328,12 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         J: Iterator<Item = (u16, u16, &'a Cell)>,
     {
         let Self {
-            writer, style_seq, ..
+            writer,
+            style_seq,
+            frame,
+            ..
         } = self;
+        frame.clear();
         let mut next_position = None;
         let mut previous_ascii = false;
         let mut colors = [Color::Reset; 3];
@@ -335,16 +341,16 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         for (x, y, cell) in content {
             if next_position != Some((usize::from(x), y)) {
                 if previous_ascii && next_position.is_some_and(|(_, row)| row == y) {
-                    cursor::write_cha(writer, x)?;
+                    cursor::push_cha(frame, x);
                 } else {
-                    cursor::write_cup(writer, y, x)?;
+                    cursor::push_cup(frame, y, x);
                 }
             }
             let next_colors = [cell.fg, cell.bg, cell.underline_color];
             if modifiers != cell.modifier || colors != next_colors {
                 write_style_diff(
                     style_seq,
-                    writer,
+                    frame,
                     modifiers,
                     cell.modifier,
                     colors,
@@ -354,15 +360,15 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 colors = next_colors;
             }
             let bytes = cell.symbol().as_bytes();
-            writer.write_all(bytes)?;
+            frame.extend_from_slice(bytes);
             previous_ascii = matches!(bytes, [b' '..=b'~']);
             // Match Crossterm: Ratatui's cell coordinates determine adjacency.
             next_position = Some((usize::from(x) + 1, y));
         }
         if next_position.is_some() {
-            sgr::write_sgr(writer, &[])?;
+            sgr::write_sgr(frame, &[])?;
         }
-        Ok(())
+        writer.write_all(frame)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
