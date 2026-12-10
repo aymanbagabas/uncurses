@@ -21,7 +21,8 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::{MouseTracking, Probe, Program, ProgramOptions};
+use uncurses::probe::Probe;
+use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 

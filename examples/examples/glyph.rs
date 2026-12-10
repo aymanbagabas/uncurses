@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
 use uncurses::event::{Event, GlyphQueryTarget, GlyphReply};
-use uncurses::program::{Probe as CoreProbe, Program};
+use uncurses::probe::Probe as CoreProbe;
+use uncurses::program::Program;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses_glyph::Probe;
 

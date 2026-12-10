@@ -11,10 +11,10 @@
 //! handles them the same way.
 //!
 //! Capability discovery is async by nature, so it fits the same loop.
-//! [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities) sends the queries and
+//! [`Probe::query_capabilities`](uncurses::probe::Probe::query_capabilities) sends the queries and
 //! returns a record.
 //! The loop passes each event to
-//! [`Capabilities::record`](uncurses::program::Capabilities::record), which
+//! [`Capabilities::record`](uncurses::probe::Capabilities::record), which
 //! updates the core results. At the final device attributes reply, the loop
 //! calls [`Program::apply_defaults`] and shows the reported terminal name.
 //! Input and the frame timer keep running while the terminal answers.
@@ -33,7 +33,8 @@ use tokio_stream::StreamExt;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::{Probe, Program};
+use uncurses::probe::Probe;
+use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};

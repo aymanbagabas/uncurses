@@ -806,7 +806,7 @@ impl<W: Write> Screen<W> {
     /// Synchronized output is off by default, and a
     /// [`Program`](crate::program::Program) turns it on only once the
     /// terminal has reported 2026 support, which takes an explicit
-    /// [`Probe::query_capabilities`](crate::program::Probe::query_capabilities)
+    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
     /// and [`apply_defaults`](crate::program::Program::apply_defaults).
     /// An application that never asks never gets scroll optimization,
     /// whatever its terminal supports.

@@ -84,6 +84,7 @@
 //! | Module | What lives there |
 //! | --- | --- |
 //! | [`program`] | The interactive [`Program`](program::Program): session lifecycle, terminal modes, input observation, and access to its screen. |
+//! | [`probe`] | Explicit terminal queries with [`Probe`](probe::Probe) and the [`Capabilities`](probe::Capabilities) record of replies. |
 //! | [`screen`] | The standalone [`Screen`](screen::Screen) diffing renderer, cell grid, and output writer. |
 //! | [`buffer`] | Cell-grid storage ([`Buffer`](buffer::Buffer), [`TextBuffer`](buffer::TextBuffer), [`Window`](buffer::Window)) and the [`Surface`](buffer::Surface) / [`SurfaceMut`](buffer::SurfaceMut) traits every drawable shares. |
 //! | [`text`] | Text shaping, width measurement, the [`TextSurface`](text::TextSurface) painting trait that adds `set_str` to any surface, and the [`Encode`](text::Encode) trait that serializes a surface to escapes. |
@@ -133,6 +134,7 @@ pub mod cell;
 pub mod color;
 pub mod event;
 pub mod layout;
+pub mod probe;
 pub mod program;
 pub mod renderer;
 pub mod screen;

@@ -28,7 +28,7 @@ An installed copy of this skill can be separate from the uncurses checkout.
   `program.screen_mut()`, then call `render()` to diff and flush the frame.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
-  Select queries on `Probe::new(program.env())`.
+  Select queries on `uncurses::probe::Probe::new(program.env())`.
   `probe.query_capabilities(program.screen_mut(), true)?` writes requests and
   returns an application-owned `Capabilities` record. Flush the screen afterward.
 - `program.finish()` consumes the program and restores the terminal. Call it
@@ -315,6 +315,6 @@ revision before reading an example. From an uncurses checkout, run
 - **Program status:** `program_status.rs`
 - **Program resume:** `program_resume.rs`
 
-Use public `program`, `screen`, and `event` APIs. The `renderer`,
+Use public `program`, `probe`, `screen`, and `event` APIs. The `renderer`,
 `event::decode`, and `event::poll` modules are internal. Check the source or
 rustdoc before you choose a method name.

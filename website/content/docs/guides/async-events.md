@@ -130,7 +130,8 @@ use std::io::Write;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use uncurses::event::Event;
-use uncurses::program::{Probe, Program};
+use uncurses::probe::Probe;
+use uncurses::program::Program;
 use uncurses::terminal::{Stdin, Stdout};
 
 async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {

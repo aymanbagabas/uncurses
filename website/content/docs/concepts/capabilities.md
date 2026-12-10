@@ -39,4 +39,4 @@ See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}})
 for the startup procedure. See
 [Custom probes]({{< relref "../guides/custom-probes.md" >}}) for a local probe
 that shares a writer and event loop with the core probe.
-The [API reference](/api/uncurses/program/struct.Capabilities.html) defines each recorded value.
+The [API reference](/api/uncurses/probe/struct.Capabilities.html) defines each recorded value.
