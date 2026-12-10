@@ -318,6 +318,16 @@ impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
     }
 }
 
+impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
+    /// Build sequences in the frame buffer, then write and flush them once.
+    fn write_frame(&mut self, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
+        self.frame.clear();
+        build(&mut self.frame);
+        self.writer.write_all(&self.frame)?;
+        self.writer.flush()
+    }
+}
+
 impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     type Error = io::Error;
 
@@ -352,7 +362,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             next_position = Some((usize::from(x) + 1, y));
         }
         if next_position.is_some() {
-            sgr::write_sgr(frame, &[])?;
+            frame.extend_from_slice(b"\x1b[m");
         }
         writer.write_all(frame)
     }
@@ -379,8 +389,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     /// F3; this method removes that ambiguity event. On timeout it returns the
     /// origin. Read replies to application cursor requests before this call.
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        cursor::write_request_cursor_position(&mut self.writer)?;
-        self.writer.flush()?;
+        self.write_frame(cursor::push_request_cursor_position)?;
         let deadline = Instant::now() + CURSOR_QUERY_TIMEOUT;
         let mut source = self.source.lock().unwrap();
         let mut stash = Vec::new();
@@ -418,8 +427,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
         let position = position.into();
-        cursor::write_cup(&mut self.writer, position.y, position.x)?;
-        self.writer.flush()
+        self.write_frame(|frame| cursor::push_cup(frame, position.y, position.x))
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -427,14 +435,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        match clear_type {
-            ClearType::All => screen::write_ed(&mut self.writer, 2)?,
-            ClearType::AfterCursor => screen::write_ed(&mut self.writer, 0)?,
-            ClearType::BeforeCursor => screen::write_ed(&mut self.writer, 1)?,
-            ClearType::CurrentLine => screen::write_el(&mut self.writer, 2)?,
-            ClearType::UntilNewLine => screen::write_el(&mut self.writer, 0)?,
-        }
-        self.writer.flush()
+        self.write_frame(|frame| match clear_type {
+            ClearType::All => screen::push_ed(frame, 2),
+            ClearType::AfterCursor => screen::push_ed(frame, 0),
+            ClearType::BeforeCursor => screen::push_ed(frame, 1),
+            ClearType::CurrentLine => screen::push_el(frame, 2),
+            ClearType::UntilNewLine => screen::push_el(frame, 0),
+        })
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -455,55 +462,54 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
-        for _ in 0..n {
-            self.writer.write_all(b"\n")?;
-        }
-        self.writer.flush()
+        self.write_frame(|frame| frame.resize(usize::from(n), b'\n'))
     }
 
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
-        cursor::write_save_cursor(&mut self.writer)?;
-        if region.end - region.start == 1 {
-            if region.start == 0 {
-                // DECSTBM needs two rows. Restore the second row after each
-                // scroll so only the first row enters scrollback.
-                screen::write_scroll_region(&mut self.writer, 0, 1)?;
-                for _ in 0..amount {
-                    screen::write_scroll_up(&mut self.writer, 1)?;
-                    screen::write_scroll_down(&mut self.writer, 1)?;
+        self.write_frame(|frame| {
+            cursor::push_save_cursor(frame);
+            if region.end - region.start == 1 {
+                if region.start == 0 {
+                    // DECSTBM needs two rows. Restore the second row after each
+                    // scroll so only the first row enters scrollback.
+                    screen::push_scroll_region(frame, 0, 1);
+                    for _ in 0..amount {
+                        screen::push_scroll_up(frame, 1);
+                        screen::push_scroll_down(frame, 1);
+                    }
+                    screen::push_reset_scroll_region(frame);
+                } else {
+                    cursor::push_cup(frame, region.start, 0);
+                    screen::push_erase_line(frame);
                 }
-                screen::write_reset_scroll_region(&mut self.writer)?;
             } else {
-                cursor::write_cup(&mut self.writer, region.start, 0)?;
-                screen::write_erase_line(&mut self.writer)?;
+                screen::push_scroll_region(frame, region.start, region.end - 1);
+                screen::push_scroll_up(frame, amount);
+                screen::push_reset_scroll_region(frame);
             }
-        } else {
-            screen::write_scroll_region(&mut self.writer, region.start, region.end - 1)?;
-            screen::write_scroll_up(&mut self.writer, amount)?;
-            screen::write_reset_scroll_region(&mut self.writer)?;
-        }
-        cursor::write_restore_cursor(&mut self.writer)?;
-        self.writer.flush()
+            cursor::push_restore_cursor(frame);
+        })
     }
 
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
-        cursor::write_save_cursor(&mut self.writer)?;
-        if region.end - region.start == 1 {
-            cursor::write_cup(&mut self.writer, region.start, 0)?;
-            screen::write_erase_line(&mut self.writer)?;
-        } else {
-            screen::write_scroll_region(&mut self.writer, region.start, region.end - 1)?;
-            screen::write_scroll_down(&mut self.writer, amount)?;
-            screen::write_reset_scroll_region(&mut self.writer)?;
-        }
-        cursor::write_restore_cursor(&mut self.writer)?;
-        self.writer.flush()
+        self.write_frame(|frame| {
+            cursor::push_save_cursor(frame);
+            if region.end - region.start == 1 {
+                cursor::push_cup(frame, region.start, 0);
+                screen::push_erase_line(frame);
+            } else {
+                screen::push_scroll_region(frame, region.start, region.end - 1);
+                screen::push_scroll_down(frame, amount);
+                screen::push_reset_scroll_region(frame);
+            }
+            cursor::push_restore_cursor(frame);
+        })
     }
 }
 
