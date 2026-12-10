@@ -14,60 +14,13 @@
 use std::io::{self, Write};
 
 use super::{AttrFlags, Style, UnderlineStyle};
+use crate::ansi::seq::SmallSeq;
 use crate::color::Color;
 
 /// SGR reset sequence (`ESC [ m`).
 ///
 /// This clears SGR attributes and colors. It does not close OSC 8 hyperlinks.
 pub(crate) const RESET: &[u8] = b"\x1b[m";
-
-/// Fixed-capacity stack byte collector for short escape sequences.
-///
-/// Holds up to `N` bytes inline and ships the whole buffer with one
-/// `write_all`. Used on the per-cell pen-update hot path so each styled
-/// cell costs a single writer dispatch rather than three.
-///
-/// The collector is intentionally dumb: it does *not* know about CSI
-/// introducers, separators, intermediates, or final bytes. Callers
-/// stage every byte themselves (`extend_from_slice(b"\x1b[")` ...
-/// `push(b'm')` ... `flush(w)`).
-pub(super) struct SmallSeq<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> SmallSeq<N> {
-    #[inline]
-    pub(super) const fn new() -> Self {
-        Self {
-            buf: [0; N],
-            len: 0,
-        }
-    }
-
-    #[inline]
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
-    pub(super) fn push(&mut self, b: u8) {
-        self.buf[self.len] = b;
-        self.len += 1;
-    }
-
-    #[inline]
-    pub(super) fn extend_from_slice(&mut self, s: &[u8]) {
-        let end = self.len + s.len();
-        self.buf[self.len..end].copy_from_slice(s);
-        self.len = end;
-    }
-
-    #[inline]
-    pub(super) fn flush<W: Write>(&self, w: &mut W) -> io::Result<()> {
-        w.write_all(&self.buf[..self.len])
-    }
-}
 
 /// SGR-shaped buffer big enough for the worst-case style emission:
 /// `Style::default()` → fully decorated truecolor fg/bg/underline-color
@@ -114,20 +67,7 @@ pub(crate) fn write_style<W: Write>(w: &mut W, style: &Style) -> io::Result<()> 
         return Ok(());
     }
     seq.push(b'm');
-    seq.flush(w)
-}
-
-fn push_u8<const N: usize>(buf: &mut SmallSeq<N>, n: u8) {
-    if n >= 100 {
-        buf.push(b'0' + (n / 100));
-        buf.push(b'0' + ((n / 10) % 10));
-        buf.push(b'0' + (n % 10));
-    } else if n >= 10 {
-        buf.push(b'0' + (n / 10));
-        buf.push(b'0' + (n % 10));
-    } else {
-        buf.push(b'0' + n);
-    }
+    seq.write_to(w)
 }
 
 fn push_attr_params<const N: usize>(buf: &mut SmallSeq<N>, body_start: usize, attrs: AttrFlags) {
@@ -169,21 +109,21 @@ fn push_underline_param<const N: usize>(
 pub(super) fn push_fg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color) {
     if let Some(i) = color.named_index() {
         let code = if i >= 8 { 90 + i - 8 } else { 30 + i };
-        push_u8(buf, code);
+        buf.push_u8(code);
         return;
     }
     match color {
         Color::Indexed(idx) => {
             buf.extend_from_slice(b"38;5;");
-            push_u8(buf, idx);
+            buf.push_u8(idx);
         }
         Color::Rgb(r, g, b) => {
             buf.extend_from_slice(b"38;2;");
-            push_u8(buf, r);
+            buf.push_u8(r);
             buf.push(b';');
-            push_u8(buf, g);
+            buf.push_u8(g);
             buf.push(b';');
-            push_u8(buf, b);
+            buf.push_u8(b);
         }
         // Named colors are handled above via `named_index`.
         _ => {}
@@ -193,21 +133,21 @@ pub(super) fn push_fg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color
 pub(super) fn push_bg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color) {
     if let Some(i) = color.named_index() {
         let code = if i >= 8 { 100 + i - 8 } else { 40 + i };
-        push_u8(buf, code);
+        buf.push_u8(code);
         return;
     }
     match color {
         Color::Indexed(idx) => {
             buf.extend_from_slice(b"48;5;");
-            push_u8(buf, idx);
+            buf.push_u8(idx);
         }
         Color::Rgb(r, g, b) => {
             buf.extend_from_slice(b"48;2;");
-            push_u8(buf, r);
+            buf.push_u8(r);
             buf.push(b';');
-            push_u8(buf, g);
+            buf.push_u8(g);
             buf.push(b';');
-            push_u8(buf, b);
+            buf.push_u8(b);
         }
         // Named colors are handled above via `named_index`.
         _ => {}
@@ -223,20 +163,20 @@ pub(super) fn push_underline_color_params<const N: usize>(buf: &mut SmallSeq<N>,
     match color {
         Color::Indexed(idx) => {
             buf.extend_from_slice(b"58:5:");
-            push_u8(buf, idx);
+            buf.push_u8(idx);
         }
         Color::Rgb(r, g, b) => {
             buf.extend_from_slice(b"58:2::");
-            push_u8(buf, r);
+            buf.push_u8(r);
             buf.push(b':');
-            push_u8(buf, g);
+            buf.push_u8(g);
             buf.push(b':');
-            push_u8(buf, b);
+            buf.push_u8(b);
         }
         // Named colors: emit their `0..=15` palette index in the `58:5:n` form.
         named => {
             buf.extend_from_slice(b"58:5:");
-            push_u8(buf, named.named_index().unwrap_or(0));
+            buf.push_u8(named.named_index().unwrap_or(0));
         }
     }
 }
