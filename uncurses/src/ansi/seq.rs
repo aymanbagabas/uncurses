@@ -20,6 +20,10 @@
 //! assert_eq!(out, b"\x1b[1;31m");
 //! # Ok::<(), std::io::Error>(())
 //! ```
+//!
+//! [`push_u16`] pushes decimal digits onto a `Vec<u8>`. The `push_*` sequence
+//! functions in [`cursor`](super::cursor) and [`screen`](super::screen) use it
+//! to build a frame in one buffer.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -124,5 +128,63 @@ impl<const N: usize> fmt::Debug for SmallSeq<N> {
         f.debug_tuple("SmallSeq")
             .field(&self.as_bytes().escape_ascii().to_string())
             .finish()
+    }
+}
+
+/// Push the decimal digits of `n` onto the end of `buf`.
+///
+/// ```rust
+/// use uncurses::ansi::seq::push_u16;
+///
+/// let mut buf = b"\x1b[".to_vec();
+/// push_u16(&mut buf, 42);
+/// assert_eq!(buf, b"\x1b[42");
+/// ```
+#[inline]
+pub fn push_u16(buf: &mut Vec<u8>, n: u16) {
+    let mut digits = [0u8; 5];
+    let mut start = digits.len();
+    let mut n = n;
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.extend_from_slice(&digits[start..]);
+}
+
+/// Push `CSI <n> <final_byte>` onto `buf`.
+#[inline]
+pub(crate) fn push_csi(buf: &mut Vec<u8>, n: u16, final_byte: u8) {
+    buf.extend_from_slice(b"\x1b[");
+    push_u16(buf, n);
+    buf.push(final_byte);
+}
+
+/// Push `CSI <a> ; <b> <final_byte>` onto `buf`.
+#[inline]
+pub(crate) fn push_csi2(buf: &mut Vec<u8>, a: u16, b: u16, final_byte: u8) {
+    buf.extend_from_slice(b"\x1b[");
+    push_u16(buf, a);
+    buf.push(b';');
+    push_u16(buf, b);
+    buf.push(final_byte);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_u16_matches_display_for_every_value() {
+        let mut buf = Vec::new();
+        for n in 0..=u16::MAX {
+            buf.clear();
+            push_u16(&mut buf, n);
+            assert_eq!(buf, n.to_string().as_bytes());
+        }
     }
 }

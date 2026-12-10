@@ -40,6 +40,24 @@
 //! expecting mode-controlled reports such as bracketed paste, focus events,
 //! in-band resize, or light/dark notifications.
 //!
+//! ## Writers and pushers
+//!
+//! A `write_*` function writes one sequence to any [`std::io::Write`]. The
+//! cursor and screen-editing sequences with numeric parameters also have a
+//! `push_*` form. It appends the same bytes to a `Vec<u8>` and returns
+//! nothing, so a renderer can build a full frame and write it once:
+//!
+//! ```rust
+//! use uncurses::ansi::cursor::push_cup;
+//! use uncurses::ansi::screen::push_el;
+//!
+//! let mut frame = Vec::new();
+//! push_cup(&mut frame, 4, 9);
+//! push_el(&mut frame, 0);
+//! frame.extend_from_slice(b"status");
+//! assert_eq!(frame, b"\x1b[5;10H\x1b[Kstatus");
+//! ```
+//!
 //! ## Example
 //!
 //! ```rust,ignore

@@ -26,6 +26,8 @@
 
 use std::io::{self, Write};
 
+use super::seq::{push_csi, push_csi2};
+
 /// Move the cursor to an absolute position with CUP, `ESC [ <row+1> ; <col+1> H`.
 ///
 /// `row` and `col` are zero-based API coordinates. The writer omits the column when `col == 0` and emits bare `ESC [ H` for the origin.
@@ -36,6 +38,18 @@ pub fn write_cup<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
         write!(w, "\x1b[{}H", row + 1)
     } else {
         write!(w, "\x1b[{};{}H", row + 1, col + 1)
+    }
+}
+
+/// Push the CUP bytes of [`write_cup`] onto the end of `buf`.
+#[inline]
+pub fn push_cup(buf: &mut Vec<u8>, row: u16, col: u16) {
+    if row == 0 && col == 0 {
+        buf.extend_from_slice(b"\x1b[H");
+    } else if col == 0 {
+        push_csi(buf, row + 1, b'H');
+    } else {
+        push_csi2(buf, row + 1, col + 1, b'H');
     }
 }
 
@@ -50,6 +64,16 @@ pub fn write_cuu<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the CUU bytes of [`write_cuu`] onto the end of `buf`.
+#[inline]
+pub fn push_cuu(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[A"),
+        _ => push_csi(buf, n, b'A'),
+    }
+}
+
 /// Move the cursor down `n` rows with CUD.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ B`, and larger counts emit `ESC [ <n> B`.
@@ -58,6 +82,16 @@ pub fn write_cud<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         0 => Ok(()),
         1 => w.write_all(b"\x1b[B"),
         _ => write!(w, "\x1b[{n}B"),
+    }
+}
+
+/// Push the CUD bytes of [`write_cud`] onto the end of `buf`.
+#[inline]
+pub fn push_cud(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[B"),
+        _ => push_csi(buf, n, b'B'),
     }
 }
 
@@ -72,6 +106,16 @@ pub fn write_cuf<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the CUF bytes of [`write_cuf`] onto the end of `buf`.
+#[inline]
+pub fn push_cuf(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[C"),
+        _ => push_csi(buf, n, b'C'),
+    }
+}
+
 /// Move the cursor backward/left `n` columns with CUB.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ D`, and larger counts emit `ESC [ <n> D`.
@@ -80,6 +124,16 @@ pub fn write_cub<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         0 => Ok(()),
         1 => w.write_all(b"\x1b[D"),
         _ => write!(w, "\x1b[{n}D"),
+    }
+}
+
+/// Push the CUB bytes of [`write_cub`] onto the end of `buf`.
+#[inline]
+pub fn push_cub(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[D"),
+        _ => push_csi(buf, n, b'D'),
     }
 }
 
@@ -94,6 +148,16 @@ pub fn write_cha<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
     }
 }
 
+/// Push the CHA bytes of [`write_cha`] onto the end of `buf`.
+#[inline]
+pub fn push_cha(buf: &mut Vec<u8>, col: u16) {
+    if col == 0 {
+        buf.extend_from_slice(b"\x1b[G");
+    } else {
+        push_csi(buf, col + 1, b'G');
+    }
+}
+
 /// Move the cursor to an absolute row with VPA, `ESC [ <row+1> d`.
 ///
 /// `row` is zero-based; `row == 0` emits the shorter `ESC [ d`.
@@ -102,6 +166,16 @@ pub fn write_vpa<W: Write>(w: &mut W, row: u16) -> io::Result<()> {
         w.write_all(b"\x1b[d")
     } else {
         write!(w, "\x1b[{}d", row + 1)
+    }
+}
+
+/// Push the VPA bytes of [`write_vpa`] onto the end of `buf`.
+#[inline]
+pub fn push_vpa(buf: &mut Vec<u8>, row: u16) {
+    if row == 0 {
+        buf.extend_from_slice(b"\x1b[d");
+    } else {
+        push_csi(buf, row + 1, b'd');
     }
 }
 
@@ -179,6 +253,16 @@ pub fn write_hpa<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
     }
 }
 
+/// Push the HPA bytes of [`write_hpa`] onto the end of `buf`.
+#[inline]
+pub fn push_hpa(buf: &mut Vec<u8>, col: u16) {
+    if col == 0 {
+        buf.extend_from_slice(b"\x1b[`");
+    } else {
+        push_csi(buf, col + 1, b'`');
+    }
+}
+
 /// Move horizontally right by `n` columns with HPR, `ESC [ <n> a`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
@@ -209,6 +293,16 @@ pub fn write_cht<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         0 => Ok(()),
         1 => w.write_all(b"\x1b[I"),
         _ => write!(w, "\x1b[{n}I"),
+    }
+}
+
+/// Push the CHT bytes of [`write_cht`] onto the end of `buf`.
+#[inline]
+pub fn push_cht(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[I"),
+        _ => push_csi(buf, n, b'I'),
     }
 }
 
@@ -404,6 +498,16 @@ pub fn write_backtab<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the CBT bytes of [`write_backtab`] onto the end of `buf`.
+#[inline]
+pub fn push_backtab(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => {}
+        1 => buf.extend_from_slice(b"\x1b[Z"),
+        _ => push_csi(buf, n, b'Z'),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +613,40 @@ mod tests {
             write_cursor_style(&mut buf, style).unwrap();
             let want = format!("\x1b[{param} q");
             assert_eq!(String::from_utf8(buf).unwrap(), want, "style {style:?}");
+        }
+    }
+
+    #[test]
+    fn push_matches_write() {
+        type Write1 = fn(&mut Vec<u8>, u16) -> io::Result<()>;
+        type Push1 = fn(&mut Vec<u8>, u16);
+        let one: [(&str, Write1, Push1); 9] = [
+            ("cha", write_cha, push_cha),
+            ("vpa", write_vpa, push_vpa),
+            ("hpa", write_hpa, push_hpa),
+            ("cuu", write_cuu, push_cuu),
+            ("cud", write_cud, push_cud),
+            ("cuf", write_cuf, push_cuf),
+            ("cub", write_cub, push_cub),
+            ("cht", write_cht, push_cht),
+            ("backtab", write_backtab, push_backtab),
+        ];
+        let values = [0, 1, 2, 9, 10, 99, 999, u16::MAX - 1];
+        for (name, write, push) in one {
+            for n in values {
+                let (mut want, mut got) = (Vec::new(), Vec::new());
+                write(&mut want, n).unwrap();
+                push(&mut got, n);
+                assert_eq!(got, want, "{name}({n})");
+            }
+        }
+        for row in values {
+            for col in values {
+                let (mut want, mut got) = (Vec::new(), Vec::new());
+                write_cup(&mut want, row, col).unwrap();
+                push_cup(&mut got, row, col);
+                assert_eq!(got, want, "cup({row}, {col})");
+            }
         }
     }
 }
