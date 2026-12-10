@@ -79,6 +79,7 @@ pub mod program_resume;
 pub mod program_status;
 pub mod progress;
 pub mod screen;
+pub mod seq;
 pub mod sgr;
 pub mod status;
 pub mod strip;

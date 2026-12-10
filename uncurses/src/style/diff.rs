@@ -181,7 +181,7 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
     }
 
     seq.push(b'm');
-    seq.flush(w)?;
+    seq.write_to(w)?;
     Ok(true)
 }
 
