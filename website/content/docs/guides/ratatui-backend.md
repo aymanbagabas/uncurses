@@ -3,11 +3,12 @@ title: "The Ratatui backend"
 weight: 10
 ---
 
-If you already write your UI with [Ratatui](https://docs.rs/ratatui) widgets, you
-do not have to give that up to get uncurses underneath. The `uncurses-ratatui`
-crate is a Ratatui `Backend` that wraps an uncurses `Program`: Ratatui keeps
-writing widgets, the program owns input and terminal modes, and its `Screen`
-diffs the frames and writes only the necessary bytes.
+The `uncurses-ratatui` crate connects [Ratatui](https://docs.rs/ratatui) widgets
+to uncurses input and ANSI helpers. Ratatui compares frames and selects changed
+cells. The backend encodes those cells directly into a buffered writer.
+It owns a `Terminal` for raw mode and a shared `EventSource` for input.
+
+The samples on this page target the current checkout.
 
 ## Install
 
@@ -44,29 +45,29 @@ fn run(_: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
 `try_init` returns an `io::Result`; if you would rather panic on failure, `init`
 gives you the terminal directly. There are `*_with_options` variants when you
-want to pass Ratatui `TerminalOptions` and uncurses `ProgramOptions`.
-`ProgramOptions` is re-exported from `uncurses_ratatui` and defined in
-`uncurses::program`. It selects bracketed paste, mouse input, and legacy keys.
-It also holds adoption preferences for grapheme clusters, in-band resize, and synchronized output.
-A separate `Probe` selects queries. `uncurses_ratatui` re-exports that type.
+want to pass Ratatui `TerminalOptions` and `uncurses_ratatui::BackendOptions`.
+Backend options select bracketed paste, mouse input, and legacy key mappings.
+The backend attempts cleanup on Drop, including after setup errors.
+Use `try_restore()` to receive restoration errors explicitly.
+A separate `Probe` selects queries.
 
 ```rust
 use std::io;
 
 use ratatui::{TerminalOptions, Viewport};
-use uncurses_ratatui::ProgramOptions;
+use uncurses_ratatui::BackendOptions;
 
 fn main() -> io::Result<()> {
-    let program_options = ProgramOptions {
+    let backend_options = BackendOptions {
         bracketed_paste: false,
-        ..ProgramOptions::default()
+        ..BackendOptions::default()
     };
 
     let mut terminal = uncurses_ratatui::try_init_with_options(
         TerminalOptions {
             viewport: Viewport::Fullscreen,
         },
-        program_options,
+        backend_options,
     )?;
 
     uncurses_ratatui::restore(&mut terminal);
@@ -76,9 +77,9 @@ fn main() -> io::Result<()> {
 
 ## Drawing and input
 
-`terminal.draw` is plain Ratatui. Render any widget into the frame; uncurses
-turns the resulting buffer into the smallest possible update. Input comes from
-uncurses through the backend.
+`terminal.draw` uses Ratatui widgets and frame differences.
+The backend tracks adjacent cells, colors, and modifiers within each draw.
+`flush()` flushes the output writer. Input comes from the shared event source.
 
 ```rust
 use uncurses::event::Event;
@@ -105,21 +106,22 @@ fn run(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
 }
 ```
 
-`backend_mut` exposes the same `read_event`, `poll_event`, and `try_read_event`
-you use on a bare `Program`, producing uncurses `Event` values. It also exposes
-the wrapped program as `program()` and `program_mut()`, so renderer access is
-`backend.program_mut().screen_mut()`. Your render layer is Ratatui and your
-input layer is uncurses, each doing what it is best at. Features covered in the
-other guides, including [mouse input]({{< relref "mouse-input.md" >}}),
-[paste]({{< relref "handling-paste.md" >}}), [async events]({{< relref "async-events.md" >}}),
-and [terminal queries]({{< relref "querying-the-terminal.md" >}}), work through the backend.
+`backend_mut` exposes `read_event`, `poll_event`, and `try_read_event`.
+Each method produces uncurses `Event` values.
+`terminal()` exposes the device and its environment.
+`event_source()` shares the decoder for configuration or input handoff.
+Use one input reader at a time.
+
+Use `BackendOptions::mouse` for [mouse input]({{< relref "mouse-input.md" >}}).
+`BackendOptions::bracketed_paste` enables [paste events]({{< relref "handling-paste.md" >}}).
+The backend writes Ratatui colors as specified, including indexed and RGB colors.
 
 {{< callout type="info" >}}
-Select queries on `Probe::new(backend.program().env())`.
-Write the probe through `backend.program_mut().screen_mut()`, then flush once.
+Select queries on `Probe::new(backend.terminal().env())`.
+Write the probe through the backend, then flush once.
 Pass identified replies to `caps.record(&ev)`.
 The application detects DA1 and owns the deadline.
-Apply the core record with `backend.program_mut().apply_defaults(&caps)?`.
+The application owns additional terminal modes and their restoration.
 {{< /callout >}}
 
 ## Cursor reports
@@ -144,18 +146,18 @@ use std::io::Write;
 use uncurses_ratatui::Probe;
 use uncurses::event::Event;
 
-let program = terminal.backend_mut().program_mut();
-let mut probe = Probe::new(program.env());
+let backend = terminal.backend_mut();
+let mut probe = Probe::new(backend.terminal().env());
 probe.terminal_name = true;
-let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-program.screen_mut().flush()?;
+let mut caps = probe.query_capabilities(backend, true)?;
+backend.flush()?;
 let mut keys = Vec::new();
 let deadline = Instant::now() + Duration::from_millis(300);
 'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-    if !program.poll_event(Some(remaining))? {
+    if !backend.poll_event(Some(remaining))? {
         break;
     }
-    while let Some(event) = program.try_read_event()? {
+    while let Some(event) = backend.try_read_event()? {
         caps.record(&event);
         match event {
             Event::PrimaryDeviceAttributes(_) => break 'wait,
@@ -165,9 +167,8 @@ let deadline = Instant::now() + Duration::from_millis(300);
     }
 }
 for event in keys.into_iter().rev() {
-    program.unread_event(event);
+    backend.unread_event(event);
 }
-program.apply_defaults(&caps)?;
 terminal.draw(|frame| frame.render_widget("ready", frame.area()))?;
 ```
 
@@ -205,8 +206,9 @@ loop {
 }
 ```
 
-The stream shares the program's decoder by handle, so you can hold it and still
-call mutable backend methods in the same loop. See the [async events guide]({{<
+The stream shares the backend's decoder by handle, so you can hold it and still
+call mutable backend methods in the same loop. Drop it before session restoration.
+See the [async events guide]({{<
 relref "async-events.md" >}}) for the full pattern.
 
 See the `ratatui_minimal` example for the smallest complete program, and browse

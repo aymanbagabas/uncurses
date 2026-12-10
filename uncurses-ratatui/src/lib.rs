@@ -1,129 +1,1318 @@
-//! Backend integration between the widget library and
-//! [`uncurses::program::Program`].
+//! A Ratatui backend built from uncurses terminal and input helpers.
 //!
-//! ## What this backend is
+//! Ratatui owns the frame buffers, viewport placement, and cell differences.
+//! [`UncursesBackend`] encodes changed Ratatui cells directly with uncurses
+//! ANSI helpers. It tracks cursor adjacency, colors, and modifiers within each
+//! draw call. [`Backend::flush`] flushes the
+//! buffered writer.
 //!
-//! [`UncursesBackend`] implements [`ratatui::backend::Backend`] by wrapping a
-//! single [`Program`](uncurses::program::Program). The program owns the
-//! terminal handle and the input source, and the [`Screen`](uncurses::screen::Screen)
-//! inside it owns the diffing renderer. The backend's job is to adapt
-//! frame drawing, cursor operations, clearing, size queries, and event access
-//! to that one program.
+//! The backend owns a [`Terminal`] for raw mode
+//! and device queries, plus one shared [`EventSource`].
+//! Use [`UncursesBackend::read_event`], [`UncursesBackend::poll_event`], or
+//! [`UncursesBackend::try_read_event`] for synchronous input. The `async`
+//! feature adds [`UncursesBackend::event_stream`] over the same decoder.
 //!
-//! ## Rendering path
+//! ## Setup and restoration
 //!
-//! A frame is rendered into the widget library's buffer first. During
-//! [`Backend::draw`](ratatui::backend::Backend::draw), every visible buffer
-//! cell is converted into an uncurses cell and staged into the screen's
-//! buffer; no I/O happens yet.
-//! [`Backend::flush`](ratatui::backend::Backend::flush) then calls
-//! [`Screen::render`](uncurses::screen::Screen::render), which diffs the
-//! staged frame and writes the minimal escape bytes.
+//! [`try_init`] prepares a fullscreen session over process stdio.
+//! [`try_init_with_options`] accepts Ratatui terminal options and
+//! [`BackendOptions`]. Fullscreen and fixed viewports use the alt screen.
+//! Inline viewports use the main screen.
 //!
-//! ```text
-//! ┌──────────────────────┐
-//! │ widgets render Frame │
-//! └──────────┬───────────┘
-//!            │ ratatui::buffer::Cell values
-//!            ▼
-//! ┌──────────────────────┐
-//! │   UncursesBackend    │
-//! │ draw: Cell → Cell    │
-//! └──────────┬───────────┘
-//!            │ set_cell (stage only)
-//!            ▼
-//! ┌──────────────────────┐
-//! │        Screen        │
-//! │   renderer diff bytes │
-//! └──────────┬───────────┘
-//!            │ flush → Screen::render
-//!            ▼
-//!        terminal
-//! ```
-//!
-//! ## Setup and restore helpers
-//!
-//! Use [`try_init`] / [`init`] for the standard fullscreen session over
-//! process stdio. Use [`try_init_with_options`] / [`init_with_options`] when
-//! you need explicit [`ratatui::TerminalOptions`] or [`ProgramOptions`]. Pair
-//! those helpers with [`try_restore`] or [`restore`] on exit.
-//!
-//! The helpers enter raw mode, apply screen options, hide the cursor, and set
-//! up the requested viewport. They enter the alternate screen for fullscreen
-//! and fixed viewports; inline viewports stay on the main screen so scrollback
-//! around the application is preserved.
-//!
-//! ```rust,ignore
-//! use ratatui::widgets::Paragraph;
-//!
+//! ```no_run
 //! fn main() -> std::io::Result<()> {
 //!     let mut terminal = uncurses_ratatui::try_init()?;
-//!     terminal.draw(|frame| {
-//!         frame.render_widget(Paragraph::new("drawn through uncurses"), frame.area());
-//!     })?;
-//!     uncurses_ratatui::try_restore(&mut terminal)
+//!     let result = (|| {
+//!         terminal.draw(|frame| {
+//!             frame.render_widget("Hello from Ratatui", frame.area());
+//!         })?;
+//!         terminal.backend_mut().read_event()?;
+//!         Ok(())
+//!     })();
+//!     let restore = uncurses_ratatui::try_restore(&mut terminal);
+//!     result.and(restore)
 //! }
 //! ```
 //!
-//! ## Viewports
+//! Constructors leave terminal modes unchanged. For manual setup, call
+//! [`UncursesBackend::init`] and [`UncursesBackend::enter_alt_screen`] as needed.
+//! Explicit restoration reports errors; Drop attempts cleanup and logs errors.
 //!
-//! [`ratatui::Viewport::Fullscreen`] and [`ratatui::Viewport::Fixed`] are
-//! rendered on the alternate screen by the setup helpers. For
-//! [`ratatui::Viewport::Inline`], the backend keeps an inline origin in the
-//! main screen, resizes the screen buffer to the inline height, and translates
-//! absolute frame rows into that buffer before staging cells.
+//! ## Terminal queries
 //!
-//! ## Reading input through the backend
+//! Create a [`Probe`] from `backend.terminal().env()`, then write its queries
+//! through the backend's [`std::io::Write`] implementation. Flush once and pass
+//! replies from the event source to the capability record.
+//! The application owns the deadline and any additional terminal modes.
 //!
-//! The backend owns the same input source as the wrapped program. Synchronous
-//! event loops can call [`UncursesBackend::poll_event`],
-//! [`UncursesBackend::try_read_event`], or [`UncursesBackend::read_event`] on
-//! `terminal.backend_mut()`.
-//!
-//! With the `async` feature, use [`UncursesBackend::event_stream`] when an
-//! asynchronous loop is more convenient. It yields the same events.
-//!
-//! For discovery, create [`Probe::new`](Probe::new) from the program's
-//! environment and select each query. Write probes through the program's
-//! screen, then flush once. Route identified replies to each record.
-//! The application owns the deadline and detects the final DA1 reply.
-//! Apply the core record with [`Program::apply_defaults`](uncurses::program::Program::apply_defaults).
-//! Use queries without cursor measurements before a bounded startup wait:
-//! Ratatui also requests cursor reports during inline setup and resized draws.
-//!
-//! ## Manual setup
-//!
-//! The constructors are inert: they do not enter raw mode, choose a viewport,
-//! enter the alternate screen, or hide the cursor. Use them when you need a
-//! prebuilt [`Program`](uncurses::program::Program), a controlling terminal
-//! instead of stdio, or custom setup ordering.
-//!
-//! ```rust,ignore
-//! use uncurses_ratatui::UncursesBackend;
-//!
-//! fn main() -> std::io::Result<()> {
-//!     let mut backend = UncursesBackend::stdio()?;
-//!     backend.init()?;
-//!     // Build ratatui::Terminal with `backend`, then restore the backend
-//!     // when the session ends.
-//!     Ok(())
-//! }
-//! ```
+//! Ratatui requests cursor reports for inline setup and resized draws.
+//! Read replies to application cursor requests before the next draw.
+//! Select queries without cursor measurements for a bounded startup wait.
 
-#[cfg(all(uncurses_bench, test, unix))]
-mod bench;
+use std::io::{self, BufWriter, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-mod backend;
-mod convert;
-mod init;
+use ratatui::backend::{Backend, ClearType, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::layout::{Position, Size};
+use ratatui::style::{Color, Modifier};
+use ratatui::{TerminalOptions, Viewport};
+use uncurses::ansi::seq::SmallSeq;
+use uncurses::ansi::{cursor, mode::Mode, screen, sgr};
+use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
+use uncurses::terminal::{Stdin, Stdout, Terminal, TtyInput, TtyOutput};
 
-pub use backend::{Output, UncursesBackend};
-pub use convert::{to_uncurses_color, to_uncurses_style};
-pub use init::{
-    DefaultTerminal, init, init_with_options, restore, try_init, try_init_with_options, try_restore,
-};
 #[doc(no_inline)]
-pub use uncurses::program::{MouseTracking, ProgramOptions};
-
+pub use uncurses::program::MouseTracking;
 #[doc(no_inline)]
 pub use uncurses::probe::Probe;
+
+/// A copyable terminal output handle.
+#[cfg(unix)]
+pub trait Output: Write + Copy + std::os::fd::AsFd {}
+#[cfg(unix)]
+impl<T: Write + Copy + std::os::fd::AsFd> Output for T {}
+/// A copyable terminal output handle.
+#[cfg(windows)]
+pub trait Output: Write + Copy + std::os::windows::io::AsHandle {}
+#[cfg(windows)]
+impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
+
+/// Startup settings applied by [`UncursesBackend::init`].
+#[derive(Debug, Clone)]
+pub struct BackendOptions {
+    /// Enable bracketed paste. Defaults to `true`.
+    pub bracketed_paste: bool,
+    /// Enable button and drag reports with SGR encoding, plus these extras.
+    pub mouse: Option<MouseTracking>,
+    /// Select the initial legacy key mappings.
+    pub legacy_keys: DecoderFlags,
+}
+
+impl Default for BackendOptions {
+    fn default() -> Self {
+        Self {
+            bracketed_paste: true,
+            mouse: None,
+            legacy_keys: DecoderFlags::empty(),
+        }
+    }
+}
+
+const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// A Ratatui backend with direct ANSI output and a shared [`EventSource`].
+///
+/// Ratatui selects changed cells. [`Backend::draw`] encodes those cells into
+/// buffered output, and [`Backend::flush`] flushes the writer. Coordinates
+/// remain absolute for fullscreen, fixed, and inline viewports.
+///
+/// Constructors leave terminal modes unchanged. Call [`init`](Self::init) for
+/// raw mode and startup settings, then [`enter_alt_screen`](Self::enter_alt_screen)
+/// if needed. Call [`restore`](Self::restore) to report cleanup errors.
+/// Drop also attempts cleanup for an active session and logs any error.
+pub struct UncursesBackend<I: Input + Copy, O: Output> {
+    terminal: Terminal<I, O>,
+    writer: BufWriter<O>,
+    source: Arc<Mutex<EventSource<I>>>,
+    options: BackendOptions,
+    modes: Vec<Mode>,
+    raw: bool,
+    cursor_visible: bool,
+    style_seq: SgrSeq,
+}
+
+impl UncursesBackend<Stdin, Stdout> {
+    /// Create an inert backend over process standard input and output.
+    ///
+    /// Returns an error if the event source cannot initialize.
+    pub fn stdio() -> io::Result<Self> {
+        Self::new(Terminal::stdio())
+    }
+}
+
+impl UncursesBackend<TtyInput, TtyOutput> {
+    /// Create an inert backend over the controlling terminal.
+    ///
+    /// Returns an error if the terminal cannot open or the event source cannot initialize.
+    pub fn open() -> io::Result<Self> {
+        Self::new(Terminal::open()?)
+    }
+}
+
+impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
+    /// Create an inert backend over `terminal` with default settings.
+    ///
+    /// Returns an error if the event source cannot initialize.
+    pub fn new(terminal: Terminal<I, O>) -> io::Result<Self> {
+        Self::with_options(terminal, BackendOptions::default())
+    }
+
+    /// Create an inert backend with explicit startup settings.
+    ///
+    /// Returns an error if the event source cannot initialize.
+    pub fn with_options(terminal: Terminal<I, O>, options: BackendOptions) -> io::Result<Self> {
+        let source = EventSource::new(terminal.input())?;
+        let writer = BufWriter::new(terminal.output());
+        Ok(Self {
+            terminal,
+            writer,
+            source: Arc::new(Mutex::new(source)),
+            options,
+            modes: Vec::new(),
+            raw: false,
+            cursor_visible: true,
+            style_seq: SgrSeq::new(),
+        })
+    }
+
+    /// Borrow the terminal for environment and device queries.
+    pub fn terminal(&self) -> &Terminal<I, O> {
+        &self.terminal
+    }
+
+    /// Share the input source for decoder configuration or input handoff.
+    ///
+    /// Use one reader at a time. Release its lock before other backend calls.
+    /// Drop streams and finish external reads before setup or restoration.
+    pub fn event_source(&self) -> Arc<Mutex<EventSource<I>>> {
+        Arc::clone(&self.source)
+    }
+
+    /// Poll input for up to `timeout` without removing the next event.
+    ///
+    /// Returns input errors. Panics if the source lock is poisoned.
+    pub fn poll_event(&self, timeout: Option<Duration>) -> io::Result<bool> {
+        self.source.lock().unwrap().poll(timeout)
+    }
+
+    /// Pop a queued event without input I/O.
+    ///
+    /// Panics if the source lock is poisoned.
+    pub fn try_read_event(&mut self) -> io::Result<Option<Event>> {
+        Ok(self.source.lock().unwrap().try_read())
+    }
+
+    /// Read the next event, with a blocking wait if needed.
+    ///
+    /// Returns input errors. Panics if the source lock is poisoned.
+    pub fn read_event(&mut self) -> io::Result<Event> {
+        self.source.lock().unwrap().read()
+    }
+
+    /// Put an event at the front of the input queue.
+    ///
+    /// Panics if the source lock is poisoned.
+    pub fn unread_event(&mut self, event: Event) {
+        self.source.lock().unwrap().unread(event);
+    }
+
+    /// Create an owned stream that shares this backend's decoder.
+    #[cfg(feature = "async")]
+    pub fn event_stream(&self) -> uncurses::event::EventStream<I>
+    where
+        I: 'static,
+    {
+        uncurses::event::EventStream::from_shared(self.event_source())
+    }
+
+    fn enable_mode(&mut self, mode: Mode) -> io::Result<()> {
+        if !self.modes.contains(&mode) {
+            // Record the mode first so cleanup covers partial output failures.
+            self.modes.push(mode);
+            mode.set(&mut self.writer)?;
+        }
+        Ok(())
+    }
+
+    /// Enter raw mode and apply startup settings.
+    ///
+    /// Returns terminal or output errors. Cleanup remains available after errors.
+    pub fn init(&mut self) -> io::Result<()> {
+        if !self.raw {
+            self.terminal.make_raw()?;
+            self.raw = true;
+        }
+        {
+            let mut source = self.source.lock().unwrap();
+            source.set_decoder_flags(self.options.legacy_keys);
+            #[cfg(windows)]
+            source.set_vt_input(uncurses::terminal::has_vt_input(
+                &self.terminal.get_state()?,
+            ));
+        }
+        if self.options.bracketed_paste {
+            self.enable_mode(Mode::BRACKETED_PASTE)?;
+        }
+        if let Some(mouse) = self.options.mouse {
+            self.enable_mode(Mode::MOUSE_NORMAL)?;
+            self.enable_mode(Mode::MOUSE_BUTTON)?;
+            if mouse.contains(MouseTracking::MOTION) {
+                self.enable_mode(Mode::MOUSE_ANY)?;
+            }
+            self.enable_mode(Mode::MOUSE_SGR)?;
+            if mouse.contains(MouseTracking::PIXELS) {
+                self.enable_mode(Mode::MOUSE_SGR_PIXEL)?;
+            }
+        }
+        self.writer.flush()
+    }
+
+    /// Enter the alternate screen and flush output.
+    pub fn enter_alt_screen(&mut self) -> io::Result<()> {
+        self.enable_mode(Mode::ALT_SCREEN_SAVE_CURSOR)?;
+        self.writer.flush()
+    }
+
+    /// Reset session modes and styles, show the cursor, and restore raw mode.
+    ///
+    /// Terminal restoration runs even if output fails. Returns the first error.
+    /// Drop streams and finish external reads before this call.
+    pub fn restore(&mut self) -> io::Result<()> {
+        let output = (|| {
+            for mode in self.modes.iter().rev() {
+                mode.reset(&mut self.writer)?;
+            }
+            sgr::write_sgr(&mut self.writer, &[])?;
+            Mode::CURSOR_VISIBLE.set(&mut self.writer)?;
+            self.writer.flush()?;
+            self.modes.clear();
+            self.cursor_visible = true;
+            Ok(())
+        })();
+        let terminal = self.terminal.restore();
+        if terminal.is_ok() {
+            self.raw = false;
+        }
+        #[cfg(windows)]
+        let terminal = terminal.and_then(|()| {
+            let state = self.terminal.get_state()?;
+            self.source
+                .lock()
+                .unwrap()
+                .set_vt_input(uncurses::terminal::has_vt_input(&state));
+            Ok(())
+        });
+        output.and(terminal)
+    }
+}
+
+impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
+    fn drop(&mut self) {
+        if (self.raw || !self.modes.is_empty() || !self.cursor_visible)
+            && let Err(error) = self.restore()
+        {
+            eprintln!("failed to restore terminal: {error}");
+        }
+    }
+}
+
+impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
+    type Error = io::Error;
+
+    fn draw<'a, J>(&mut self, content: J) -> io::Result<()>
+    where
+        J: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let Self {
+            writer, style_seq, ..
+        } = self;
+        let mut next_position = None;
+        let mut previous_ascii = false;
+        let mut colors = [Color::Reset; 3];
+        let mut modifiers = Modifier::empty();
+        for (x, y, cell) in content {
+            if next_position != Some((usize::from(x), y)) {
+                if previous_ascii && next_position.is_some_and(|(_, row)| row == y) {
+                    cursor::write_cha(writer, x)?;
+                } else {
+                    cursor::write_cup(writer, y, x)?;
+                }
+            }
+            let next_colors = [cell.fg, cell.bg, cell.underline_color];
+            if modifiers != cell.modifier || colors != next_colors {
+                write_style_diff(
+                    style_seq,
+                    writer,
+                    modifiers,
+                    cell.modifier,
+                    colors,
+                    next_colors,
+                )?;
+                modifiers = cell.modifier;
+                colors = next_colors;
+            }
+            let bytes = cell.symbol().as_bytes();
+            writer.write_all(bytes)?;
+            previous_ascii = matches!(bytes, [b' '..=b'~']);
+            // Match Crossterm: Ratatui's cell coordinates determine adjacency.
+            next_position = Some((usize::from(x) + 1, y));
+        }
+        if next_position.is_some() {
+            sgr::write_sgr(writer, &[])?;
+        }
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        if self.cursor_visible {
+            Mode::CURSOR_VISIBLE.reset(&mut self.writer)?;
+            self.cursor_visible = false;
+        }
+        self.writer.flush()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        if !self.cursor_visible {
+            Mode::CURSOR_VISIBLE.set(&mut self.writer)?;
+            self.cursor_visible = true;
+        }
+        self.writer.flush()
+    }
+
+    /// Request a cursor report and wait up to 100 ms.
+    ///
+    /// Unrelated events retain their order. A row-1 report can also decode as
+    /// F3; this method removes that ambiguity event. On timeout it returns the
+    /// origin. Read replies to application cursor requests before this call.
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        cursor::write_request_cursor_position(&mut self.writer)?;
+        self.writer.flush()?;
+        let deadline = Instant::now() + CURSOR_QUERY_TIMEOUT;
+        let mut source = self.source.lock().unwrap();
+        let mut stash = Vec::new();
+        let result = (|| {
+            loop {
+                match source.try_read() {
+                    Some(Event::CursorPosition { position, .. }) => {
+                        if position.y == 0
+                            && position.x <= 15
+                            && matches!(stash.last(), Some(Event::KeyPress(key))
+                                if key.code == KeyCode::F(3) && !key.repeat)
+                        {
+                            stash.pop();
+                        }
+                        return Ok(Position::new(position.x, position.y));
+                    }
+                    Some(event) => stash.push(event),
+                    None => {
+                        let Some(remaining) = deadline.checked_duration_since(Instant::now())
+                        else {
+                            return Ok(Position::ORIGIN);
+                        };
+                        if !source.poll(Some(remaining))? {
+                            return Ok(Position::ORIGIN);
+                        }
+                    }
+                }
+            }
+        })();
+        for event in stash.into_iter().rev() {
+            source.unread(event);
+        }
+        result
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        let position = position.into();
+        cursor::write_cup(&mut self.writer, position.y, position.x)?;
+        self.writer.flush()
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.clear_region(ClearType::All)
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        match clear_type {
+            ClearType::All => screen::write_ed(&mut self.writer, 2)?,
+            ClearType::AfterCursor => screen::write_ed(&mut self.writer, 0)?,
+            ClearType::BeforeCursor => screen::write_ed(&mut self.writer, 1)?,
+            ClearType::CurrentLine => screen::write_el(&mut self.writer, 2)?,
+            ClearType::UntilNewLine => screen::write_el(&mut self.writer, 0)?,
+        }
+        self.writer.flush()
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        let size = self.terminal.get_window_size()?;
+        Ok(Size::new(size.col, size.row))
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        let size = self.terminal.get_window_size()?;
+        Ok(WindowSize {
+            columns_rows: Size::new(size.col, size.row),
+            pixels: Size::new(size.xpixel, size.ypixel),
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        for _ in 0..n {
+            self.writer.write_all(b"\n")?;
+        }
+        self.writer.flush()
+    }
+
+    fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        if region.is_empty() || amount == 0 {
+            return Ok(());
+        }
+        cursor::write_save_cursor(&mut self.writer)?;
+        if region.end - region.start == 1 {
+            if region.start == 0 {
+                // DECSTBM needs two rows. Restore the second row after each
+                // scroll so only the first row enters scrollback.
+                screen::write_scroll_region(&mut self.writer, 0, 1)?;
+                for _ in 0..amount {
+                    screen::write_scroll_up(&mut self.writer, 1)?;
+                    screen::write_scroll_down(&mut self.writer, 1)?;
+                }
+                screen::write_reset_scroll_region(&mut self.writer)?;
+            } else {
+                cursor::write_cup(&mut self.writer, region.start, 0)?;
+                screen::write_erase_line(&mut self.writer)?;
+            }
+        } else {
+            screen::write_scroll_region(&mut self.writer, region.start, region.end - 1)?;
+            screen::write_scroll_up(&mut self.writer, amount)?;
+            screen::write_reset_scroll_region(&mut self.writer)?;
+        }
+        cursor::write_restore_cursor(&mut self.writer)?;
+        self.writer.flush()
+    }
+
+    fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        if region.is_empty() || amount == 0 {
+            return Ok(());
+        }
+        cursor::write_save_cursor(&mut self.writer)?;
+        if region.end - region.start == 1 {
+            cursor::write_cup(&mut self.writer, region.start, 0)?;
+            screen::write_erase_line(&mut self.writer)?;
+        } else {
+            screen::write_scroll_region(&mut self.writer, region.start, region.end - 1)?;
+            screen::write_scroll_down(&mut self.writer, amount)?;
+            screen::write_reset_scroll_region(&mut self.writer)?;
+        }
+        cursor::write_restore_cursor(&mut self.writer)?;
+        self.writer.flush()
+    }
+}
+
+/// A Ratatui terminal over process standard input and output.
+pub type DefaultTerminal = ratatui::Terminal<UncursesBackend<Stdin, Stdout>>;
+
+/// Initialize a fullscreen terminal.
+///
+/// Panics with `failed to initialize terminal` if setup fails.
+pub fn init() -> DefaultTerminal {
+    try_init().expect("failed to initialize terminal")
+}
+
+/// Initialize a fullscreen terminal with default backend settings.
+///
+/// Returns terminal, input, or output errors. Setup failures trigger cleanup.
+pub fn try_init() -> io::Result<DefaultTerminal> {
+    try_init_with_options(
+        TerminalOptions {
+            viewport: Viewport::Fullscreen,
+        },
+        BackendOptions::default(),
+    )
+}
+
+/// Initialize a terminal with explicit viewport and backend settings.
+///
+/// Panics with `failed to initialize terminal` if setup fails.
+pub fn init_with_options(
+    options: TerminalOptions,
+    backend_options: BackendOptions,
+) -> DefaultTerminal {
+    try_init_with_options(options, backend_options).expect("failed to initialize terminal")
+}
+
+/// Enter raw mode, apply startup settings, and hide the cursor.
+///
+/// Fullscreen and fixed viewports enter the alt screen. Inline viewports keep
+/// the main screen. Returns terminal, input, or output errors. The backend
+/// attempts cleanup on any setup failure.
+pub fn try_init_with_options(
+    options: TerminalOptions,
+    backend_options: BackendOptions,
+) -> io::Result<DefaultTerminal> {
+    let mut backend = UncursesBackend::with_options(Terminal::stdio(), backend_options)?;
+    backend.init()?;
+    if !matches!(options.viewport, Viewport::Inline(_)) {
+        backend.enter_alt_screen()?;
+    }
+    ratatui::backend::Backend::hide_cursor(&mut backend)?;
+    ratatui::Terminal::with_options(backend, options)
+}
+
+/// Restore the session and log any error to standard error.
+pub fn restore(terminal: &mut DefaultTerminal) {
+    if let Err(error) = try_restore(terminal) {
+        eprintln!("failed to restore terminal: {error}");
+    }
+}
+
+/// Restore terminal modes, styles, cursor visibility, and raw mode.
+///
+/// Returns output or terminal errors. Raw-mode restoration runs even if output
+/// fails. Drop streams and finish external reads before this call.
+pub fn try_restore(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    terminal.backend_mut().restore()
+}
+
+// At most 11 modifier codes and three RGB colors, plus CSI framing.
+type SgrSeq = SmallSeq<100>;
+
+fn write_style_diff(
+    seq: &mut SgrSeq,
+    writer: &mut impl Write,
+    from: Modifier,
+    to: Modifier,
+    colors: [Color; 3],
+    next_colors: [Color; 3],
+) -> io::Result<()> {
+    seq.clear();
+    seq.extend_from_slice(b"\x1b[");
+    if from != to {
+        for code in modifier_codes(from, to) {
+            push_param(seq, code);
+        }
+    }
+    for (i, parameter) in [38, 48, 58].into_iter().enumerate() {
+        if colors[i] != next_colors[i] {
+            push_color(seq, next_colors[i], parameter);
+        }
+    }
+    if seq.len() == 2 {
+        return Ok(());
+    }
+    seq.push(b'm');
+    seq.write_to(writer)
+}
+
+fn push_param(seq: &mut SgrSeq, value: u8) {
+    if seq.len() > 2 {
+        seq.push(b';');
+    }
+    seq.push_u8(value);
+}
+
+fn push_color(seq: &mut SgrSeq, color: Color, parameter: u8) {
+    let index = match color {
+        Color::Reset => {
+            push_param(seq, parameter + 1);
+            return;
+        }
+        Color::Rgb(r, g, b) => {
+            push_param(seq, parameter);
+            seq.extend_from_slice(b";2;");
+            seq.push_u8(r);
+            push_param(seq, g);
+            push_param(seq, b);
+            return;
+        }
+        Color::Indexed(index) => {
+            push_param(seq, parameter);
+            seq.extend_from_slice(b";5;");
+            seq.push_u8(index);
+            return;
+        }
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+    };
+    if parameter == 58 {
+        push_param(seq, 58);
+        seq.extend_from_slice(b";5;");
+        seq.push_u8(index);
+    } else {
+        let base = if index < 8 {
+            parameter - 8
+        } else {
+            parameter + 52
+        };
+        push_param(seq, base + index % 8);
+    }
+}
+
+fn modifier_codes(from: Modifier, to: Modifier) -> impl Iterator<Item = u8> {
+    const INTENSITY: Modifier = Modifier::BOLD.union(Modifier::DIM);
+    const BLINK: Modifier = Modifier::SLOW_BLINK.union(Modifier::RAPID_BLINK);
+    let mut added = to - from;
+    let removed = from - to;
+    let reset_intensity = removed.intersects(INTENSITY);
+    let reset_blink = removed.intersects(BLINK);
+    if reset_intensity {
+        added |= to & INTENSITY;
+    }
+    if reset_blink {
+        added |= to & BLINK;
+    }
+    [reset_intensity.then_some(22), reset_blink.then_some(25)]
+        .into_iter()
+        .flatten()
+        .chain(
+            [
+                (Modifier::BOLD, 1, 22),
+                (Modifier::DIM, 2, 22),
+                (Modifier::ITALIC, 3, 23),
+                (Modifier::UNDERLINED, 4, 24),
+                (Modifier::SLOW_BLINK, 5, 25),
+                (Modifier::RAPID_BLINK, 6, 25),
+                (Modifier::REVERSED, 7, 27),
+                (Modifier::HIDDEN, 8, 28),
+                (Modifier::CROSSED_OUT, 9, 29),
+            ]
+            .into_iter()
+            .filter_map(move |(flag, set, reset)| {
+                if added.contains(flag) {
+                    Some(set)
+                } else if removed.contains(flag) && !flag.intersects(INTENSITY | BLINK) {
+                    Some(reset)
+                } else {
+                    None
+                }
+            }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_diff_encodes_colors_directly_and_reuses_the_buffer() {
+        let mut seq = SgrSeq::new();
+        let mut bytes = Vec::new();
+        write_style_diff(
+            &mut seq,
+            &mut bytes,
+            Modifier::empty(),
+            Modifier::empty(),
+            [Color::Reset; 3],
+            [Color::White, Color::DarkGray, Color::Reset],
+        )
+        .unwrap();
+        assert_eq!(bytes, b"\x1b[97;100m");
+        bytes.clear();
+        write_style_diff(
+            &mut seq,
+            &mut bytes,
+            Modifier::empty(),
+            Modifier::UNDERLINED,
+            [Color::Reset; 3],
+            [Color::Indexed(12), Color::Rgb(0, 4, 5), Color::Rgb(6, 0, 7)],
+        )
+        .unwrap();
+        assert_eq!(bytes, b"\x1b[4;38;5;12;48;2;0;4;5;58;2;6;0;7m");
+    }
+
+    #[test]
+    fn shared_modifier_resets_reapply_the_remaining_attributes() {
+        let mut seq = SgrSeq::new();
+        let mut bytes = Vec::new();
+        write_style_diff(
+            &mut seq,
+            &mut bytes,
+            Modifier::BOLD | Modifier::DIM | Modifier::RAPID_BLINK,
+            Modifier::DIM | Modifier::SLOW_BLINK,
+            [Color::Reset; 3],
+            [Color::Reset; 3],
+        )
+        .unwrap();
+        assert_eq!(bytes, b"\x1b[22;25;2;5m");
+        bytes.clear();
+        write_style_diff(
+            &mut seq,
+            &mut bytes,
+            Modifier::ITALIC
+                | Modifier::UNDERLINED
+                | Modifier::REVERSED
+                | Modifier::HIDDEN
+                | Modifier::CROSSED_OUT,
+            Modifier::empty(),
+            [Color::Reset; 3],
+            [Color::Reset; 3],
+        )
+        .unwrap();
+        assert_eq!(bytes, b"\x1b[23;24;27;28;29m");
+    }
+
+    #[test]
+    fn style_transition_writes_one_complete_command() {
+        struct StyleWriter(bool);
+
+        impl Write for StyleWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                assert!(!self.0);
+                assert_eq!(
+                    buf,
+                    b"\x1b[1;2;3;4;5;6;7;8;9;38;2;255;10;0;48;2;100;99;9;58;2;254;253;252m"
+                );
+                self.0 = true;
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = StyleWriter(false);
+        write_style_diff(
+            &mut SgrSeq::new(),
+            &mut writer,
+            Modifier::empty(),
+            Modifier::all(),
+            [Color::Reset; 3],
+            [
+                Color::Rgb(255, 10, 0),
+                Color::Rgb(100, 99, 9),
+                Color::Rgb(254, 253, 252),
+            ],
+        )
+        .unwrap();
+        assert!(writer.0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod pty_tests {
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ratatui::backend::{Backend, ClearType};
+    use ratatui::buffer::{Buffer, Cell};
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use uncurses::libc;
+    use uncurses::terminal::{EnvList, Terminal};
+
+    use super::UncursesBackend;
+
+    struct Recorded {
+        tty: &'static File,
+        bytes: Mutex<Vec<u8>>,
+        fail_next: AtomicBool,
+    }
+
+    impl Recorded {
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut self.bytes.lock().unwrap())
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Recorder(&'static Recorded);
+
+    impl Write for Recorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.0.fail_next.swap(false, Ordering::Relaxed) {
+                return Err(io::Error::other("injected write failure"));
+            }
+            self.0.bytes.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl AsFd for Recorder {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.tty.as_fd()
+        }
+    }
+
+    fn pty_slave() -> Option<&'static File> {
+        static PTSNAME: Mutex<()> = Mutex::new(());
+        let _guard = PTSNAME.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            if master < 0 {
+                return None;
+            }
+            if libc::grantpt(master) != 0 || libc::unlockpt(master) != 0 {
+                libc::close(master);
+                return None;
+            }
+            let name = libc::ptsname(master);
+            let slave = if name.is_null() {
+                -1
+            } else {
+                libc::open(name, libc::O_RDWR | libc::O_NOCTTY)
+            };
+            let mut probe: libc::termios = std::mem::zeroed();
+            if slave < 0 || libc::tcgetattr(slave, &mut probe) != 0 {
+                if slave >= 0 {
+                    libc::close(slave);
+                }
+                libc::close(master);
+                return None;
+            }
+            Box::leak(Box::new(File::from_raw_fd(master)));
+            Some(Box::leak(Box::new(File::from_raw_fd(slave))))
+        }
+    }
+
+    fn backend() -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        backend_with_options(super::BackendOptions::default())
+    }
+
+    fn backend_with_options(
+        options: super::BackendOptions,
+    ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        let tty = pty_slave()?;
+        let recorded = Box::leak(Box::new(Recorded {
+            tty,
+            bytes: Mutex::new(Vec::new()),
+            fail_next: AtomicBool::new(false),
+        }));
+        let terminal = Terminal::new(tty, Recorder(recorded), EnvList::new());
+        Some((
+            UncursesBackend::with_options(terminal, options).expect("backend over a PTY"),
+            recorded,
+        ))
+    }
+
+    fn drawn(cells: &[(u16, u16, &Cell)]) -> Option<Vec<u8>> {
+        let (mut backend, out) = backend()?;
+        backend.draw(cells.iter().copied()).unwrap();
+        Backend::flush(&mut backend).unwrap();
+        Some(out.take())
+    }
+
+    #[test]
+    fn empty_updates_write_nothing() {
+        if let Some(bytes) = drawn(&[]) {
+            assert!(bytes.is_empty());
+        }
+    }
+
+    #[test]
+    fn adjacent_cells_share_style_and_sparse_cells_move_absolutely() {
+        let mut cell = Cell::default();
+        cell.set_symbol("x").set_fg(Color::Red);
+        let Some(bytes) = drawn(&[(2, 4, &cell), (3, 4, &cell), (7, 4, &cell), (7, 5, &cell)])
+        else {
+            return;
+        };
+        assert_eq!(bytes, b"\x1b[5;3H\x1b[31mxx\x1b[8Gx\x1b[6;8Hx\x1b[m");
+    }
+
+    #[test]
+    fn unicode_cursor_moves_follow_ratatui_cell_positions() {
+        let area = Rect::new(0, 7, 3, 1);
+        let previous = Buffer::empty(area);
+        for (text, expected) in [
+            ("ｶﾞ!", "\x1b[8Hｶﾞ!\x1b[m"),
+            ("👨‍👩‍👧‍👦!", "\x1b[8H👨‍👩‍👧‍👦\x1b[8;3H!\x1b[m"),
+        ] {
+            let mut current = Buffer::empty(area);
+            current.set_string(0, 7, text, Color::Reset);
+            let Some(bytes) = drawn(&previous.diff(&current)) else {
+                return;
+            };
+            assert_eq!(bytes, expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn gaps_after_control_symbols_use_absolute_moves() {
+        let mut first = Cell::default();
+        first.set_symbol("\n");
+        let second = Cell::default();
+        let Some(bytes) = drawn(&[(0, 7, &first), (3, 7, &second)]) else {
+            return;
+        };
+        assert_eq!(bytes, b"\x1b[8H\n\x1b[8;4H \x1b[m");
+    }
+
+    #[test]
+    fn each_draw_starts_from_the_default_style() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        let mut colored = Cell::default();
+        colored
+            .set_fg(Color::Rgb(1, 2, 3))
+            .set_bg(Color::Indexed(200));
+        colored.underline_color = Color::LightCyan;
+        colored.modifier = ratatui::style::Modifier::BOLD;
+        let plain = Cell::default();
+        for _ in 0..2 {
+            backend
+                .draw([(0, 0, &colored), (1, 0, &plain)].into_iter())
+                .unwrap();
+            Backend::flush(&mut backend).unwrap();
+            assert_eq!(
+                out.take(),
+                b"\x1b[H\x1b[1;38;2;1;2;3;48;5;200;58;5;14m \x1b[22;39;49;59m \x1b[m"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_cursor_visibility_writes_only_changes() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.hide_cursor().unwrap();
+        backend.hide_cursor().unwrap();
+        backend.show_cursor().unwrap();
+        backend.show_cursor().unwrap();
+        assert_eq!(out.take(), b"\x1b[?25l\x1b[?25h");
+    }
+
+    #[test]
+    fn repeated_cursor_visibility_delivers_output_left_by_a_failed_flush() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.hide_cursor().is_err());
+        assert_eq!(out.take(), b"");
+        backend.hide_cursor().unwrap();
+        assert_eq!(out.take(), b"\x1b[?25l");
+    }
+
+    #[test]
+    fn cursor_query_keeps_repeated_f3_and_event_order() {
+        use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+        use uncurses::layout::Position;
+
+        let Some((mut backend, _)) = backend() else {
+            return;
+        };
+        backend.unread_event(Event::CursorPosition {
+            position: Position::new(0, 0),
+            page: 0,
+        });
+        let mut repeat = Key::new(KeyCode::F(3), KeyModifiers::empty());
+        repeat.repeat = true;
+        backend.unread_event(Event::KeyPress(repeat));
+        backend.unread_event(Event::FocusIn);
+        assert_eq!(
+            backend.get_cursor_position().unwrap(),
+            ratatui::layout::Position::new(0, 0)
+        );
+        assert!(matches!(
+            backend.try_read_event().unwrap(),
+            Some(Event::FocusIn)
+        ));
+        assert!(matches!(
+            backend.try_read_event().unwrap(),
+            Some(Event::KeyPress(key)) if key.code == KeyCode::F(3) && key.repeat
+        ));
+    }
+
+    #[test]
+    fn draw_buffers_absolute_cells_and_flush_only_writes_bytes() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        let mut cell = ratatui::buffer::Cell::default();
+        cell.set_symbol("x");
+        backend.draw([(4, 8, &cell)].into_iter()).unwrap();
+        assert!(out.take().is_empty());
+        Backend::flush(&mut backend).unwrap();
+        assert_eq!(out.take(), b"\x1b[9;5Hx\x1b[m");
+        Backend::flush(&mut backend).unwrap();
+        assert!(out.take().is_empty());
+    }
+
+    #[test]
+    fn clear_and_scroll_commands_reach_the_terminal() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        for clear in [
+            ClearType::All,
+            ClearType::AfterCursor,
+            ClearType::BeforeCursor,
+            ClearType::CurrentLine,
+            ClearType::UntilNewLine,
+        ] {
+            backend.clear_region(clear).unwrap();
+        }
+        assert_eq!(out.take(), b"\x1b[2J\x1b[J\x1b[1J\x1b[2K\x1b[K");
+        backend.scroll_region_up(3..8, 2).unwrap();
+        backend.scroll_region_down(3..8, 1).unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b7\x1b[4;8r\x1b[2S\x1b[r\x1b8\x1b7\x1b[4;8r\x1b[T\x1b[r\x1b8"
+        );
+    }
+
+    #[test]
+    fn single_row_scroll_preserves_adjacent_rows() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.scroll_region_up(0..1, 2).unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b7\x1b[1;2r\x1b[S\x1b[T\x1b[S\x1b[T\x1b[r\x1b8"
+        );
+        backend.scroll_region_up(3..4, 1).unwrap();
+        backend.scroll_region_down(0..1, 1).unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b7\x1b[4H\x1b[2K\x1b8\x1b7\x1b[H\x1b[2K\x1b8"
+        );
+    }
+
+    #[test]
+    fn append_lines_reports_output_failure() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.append_lines(2).is_err());
+        Backend::flush(&mut backend).unwrap();
+        assert_eq!(out.take(), b"\n\n");
+    }
+
+    #[test]
+    fn restore_leaves_raw_mode_even_when_output_fails() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        let before = backend.terminal.get_state().unwrap();
+        backend.init().unwrap();
+        let raw = backend.terminal.get_state().unwrap();
+        assert_eq!(raw.input.as_ref().unwrap().c_lflag & libc::ICANON, 0);
+        assert_ne!(before.input.as_ref().unwrap().c_lflag & libc::ICANON, 0);
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.restore().is_err());
+        let restored = backend.terminal.get_state().unwrap();
+        let flags = libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN;
+        assert_eq!(
+            restored.input.unwrap().c_lflag & flags,
+            before.input.unwrap().c_lflag & flags
+        );
+        backend.restore().unwrap();
+    }
+
+    #[test]
+    fn drop_restores_after_setup_failure() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        let before = backend.terminal.get_state().unwrap();
+        let canonical = before.input.unwrap().c_lflag & libc::ICANON;
+        assert_ne!(canonical, 0);
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.init().is_err());
+        assert_eq!(
+            backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON,
+            0
+        );
+        drop(backend);
+        assert_eq!(out.take(), b"\x1b[?2004h\x1b[?2004l\x1b[m\x1b[?25h");
+        let after = Terminal::new(out.tty, out.tty, EnvList::new())
+            .get_state()
+            .unwrap();
+        assert_eq!(after.input.unwrap().c_lflag & libc::ICANON, canonical);
+    }
+
+    #[test]
+    fn startup_options_apply_once_and_preserve_the_saved_terminal_state() {
+        let Some((mut backend, out)) = backend_with_options(super::BackendOptions {
+            bracketed_paste: false,
+            mouse: Some(super::MouseTracking::MOTION | super::MouseTracking::PIXELS),
+            legacy_keys: uncurses::event::DecoderFlags::LF_IS_ENTER,
+        }) else {
+            return;
+        };
+        let before = backend.terminal.get_state().unwrap();
+        let canonical = before.input.unwrap().c_lflag & libc::ICANON;
+        assert_ne!(canonical, 0);
+        backend.init().unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1016h"
+        );
+        assert_eq!(
+            backend.event_source().lock().unwrap().decoder_flags(),
+            uncurses::event::DecoderFlags::LF_IS_ENTER
+        );
+        backend.init().unwrap();
+        assert!(out.take().is_empty());
+        backend.restore().unwrap();
+        assert_eq!(
+            backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON,
+            canonical
+        );
+    }
+}
+
+#[cfg(all(uncurses_bench, test, unix))]
+mod bench {
+    //! Fixed-PTY performance probe for backend frame, cursor, and size
+    //! paths. Run the ignored `backend_performance_probe` test under an 80x24 PTY:
+    //!
+    //! ```sh
+    //! RUSTFLAGS="--cfg uncurses_bench" cargo test -p uncurses-ratatui --release --lib --locked -- --ignored --nocapture backend_performance_probe
+    //! ```
+
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    use ratatui::backend::Backend;
+    use ratatui::buffer::Cell as RtCell;
+    use ratatui::layout::Position;
+    use uncurses::terminal::{EnvList, Terminal};
+
+    use super::UncursesBackend;
+
+    static TTY: OnceLock<File> = OnceLock::new();
+
+    #[derive(Clone, Copy)]
+    struct OutputSink(&'static File);
+
+    impl Write for OutputSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl AsFd for OutputSink {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    type TestBackend = UncursesBackend<&'static File, OutputSink>;
+
+    fn create_backend() -> TestBackend {
+        let tty = TTY.get_or_init(|| File::open("/dev/tty").expect("open benchmark PTY"));
+        let terminal = Terminal::new(tty, OutputSink(tty), EnvList::new());
+        UncursesBackend::new(terminal).expect("initialize benchmark backend")
+    }
+
+    fn cells(backend: &TestBackend, symbol: &str) -> Vec<RtCell> {
+        let size = backend.size().unwrap();
+        let mut cells = vec![RtCell::default(); usize::from(size.width) * usize::from(size.height)];
+        for cell in &mut cells {
+            cell.set_symbol(symbol);
+        }
+        cells
+    }
+
+    fn draw_frame(backend: &mut TestBackend, cells: &[RtCell]) {
+        std::hint::black_box(backend.size().unwrap());
+        let width = backend.size().unwrap().width;
+        let content = cells.iter().enumerate().map(|(i, cell)| {
+            (
+                (i % usize::from(width)) as u16,
+                (i / usize::from(width)) as u16,
+                cell,
+            )
+        });
+        backend.draw(content).unwrap();
+        Backend::flush(backend).unwrap();
+    }
+
+    fn measure(name: &str, iterations: u32, mut operation: impl FnMut()) {
+        const SAMPLES: usize = 101;
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for _ in 0..SAMPLES {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                operation();
+            }
+            samples.push(start.elapsed() / iterations);
+        }
+        samples.sort_unstable();
+        println!("{name}: p50={:?}, p90={:?}", samples[50], samples[90]);
+    }
+
+    #[test]
+    #[ignore = "requires a fixed pseudo-terminal"]
+    fn backend_performance_probe() {
+        let mut backend = create_backend();
+        let first = cells(&backend, "a");
+        let second = cells(&backend, "b");
+        draw_frame(&mut backend, &first);
+        let mut draw_first = false;
+        measure("full_frame_changes", 10, || {
+            draw_frame(&mut backend, if draw_first { &first } else { &second });
+            draw_first = !draw_first;
+        });
+
+        let mut backend = create_backend();
+        let first = RtCell::default();
+        let mut second = RtCell::default();
+        second.set_symbol("x");
+        let size = backend.size().unwrap();
+        let pos = Position::new(size.width / 2, size.height / 2);
+        let initial = cells(&backend, " ");
+        draw_frame(&mut backend, &initial);
+        let mut draw_first = false;
+        measure("one_cell_changes", 100, || {
+            std::hint::black_box(backend.size().unwrap());
+            let cell = if draw_first { &first } else { &second };
+            backend.draw(std::iter::once((pos.x, pos.y, cell))).unwrap();
+            Backend::flush(&mut backend).unwrap();
+            draw_first = !draw_first;
+        });
+
+        let mut backend = create_backend();
+        measure("empty_frame", 100, || {
+            std::hint::black_box(backend.size().unwrap());
+            backend.draw(std::iter::empty()).unwrap();
+            Backend::flush(&mut backend).unwrap();
+        });
+
+        let mut backend = create_backend();
+        backend.show_cursor().unwrap();
+        measure("repeated_cursor_visibility", 100, || {
+            backend.show_cursor().unwrap();
+        });
+    }
+}

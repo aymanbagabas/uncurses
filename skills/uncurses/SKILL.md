@@ -240,11 +240,16 @@ See `examples/examples/async_screen.rs` for an event loop with a frame timer.
 
 ## ratatui
 
-`uncurses-ratatui::UncursesBackend` wraps a `Program`. Access it through
-`program()` / `program_mut()`. Sync backend reads and the async backend stream
-yield the same events. Start explicit discovery with
-`probe.query_capabilities(backend.program_mut().screen_mut(), true)?` after you build the
-terminal, then flush the screen. Ratatui asks for the cursor position during inline setup and on a
+`uncurses-ratatui::UncursesBackend` owns a terminal and a shared `EventSource`.
+Ratatui selects changed cells, and the backend encodes them with uncurses ANSI helpers.
+Use `BackendOptions` for bracketed paste, mouse input, and legacy key mappings.
+Access the device through `terminal()` and the decoder through `event_source()`.
+Sync backend reads and the async backend stream yield the same events.
+Create a probe with `Probe::new(backend.terminal().env())`.
+Start discovery with `probe.query_capabilities(backend, true)?` after you build the
+terminal, then flush the backend with `std::io::Write::flush`.
+The application owns additional terminal modes and their restoration.
+Ratatui asks for the cursor position during inline setup and on a
 resized draw. The backend sends the request, waits up to 100 ms for the first
 cursor report, drops the F3 key that a row-1 report also spells, and puts the
 other events back for your loop. Use capability queries without cursor measurements
