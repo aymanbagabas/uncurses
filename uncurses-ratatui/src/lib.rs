@@ -120,7 +120,6 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     modes: Vec<Mode>,
     raw: bool,
     cursor_visible: bool,
-    style_seq: SgrSeq,
     frame: Vec<u8>,
 }
 
@@ -164,7 +163,6 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             modes: Vec::new(),
             raw: false,
             cursor_visible: true,
-            style_seq: SgrSeq::new(),
             frame: Vec::new(),
         })
     }
@@ -327,12 +325,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     where
         J: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        let Self {
-            writer,
-            style_seq,
-            frame,
-            ..
-        } = self;
+        let Self { writer, frame, .. } = self;
         frame.clear();
         let mut next_position = None;
         let mut previous_ascii = false;
@@ -348,14 +341,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             }
             let next_colors = [cell.fg, cell.bg, cell.underline_color];
             if modifiers != cell.modifier || colors != next_colors {
-                write_style_diff(
-                    style_seq,
-                    frame,
-                    modifiers,
-                    cell.modifier,
-                    colors,
-                    next_colors,
-                )?;
+                push_style_diff(frame, modifiers, cell.modifier, colors, next_colors);
                 modifiers = cell.modifier;
                 colors = next_colors;
             }
@@ -587,43 +573,46 @@ pub fn try_restore(terminal: &mut DefaultTerminal) -> io::Result<()> {
 }
 
 // At most 11 modifier codes and three RGB colors, plus CSI framing.
-type SgrSeq = SmallSeq<100>;
+const SGR_CAPACITY: usize = 100;
 
-fn write_style_diff(
-    seq: &mut SgrSeq,
-    writer: &mut impl Write,
+/// Append the SGR command for a style transition to `buf`.
+///
+/// The command stages in a stack buffer, whose fixed capacity keeps the digit
+/// pushes free of `Vec` growth checks, and reaches `buf` in one copy.
+fn push_style_diff(
+    buf: &mut Vec<u8>,
     from: Modifier,
     to: Modifier,
     colors: [Color; 3],
     next_colors: [Color; 3],
-) -> io::Result<()> {
-    seq.clear();
+) {
+    let mut seq = SmallSeq::<SGR_CAPACITY>::new();
     seq.extend_from_slice(b"\x1b[");
     if from != to {
         for code in modifier_codes(from, to) {
-            push_param(seq, code);
+            push_param(&mut seq, code);
         }
     }
     for (i, parameter) in [38, 48, 58].into_iter().enumerate() {
         if colors[i] != next_colors[i] {
-            push_color(seq, next_colors[i], parameter);
+            push_color(&mut seq, next_colors[i], parameter);
         }
     }
     if seq.len() == 2 {
-        return Ok(());
+        return;
     }
     seq.push(b'm');
-    seq.write_to(writer)
+    buf.extend_from_slice(seq.as_bytes());
 }
 
-fn push_param(seq: &mut SgrSeq, value: u8) {
+fn push_param(seq: &mut SmallSeq<SGR_CAPACITY>, value: u8) {
     if seq.len() > 2 {
         seq.push(b';');
     }
     seq.push_u8(value);
 }
 
-fn push_color(seq: &mut SgrSeq, color: Color, parameter: u8) {
+fn push_color(seq: &mut SmallSeq<SGR_CAPACITY>, color: Color, parameter: u8) {
     let index = match color {
         Color::Reset => {
             push_param(seq, parameter + 1);
@@ -720,49 +709,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn style_diff_encodes_colors_directly_and_reuses_the_buffer() {
-        let mut seq = SgrSeq::new();
-        let mut bytes = Vec::new();
-        write_style_diff(
-            &mut seq,
+    fn style_diff_appends_one_command() {
+        let mut bytes = b"x".to_vec();
+        push_style_diff(
             &mut bytes,
             Modifier::empty(),
             Modifier::empty(),
             [Color::Reset; 3],
             [Color::White, Color::DarkGray, Color::Reset],
-        )
-        .unwrap();
-        assert_eq!(bytes, b"\x1b[97;100m");
+        );
+        assert_eq!(bytes, b"x\x1b[97;100m");
         bytes.clear();
-        write_style_diff(
-            &mut seq,
+        push_style_diff(
             &mut bytes,
             Modifier::empty(),
             Modifier::UNDERLINED,
             [Color::Reset; 3],
             [Color::Indexed(12), Color::Rgb(0, 4, 5), Color::Rgb(6, 0, 7)],
-        )
-        .unwrap();
+        );
         assert_eq!(bytes, b"\x1b[4;38;5;12;48;2;0;4;5;58;2;6;0;7m");
+        bytes.clear();
+        push_style_diff(
+            &mut bytes,
+            Modifier::empty(),
+            Modifier::all(),
+            [Color::Reset; 3],
+            [
+                Color::Rgb(255, 10, 0),
+                Color::Rgb(100, 99, 9),
+                Color::Rgb(254, 253, 252),
+            ],
+        );
+        assert_eq!(
+            bytes,
+            b"\x1b[1;2;3;4;5;6;7;8;9;38;2;255;10;0;48;2;100;99;9;58;2;254;253;252m"
+        );
+    }
+
+    #[test]
+    fn unchanged_style_appends_nothing() {
+        let mut bytes = b"x".to_vec();
+        push_style_diff(
+            &mut bytes,
+            Modifier::BOLD,
+            Modifier::BOLD,
+            [Color::Red; 3],
+            [Color::Red; 3],
+        );
+        assert_eq!(bytes, b"x");
     }
 
     #[test]
     fn shared_modifier_resets_reapply_the_remaining_attributes() {
-        let mut seq = SgrSeq::new();
         let mut bytes = Vec::new();
-        write_style_diff(
-            &mut seq,
+        push_style_diff(
             &mut bytes,
             Modifier::BOLD | Modifier::DIM | Modifier::RAPID_BLINK,
             Modifier::DIM | Modifier::SLOW_BLINK,
             [Color::Reset; 3],
             [Color::Reset; 3],
-        )
-        .unwrap();
+        );
         assert_eq!(bytes, b"\x1b[22;25;2;5m");
         bytes.clear();
-        write_style_diff(
-            &mut seq,
+        push_style_diff(
             &mut bytes,
             Modifier::ITALIC
                 | Modifier::UNDERLINED
@@ -772,46 +781,8 @@ mod tests {
             Modifier::empty(),
             [Color::Reset; 3],
             [Color::Reset; 3],
-        )
-        .unwrap();
+        );
         assert_eq!(bytes, b"\x1b[23;24;27;28;29m");
-    }
-
-    #[test]
-    fn style_transition_writes_one_complete_command() {
-        struct StyleWriter(bool);
-
-        impl Write for StyleWriter {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                assert!(!self.0);
-                assert_eq!(
-                    buf,
-                    b"\x1b[1;2;3;4;5;6;7;8;9;38;2;255;10;0;48;2;100;99;9;58;2;254;253;252m"
-                );
-                self.0 = true;
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut writer = StyleWriter(false);
-        write_style_diff(
-            &mut SgrSeq::new(),
-            &mut writer,
-            Modifier::empty(),
-            Modifier::all(),
-            [Color::Reset; 3],
-            [
-                Color::Rgb(255, 10, 0),
-                Color::Rgb(100, 99, 9),
-                Color::Rgb(254, 253, 252),
-            ],
-        )
-        .unwrap();
-        assert!(writer.0);
     }
 }
 
