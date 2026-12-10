@@ -129,7 +129,8 @@ impl Renderer {
                 || self.last_width == 0
                 || super::not_local(self.last_width, from, to));
         if force_cup {
-            return cursor::write_cup(out, to.y, to.x);
+            cursor::push_cup(out, to.y, to.x);
+            return Ok(());
         }
 
         let mut best = self.plan_move(from, to, overwrite_line);
@@ -146,7 +147,10 @@ impl Renderer {
         }
 
         match best {
-            Winner::Cup { .. } => cursor::write_cup(out, to.y, to.x),
+            Winner::Cup { .. } => {
+                cursor::push_cup(out, to.y, to.x);
+                Ok(())
+            }
             Winner::Relative { prefix, plan, .. } => {
                 prefix.emit(out)?;
                 self.emit_relative_plan(out, &plan, overwrite_line)

@@ -534,7 +534,7 @@ impl Renderer {
                     self.clear_to_end(out, cur_slice, blank, width, false)?;
                 } else {
                     self.update_pen(out, Some(blank))?;
-                    ansi::screen::write_dch(out, dch_count as u16)?;
+                    ansi::screen::push_dch(out, dch_count as u16);
                 }
             }
         }

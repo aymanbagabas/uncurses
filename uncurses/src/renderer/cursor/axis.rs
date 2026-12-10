@@ -180,9 +180,18 @@ impl Renderer {
     pub(super) fn emit_vertical(&self, out: &mut Vec<u8>, shape: VerticalShape) -> io::Result<()> {
         match shape {
             VerticalShape::None => Ok(()),
-            VerticalShape::Vpa { ty } => cursor::write_vpa(out, ty),
-            VerticalShape::Cud { n } => cursor::write_cud(out, n),
-            VerticalShape::Cuu { n } => cursor::write_cuu(out, n),
+            VerticalShape::Vpa { ty } => {
+                cursor::push_vpa(out, ty);
+                Ok(())
+            }
+            VerticalShape::Cud { n } => {
+                cursor::push_cud(out, n);
+                Ok(())
+            }
+            VerticalShape::Cuu { n } => {
+                cursor::push_cuu(out, n);
+                Ok(())
+            }
             VerticalShape::Ri => cursor::write_reverse_index(out),
             VerticalShape::Lf { n } => {
                 for _ in 0..n {
@@ -347,8 +356,14 @@ impl Renderer {
     ) -> io::Result<()> {
         match shape {
             HorizontalShape::None => Ok(()),
-            HorizontalShape::Hpa { tx } => cursor::write_hpa(out, tx),
-            HorizontalShape::Cha { tx } => cursor::write_cha(out, tx),
+            HorizontalShape::Hpa { tx } => {
+                cursor::push_hpa(out, tx);
+                Ok(())
+            }
+            HorizontalShape::Cha { tx } => {
+                cursor::push_cha(out, tx);
+                Ok(())
+            }
             HorizontalShape::Forward(kind) => self.emit_forward(out, kind, overwrite_line),
             HorizontalShape::TabsThen { count, residual } => {
                 for _ in 0..count {
@@ -357,10 +372,13 @@ impl Renderer {
                 self.emit_forward(out, residual, overwrite_line)
             }
             HorizontalShape::ChtThen { count, residual } => {
-                cursor::write_cht(out, count)?;
+                cursor::push_cht(out, count);
                 self.emit_forward(out, residual, overwrite_line)
             }
-            HorizontalShape::Cub { n } => cursor::write_cub(out, n),
+            HorizontalShape::Cub { n } => {
+                cursor::push_cub(out, n);
+                Ok(())
+            }
             HorizontalShape::Bs { n } => {
                 for _ in 0..n {
                     out.write_all(b"\x08")?;
@@ -368,9 +386,9 @@ impl Renderer {
                 Ok(())
             }
             HorizontalShape::CbtThen { count, residual_n } => {
-                cursor::write_backtab(out, count)?;
+                cursor::push_backtab(out, count);
                 if residual_n > 0 {
-                    cursor::write_cub(out, residual_n)?;
+                    cursor::push_cub(out, residual_n);
                 }
                 Ok(())
             }
@@ -458,7 +476,10 @@ impl Renderer {
     ) -> io::Result<()> {
         match kind {
             ForwardKind::None => Ok(()),
-            ForwardKind::Cuf { n } => cursor::write_cuf(out, n),
+            ForwardKind::Cuf { n } => {
+                cursor::push_cuf(out, n);
+                Ok(())
+            }
             ForwardKind::Overwrite { fx, tx } => {
                 let line = overwrite_line
                     .expect("overwrite chosen without overwrite_line — planner contract bug");
@@ -479,7 +500,8 @@ impl Renderer {
                     // Release-build belt: refuse to silently emit
                     // nothing. Fall back to CUF so the cursor still
                     // lands at the intended column.
-                    return cursor::write_cuf(out, tx - fx);
+                    cursor::push_cuf(out, tx - fx);
+                    return Ok(());
                 }
                 out.write_all(&tmp)
             }

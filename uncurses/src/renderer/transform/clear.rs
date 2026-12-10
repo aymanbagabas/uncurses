@@ -102,7 +102,7 @@ impl Renderer {
     /// `cur_buf` to the resulting blank state. The active pen's bg is
     /// what BCE leaves on every cell.
     pub(crate) fn clear_screen(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        ansi_cursor::write_cup(out, 0, 0)?;
+        ansi_cursor::push_cup(out, 0, 0);
         ansi::screen::write_erase_screen(out)?;
         self.cur.set_pos(Position { y: 0, x: 0 });
         self.cur.at_phantom = false;

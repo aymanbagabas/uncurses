@@ -152,7 +152,7 @@ impl Renderer {
             if self.emit_range(out, buf, line, from, stop - 1, true)? {
                 // ECH clears the trailing blanks but leaves the cursor
                 // before them. Cross their length without naming a column.
-                ansi::cursor::write_cuf(out, stop as u16 - self.cur.pos().x)?;
+                ansi::cursor::push_cuf(out, stop as u16 - self.cur.pos().x);
             }
             ansi::mode::Mode::AUTO_WRAP.set(out)?;
 

@@ -191,12 +191,12 @@ impl Renderer {
                 && can_clear_with(cell0, self.opts.contains(Optimizations::BCE))
             {
                 self.update_pen(out, Some(cell0))?;
-                ansi::screen::write_ech(out, count)?;
+                ansi::screen::push_ech(out, count);
                 if j > last {
                     return Ok(true);
                 }
                 if sequential {
-                    ansi::cursor::write_cuf(out, count)?;
+                    ansi::cursor::push_cuf(out, count);
                     self.cur.x = Some(self.cur.pos().x.saturating_add(count));
                 } else {
                     self.move_to(
@@ -232,7 +232,7 @@ impl Renderer {
                 rep_count -= 1;
 
                 if rep_count > 0 {
-                    ansi::screen::write_rep(out, rep_count)?;
+                    ansi::screen::push_rep(out, rep_count);
                     self.cur.x = Some(
                         self.cur
                             .pos()
@@ -441,7 +441,7 @@ impl Renderer {
         };
         let use_ich = self.opts.contains(Optimizations::ICH);
         if use_ich {
-            ansi::screen::write_ich(out, count as u16)?;
+            ansi::screen::push_ich(out, count as u16);
         } else {
             ansi::mode::write_set_mode(out, &[ansi::mode::Mode::INSERT])?;
         }
