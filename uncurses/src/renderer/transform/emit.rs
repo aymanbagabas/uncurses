@@ -190,7 +190,7 @@ impl Renderer {
                 && (count as usize) > ech_b + move_b
                 && can_clear_with(cell0, self.opts.contains(Optimizations::BCE))
             {
-                self.update_pen(out, Some(cell0))?;
+                self.update_pen(out, Some(cell0));
                 ansi::screen::push_ech(out, count);
                 if j > last {
                     return Ok(true);
@@ -221,7 +221,7 @@ impl Renderer {
                     rep_count -= 1;
                 }
 
-                self.update_pen(out, Some(cell0))?;
+                self.update_pen(out, Some(cell0));
                 self.put_glyph_bytes(
                     out,
                     cell0.content().as_bytes(),
@@ -261,7 +261,7 @@ impl Renderer {
                 // glyph bytes. Equal-run detection already excluded
                 // continuation cells, so cell0 is always a printable
                 // primary cell here.
-                self.update_pen(out, Some(cell0))?;
+                self.update_pen(out, Some(cell0));
                 for _ in 0..count {
                     self.put_glyph_bytes(
                         out,
@@ -289,7 +289,7 @@ impl Renderer {
         if cell.is_continuation() {
             return Ok(());
         }
-        self.update_pen(out, Some(cell))?;
+        self.update_pen(out, Some(cell));
         self.put_glyph_bytes(
             out,
             cell.draw_bytes(),
@@ -451,7 +451,7 @@ impl Renderer {
             match line.get(i) {
                 Some(cell) if cell.is_continuation() => continue,
                 Some(cell) => {
-                    self.update_pen(out, Some(cell))?;
+                    self.update_pen(out, Some(cell));
                     self.put_glyph_bytes(
                         out,
                         cell.draw_bytes(),
@@ -465,7 +465,7 @@ impl Renderer {
                     // with a reset pen for the missing indices so the
                     // inserted region remains a uniform count slots
                     // regardless of the slice length.
-                    self.reset_pen(out)?;
+                    self.reset_pen(out);
                     self.put_glyph_bytes(out, b" ", 1, surface_width, surface_height)?;
                 }
             }

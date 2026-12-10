@@ -46,7 +46,7 @@ impl Renderer {
         let inline_partial_clear =
             resized && !self.fullscreen && width == prev_width && height < prev_height;
         if inline_partial_clear && !self.force_clear {
-            self.reset_pen(out)?;
+            self.reset_pen(out);
             // Use the previous geometry while the first removed row fits.
             let current = self.cur_buf.take().unwrap();
             let result = self.move_to_keeping_pen(out, &current, height, 0);

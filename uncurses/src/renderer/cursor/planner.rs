@@ -142,7 +142,7 @@ impl Renderer {
         // active pen, so it has to be judged against the pen that will
         // actually be in effect when the bytes land.
         if pen == PenPolicy::ResetBeforeScroll && self.lf_would_bleed_background(&best) {
-            self.reset_pen(out)?;
+            self.reset_pen(out);
             best = self.plan_move(from, to, overwrite_line);
         }
 

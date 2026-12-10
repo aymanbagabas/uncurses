@@ -160,7 +160,7 @@ impl Renderer {
             // these cells carry their own style and links past it. Close
             // them here, or the style of whatever the walk happened to
             // end on rides out with the frame and paints what follows.
-            self.reset_pen(out)?;
+            self.reset_pen(out);
         }
 
         // The walk ended where the terminal put the last cell, which is a
@@ -204,7 +204,7 @@ impl Renderer {
         // right edge an erase cannot reproduce is written out in full.
         let mut last = width - 1;
         if can_clear_with(blank, bce) {
-            self.update_pen(out, Some(blank))?;
+            self.update_pen(out, Some(blank));
             ansi::screen::write_erase_to_eol(out)?;
             while last > from && &new_line[last] == blank {
                 last -= 1;

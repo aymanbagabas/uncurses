@@ -31,7 +31,7 @@ impl Renderer {
         // through update_pen rather than emitting a raw SGR reset means
         // we skip the bytes entirely when the pen is already default,
         // and we correctly emit an OSC 8 close when a link is open.
-        self.update_pen(out, None)?;
+        self.update_pen(out, None);
 
         Ok(())
     }

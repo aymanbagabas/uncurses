@@ -186,11 +186,11 @@ impl Renderer {
                 if EL1_COST < leading {
                     if n_first >= width {
                         self.move_to(out, new_buf, y, 0)?;
-                        self.update_pen(out, Some(leading_blank))?;
+                        self.update_pen(out, Some(leading_blank));
                         ansi::screen::write_erase_to_eol(out)?;
                     } else {
                         self.move_to(out, new_buf, y, (n_first - 1) as u16)?;
-                        self.update_pen(out, Some(leading_blank))?;
+                        self.update_pen(out, Some(leading_blank));
                         out.write_all(ansi::screen::ERASE_LINE_LEFT)?;
                     }
                     // Mirror the cleared region into the borrowed old
@@ -533,7 +533,7 @@ impl Renderer {
                     }
                     self.clear_to_end(out, cur_slice, blank, width, false)?;
                 } else {
-                    self.update_pen(out, Some(blank))?;
+                    self.update_pen(out, Some(blank));
                     ansi::screen::push_dch(out, dch_count as u16);
                 }
             }

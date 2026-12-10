@@ -270,7 +270,7 @@ fn reset_pen_closes_osc8_and_emits_sgr_reset() {
     renderer.cur.link = Some(crate::style::test_link("https://example.test", ""));
 
     let mut out = Vec::new();
-    renderer.reset_pen(&mut out).unwrap();
+    renderer.reset_pen(&mut out);
     assert!(
         out.windows(b"\x1b]8;;\x1b\\".len())
             .any(|w| w == b"\x1b]8;;\x1b\\"),

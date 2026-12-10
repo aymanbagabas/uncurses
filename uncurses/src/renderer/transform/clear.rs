@@ -212,7 +212,7 @@ impl Renderer {
         if !need {
             return Ok(());
         }
-        self.update_pen(out, Some(blank))?;
+        self.update_pen(out, Some(blank));
         let count = width.saturating_sub(cur_x);
         if self.el0_cost() <= count {
             ansi::screen::write_erase_to_eol(out)?;

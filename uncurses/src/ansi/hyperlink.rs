@@ -37,6 +37,15 @@ pub fn write_hyperlink<W: Write>(w: &mut W, url: &str, params: &str) -> io::Resu
     write!(w, "\x1b]8;{params};{url}\x1b\\")
 }
 
+/// Append the [`write_hyperlink`] sequence to `buf`.
+pub fn push_hyperlink(buf: &mut Vec<u8>, url: &str, params: &str) {
+    buf.extend_from_slice(b"\x1b]8;");
+    buf.extend_from_slice(params.as_bytes());
+    buf.push(b';');
+    buf.extend_from_slice(url.as_bytes());
+    buf.extend_from_slice(b"\x1b\\");
+}
+
 /// Parse an OSC 8 body into `(params, url)`.
 ///
 /// `body` must exclude the OSC introducer and terminator, start with `8;`, and contain the separator between params and URL. The URL may contain additional semicolons; only the first semicolon after `8;` separates params from URL. Returns `None` for malformed or non-UTF-8 bodies.
@@ -57,6 +66,14 @@ mod tests {
         let mut buf = Vec::new();
         write_hyperlink(&mut buf, "https://example.com", "").unwrap();
         assert_eq!(buf, b"\x1b]8;;https://example.com\x1b\\");
+
+        for (url, params) in [("https://example.com", ""), ("https://x/a;b", "id=1:k=v")] {
+            let mut written = Vec::new();
+            write_hyperlink(&mut written, url, params).unwrap();
+            let mut pushed = b"x".to_vec();
+            push_hyperlink(&mut pushed, url, params);
+            assert_eq!(pushed[1..], written[..]);
+        }
     }
 
     #[test]
