@@ -123,4 +123,6 @@ pub use init::{
     DefaultTerminal, init, init_with_options, restore, try_init, try_init_with_options, try_restore,
 };
 #[doc(no_inline)]
-pub use uncurses::program::{MouseTracking, Probe, ProgramOptions};
+pub use uncurses::probe::Probe;
+#[doc(no_inline)]
+pub use uncurses::program::{MouseTracking, ProgramOptions};

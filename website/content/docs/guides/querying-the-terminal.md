@@ -33,7 +33,7 @@ For example, `probe.termcap = Some(vec!["RGB".into(), "Tc".into()])` selects two
 Each explicit name produces one request, including when environment detection reports truecolor.
 `terminal_name` selects XTVERSION.
 Apple Terminal safety rules skip mode, terminal-name, modifyOtherKeys, and termcap queries.
-The [Probe reference](/api/uncurses/program/struct.Probe.html) defines the exact query order.
+The [Probe reference](/api/uncurses/probe/struct.Probe.html) defines the exact query order.
 
 This complete example preserves keys that arrive during startup:
 
@@ -42,7 +42,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 use uncurses::ansi::mode::Mode;
 use uncurses::event::Event;
-use uncurses::program::{Probe, Program};
+use uncurses::probe::Probe;
+use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;

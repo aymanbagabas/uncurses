@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::color::Profile;
 use uncurses::event::Event;
-use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
+use uncurses::probe::{Capabilities, Probe};
+use uncurses::program::{Program, ProgramOptions};
 use uncurses::terminal::{Stdin, Stdout, Terminal};
 
 fn main() -> io::Result<()> {

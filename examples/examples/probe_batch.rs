@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::Position;
-use uncurses::program::{Capabilities, Probe, Program};
+use uncurses::probe::{Capabilities, Probe};
+use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::terminal::{EnvList, Stdin, Stdout};
 

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::event::Event;
 use uncurses::layout::Position;
-use uncurses::program::{Probe, Program, ProgramOptions};
+use uncurses::probe::Probe;
+use uncurses::program::{Program, ProgramOptions};
 use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {

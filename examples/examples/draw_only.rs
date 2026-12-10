@@ -5,7 +5,7 @@
 //! bookkeeping, and a [`Screen`](uncurses::screen::Screen) for the diff
 //! renderer, but it has no reason to probe: there is no input loop to consume
 //! the replies. Nothing is probed unless you ask, so simply never calling
-//! [`Probe::query_capabilities`](uncurses::program::Probe::query_capabilities) means
+//! [`Probe::query_capabilities`](uncurses::probe::Probe::query_capabilities) means
 //! nothing is sent that could leak a reply on exit; the screen still applies the
 //! environment-detected color profile so colors downsample correctly. This demo
 //! animates a marquee and never reads an event.

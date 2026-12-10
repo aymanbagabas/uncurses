@@ -16,7 +16,7 @@
 //! screen. Press `space` to toggle it back to the hint bar.
 //!
 //! When the terminal reports SGR-pixel mouse support
-//! ([`Capabilities::supports`](uncurses::program::Capabilities)), the
+//! ([`Capabilities::supports`](uncurses::probe::Capabilities)), the
 //! example enables pixel-accurate tracking and resolves *which half* of a cell
 //! the pointer is over, reading the exact sub-pixel color. Otherwise it
 //! degrades seamlessly to cell coordinates and reads the cell's left
@@ -32,7 +32,8 @@ use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, Mouse, mouse_pixel_to_cell};
-use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
+use uncurses::probe::{Capabilities, Probe};
+use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout, Terminal};

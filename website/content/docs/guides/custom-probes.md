@@ -97,7 +97,8 @@ The application checks the geometry before it selects either measurement.
 use std::io::Write;
 use std::time::{Duration, Instant};
 use uncurses::event::{Event, KeyCode};
-use uncurses::program::{Probe, Program};
+use uncurses::probe::Probe;
+use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;

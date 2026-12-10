@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::{Event, GlyphReply};
-use uncurses::program::{Probe as CoreProbe, Program};
+use uncurses::probe::Probe as CoreProbe;
+use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;

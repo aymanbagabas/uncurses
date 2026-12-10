@@ -124,7 +124,7 @@ cells. Once the record has the replies, it tells you which mode you got:
 
 ```rust
 use uncurses::ansi::mode::Mode;
-use uncurses::program::Probe;
+use uncurses::probe::Probe;
 use std::io::Write;
 
 let mut probe = Probe::new(program.env());

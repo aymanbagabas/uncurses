@@ -67,17 +67,19 @@
 //!
 //! [`Terminal`]: crate::terminal::Terminal
 //! [`EventSource`]: crate::event::EventSource
+//! [`Probe`]: crate::probe::Probe
+//! [`Probe::query_capabilities`]: crate::probe::Probe::query_capabilities
+//! [`Capabilities`]: crate::probe::Capabilities
+//! [`Capabilities::record`]: crate::probe::Capabilities::record
 
 mod modes;
-mod probe;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub use crate::ansi::program_resume::ProgramResume;
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
-pub use probe::Probe;
-pub use state::{Capabilities, State};
+pub use state::State;
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -90,6 +92,7 @@ use crate::color::Profile;
 use crate::event::Input;
 use crate::event::{DecoderFlags, Event, EventSource};
 use crate::layout::Position;
+use crate::probe::Capabilities;
 use crate::renderer::Optimizations;
 use crate::screen::Screen;
 use crate::terminal::{AsTerminalHandle, Terminal};
@@ -136,7 +139,7 @@ where
 ///
 /// Constructors store these options. [`Program::init`] applies startup
 /// settings, and [`Program::apply_defaults`] uses the adoption preferences.
-/// [`Probe`] selects queries.
+/// [`Probe`](crate::probe::Probe) selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.

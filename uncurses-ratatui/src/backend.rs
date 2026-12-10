@@ -628,7 +628,7 @@ where
     /// report it reads. Read the replies to your own cursor requests before
     /// ratatui calls this method. Ratatui calls it when it builds an inline
     /// terminal and when a draw finds a new size. Selecting
-    /// [`Probe::eaw_width`](uncurses::program::Probe::eaw_width) adds a cursor
+    /// [`Probe::eaw_width`](uncurses::probe::Probe::eaw_width) adds a cursor
     /// request to a capability batch. Use queries without cursor measurements
     /// for a bounded startup wait before drawing. A timeout leaves cursor
     /// replies pending.

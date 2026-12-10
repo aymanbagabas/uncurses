@@ -12,7 +12,8 @@ use uncurses::ansi::program_status::{
     ProgramStatus, ProgramStatusKind, ProgramStatusState, write_program_status,
 };
 use uncurses::event::{Event, ProgramStatusCapabilities};
-use uncurses::program::{Probe, Program};
+use uncurses::probe::Probe;
+use uncurses::program::Program;
 
 fn main() -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--query") {
