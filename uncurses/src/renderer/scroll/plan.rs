@@ -38,7 +38,7 @@ pub(super) fn scrolln(
             ansi::screen::push_scroll_region(out, top as u16, bot as u16);
             renderer.invalidate_cursor();
             v = scroll_up(out, renderer, new_buf, amt, top, bot, top, bot)?;
-            ansi::screen::write_reset_scroll_region(out)?;
+            ansi::screen::push_reset_scroll_region(out);
             renderer.invalidate_cursor();
         }
         if !v && renderer.opts.contains(Optimizations::IL_DL) {
@@ -51,7 +51,7 @@ pub(super) fn scrolln(
             ansi::screen::push_scroll_region(out, top as u16, bot as u16);
             renderer.invalidate_cursor();
             v = scroll_down(out, renderer, new_buf, amt, top, bot, top, bot)?;
-            ansi::screen::write_reset_scroll_region(out)?;
+            ansi::screen::push_reset_scroll_region(out);
             renderer.invalidate_cursor();
         }
         if !v && renderer.opts.contains(Optimizations::IL_DL) {

@@ -192,7 +192,10 @@ impl Renderer {
                 cursor::push_cuu(out, n);
                 Ok(())
             }
-            VerticalShape::Ri => cursor::write_reverse_index(out),
+            VerticalShape::Ri => {
+                cursor::push_reverse_index(out);
+                Ok(())
+            }
             VerticalShape::Lf { n } => {
                 for _ in 0..n {
                     out.write_all(b"\n")?;

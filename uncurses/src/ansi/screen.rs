@@ -167,9 +167,21 @@ pub fn write_erase_to_eol<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_LINE_RIGHT)
 }
 
+/// Push the bytes of [`write_erase_to_eol`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_to_eol(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_LINE_RIGHT);
+}
+
 /// Write [`ERASE_ENTIRE_LINE`], `ESC [ 2 K`, erasing the entire current line.
 pub fn write_erase_line<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_ENTIRE_LINE)
+}
+
+/// Push the bytes of [`write_erase_line`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_line(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_ENTIRE_LINE);
 }
 
 /// Write [`ERASE_SCREEN_BELOW`], `ESC [ J`, erasing from cursor through end of screen.
@@ -177,9 +189,21 @@ pub fn write_erase_below<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_SCREEN_BELOW)
 }
 
+/// Push the bytes of [`write_erase_below`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_below(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_SCREEN_BELOW);
+}
+
 /// Write [`ERASE_ENTIRE_SCREEN`], `ESC [ 2 J`, erasing the visible screen.
 pub fn write_erase_screen<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_ENTIRE_SCREEN)
+}
+
+/// Push the bytes of [`write_erase_screen`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_screen(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_ENTIRE_SCREEN);
 }
 
 /// Insert `n` blank lines with IL.
@@ -284,6 +308,12 @@ pub fn write_reset_scroll_region<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1b[r")
 }
 
+/// Push the bytes of [`write_reset_scroll_region`] onto the end of `buf`.
+#[inline]
+pub fn push_reset_scroll_region(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(b"\x1b[r");
+}
+
 /// Set left and right margins with DECSLRM, `ESC [ <left> ; <right> s`.
 ///
 /// Arguments are emitted as one-based terminal parameters where `0` means omitted/default. When both are `0`, this emits `ESC [ s`, the same byte sequence as the alternate save-cursor form outside DECSLRM context.
@@ -322,6 +352,12 @@ pub fn write_hts<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(HORIZONTAL_TAB_SET)
 }
 
+/// Push the bytes of [`write_hts`] onto the end of `buf`.
+#[inline]
+pub fn push_hts(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(HORIZONTAL_TAB_SET);
+}
+
 /// Clear tab stops with TBC, `ESC [ <n> g`.
 ///
 /// `n == 0` emits `ESC [ g` and clears the current-column tab stop. `n == 3` clears all tab stops; other values are emitted as provided.
@@ -329,6 +365,15 @@ pub fn write_tbc<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     match n {
         0 => w.write_all(b"\x1b[g"),
         _ => write!(w, "\x1b[{n}g"),
+    }
+}
+
+/// Push the bytes of [`write_tbc`] onto the end of `buf`.
+#[inline]
+pub fn push_tbc(buf: &mut Vec<u8>, n: u16) {
+    match n {
+        0 => buf.extend_from_slice(b"\x1b[g"),
+        _ => push_csi(buf, n, b'g'),
     }
 }
 
@@ -360,6 +405,24 @@ pub fn write_reset_tab_stops_every_8<W: Write>(w: &mut W, width: u16) -> io::Res
         w.write_all(b"\r")?;
     }
     Ok(())
+}
+
+/// Push the bytes of [`write_reset_tab_stops_every_8`] onto the end of `buf`.
+#[inline]
+pub fn push_reset_tab_stops_every_8(buf: &mut Vec<u8>, width: u16) {
+    buf.push(b'\r');
+    push_tbc(buf, 3);
+    let mut col = 8u16;
+    let mut moved = false;
+    while col < width {
+        super::cursor::push_cuf(buf, 8);
+        push_hts(buf);
+        moved = true;
+        col += 8;
+    }
+    if moved {
+        buf.push(b'\r');
+    }
 }
 
 #[cfg(test)]
@@ -436,7 +499,7 @@ mod tests {
     fn push_matches_write() {
         type Write1 = fn(&mut Vec<u8>, u16) -> io::Result<()>;
         type Push1 = fn(&mut Vec<u8>, u16);
-        let one: [(&str, Write1, Push1); 10] = [
+        let one: [(&str, Write1, Push1); 11] = [
             ("ech", write_ech, push_ech),
             ("el", write_el, push_el),
             ("ed", write_ed, push_ed),
@@ -447,6 +510,7 @@ mod tests {
             ("delete_lines", write_delete_lines, push_delete_lines),
             ("scroll_up", write_scroll_up, push_scroll_up),
             ("scroll_down", write_scroll_down, push_scroll_down),
+            ("tbc", write_tbc, push_tbc),
         ];
         let values = [0, 1, 2, 9, 10, 99, 999, u16::MAX - 1];
         for (name, write, push) in one {
@@ -476,6 +540,32 @@ mod tests {
                     assert_eq!(got, want, "{name}({a}, {b})");
                 }
             }
+        }
+        type Write0 = fn(&mut Vec<u8>) -> io::Result<()>;
+        type Push0 = fn(&mut Vec<u8>);
+        let zero: [(&str, Write0, Push0); 6] = [
+            ("erase_to_eol", write_erase_to_eol, push_erase_to_eol),
+            ("erase_line", write_erase_line, push_erase_line),
+            ("erase_below", write_erase_below, push_erase_below),
+            ("erase_screen", write_erase_screen, push_erase_screen),
+            (
+                "reset_scroll_region",
+                write_reset_scroll_region,
+                push_reset_scroll_region,
+            ),
+            ("hts", write_hts, push_hts),
+        ];
+        for (name, write, push) in zero {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write(&mut want).unwrap();
+            push(&mut got);
+            assert_eq!(got, want, "{name}");
+        }
+        for width in [0, 8, 9, 17, 80, 1000] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_reset_tab_stops_every_8(&mut want, width).unwrap();
+            push_reset_tab_stops_every_8(&mut got, width);
+            assert_eq!(got, want, "reset_tab_stops_every_8({width})");
         }
     }
 }

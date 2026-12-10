@@ -205,7 +205,7 @@ impl Renderer {
         let mut last = width - 1;
         if can_clear_with(blank, bce) {
             self.update_pen(out, Some(blank));
-            ansi::screen::write_erase_to_eol(out)?;
+            ansi::screen::push_erase_to_eol(out);
             while last > from && &new_line[last] == blank {
                 last -= 1;
             }

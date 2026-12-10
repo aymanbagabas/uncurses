@@ -84,7 +84,7 @@ pub(super) fn scroll_down(
 ) -> io::Result<bool> {
     if n == 1 && top == min_y && bot == max_y {
         renderer.move_to_keeping_pen(out, new_buf, top as u16, 0)?;
-        ansi::cursor::write_reverse_index(out)?;
+        ansi::cursor::push_reverse_index(out);
         Ok(true)
     } else if n == 1 && bot == max_y && renderer.opts.contains(Optimizations::IL_DL) {
         renderer.move_to_keeping_pen(out, new_buf, top as u16, 0)?;
@@ -96,7 +96,7 @@ pub(super) fn scroll_down(
             ansi::screen::push_scroll_down(out, n);
         } else {
             for _ in 0..n {
-                ansi::cursor::write_reverse_index(out)?;
+                ansi::cursor::push_reverse_index(out);
             }
         }
         Ok(true)

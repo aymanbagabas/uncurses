@@ -42,9 +42,9 @@
 //!
 //! ## Writers and pushers
 //!
-//! A `write_*` function writes one sequence to any [`std::io::Write`]. The
-//! cursor and screen-editing sequences with numeric parameters, and the
-//! hyperlink sequence, also have a `push_*` form. It appends the same bytes to a `Vec<u8>` and returns
+//! A `write_*` function writes one sequence to any [`std::io::Write`]. Every
+//! cursor and screen-editing sequence, and the hyperlink sequence, also has a
+//! `push_*` form. It appends the same bytes to a `Vec<u8>` and returns
 //! nothing, so a renderer can build a full frame and write it once:
 //!
 //! ```rust
