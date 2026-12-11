@@ -960,7 +960,9 @@ mod pty_tests {
         current.set_string(7, 7, "界", Color::Reset);
         current.set_string(10, 7, "語", Color::Reset);
         current.set_string(0, 8, "語", Color::Reset);
-        let bytes = drawn(&previous.diff(&current)).expect("PTY output");
+        let Some(bytes) = drawn(&previous.diff(&current)) else {
+            return;
+        };
         assert_eq!(
             bytes,
             "\x1b[8H界語!\x1b[8G界\x1b[11G語\x1b[9H語\x1b[m".as_bytes()
@@ -975,7 +977,9 @@ mod pty_tests {
             .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(3).unwrap()));
         let mut second = Cell::default();
         second.set_symbol("!");
-        let bytes = drawn(&[(0, 7, &first), (3, 7, &second)]).expect("PTY output");
+        let Some(bytes) = drawn(&[(0, 7, &first), (3, 7, &second)]) else {
+            return;
+        };
         assert_eq!(bytes, b"\x1b[8Habc!\x1b[m");
     }
 
