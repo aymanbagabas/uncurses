@@ -443,7 +443,7 @@ impl Renderer {
         if use_ich {
             ansi::screen::push_ich(out, count as u16);
         } else {
-            ansi::mode::write_set_mode(out, &[ansi::mode::Mode::INSERT])?;
+            ansi::mode::Mode::INSERT.push_set(out);
         }
         let surface_width = self.last_width;
         let surface_height = self.last_height;
@@ -471,7 +471,7 @@ impl Renderer {
             }
         }
         if !use_ich {
-            ansi::mode::write_reset_mode(out, &[ansi::mode::Mode::INSERT])?;
+            ansi::mode::Mode::INSERT.push_reset(out);
         }
         Ok(())
     }

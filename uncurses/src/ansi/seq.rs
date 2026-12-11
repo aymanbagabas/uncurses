@@ -22,8 +22,9 @@
 //! ```
 //!
 //! [`push_u16`] pushes decimal digits onto a `Vec<u8>`. The `push_*` sequence
-//! functions in [`cursor`](super::cursor) and [`screen`](super::screen) use it
-//! to build a frame in one buffer.
+//! functions in [`cursor`](super::cursor), [`screen`](super::screen),
+//! [`mode`](super::mode), and [`sgr`](super::sgr) use it to build output in a
+//! `Vec<u8>`.
 
 use std::fmt;
 use std::io::{self, Write};

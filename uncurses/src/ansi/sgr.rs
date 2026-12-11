@@ -20,6 +20,8 @@
 
 use std::io::{self, Write};
 
+use super::seq::push_u16;
+
 use super::params::Params;
 use crate::style::{Style, read_style_groups};
 
@@ -112,6 +114,39 @@ pub fn write_sgr<W: Write>(w: &mut W, params: &[&[u16]]) -> io::Result<()> {
     w.write_all(b"m")
 }
 
+/// Push an SGR sequence onto the end of `buf`.
+///
+/// The outer slice separates primary parameters with `;`. Each non-empty
+/// inner slice is joined with `:`. An empty outer slice emits `ESC [ m`.
+///
+/// ```rust
+/// use uncurses::ansi::sgr::push_sgr;
+///
+/// let mut frame = Vec::new();
+/// push_sgr(&mut frame, &[&[1], &[31]]);
+/// assert_eq!(frame, b"\x1b[1;31m");
+/// ```
+pub fn push_sgr(buf: &mut Vec<u8>, params: &[&[u16]]) {
+    buf.extend_from_slice(b"\x1b[");
+    let mut first = true;
+    for group in params {
+        if group.is_empty() {
+            continue;
+        }
+        if !first {
+            buf.push(b';');
+        }
+        first = false;
+        for (i, p) in group.iter().enumerate() {
+            if i > 0 {
+                buf.push(b':');
+            }
+            push_u16(buf, *p);
+        }
+    }
+    buf.push(b'm');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +225,20 @@ mod tests {
         let mut buf = Vec::new();
         write_sgr(&mut buf, &[&[1], &[], &[4]]).unwrap();
         assert_eq!(buf, b"\x1b[1;4m");
+    }
+
+    #[test]
+    fn push_sgr_matches_writer() {
+        for params in [
+            &[][..],
+            &[&[1][..], &[], &[4, 3][..]],
+            &[&[38, 2, 0, 10, 20, 30][..], &[48, 5, 200][..]],
+        ] {
+            let mut written = Vec::new();
+            write_sgr(&mut written, params).unwrap();
+            let mut pushed = Vec::new();
+            push_sgr(&mut pushed, params);
+            assert_eq!(pushed, written);
+        }
     }
 }

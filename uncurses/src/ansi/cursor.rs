@@ -190,16 +190,6 @@ pub fn write_cnl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
-/// Push the bytes of [`write_cnl`] onto the end of `buf`.
-#[inline]
-pub fn push_cnl(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[E"),
-        _ => push_csi(buf, n, b'E'),
-    }
-}
-
 /// Move to the first column of a preceding line with CPL.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ F`, and larger counts emit `ESC [ <n> F`.
@@ -208,16 +198,6 @@ pub fn write_cpl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         0 => Ok(()),
         1 => w.write_all(b"\x1b[F"),
         _ => write!(w, "\x1b[{n}F"),
-    }
-}
-
-/// Push the bytes of [`write_cpl`] onto the end of `buf`.
-#[inline]
-pub fn push_cpl(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[F"),
-        _ => push_csi(buf, n, b'F'),
     }
 }
 
@@ -267,12 +247,6 @@ pub fn write_index<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1bD")
 }
 
-/// Push the bytes of [`write_index`] onto the end of `buf`.
-#[inline]
-pub fn push_index(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1bD");
-}
-
 /// Move the cursor with HVP, `ESC [ <row+1> ; <col+1> f`.
 ///
 /// Arguments are zero-based API coordinates. The writer uses the same omission rules as [`write_cup`] but with final byte `f`.
@@ -283,18 +257,6 @@ pub fn write_hvp<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
         write!(w, "\x1b[{}f", row + 1)
     } else {
         write!(w, "\x1b[{};{}f", row + 1, col + 1)
-    }
-}
-
-/// Push the bytes of [`write_hvp`] onto the end of `buf`.
-#[inline]
-pub fn push_hvp(buf: &mut Vec<u8>, row: u16, col: u16) {
-    if row == 0 && col == 0 {
-        buf.extend_from_slice(b"\x1b[f");
-    } else if col == 0 {
-        push_csi(buf, row + 1, b'f');
-    } else {
-        push_csi2(buf, row + 1, col + 1, b'f');
     }
 }
 
@@ -330,16 +292,6 @@ pub fn write_hpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
-/// Push the bytes of [`write_hpr`] onto the end of `buf`.
-#[inline]
-pub fn push_hpr(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[a"),
-        _ => push_csi(buf, n, b'a'),
-    }
-}
-
 /// Move vertically down by `n` rows with VPR, `ESC [ <n> e`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
@@ -348,16 +300,6 @@ pub fn write_vpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         0 => Ok(()),
         1 => w.write_all(b"\x1b[e"),
         _ => write!(w, "\x1b[{n}e"),
-    }
-}
-
-/// Push the bytes of [`write_vpr`] onto the end of `buf`.
-#[inline]
-pub fn push_vpr(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[e"),
-        _ => push_csi(buf, n, b'e'),
     }
 }
 
@@ -389,23 +331,11 @@ pub fn write_save_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1b[s")
 }
 
-/// Push the bytes of [`write_save_cursor_position`] onto the end of `buf`.
-#[inline]
-pub fn push_save_cursor_position(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b[s");
-}
-
 /// Restore the cursor position with CSI `u`, exact bytes `ESC [ u`.
 ///
 /// This is the alternate restore form; [`write_restore_cursor`] emits DEC `ESC 8`.
 pub fn write_restore_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1b[u")
-}
-
-/// Push the bytes of [`write_restore_cursor_position`] onto the end of `buf`.
-#[inline]
-pub fn push_restore_cursor_position(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b[u");
 }
 
 /// Set the pointer shape with OSC 22, `ESC ] 22 ; <shape> ESC \`.
@@ -415,25 +345,11 @@ pub fn write_set_pointer_shape<W: Write>(w: &mut W, shape: &str) -> io::Result<(
     write!(w, "\x1b]22;{shape}\x1b\\")
 }
 
-/// Push the bytes of [`write_set_pointer_shape`] onto the end of `buf`.
-#[inline]
-pub fn push_set_pointer_shape(buf: &mut Vec<u8>, shape: &str) {
-    buf.extend_from_slice(b"\x1b]22;");
-    buf.extend_from_slice(shape.as_bytes());
-    buf.extend_from_slice(b"\x1b\\");
-}
-
 /// Request an extended cursor-position report with `ESC [ ? 6 n` (DECXCPR).
 ///
 /// Compatible terminals reply with a private cursor-position report such as `ESC [ ? <line> ; <column> R`.
 pub fn write_request_extended_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1b[?6n")
-}
-
-/// Push the bytes of [`write_request_extended_cursor_position`] onto the end of `buf`.
-#[inline]
-pub fn push_request_extended_cursor_position(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b[?6n");
 }
 
 /// The visual shape of the text cursor, independent of whether it blinks.
@@ -575,12 +491,6 @@ pub fn write_cursor_style<W: Write>(w: &mut W, style: CursorStyle) -> io::Result
     write!(w, "\x1b[{} q", style.param())
 }
 
-/// Push the bytes of [`write_cursor_style`] onto the end of `buf`.
-#[inline]
-pub fn push_cursor_style(buf: &mut Vec<u8>, style: CursorStyle) {
-    buf.extend_from_slice(&[0x1b, b'[', b'0' + style.param(), b' ', b'q']);
-}
-
 /// Request a standard cursor-position report with `ESC [ 6 n` (DSR 6).
 ///
 /// Compatible terminals reply with `ESC [ <line> ; <column> R`, using one-based coordinates.
@@ -599,12 +509,6 @@ pub fn push_request_cursor_position(buf: &mut Vec<u8>) {
 /// This is not a CSI sequence; the terminal advances according to its current tab stops.
 pub fn write_tab<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\t")
-}
-
-/// Push the bytes of [`write_tab`] onto the end of `buf`.
-#[inline]
-pub fn push_tab(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\t");
 }
 
 /// Move backward by `n` tab stops with CBT, `ESC [ <n> Z`.
@@ -740,7 +644,7 @@ mod tests {
     fn push_matches_write() {
         type Write1 = fn(&mut Vec<u8>, u16) -> io::Result<()>;
         type Push1 = fn(&mut Vec<u8>, u16);
-        let one: [(&str, Write1, Push1); 13] = [
+        let one: [(&str, Write1, Push1); 9] = [
             ("cha", write_cha, push_cha),
             ("vpa", write_vpa, push_vpa),
             ("hpa", write_hpa, push_hpa),
@@ -750,10 +654,6 @@ mod tests {
             ("cub", write_cub, push_cub),
             ("cht", write_cht, push_cht),
             ("backtab", write_backtab, push_backtab),
-            ("cnl", write_cnl, push_cnl),
-            ("cpl", write_cpl, push_cpl),
-            ("hpr", write_hpr, push_hpr),
-            ("vpr", write_vpr, push_vpr),
         ];
         let values = [0, 1, 2, 9, 10, 99, 999, u16::MAX - 1];
         for (name, write, push) in one {
@@ -770,40 +670,19 @@ mod tests {
                 write_cup(&mut want, row, col).unwrap();
                 push_cup(&mut got, row, col);
                 assert_eq!(got, want, "cup({row}, {col})");
-                let (mut want, mut got) = (Vec::new(), Vec::new());
-                write_hvp(&mut want, row, col).unwrap();
-                push_hvp(&mut got, row, col);
-                assert_eq!(got, want, "hvp({row}, {col})");
             }
         }
         type Write0 = fn(&mut Vec<u8>) -> io::Result<()>;
         type Push0 = fn(&mut Vec<u8>);
-        let zero: [(&str, Write0, Push0); 9] = [
-            ("index", write_index, push_index),
+        let zero: [(&str, Write0, Push0); 4] = [
             ("reverse_index", write_reverse_index, push_reverse_index),
             ("save_cursor", write_save_cursor, push_save_cursor),
             ("restore_cursor", write_restore_cursor, push_restore_cursor),
-            (
-                "save_cursor_position",
-                write_save_cursor_position,
-                push_save_cursor_position,
-            ),
-            (
-                "restore_cursor_position",
-                write_restore_cursor_position,
-                push_restore_cursor_position,
-            ),
             (
                 "request_cursor_position",
                 write_request_cursor_position,
                 push_request_cursor_position,
             ),
-            (
-                "request_extended_cursor_position",
-                write_request_extended_cursor_position,
-                push_request_extended_cursor_position,
-            ),
-            ("tab", write_tab, push_tab),
         ];
         for (name, write, push) in zero {
             let (mut want, mut got) = (Vec::new(), Vec::new());
@@ -811,15 +690,5 @@ mod tests {
             push(&mut got);
             assert_eq!(got, want, "{name}");
         }
-        for style in (0..=6).filter_map(CursorStyle::from_param) {
-            let (mut want, mut got) = (Vec::new(), Vec::new());
-            write_cursor_style(&mut want, style).unwrap();
-            push_cursor_style(&mut got, style);
-            assert_eq!(got, want, "cursor_style({style:?})");
-        }
-        let (mut want, mut got) = (Vec::new(), Vec::new());
-        write_set_pointer_shape(&mut want, "text").unwrap();
-        push_set_pointer_shape(&mut got, "text");
-        assert_eq!(got, want, "set_pointer_shape");
     }
 }
