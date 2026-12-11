@@ -36,6 +36,7 @@
 //!
 //! Constructors leave terminal modes unchanged. For manual setup, call
 //! [`UncursesBackend::init`] and [`UncursesBackend::enter_alt_screen`] as needed.
+//! [`UncursesBackend::leave_alt_screen`] returns to the main screen.
 //! Explicit restoration reports errors; Drop attempts cleanup and logs errors.
 //!
 //! ## Terminal queries
@@ -110,7 +111,8 @@ const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 ///
 /// Constructors leave terminal modes unchanged. Call [`init`](Self::init) for
 /// raw mode and startup settings, then [`enter_alt_screen`](Self::enter_alt_screen)
-/// if needed. Call [`restore`](Self::restore) to report cleanup errors.
+/// if needed, and [`leave_alt_screen`](Self::leave_alt_screen) to return to the
+/// main screen. Call [`restore`](Self::restore) to report cleanup errors.
 /// Drop also attempts cleanup for an active session and logs any error.
 pub struct UncursesBackend<I: Input + Copy, O: Output> {
     terminal: Terminal<I, O>,
@@ -264,6 +266,23 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.frame.clear();
         self.enable_mode(Mode::ALT_SCREEN_SAVE_CURSOR);
         self.write_frame_buffer()
+    }
+
+    /// Leave the alternate screen and flush output.
+    ///
+    /// Does nothing if the backend did not enter the alternate screen. After an
+    /// output error, [`restore`](Self::restore) still leaves the alternate screen.
+    pub fn leave_alt_screen(&mut self) -> io::Result<()> {
+        let mode = Mode::ALT_SCREEN_SAVE_CURSOR;
+        let Some(index) = self.modes.iter().position(|m| *m == mode) else {
+            return Ok(());
+        };
+        self.frame.clear();
+        mode.push_reset(&mut self.frame);
+        self.write_frame_buffer()?;
+        // Forget the mode only after the write, so restore() can retry it.
+        self.modes.remove(index);
+        Ok(())
     }
 
     /// Reset session modes and styles, show the cursor, and restore raw mode.
@@ -1147,6 +1166,26 @@ mod pty_tests {
             before.input.unwrap().c_lflag & flags
         );
         backend.restore().unwrap();
+    }
+
+    #[test]
+    fn leave_alt_screen_keeps_the_mode_until_output_succeeds() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.leave_alt_screen().unwrap();
+        assert!(out.take().is_empty());
+        backend.enter_alt_screen().unwrap();
+        assert_eq!(out.take(), b"\x1b[?1049h");
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.leave_alt_screen().is_err());
+        backend.restore().unwrap();
+        // The failed write reaches the recorder, and restore() retries it.
+        assert_eq!(out.take(), b"\x1b[?1049l\x1b[?1049l\x1b[m\x1b[?25h");
+        backend.enter_alt_screen().unwrap();
+        backend.leave_alt_screen().unwrap();
+        backend.restore().unwrap();
+        assert_eq!(out.take(), b"\x1b[?1049h\x1b[?1049l\x1b[m\x1b[?25h");
     }
 
     #[test]
