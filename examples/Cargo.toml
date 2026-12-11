@@ -20,6 +20,9 @@ name = "async_screen"
 required-features = ["async"]
 
 [[example]]
+name = "push_frame"
+
+[[example]]
 name = "glyph_svg"
 required-features = ["svg"]
 

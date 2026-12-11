@@ -15,6 +15,71 @@ use std::io::{self, Write};
 
 use super::{AttrFlags, Style, UnderlineStyle};
 use crate::ansi::seq::SmallSeq;
+
+/// A byte sink for SGR parameters.
+///
+/// [`SmallSeq`] stages a sequence for a generic writer. `Vec<u8>` takes the
+/// bytes directly, so a frame buffer needs no staging copy.
+pub(super) trait SgrBuf {
+    fn len(&self) -> usize;
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, s: &[u8]);
+    fn push_u8(&mut self, n: u8);
+    fn truncate(&mut self, len: usize);
+}
+
+impl<const N: usize> SgrBuf for SmallSeq<N> {
+    #[inline]
+    fn len(&self) -> usize {
+        SmallSeq::len(self)
+    }
+    #[inline]
+    fn push(&mut self, b: u8) {
+        SmallSeq::push(self, b);
+    }
+    #[inline]
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        SmallSeq::extend_from_slice(self, s);
+    }
+    #[inline]
+    fn push_u8(&mut self, n: u8) {
+        SmallSeq::push_u8(self, n);
+    }
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+        debug_assert_eq!(len, 0);
+        self.clear();
+    }
+}
+
+impl SgrBuf for Vec<u8> {
+    #[inline]
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+    #[inline]
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+    #[inline]
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        Vec::extend_from_slice(self, s);
+    }
+    #[inline]
+    fn push_u8(&mut self, n: u8) {
+        if n >= 100 {
+            self.extend_from_slice(&[b'0' + n / 100, b'0' + n / 10 % 10, b'0' + n % 10]);
+        } else if n >= 10 {
+            self.extend_from_slice(&[b'0' + n / 10, b'0' + n % 10]);
+        } else {
+            Vec::push(self, b'0' + n);
+        }
+    }
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+        Vec::truncate(self, len);
+    }
+}
 use crate::color::Color;
 
 /// SGR reset sequence (`ESC [ m`).
@@ -30,7 +95,7 @@ pub(super) type SgrSeq = SmallSeq<100>;
 /// Push a `;` separator if any parameter bytes have already been
 /// written past `body_start` (the offset at which parameters begin).
 #[inline]
-pub(super) fn push_sep<const N: usize>(buf: &mut SmallSeq<N>, body_start: usize) {
+pub(super) fn push_sep<B: SgrBuf>(buf: &mut B, body_start: usize) {
     if buf.len() > body_start {
         buf.push(b';');
     }
@@ -47,30 +112,40 @@ pub(super) fn push_sep<const N: usize>(buf: &mut SmallSeq<N>, body_start: usize)
 /// Returns any I/O error from `w` and does not panic.
 pub(crate) fn write_style<W: Write>(w: &mut W, style: &Style) -> io::Result<()> {
     let mut seq = SgrSeq::new();
-    seq.extend_from_slice(b"\x1b[");
-    let body_start = seq.len();
-    push_attr_params(&mut seq, body_start, style.attrs);
-    push_underline_param(&mut seq, body_start, style.underline);
-    if let Some(fg) = style.fg {
-        push_sep(&mut seq, body_start);
-        push_fg_params(&mut seq, fg);
-    }
-    if let Some(bg) = style.bg {
-        push_sep(&mut seq, body_start);
-        push_bg_params(&mut seq, bg);
-    }
-    if let Some(ul) = style.underline_color {
-        push_sep(&mut seq, body_start);
-        push_underline_color_params(&mut seq, ul);
-    }
-    if seq.len() == body_start {
-        return Ok(());
-    }
-    seq.push(b'm');
+    fill_style(&mut seq, style);
     seq.write_to(w)
 }
 
-fn push_attr_params<const N: usize>(buf: &mut SmallSeq<N>, body_start: usize, attrs: AttrFlags) {
+/// Append the full SGR sequence for `style` to `buf`.
+///
+/// Appends nothing when the style has no SGR state.
+#[inline]
+pub(super) fn fill_style<B: SgrBuf>(buf: &mut B, style: &Style) {
+    let start = buf.len();
+    buf.extend_from_slice(b"\x1b[");
+    let body_start = buf.len();
+    push_attr_params(buf, body_start, style.attrs);
+    push_underline_param(buf, body_start, style.underline);
+    if let Some(fg) = style.fg {
+        push_sep(buf, body_start);
+        push_fg_params(buf, fg);
+    }
+    if let Some(bg) = style.bg {
+        push_sep(buf, body_start);
+        push_bg_params(buf, bg);
+    }
+    if let Some(ul) = style.underline_color {
+        push_sep(buf, body_start);
+        push_underline_color_params(buf, ul);
+    }
+    if buf.len() == body_start {
+        buf.truncate(start);
+        return;
+    }
+    buf.push(b'm');
+}
+
+fn push_attr_params<B: SgrBuf>(buf: &mut B, body_start: usize, attrs: AttrFlags) {
     let codes: [(AttrFlags, &[u8]); 8] = [
         (AttrFlags::BOLD, b"1"),
         (AttrFlags::FAINT, b"2"),
@@ -89,11 +164,7 @@ fn push_attr_params<const N: usize>(buf: &mut SmallSeq<N>, body_start: usize, at
     }
 }
 
-fn push_underline_param<const N: usize>(
-    buf: &mut SmallSeq<N>,
-    body_start: usize,
-    ul: UnderlineStyle,
-) {
+fn push_underline_param<B: SgrBuf>(buf: &mut B, body_start: usize, ul: UnderlineStyle) {
     let token: &[u8] = match ul {
         UnderlineStyle::None => return,
         UnderlineStyle::Single => b"4",
@@ -106,7 +177,7 @@ fn push_underline_param<const N: usize>(
     buf.extend_from_slice(token);
 }
 
-pub(super) fn push_fg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color) {
+pub(super) fn push_fg_params<B: SgrBuf>(buf: &mut B, color: Color) {
     if let Some(i) = color.named_index() {
         let code = if i >= 8 { 90 + i - 8 } else { 30 + i };
         buf.push_u8(code);
@@ -130,7 +201,7 @@ pub(super) fn push_fg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color
     }
 }
 
-pub(super) fn push_bg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color) {
+pub(super) fn push_bg_params<B: SgrBuf>(buf: &mut B, color: Color) {
     if let Some(i) = color.named_index() {
         let code = if i >= 8 { 100 + i - 8 } else { 40 + i };
         buf.push_u8(code);
@@ -154,7 +225,7 @@ pub(super) fn push_bg_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color
     }
 }
 
-pub(super) fn push_underline_color_params<const N: usize>(buf: &mut SmallSeq<N>, color: Color) {
+pub(super) fn push_underline_color_params<B: SgrBuf>(buf: &mut B, color: Color) {
     // ITU T.416 colon subparam form: terminals that don't recognise the
     // `58` extension treat the whole `58:…` token as a single unknown
     // param and skip it. The legacy semicolon form `58;5;n` would let

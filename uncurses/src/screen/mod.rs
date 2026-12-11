@@ -335,10 +335,10 @@ impl<W: Write> Screen<W> {
         self.out_buf.write_all(b"\r").unwrap();
         let bottom = height.saturating_sub(1);
         if y < bottom {
-            crate::ansi::cursor::write_cud(&mut self.out_buf, bottom - y).unwrap();
+            crate::ansi::cursor::push_cud(&mut self.out_buf, bottom - y);
         } else if y > bottom {
             // An immediate cursor move can enter rows of a pending growth.
-            crate::ansi::cursor::write_cuu(&mut self.out_buf, y - bottom).unwrap();
+            crate::ansi::cursor::push_cuu(&mut self.out_buf, y - bottom);
         }
 
         let lines: Vec<&str> = content.split('\n').collect();
@@ -356,9 +356,9 @@ impl<W: Write> Screen<W> {
 
         let up = offset.saturating_add(height).saturating_sub(1);
         if up > 0 {
-            crate::ansi::cursor::write_cuu(&mut self.out_buf, up).unwrap();
+            crate::ansi::cursor::push_cuu(&mut self.out_buf, up);
         }
-        crate::ansi::screen::write_insert_lines(&mut self.out_buf, offset).unwrap();
+        crate::ansi::screen::push_insert_lines(&mut self.out_buf, offset);
         for (line, &(_, column)) in lines.iter().zip(&sizes) {
             self.out_buf.write_all(line.as_bytes()).unwrap();
             if self.width == 0 || column != usize::from(self.width) {

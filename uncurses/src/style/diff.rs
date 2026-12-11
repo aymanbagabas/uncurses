@@ -1,7 +1,7 @@
 //! Style diffing for compact visual transitions.
 //!
 //! [`write_style_diff`] compares visual [`Style`] values and emits their SGR delta.
-//! [`write_link_diff`] compares borrowed links and emits their OSC 8 delta.
+//! [`push_link_diff`] compares borrowed links and appends their OSC 8 delta.
 //! Each function writes only when its own state changes.
 //!
 //! The SGR core uses targeted reset parameters when
@@ -12,22 +12,26 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use super::sgr::{
-    RESET, SgrSeq, push_bg_params, push_fg_params, push_sep, push_underline_color_params,
+    RESET, SgrBuf, SgrSeq, push_bg_params, push_fg_params, push_sep, push_underline_color_params,
 };
 use super::{AttrFlags, Style, UnderlineStyle};
 
-/// Write an OSC 8 transition from borrowed hyperlink values.
-pub(crate) fn write_link_diff<W: Write>(
-    w: &mut W,
+/// Append an OSC 8 transition from borrowed hyperlink values.
+///
+/// Returns `true` if the links differ and bytes were appended.
+pub(crate) fn push_link_diff(
+    buf: &mut Vec<u8>,
     from: Option<&Arc<super::Link>>,
     to: Option<&Arc<super::Link>>,
-) -> io::Result<bool> {
-    let wrote_link = from != to;
-    if wrote_link {
-        write_link(w, to)?;
+) -> bool {
+    let changed = from != to;
+    if changed {
+        match to {
+            Some(link) => crate::ansi::hyperlink::push_hyperlink(buf, &link.url, &link.params),
+            None => buf.extend_from_slice(crate::ansi::hyperlink::HYPERLINK_RESET),
+        }
     }
-
-    Ok(wrote_link)
+    changed
 }
 
 /// Write an OSC 8 state after the caller detects a link change.
@@ -42,22 +46,47 @@ pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -
 ///
 /// Returns `Ok(true)` if any bytes were written and `Ok(false)` if the two
 /// styles have identical SGR state. The emitted bytes, when present, are one
-/// `CSI ... m` sequence. [`write_link_diff`] handles the separate OSC 8 delta.
+/// `CSI ... m` sequence. [`push_link_diff`] handles the separate OSC 8 delta.
 ///
 /// The function returns I/O errors from `w` and does not panic.
 pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
-    if from == to {
+    let mut seq = SgrSeq::new();
+    fill_style_diff(&mut seq, from, to);
+    if seq.is_empty() {
         return Ok(false);
+    }
+    seq.write_to(w)?;
+    Ok(true)
+}
+
+/// Append the compact SGR sequence that transitions from `from` to `to`.
+///
+/// Appends the same bytes as [`write_style_diff`] and returns `true` if any
+/// bytes were appended.
+pub(crate) fn push_style_diff(buf: &mut Vec<u8>, from: &Style, to: &Style) -> bool {
+    let start = buf.len();
+    fill_style_diff(buf, from, to);
+    buf.len() > start
+}
+
+/// Append the SGR transition from `from` to `to` to `buf`.
+///
+/// Appends nothing when the two styles have identical SGR state.
+#[inline]
+fn fill_style_diff<B: SgrBuf>(buf: &mut B, from: &Style, to: &Style) {
+    let start = buf.len();
+    if from == to {
+        return;
     }
 
     if to.is_sgr_empty() {
-        w.write_all(RESET)?;
-        return Ok(true);
+        buf.extend_from_slice(RESET);
+        return;
     }
 
     if from.is_sgr_empty() {
-        super::sgr::write_style(w, to)?;
-        return Ok(true);
+        super::sgr::fill_style(buf, to);
+        return;
     }
 
     // Compute which attrs need to be cleared. SGR 22 clears both bold and
@@ -65,36 +94,35 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
     // those by re-emitting any attrs in `to` that 22/25 would also wipe.
     let removed_attrs = from.attrs & !to.attrs;
 
-    let mut seq = SgrSeq::new();
-    seq.extend_from_slice(b"\x1b[");
-    let body_start = seq.len();
+    buf.extend_from_slice(b"\x1b[");
+    let body_start = buf.len();
 
     // If bold or faint is being removed, SGR 22 (normal intensity) turns off
     // *both*. Re-emit whichever of bold/faint survives in `to`.
     if removed_attrs.intersects(AttrFlags::BOLD | AttrFlags::FAINT) {
-        push_sep(&mut seq, body_start);
-        seq.extend_from_slice(b"22");
+        push_sep(buf, body_start);
+        buf.extend_from_slice(b"22");
         if to.attrs.contains(AttrFlags::BOLD) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(b"1");
+            push_sep(buf, body_start);
+            buf.extend_from_slice(b"1");
         }
         if to.attrs.contains(AttrFlags::FAINT) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(b"2");
+            push_sep(buf, body_start);
+            buf.extend_from_slice(b"2");
         }
     }
 
     // If slow or rapid blink is being removed, SGR 25 turns off both kinds.
     if removed_attrs.intersects(AttrFlags::SLOW_BLINK | AttrFlags::RAPID_BLINK) {
-        push_sep(&mut seq, body_start);
-        seq.extend_from_slice(b"25");
+        push_sep(buf, body_start);
+        buf.extend_from_slice(b"25");
         if to.attrs.contains(AttrFlags::SLOW_BLINK) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(b"5");
+            push_sep(buf, body_start);
+            buf.extend_from_slice(b"5");
         }
         if to.attrs.contains(AttrFlags::RAPID_BLINK) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(b"6");
+            push_sep(buf, body_start);
+            buf.extend_from_slice(b"6");
         }
     }
 
@@ -106,8 +134,8 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
         (AttrFlags::STRIKETHROUGH, b"29"),
     ] {
         if removed_attrs.contains(flag) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(code);
+            push_sep(buf, body_start);
+            buf.extend_from_slice(code);
         }
     }
 
@@ -136,8 +164,8 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
             continue;
         }
         if added_attrs.contains(flag) {
-            push_sep(&mut seq, body_start);
-            seq.extend_from_slice(code);
+            push_sep(buf, body_start);
+            buf.extend_from_slice(code);
         }
     }
 
@@ -150,39 +178,38 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
             UnderlineStyle::Dotted => b"4:4",
             UnderlineStyle::Dashed => b"4:5",
         };
-        push_sep(&mut seq, body_start);
-        seq.extend_from_slice(token);
+        push_sep(buf, body_start);
+        buf.extend_from_slice(token);
     }
 
     if from.fg != to.fg {
-        push_sep(&mut seq, body_start);
+        push_sep(buf, body_start);
         match to.fg {
-            Some(c) => push_fg_params(&mut seq, c),
-            None => seq.extend_from_slice(b"39"),
+            Some(c) => push_fg_params(buf, c),
+            None => buf.extend_from_slice(b"39"),
         }
     }
     if from.bg != to.bg {
-        push_sep(&mut seq, body_start);
+        push_sep(buf, body_start);
         match to.bg {
-            Some(c) => push_bg_params(&mut seq, c),
-            None => seq.extend_from_slice(b"49"),
+            Some(c) => push_bg_params(buf, c),
+            None => buf.extend_from_slice(b"49"),
         }
     }
     if from.underline_color != to.underline_color {
-        push_sep(&mut seq, body_start);
+        push_sep(buf, body_start);
         match to.underline_color {
-            Some(c) => push_underline_color_params(&mut seq, c),
-            None => seq.extend_from_slice(b"59"),
+            Some(c) => push_underline_color_params(buf, c),
+            None => buf.extend_from_slice(b"59"),
         }
     }
 
-    if seq.len() == body_start {
-        return Ok(false);
+    if buf.len() == body_start {
+        buf.truncate(start);
+        return;
     }
 
-    seq.push(b'm');
-    seq.write_to(w)?;
-    Ok(true)
+    buf.push(b'm');
 }
 
 /// Convert a style to fit a color capability profile.
@@ -268,6 +295,25 @@ mod tests {
         assert!(wrote);
         // SGR 22 turns off bold; italic is preserved (no diff needed for it).
         assert_eq!(buf, b"\x1b[22m");
+    }
+
+    #[test]
+    fn push_style_diff_appends_written_bytes() {
+        let plain = Style::default();
+        let bold_red = Style::default().bold().fg(Color::Red);
+        let faint_rgb = Style::default().faint().bg(Color::Rgb(1, 2, 3));
+        for (from, to) in [
+            (bold_red, bold_red),
+            (bold_red, plain),
+            (plain, bold_red),
+            (bold_red, faint_rgb),
+        ] {
+            let mut written = Vec::new();
+            let wrote = write_style_diff(&mut written, &from, &to).unwrap();
+            let mut pushed = b"x".to_vec();
+            assert_eq!(push_style_diff(&mut pushed, &from, &to), wrote);
+            assert_eq!(pushed[1..], written[..]);
+        }
     }
 
     #[test]
@@ -357,7 +403,7 @@ mod tests {
         let to = Style::default().bold();
         let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
         let link = super::super::test_link("https://example.com", "");
-        assert!(write_link_diff(&mut buf, None, Some(&link)).unwrap());
+        assert!(push_link_diff(&mut buf, None, Some(&link)));
         assert!(wrote);
         // SGR opener first, then OSC 8 hyperlink start.
         assert_eq!(buf, b"\x1b[1m\x1b]8;;https://example.com\x1b\\");
@@ -369,7 +415,7 @@ mod tests {
         // have emitted nothing. The combined diff must still toggle OSC 8.
         let mut buf = Vec::new();
         let link = super::super::test_link("https://example.com", "");
-        let wrote = write_link_diff(&mut buf, None, Some(&link)).unwrap();
+        let wrote = push_link_diff(&mut buf, None, Some(&link));
         assert!(wrote);
         assert_eq!(buf, b"\x1b]8;;https://example.com\x1b\\");
     }
@@ -378,7 +424,7 @@ mod tests {
     fn test_diff_removes_hyperlink() {
         let mut buf = Vec::new();
         let link = super::super::test_link("https://example.com", "");
-        let wrote = write_link_diff(&mut buf, Some(&link), None).unwrap();
+        let wrote = push_link_diff(&mut buf, Some(&link), None);
         assert!(wrote);
         // No SGR change, only the OSC 8 terminator.
         assert_eq!(buf, b"\x1b]8;;\x1b\\");
@@ -389,7 +435,7 @@ mod tests {
         let mut buf = Vec::new();
         let a = super::super::test_link("https://example.com", "");
         let b = Arc::new((*a).clone());
-        let wrote = write_link_diff(&mut buf, Some(&a), Some(&b)).unwrap();
+        let wrote = push_link_diff(&mut buf, Some(&a), Some(&b));
         assert!(!wrote);
         assert!(buf.is_empty());
     }

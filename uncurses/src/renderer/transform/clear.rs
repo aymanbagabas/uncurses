@@ -102,8 +102,8 @@ impl Renderer {
     /// `cur_buf` to the resulting blank state. The active pen's bg is
     /// what BCE leaves on every cell.
     pub(crate) fn clear_screen(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        ansi_cursor::write_cup(out, 0, 0)?;
-        ansi::screen::write_erase_screen(out)?;
+        ansi_cursor::push_cup(out, 0, 0);
+        ansi::screen::push_erase_screen(out);
         self.cur.set_pos(Position { y: 0, x: 0 });
         self.cur.at_phantom = false;
         // The CUP just emitted authoritatively places the tracked
@@ -144,7 +144,7 @@ impl Renderer {
     /// diff sees the post-erase state. The caller is responsible for
     /// moving the cursor first and for any hash bookkeeping.
     pub(crate) fn clear_to_bottom(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        ansi::screen::write_erase_below(out)?;
+        ansi::screen::push_erase_below(out);
 
         let row = self.cur.pos().y;
         let col = self.cur.pos().x;
@@ -212,10 +212,10 @@ impl Renderer {
         if !need {
             return Ok(());
         }
-        self.update_pen(out, Some(blank))?;
+        self.update_pen(out, Some(blank));
         let count = width.saturating_sub(cur_x);
         if self.el0_cost() <= count {
-            ansi::screen::write_erase_to_eol(out)?;
+            ansi::screen::push_erase_to_eol(out);
         } else if count > 0 {
             // Bulk-emit the ASCII space fill. Going through
             // put_glyph_bytes per byte paid the phantom check + the

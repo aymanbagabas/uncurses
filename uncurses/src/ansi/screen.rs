@@ -21,6 +21,8 @@
 
 use std::io::{self, Write};
 
+use super::seq::{push_csi, push_csi2};
+
 /// Erase `n` character cells at the cursor with ECH.
 ///
 /// `n <= 1` emits `ESC [ X`; larger counts emit `ESC [ <n> X`. Erased cells are replaced with blank cells using the active rendition.
@@ -29,6 +31,16 @@ pub fn write_ech<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         w.write_all(b"\x1b[X")
     } else {
         write!(w, "\x1b[{n}X")
+    }
+}
+
+/// Push the ECH bytes of [`write_ech`] onto the end of `buf`.
+#[inline]
+pub fn push_ech(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[X");
+    } else {
+        push_csi(buf, n, b'X');
     }
 }
 
@@ -43,6 +55,16 @@ pub fn write_rep<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the REP bytes of [`write_rep`] onto the end of `buf`.
+#[inline]
+pub fn push_rep(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[b");
+    } else {
+        push_csi(buf, n, b'b');
+    }
+}
+
 /// Insert `n` blank character cells at the cursor with ICH.
 ///
 /// `n <= 1` emits `ESC [ @`; larger counts emit `ESC [ <n> @`. Existing cells shift right within the line.
@@ -51,6 +73,16 @@ pub fn write_ich<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         w.write_all(b"\x1b[@")
     } else {
         write!(w, "\x1b[{n}@")
+    }
+}
+
+/// Push the ICH bytes of [`write_ich`] onto the end of `buf`.
+#[inline]
+pub fn push_ich(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[@");
+    } else {
+        push_csi(buf, n, b'@');
     }
 }
 
@@ -65,6 +97,16 @@ pub fn write_dch<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the DCH bytes of [`write_dch`] onto the end of `buf`.
+#[inline]
+pub fn push_dch(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[P");
+    } else {
+        push_csi(buf, n, b'P');
+    }
+}
+
 /// Erase in line with EL, `ESC [ <n> K`.
 ///
 /// `n == 0` emits `ESC [ K` (cursor through end of line), `1` erases start through cursor, and `2` erases the entire line. Other values are emitted as provided.
@@ -75,6 +117,16 @@ pub fn write_el<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the EL bytes of [`write_el`] onto the end of `buf`.
+#[inline]
+pub fn push_el(buf: &mut Vec<u8>, n: u16) {
+    if n == 0 {
+        buf.extend_from_slice(b"\x1b[K");
+    } else {
+        push_csi(buf, n, b'K');
+    }
+}
+
 /// Erase in display with ED, `ESC [ <n> J`.
 ///
 /// `n == 0` emits `ESC [ J` (cursor through end of screen), `1` erases start through cursor, `2` erases the visible screen, and `3` requests scrollback/display clearing where supported.
@@ -82,6 +134,16 @@ pub fn write_ed<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     match n {
         0 => w.write_all(b"\x1b[J"),
         _ => write!(w, "\x1b[{n}J"),
+    }
+}
+
+/// Push the ED bytes of [`write_ed`] onto the end of `buf`.
+#[inline]
+pub fn push_ed(buf: &mut Vec<u8>, n: u16) {
+    if n == 0 {
+        buf.extend_from_slice(b"\x1b[J");
+    } else {
+        push_csi(buf, n, b'J');
     }
 }
 
@@ -105,9 +167,21 @@ pub fn write_erase_to_eol<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_LINE_RIGHT)
 }
 
+/// Push the bytes of [`write_erase_to_eol`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_to_eol(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_LINE_RIGHT);
+}
+
 /// Write [`ERASE_ENTIRE_LINE`], `ESC [ 2 K`, erasing the entire current line.
 pub fn write_erase_line<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_ENTIRE_LINE)
+}
+
+/// Push the bytes of [`write_erase_line`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_line(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_ENTIRE_LINE);
 }
 
 /// Write [`ERASE_SCREEN_BELOW`], `ESC [ J`, erasing from cursor through end of screen.
@@ -115,9 +189,21 @@ pub fn write_erase_below<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_SCREEN_BELOW)
 }
 
+/// Push the bytes of [`write_erase_below`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_below(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_SCREEN_BELOW);
+}
+
 /// Write [`ERASE_ENTIRE_SCREEN`], `ESC [ 2 J`, erasing the visible screen.
 pub fn write_erase_screen<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(ERASE_ENTIRE_SCREEN)
+}
+
+/// Push the bytes of [`write_erase_screen`] onto the end of `buf`.
+#[inline]
+pub fn push_erase_screen(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(ERASE_ENTIRE_SCREEN);
 }
 
 /// Insert `n` blank lines with IL.
@@ -128,6 +214,16 @@ pub fn write_insert_lines<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         w.write_all(b"\x1b[L")
     } else {
         write!(w, "\x1b[{n}L")
+    }
+}
+
+/// Push the IL bytes of [`write_insert_lines`] onto the end of `buf`.
+#[inline]
+pub fn push_insert_lines(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[L");
+    } else {
+        push_csi(buf, n, b'L');
     }
 }
 
@@ -142,6 +238,16 @@ pub fn write_delete_lines<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the DL bytes of [`write_delete_lines`] onto the end of `buf`.
+#[inline]
+pub fn push_delete_lines(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[M");
+    } else {
+        push_csi(buf, n, b'M');
+    }
+}
+
 /// Scroll up by `n` lines with SU.
 ///
 /// `n <= 1` emits `ESC [ S`; larger counts emit `ESC [ <n> S`.
@@ -150,6 +256,16 @@ pub fn write_scroll_up<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
         w.write_all(b"\x1b[S")
     } else {
         write!(w, "\x1b[{n}S")
+    }
+}
+
+/// Push the SU bytes of [`write_scroll_up`] onto the end of `buf`.
+#[inline]
+pub fn push_scroll_up(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[S");
+    } else {
+        push_csi(buf, n, b'S');
     }
 }
 
@@ -164,6 +280,16 @@ pub fn write_scroll_down<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
     }
 }
 
+/// Push the SD bytes of [`write_scroll_down`] onto the end of `buf`.
+#[inline]
+pub fn push_scroll_down(buf: &mut Vec<u8>, n: u16) {
+    if n <= 1 {
+        buf.extend_from_slice(b"\x1b[T");
+    } else {
+        push_csi(buf, n, b'T');
+    }
+}
+
 /// Set top and bottom margins with DECSTBM, `ESC [ <top+1> ; <bottom+1> r`.
 ///
 /// `top` and `bottom` are zero-based API row indices; the terminal parameters are one-based.
@@ -171,9 +297,21 @@ pub fn write_scroll_region<W: Write>(w: &mut W, top: u16, bottom: u16) -> io::Re
     write!(w, "\x1b[{};{}r", top + 1, bottom + 1)
 }
 
+/// Push the DECSTBM bytes of [`write_scroll_region`] onto the end of `buf`.
+#[inline]
+pub fn push_scroll_region(buf: &mut Vec<u8>, top: u16, bottom: u16) {
+    push_csi2(buf, top + 1, bottom + 1, b'r');
+}
+
 /// Reset top/bottom margins to the full screen with exact bytes `ESC [ r`.
 pub fn write_reset_scroll_region<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(b"\x1b[r")
+}
+
+/// Push the bytes of [`write_reset_scroll_region`] onto the end of `buf`.
+#[inline]
+pub fn push_reset_scroll_region(buf: &mut Vec<u8>) {
+    buf.extend_from_slice(b"\x1b[r");
 }
 
 /// Set left and right margins with DECSLRM, `ESC [ <left> ; <right> s`.
@@ -307,5 +445,65 @@ mod tests {
         write_tbc(&mut buf, 0).unwrap();
         write_tbc(&mut buf, 3).unwrap();
         assert_eq!(buf, b"\x1bH\x1b[g\x1b[3g");
+    }
+
+    #[test]
+    fn push_matches_write() {
+        type Write1 = fn(&mut Vec<u8>, u16) -> io::Result<()>;
+        type Push1 = fn(&mut Vec<u8>, u16);
+        let one: [(&str, Write1, Push1); 10] = [
+            ("ech", write_ech, push_ech),
+            ("el", write_el, push_el),
+            ("ed", write_ed, push_ed),
+            ("ich", write_ich, push_ich),
+            ("dch", write_dch, push_dch),
+            ("rep", write_rep, push_rep),
+            ("insert_lines", write_insert_lines, push_insert_lines),
+            ("delete_lines", write_delete_lines, push_delete_lines),
+            ("scroll_up", write_scroll_up, push_scroll_up),
+            ("scroll_down", write_scroll_down, push_scroll_down),
+        ];
+        let values = [0, 1, 2, 9, 10, 99, 999, u16::MAX - 1];
+        for (name, write, push) in one {
+            for n in values {
+                let (mut want, mut got) = (Vec::new(), Vec::new());
+                write(&mut want, n).unwrap();
+                push(&mut got, n);
+                assert_eq!(got, want, "{name}({n})");
+            }
+        }
+        type Write2 = fn(&mut Vec<u8>, u16, u16) -> io::Result<()>;
+        type Push2 = fn(&mut Vec<u8>, u16, u16);
+        let two: [(&str, Write2, Push2); 1] =
+            [("scroll_region", write_scroll_region, push_scroll_region)];
+        for (name, write, push) in two {
+            for a in values {
+                for b in values {
+                    let (mut want, mut got) = (Vec::new(), Vec::new());
+                    write(&mut want, a, b).unwrap();
+                    push(&mut got, a, b);
+                    assert_eq!(got, want, "{name}({a}, {b})");
+                }
+            }
+        }
+        type Write0 = fn(&mut Vec<u8>) -> io::Result<()>;
+        type Push0 = fn(&mut Vec<u8>);
+        let zero: [(&str, Write0, Push0); 5] = [
+            ("erase_to_eol", write_erase_to_eol, push_erase_to_eol),
+            ("erase_line", write_erase_line, push_erase_line),
+            ("erase_below", write_erase_below, push_erase_below),
+            ("erase_screen", write_erase_screen, push_erase_screen),
+            (
+                "reset_scroll_region",
+                write_reset_scroll_region,
+                push_reset_scroll_region,
+            ),
+        ];
+        for (name, write, push) in zero {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write(&mut want).unwrap();
+            push(&mut got);
+            assert_eq!(got, want, "{name}");
+        }
     }
 }

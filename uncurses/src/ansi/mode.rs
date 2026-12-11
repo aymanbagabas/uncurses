@@ -22,8 +22,12 @@
 //!
 //! [`write_set_mode`] and [`write_reset_mode`] split mixed mode slices into DEC
 //! and ANSI sequences because the prefixes differ. An empty slice emits nothing.
+//! Use [`Mode::push_set`] and [`Mode::push_reset`] to append one mode sequence
+//! to a frame buffer.
 
 use std::io::{self, Write};
+
+use super::seq::push_u16;
 
 /// A terminal mode addressable by ANSI SM/RM or DECSET/DECRST.
 ///
@@ -269,12 +273,53 @@ impl Mode {
         write_reset_mode(w, &[self])
     }
 
+    /// Push the set-mode sequence for this mode onto `buf`.
+    ///
+    /// ```rust
+    /// use uncurses::ansi::mode::Mode;
+    ///
+    /// let mut frame = Vec::new();
+    /// Mode::BRACKETED_PASTE.push_set(&mut frame);
+    /// assert_eq!(frame, b"\x1b[?2004h");
+    /// ```
+    #[inline]
+    pub fn push_set(self, buf: &mut Vec<u8>) {
+        push_mode(buf, self, b'h');
+    }
+
+    /// Push the reset-mode sequence for this mode onto `buf`.
+    ///
+    /// ```rust
+    /// use uncurses::ansi::mode::Mode;
+    ///
+    /// let mut frame = Vec::new();
+    /// Mode::BRACKETED_PASTE.push_reset(&mut frame);
+    /// assert_eq!(frame, b"\x1b[?2004l");
+    /// ```
+    #[inline]
+    pub fn push_reset(self, buf: &mut Vec<u8>) {
+        push_mode(buf, self, b'l');
+    }
+
     /// Request this mode's current state with DECRQM/RQM.
     ///
     /// DEC modes emit `ESC [ ? <mode> $ p`; ANSI modes emit `ESC [ <mode> $ p`.
     pub fn request<W: Write>(self, w: &mut W) -> io::Result<()> {
         write_request_mode(w, self)
     }
+}
+
+#[inline]
+fn push_mode(buf: &mut Vec<u8>, mode: Mode, final_byte: u8) {
+    match mode {
+        Mode::Dec(_) => buf.extend_from_slice(b"\x1b[?"),
+        Mode::Ansi(_) => buf.extend_from_slice(b"\x1b["),
+    }
+    let n = match mode {
+        Mode::Ansi(n) | Mode::Dec(n) => n,
+    };
+    push_u16(buf, n);
+    buf.push(final_byte);
 }
 
 fn write_mode_seq<W: Write>(w: &mut W, modes: &[Mode], final_byte: u8) -> io::Result<()> {
@@ -362,6 +407,23 @@ mod tests {
         let mut buf = Vec::new();
         write_set_mode(&mut buf, &[Mode::MOUSE_ANY, Mode::MOUSE_SGR]).unwrap();
         assert_eq!(buf, b"\x1b[?1003;1006h");
+    }
+
+    #[test]
+    fn push_mode_methods_match_writers() {
+        for mode in [Mode::Ansi(4), Mode::Dec(25), Mode::ALT_SCREEN_SAVE_CURSOR] {
+            let mut written = Vec::new();
+            write_set_mode(&mut written, &[mode]).unwrap();
+            let mut pushed = Vec::new();
+            mode.push_set(&mut pushed);
+            assert_eq!(pushed, written);
+
+            written.clear();
+            write_reset_mode(&mut written, &[mode]).unwrap();
+            pushed.clear();
+            mode.push_reset(&mut pushed);
+            assert_eq!(pushed, written);
+        }
     }
 
     #[test]

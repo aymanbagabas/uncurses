@@ -190,13 +190,13 @@ impl Renderer {
                 && (count as usize) > ech_b + move_b
                 && can_clear_with(cell0, self.opts.contains(Optimizations::BCE))
             {
-                self.update_pen(out, Some(cell0))?;
-                ansi::screen::write_ech(out, count)?;
+                self.update_pen(out, Some(cell0));
+                ansi::screen::push_ech(out, count);
                 if j > last {
                     return Ok(true);
                 }
                 if sequential {
-                    ansi::cursor::write_cuf(out, count)?;
+                    ansi::cursor::push_cuf(out, count);
                     self.cur.x = Some(self.cur.pos().x.saturating_add(count));
                 } else {
                     self.move_to(
@@ -221,7 +221,7 @@ impl Renderer {
                     rep_count -= 1;
                 }
 
-                self.update_pen(out, Some(cell0))?;
+                self.update_pen(out, Some(cell0));
                 self.put_glyph_bytes(
                     out,
                     cell0.content().as_bytes(),
@@ -232,7 +232,7 @@ impl Renderer {
                 rep_count -= 1;
 
                 if rep_count > 0 {
-                    ansi::screen::write_rep(out, rep_count)?;
+                    ansi::screen::push_rep(out, rep_count);
                     self.cur.x = Some(
                         self.cur
                             .pos()
@@ -261,7 +261,7 @@ impl Renderer {
                 // glyph bytes. Equal-run detection already excluded
                 // continuation cells, so cell0 is always a printable
                 // primary cell here.
-                self.update_pen(out, Some(cell0))?;
+                self.update_pen(out, Some(cell0));
                 for _ in 0..count {
                     self.put_glyph_bytes(
                         out,
@@ -289,7 +289,7 @@ impl Renderer {
         if cell.is_continuation() {
             return Ok(());
         }
-        self.update_pen(out, Some(cell))?;
+        self.update_pen(out, Some(cell));
         self.put_glyph_bytes(
             out,
             cell.draw_bytes(),
@@ -441,9 +441,9 @@ impl Renderer {
         };
         let use_ich = self.opts.contains(Optimizations::ICH);
         if use_ich {
-            ansi::screen::write_ich(out, count as u16)?;
+            ansi::screen::push_ich(out, count as u16);
         } else {
-            ansi::mode::write_set_mode(out, &[ansi::mode::Mode::INSERT])?;
+            ansi::mode::Mode::INSERT.push_set(out);
         }
         let surface_width = self.last_width;
         let surface_height = self.last_height;
@@ -451,7 +451,7 @@ impl Renderer {
             match line.get(i) {
                 Some(cell) if cell.is_continuation() => continue,
                 Some(cell) => {
-                    self.update_pen(out, Some(cell))?;
+                    self.update_pen(out, Some(cell));
                     self.put_glyph_bytes(
                         out,
                         cell.draw_bytes(),
@@ -465,13 +465,13 @@ impl Renderer {
                     // with a reset pen for the missing indices so the
                     // inserted region remains a uniform count slots
                     // regardless of the slice length.
-                    self.reset_pen(out)?;
+                    self.reset_pen(out);
                     self.put_glyph_bytes(out, b" ", 1, surface_width, surface_height)?;
                 }
             }
         }
         if !use_ich {
-            ansi::mode::write_reset_mode(out, &[ansi::mode::Mode::INSERT])?;
+            ansi::mode::Mode::INSERT.push_reset(out);
         }
         Ok(())
     }
