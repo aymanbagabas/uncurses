@@ -1,7 +1,7 @@
 //! Per-line transform algorithm — the diff loop and its core helpers
 //! (`transform_line`, `transform_line_taken`, `transform_line_inner`).
 
-use std::io;
+use std::io::{self, Write};
 
 use super::predicates::can_clear_with;
 use crate::ansi;
@@ -191,7 +191,7 @@ impl Renderer {
                     } else {
                         self.move_to(out, new_buf, y, (n_first - 1) as u16)?;
                         self.update_pen(out, Some(leading_blank));
-                        ansi::screen::push_el(out, 1);
+                        out.write_all(ansi::screen::ERASE_LINE_LEFT)?;
                     }
                     // Mirror the cleared region into the borrowed old
                     // line so subsequent comparisons (notably the
