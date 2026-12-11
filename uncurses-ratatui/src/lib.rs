@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ratatui::backend::{Backend, ClearType, WindowSize};
-use ratatui::buffer::{Cell, CellDiffOption, CellWidth};
+use ratatui::buffer::{Cell, CellWidth};
 use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 use ratatui::{TerminalOptions, Viewport};
@@ -344,12 +344,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         let Self { writer, frame, .. } = self;
         frame.clear();
         let mut next_position = None;
-        let mut previous_width_known = false;
+        let mut drawn = false;
         let mut colors = [Color::Reset; 3];
         let mut modifiers = Modifier::empty();
         for (x, y, cell) in content {
+            drawn = true;
             if next_position != Some((usize::from(x), y)) {
-                if previous_width_known && next_position.is_some_and(|(_, row)| row == y) {
+                if next_position.is_some_and(|(_, row)| row == y) {
                     cursor::push_cha(frame, x);
                 } else {
                     cursor::push_cup(frame, y, x);
@@ -362,24 +363,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 colors = next_colors;
             }
             let symbol = cell.symbol();
-            let bytes = symbol.as_bytes();
-            frame.extend_from_slice(bytes);
-            // Complex clusters can advance by different widths across terminals.
-            previous_width_known = matches!(cell.diff_option, CellDiffOption::ForcedWidth(_))
-                || matches!(bytes, [b' '..=b'~'])
-                || (bytes.len() > 1
-                    && symbol
-                        .chars()
-                        .next()
-                        .is_some_and(|ch| ch.len_utf8() == bytes.len() && !ch.is_control()));
-            let advance = if previous_width_known {
-                cell.cell_width()
-            } else {
-                1
-            };
-            next_position = Some((usize::from(x) + usize::from(advance), y));
+            frame.extend_from_slice(symbol.as_bytes());
+            let width = cell.cell_width();
+            // Match Ratatui: a VS16 cluster's terminal cursor advance is not reliably predictable.
+            next_position = (width <= 1 || !symbol.contains('\u{FE0F}'))
+                .then_some((usize::from(x) + usize::from(width), y));
         }
-        if next_position.is_some() {
+        if drawn {
             sgr::push_sgr(frame, &[]);
         }
         writer.write_all(frame)
@@ -948,8 +938,9 @@ mod pty_tests {
         let area = Rect::new(0, 7, 3, 1);
         let previous = Buffer::empty(area);
         for (text, expected) in [
-            ("ｶﾞ!", "\x1b[8Hｶﾞ\x1b[8;3H!\x1b[m"),
-            ("👨‍👩‍👧‍👦!", "\x1b[8H👨‍👩‍👧‍👦\x1b[8;3H!\x1b[m"),
+            ("ｶﾞ!", "\x1b[8Hｶﾞ!\x1b[m"),
+            ("👨‍👩‍👧‍👦!", "\x1b[8H👨‍👩‍👧‍👦!\x1b[m"),
+            ("❤️!", "\x1b[8H❤️\x1b[8;3H!\x1b[m"),
         ] {
             let mut current = Buffer::empty(area);
             current.set_string(0, 7, text, Color::Reset);
@@ -986,17 +977,6 @@ mod pty_tests {
         second.set_symbol("!");
         let bytes = drawn(&[(0, 7, &first), (3, 7, &second)]).expect("PTY output");
         assert_eq!(bytes, b"\x1b[8Habc!\x1b[m");
-    }
-
-    #[test]
-    fn gaps_after_control_symbols_use_absolute_moves() {
-        let mut first = Cell::default();
-        first.set_symbol("\n");
-        let second = Cell::default();
-        let Some(bytes) = drawn(&[(0, 7, &first), (3, 7, &second)]) else {
-            return;
-        };
-        assert_eq!(bytes, b"\x1b[8H\n\x1b[8;4H \x1b[m");
     }
 
     #[test]
