@@ -217,19 +217,19 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         uncurses::event::EventStream::from_shared(self.event_source())
     }
 
-    fn enable_mode(&mut self, mode: Mode) -> io::Result<()> {
+    fn enable_mode(&mut self, mode: Mode) {
         if !self.modes.contains(&mode) {
-            // Record the mode first so cleanup covers partial output failures.
+            // Track the mode before output so cleanup covers partial writes.
             self.modes.push(mode);
-            mode.set(&mut self.writer)?;
+            mode.push_set(&mut self.frame);
         }
-        Ok(())
     }
 
     /// Enter raw mode and apply startup settings.
     ///
     /// Returns terminal or output errors. Cleanup remains available after errors.
     pub fn init(&mut self) -> io::Result<()> {
+        self.frame.clear();
         if !self.raw {
             self.terminal.make_raw()?;
             self.raw = true;
@@ -243,26 +243,27 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             ));
         }
         if self.options.bracketed_paste {
-            self.enable_mode(Mode::BRACKETED_PASTE)?;
+            self.enable_mode(Mode::BRACKETED_PASTE);
         }
         if let Some(mouse) = self.options.mouse {
-            self.enable_mode(Mode::MOUSE_NORMAL)?;
-            self.enable_mode(Mode::MOUSE_BUTTON)?;
+            self.enable_mode(Mode::MOUSE_NORMAL);
+            self.enable_mode(Mode::MOUSE_BUTTON);
             if mouse.contains(MouseTracking::MOTION) {
-                self.enable_mode(Mode::MOUSE_ANY)?;
+                self.enable_mode(Mode::MOUSE_ANY);
             }
-            self.enable_mode(Mode::MOUSE_SGR)?;
+            self.enable_mode(Mode::MOUSE_SGR);
             if mouse.contains(MouseTracking::PIXELS) {
-                self.enable_mode(Mode::MOUSE_SGR_PIXEL)?;
+                self.enable_mode(Mode::MOUSE_SGR_PIXEL);
             }
         }
-        self.writer.flush()
+        self.write_frame_buffer()
     }
 
     /// Enter the alternate screen and flush output.
     pub fn enter_alt_screen(&mut self) -> io::Result<()> {
-        self.enable_mode(Mode::ALT_SCREEN_SAVE_CURSOR)?;
-        self.writer.flush()
+        self.frame.clear();
+        self.enable_mode(Mode::ALT_SCREEN_SAVE_CURSOR);
+        self.write_frame_buffer()
     }
 
     /// Reset session modes and styles, show the cursor, and restore raw mode.
@@ -271,12 +272,13 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Drop streams and finish external reads before this call.
     pub fn restore(&mut self) -> io::Result<()> {
         let output = (|| {
+            self.frame.clear();
             for mode in self.modes.iter().rev() {
-                mode.reset(&mut self.writer)?;
+                mode.push_reset(&mut self.frame);
             }
-            sgr::write_sgr(&mut self.writer, &[])?;
-            Mode::CURSOR_VISIBLE.set(&mut self.writer)?;
-            self.writer.flush()?;
+            sgr::push_sgr(&mut self.frame, &[]);
+            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
+            self.write_frame_buffer()?;
             self.modes.clear();
             self.cursor_visible = true;
             Ok(())
@@ -319,12 +321,16 @@ impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
 }
 
 impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
+    fn write_frame_buffer(&mut self) -> io::Result<()> {
+        self.writer.write_all(&self.frame)?;
+        self.writer.flush()
+    }
+
     /// Build sequences in the frame buffer, then write and flush them once.
     fn write_frame(&mut self, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
         self.frame.clear();
         build(&mut self.frame);
-        self.writer.write_all(&self.frame)?;
-        self.writer.flush()
+        self.write_frame_buffer()
     }
 }
 
@@ -369,7 +375,9 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
     fn hide_cursor(&mut self) -> io::Result<()> {
         if self.cursor_visible {
-            Mode::CURSOR_VISIBLE.reset(&mut self.writer)?;
+            self.frame.clear();
+            Mode::CURSOR_VISIBLE.push_reset(&mut self.frame);
+            self.writer.write_all(&self.frame)?;
             self.cursor_visible = false;
         }
         self.writer.flush()
@@ -377,7 +385,9 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
     fn show_cursor(&mut self) -> io::Result<()> {
         if !self.cursor_visible {
-            Mode::CURSOR_VISIBLE.set(&mut self.writer)?;
+            self.frame.clear();
+            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
+            self.writer.write_all(&self.frame)?;
             self.cursor_visible = true;
         }
         self.writer.flush()
@@ -1163,6 +1173,10 @@ mod pty_tests {
         assert_eq!(
             backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON,
             canonical
+        );
+        assert_eq!(
+            out.take(),
+            b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[m\x1b[?25h"
         );
     }
 }
