@@ -55,7 +55,10 @@ impl PrefixShape {
         match self {
             PrefixShape::None => Ok(()),
             PrefixShape::Cr => out.write_all(b"\r"),
-            PrefixShape::Home => out.write_all(b"\x1b[H"),
+            PrefixShape::Home => {
+                cursor::push_cup(out, 0, 0);
+                Ok(())
+            }
         }
     }
 }
