@@ -368,7 +368,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             next_position = Some((usize::from(x) + 1, y));
         }
         if next_position.is_some() {
-            frame.extend_from_slice(b"\x1b[m");
+            sgr::push_sgr(frame, &[]);
         }
         writer.write_all(frame)
     }
