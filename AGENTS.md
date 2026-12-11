@@ -20,7 +20,7 @@ and follow its links to source documentation.
 | Path | Purpose |
 | --- | --- |
 | `uncurses/` | Core library: sessions, cells, input, text, and terminal access |
-| `uncurses-ratatui/` | Ratatui backend built around `Program` |
+| `uncurses-ratatui/` | Ratatui backend with direct ANSI output and `EventSource` input |
 | `examples/examples/` | Runnable examples, including `hello_world` |
 | `examples/tests/` | Native terminal checks with separate requirements |
 | `website/` | Hugo site: tutorials, concepts, guides, and API links |

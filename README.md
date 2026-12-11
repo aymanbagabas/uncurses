@@ -184,7 +184,7 @@ For more, browse the [`examples/`](examples/examples) directory.
 ## Crates
 
 - [`uncurses`](uncurses/): the core library: screen, renderer, input, ANSI, terminal.
-- [`uncurses-ratatui`](uncurses-ratatui/): a [ratatui](https://ratatui.rs) `Backend` built on the `Program` facade.
+- [`uncurses-ratatui`](uncurses-ratatui/): a [ratatui](https://ratatui.rs) `Backend` with direct ANSI output and uncurses input.
 - [`uncurses-glyph`](uncurses-glyph/): a codepoint map for Glyph Protocol registrations.
 
 ## Install

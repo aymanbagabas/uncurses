@@ -4,7 +4,7 @@
 //! widget anchored at the cursor (no alternate screen, scrollback
 //! preserved) and exits on the next key press. Exercises the backend's
 //! inline-viewport support: `get_cursor_position` anchoring,
-//! `append_lines` scrolling, and the inline-height screen buffer.
+//! `append_lines` scrolling, `insert_before`, and absolute output coordinates.
 //!
 //! It also queries capabilities in the order that the backend needs. Ratatui
 //! asks for the cursor position when it builds an inline terminal and when a
@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 use ratatui::{TerminalOptions, Viewport};
 use uncurses::event::Event;
 use uncurses_ratatui::Probe;
@@ -28,7 +28,7 @@ fn main() -> io::Result<()> {
         TerminalOptions {
             viewport: Viewport::Inline(INLINE_HEIGHT),
         },
-        uncurses_ratatui::ProgramOptions::default(),
+        uncurses_ratatui::BackendOptions::default(),
     )?;
     let result = run(&mut terminal);
     uncurses_ratatui::restore(&mut terminal);
@@ -36,26 +36,23 @@ fn main() -> io::Result<()> {
 }
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
-    let program = terminal.backend_mut().program_mut();
-    let mut probe = Probe::new(program.env());
+    let backend = terminal.backend_mut();
+    let mut probe = Probe::new(backend.terminal().env());
     probe.terminal_name = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-    program.screen_mut().flush()?;
+    let mut caps = probe.query_capabilities(backend, true)?;
+    backend.flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);
     let mut exit_requested = false;
     'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
+        if !backend.poll_event(Some(remaining))? {
             break;
         }
-        while let Some(event) = program.try_read_event()? {
+        while let Some(event) = backend.try_read_event()? {
             if matches!(event, Event::KeyPress(_)) {
                 exit_requested = true;
             }
             caps.record(&event);
             if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-                if !exit_requested {
-                    program.apply_defaults(&caps)?;
-                }
                 break 'wait;
             }
         }
@@ -67,6 +64,10 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         .terminal_name()
         .unwrap_or("unknown terminal")
         .to_owned();
+
+    terminal.insert_before(1, |buffer| {
+        Paragraph::new("Ratatui cells, uncurses ANSI output.").render(buffer.area, buffer);
+    })?;
 
     loop {
         terminal.draw(|frame| {

@@ -5,11 +5,10 @@
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![Website](https://img.shields.io/badge/website-uncurses.org-blue.svg)](https://uncurses.org)
 
-A [ratatui](https://ratatui.rs) `Backend` that renders through
-[uncurses](../uncurses/). Write your UI with ratatui widgets and let uncurses
-diff frames and ship the minimal bytes. A single `UncursesBackend` wraps a
-`Program`, which owns input, terminal modes, and the renderer reached through
-`program().screen()`.
+A [ratatui](https://ratatui.rs) `Backend` with [uncurses](../uncurses/) input
+and ANSI output. Ratatui compares frames and selects changed cells.
+`UncursesBackend` encodes those cells directly and flushes a buffered writer.
+It owns a `Terminal` for raw mode and a shared `EventSource` for input.
 
 <p align="center">
   <img src="https://media.githubusercontent.com/media/aymanbagabas/uncurses/main/assets/ratatui_popup.gif" width="440" alt="Ratatui popup rendered through uncurses">
@@ -17,24 +16,16 @@ diff frames and ship the minimal bytes. A single `UncursesBackend` wraps a
 
 ## Usage
 
-Construct the backend and ratatui terminal before session setup. This keeps
-restoration available if setup fails. `draw()` renders widgets, and
-`backend_mut().read_event()` reads input.
+This sample targets the current checkout. `try_init()` prepares a fullscreen
+session. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
 
 ```rust,ignore
 use ratatui::widgets::Paragraph;
 use uncurses::event::{Event, Key};
 
 fn main() -> std::io::Result<()> {
-    let backend = uncurses_ratatui::UncursesBackend::stdio()?;
-    let mut terminal = ratatui::Terminal::new(backend)?;
-
+    let mut terminal = uncurses_ratatui::try_init()?;
     let result = (|| {
-        let program = terminal.backend_mut().program_mut();
-        program.init()?;
-        program.enter_alt_screen()?;
-        program.hide_cursor()?;
-
         let q: Key = "q".parse().unwrap();
         loop {
             terminal.draw(|frame| {
@@ -56,18 +47,18 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Restoration runs after setup, drawing, or input errors. `try_restore()` reports
-restoration errors when the session succeeds.
+`try_restore()` reports restoration errors when the session succeeds.
+The backend also attempts cleanup on Drop, including after setup errors.
 
-The backend exposes the wrapped program as `program()` and `program_mut()`.
-The discovery API described here follows the current checkout.
-`try_read_event()` returns `io::Result<Option<Event>>`, and the async
-`event_stream()` yields the same events. Select queries on
-`Probe::new(backend.program().env())`, then write through
-`backend.program_mut().screen_mut()`. Flush once after all probes.
+`BackendOptions` selects bracketed paste, mouse input, and legacy key mappings.
+`terminal()` exposes the device and environment. `event_source()` shares the decoder.
+`try_read_event()` returns `io::Result<Option<Event>>`.
+The `async` feature adds `event_stream()` over the same source.
+Select queries on `Probe::new(backend.terminal().env())`, then write through
+the backend's `std::io::Write` implementation. Flush once after all probes.
 Pass identified replies to `caps.record(&ev)` and detect DA1 in your loop.
 Use a deadline and preserve keys for the application.
-Apply the core record with `backend.program_mut().apply_defaults(&caps)?`.
+The application owns additional terminal modes and their restoration.
 Ratatui asks for the
 cursor position during inline setup and on a resized draw. The backend sends the
 request and waits for the first cursor report. It drops the F3 key that a row-1

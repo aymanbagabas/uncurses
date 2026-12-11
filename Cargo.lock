@@ -1848,7 +1848,6 @@ version = "0.0.9"
 dependencies = [
  "ratatui",
  "uncurses",
- "unicode-width",
 ]
 
 [[package]]

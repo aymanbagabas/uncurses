@@ -43,7 +43,7 @@ Use this map to find implementation details and nearby tests:
 | Input wait or timeout | [Event source](uncurses/src/event/source.rs), [poller contract](uncurses/src/event/poll/mod.rs), [async stream](uncurses/src/event/stream.rs) | Event source tests, `legacy_keys`, `async_input` |
 | Width or cell behavior | [Surface contract](uncurses/src/buffer/surface.rs), [Unicode](uncurses/src/unicode/), [text](uncurses/src/text/) | Buffer and text tests, `styles`, `offscreen` |
 | Renderer behavior | [Pipeline](uncurses/src/renderer/mod.rs), [frames](uncurses/src/renderer/frame/mod.rs), [screen output](uncurses/src/screen/mod.rs) | [Golden tests](uncurses/src/renderer/tests/), `tour`, `gradient` |
-| Ratatui integration | [Backend](uncurses-ratatui/src/backend.rs), [cell conversion](uncurses-ratatui/src/convert.rs) | Adapter tests, `ratatui_hello_world`, `ratatui_popup` |
+| Ratatui integration | [Backend and ANSI output](uncurses-ratatui/src/lib.rs) | Adapter tests, `ratatui_hello_world`, `ratatui_popup` |
 | Website content | [Website rules](website/AGENTS.md), [content](website/content/docs/) | Hugo build and manual compilation of changed samples |
 
 Read source-local contracts before editing these paths. They explain details
