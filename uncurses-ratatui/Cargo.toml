@@ -24,7 +24,7 @@ async = ["uncurses/async"]
 [dependencies]
 # Version must track workspace.package.version for crates.io publish
 uncurses = { path = "../uncurses", version = "0.0.9", default-features = false }
-ratatui = { version = "0.30", default-features = false, features = ["underline-color", "scrolling-regions"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["underline-color", "scrolling-regions"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(uncurses_bench)'] }

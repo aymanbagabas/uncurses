@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ratatui::backend::{Backend, ClearType, WindowSize};
-use ratatui::buffer::Cell;
+use ratatui::buffer::{Cell, CellDiffOption, CellWidth};
 use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 use ratatui::{TerminalOptions, Viewport};
@@ -344,12 +344,12 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         let Self { writer, frame, .. } = self;
         frame.clear();
         let mut next_position = None;
-        let mut previous_ascii = false;
+        let mut previous_width_known = false;
         let mut colors = [Color::Reset; 3];
         let mut modifiers = Modifier::empty();
         for (x, y, cell) in content {
             if next_position != Some((usize::from(x), y)) {
-                if previous_ascii && next_position.is_some_and(|(_, row)| row == y) {
+                if previous_width_known && next_position.is_some_and(|(_, row)| row == y) {
                     cursor::push_cha(frame, x);
                 } else {
                     cursor::push_cup(frame, y, x);
@@ -361,11 +361,23 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 modifiers = cell.modifier;
                 colors = next_colors;
             }
-            let bytes = cell.symbol().as_bytes();
+            let symbol = cell.symbol();
+            let bytes = symbol.as_bytes();
             frame.extend_from_slice(bytes);
-            previous_ascii = matches!(bytes, [b' '..=b'~']);
-            // Match Crossterm: Ratatui's cell coordinates determine adjacency.
-            next_position = Some((usize::from(x) + 1, y));
+            // Complex clusters can advance by different widths across terminals.
+            previous_width_known = matches!(cell.diff_option, CellDiffOption::ForcedWidth(_))
+                || matches!(bytes, [b' '..=b'~'])
+                || (bytes.len() > 1
+                    && symbol
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.len_utf8() == bytes.len() && !ch.is_control()));
+            let advance = if previous_width_known {
+                cell.cell_width()
+            } else {
+                1
+            };
+            next_position = Some((usize::from(x) + usize::from(advance), y));
         }
         if next_position.is_some() {
             sgr::push_sgr(frame, &[]);
@@ -806,12 +818,13 @@ mod tests {
 mod pty_tests {
     use std::fs::File;
     use std::io::{self, Write};
+    use std::num::NonZeroU16;
     use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use ratatui::backend::{Backend, ClearType};
-    use ratatui::buffer::{Buffer, Cell};
+    use ratatui::buffer::{Buffer, Cell, CellDiffOption};
     use ratatui::layout::Rect;
     use ratatui::style::Color;
     use uncurses::libc;
@@ -935,7 +948,7 @@ mod pty_tests {
         let area = Rect::new(0, 7, 3, 1);
         let previous = Buffer::empty(area);
         for (text, expected) in [
-            ("ｶﾞ!", "\x1b[8Hｶﾞ!\x1b[m"),
+            ("ｶﾞ!", "\x1b[8Hｶﾞ\x1b[8;3H!\x1b[m"),
             ("👨‍👩‍👧‍👦!", "\x1b[8H👨‍👩‍👧‍👦\x1b[8;3H!\x1b[m"),
         ] {
             let mut current = Buffer::empty(area);
@@ -945,6 +958,34 @@ mod pty_tests {
             };
             assert_eq!(bytes, expected.as_bytes());
         }
+    }
+
+    #[test]
+    fn wide_cells_share_cursor_position_with_adjacent_cells() {
+        let area = Rect::new(0, 7, 12, 2);
+        let previous = Buffer::empty(area);
+        let mut current = Buffer::empty(area);
+        current.set_string(0, 7, "界語!", Color::Reset);
+        current.set_string(7, 7, "界", Color::Reset);
+        current.set_string(10, 7, "語", Color::Reset);
+        current.set_string(0, 8, "語", Color::Reset);
+        let bytes = drawn(&previous.diff(&current)).expect("PTY output");
+        assert_eq!(
+            bytes,
+            "\x1b[8H界語!\x1b[8G界\x1b[11G語\x1b[9H語\x1b[m".as_bytes()
+        );
+    }
+
+    #[test]
+    fn draw_respects_ratatui_forced_width() {
+        let mut first = Cell::default();
+        first
+            .set_symbol("abc")
+            .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(3).unwrap()));
+        let mut second = Cell::default();
+        second.set_symbol("!");
+        let bytes = drawn(&[(0, 7, &first), (3, 7, &second)]).expect("PTY output");
+        assert_eq!(bytes, b"\x1b[8Habc!\x1b[m");
     }
 
     #[test]
