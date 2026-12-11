@@ -25,6 +25,8 @@
 
 use std::io::{self, Write};
 
+use super::seq::push_u16;
+
 /// A terminal mode addressable by ANSI SM/RM or DECSET/DECRST.
 ///
 /// [`Mode::Ansi`] writes ordinary CSI mode numbers such as `ESC [ 4 h`;
@@ -254,6 +256,16 @@ pub fn write_reset_mode<W: Write>(w: &mut W, modes: &[Mode]) -> io::Result<()> {
     write_mode_seq(w, modes, b'l')
 }
 
+/// Append the set-mode bytes of [`write_set_mode`] to `buf`.
+pub fn push_set_mode(buf: &mut Vec<u8>, modes: &[Mode]) {
+    push_mode_seq(buf, modes, b'h');
+}
+
+/// Append the reset-mode bytes of [`write_reset_mode`] to `buf`.
+pub fn push_reset_mode(buf: &mut Vec<u8>, modes: &[Mode]) {
+    push_mode_seq(buf, modes, b'l');
+}
+
 impl Mode {
     /// Write the set-mode sequence for this single mode.
     ///
@@ -269,11 +281,26 @@ impl Mode {
         write_reset_mode(w, &[self])
     }
 
+    /// Append the set-mode bytes for this mode to `buf`.
+    pub fn push_set(self, buf: &mut Vec<u8>) {
+        push_set_mode(buf, &[self]);
+    }
+
+    /// Append the reset-mode bytes for this mode to `buf`.
+    pub fn push_reset(self, buf: &mut Vec<u8>) {
+        push_reset_mode(buf, &[self]);
+    }
+
     /// Request this mode's current state with DECRQM/RQM.
     ///
     /// DEC modes emit `ESC [ ? <mode> $ p`; ANSI modes emit `ESC [ <mode> $ p`.
     pub fn request<W: Write>(self, w: &mut W) -> io::Result<()> {
         write_request_mode(w, self)
+    }
+
+    /// Append the mode-request bytes for this mode to `buf`.
+    pub fn push_request(self, buf: &mut Vec<u8>) {
+        push_request_mode(buf, self);
     }
 }
 
@@ -318,6 +345,33 @@ fn write_mode_seq<W: Write>(w: &mut W, modes: &[Mode], final_byte: u8) -> io::Re
     Ok(())
 }
 
+fn push_mode_seq(buf: &mut Vec<u8>, modes: &[Mode], final_byte: u8) {
+    for private in [true, false] {
+        let mut selected = modes.iter().filter(|mode| {
+            matches!(mode, Mode::Dec(_) if private) || matches!(mode, Mode::Ansi(_) if !private)
+        });
+        let Some(first) = selected.next() else {
+            continue;
+        };
+        buf.extend_from_slice(if private { b"\x1b[?" } else { b"\x1b[" });
+        push_mode_value(buf, *first);
+        for &mode in selected {
+            buf.push(b';');
+            push_mode_value(buf, mode);
+        }
+        buf.push(final_byte);
+    }
+}
+
+fn push_mode_value(buf: &mut Vec<u8>, mode: Mode) {
+    push_u16(
+        buf,
+        match mode {
+            Mode::Ansi(number) | Mode::Dec(number) => number,
+        },
+    );
+}
+
 /// Request mode status.
 ///
 /// DEC modes emit `ESC [ ? <mode> $ p`; ANSI modes emit `ESC [ <mode> $ p`. The terminal response can be represented by [`ModeSetting`].
@@ -325,6 +379,22 @@ pub fn write_request_mode<W: Write>(w: &mut W, mode: Mode) -> io::Result<()> {
     match mode {
         Mode::Dec(n) => write!(w, "\x1b[?{n}$p"),
         Mode::Ansi(n) => write!(w, "\x1b[{n}$p"),
+    }
+}
+
+/// Append the request-mode bytes of [`write_request_mode`] to `buf`.
+pub fn push_request_mode(buf: &mut Vec<u8>, mode: Mode) {
+    match mode {
+        Mode::Dec(number) => {
+            buf.extend_from_slice(b"\x1b[?");
+            push_u16(buf, number);
+            buf.extend_from_slice(b"$p");
+        }
+        Mode::Ansi(number) => {
+            buf.extend_from_slice(b"\x1b[");
+            push_u16(buf, number);
+            buf.extend_from_slice(b"$p");
+        }
     }
 }
 
@@ -337,6 +407,22 @@ pub fn write_report_mode<W: Write>(w: &mut W, mode: Mode, setting: ModeSetting) 
         Mode::Dec(n) => write!(w, "\x1b[?{n};{v}$y"),
         Mode::Ansi(n) => write!(w, "\x1b[{n};{v}$y"),
     }
+}
+
+/// Append the report-mode bytes of [`write_report_mode`] to `buf`.
+pub fn push_report_mode(buf: &mut Vec<u8>, mode: Mode, setting: ModeSetting) {
+    let number = match mode {
+        Mode::Ansi(number) | Mode::Dec(number) => number,
+    };
+    buf.extend_from_slice(if matches!(mode, Mode::Dec(_)) {
+        b"\x1b[?"
+    } else {
+        b"\x1b["
+    });
+    push_u16(buf, number);
+    buf.push(b';');
+    push_u16(buf, setting.value());
+    buf.extend_from_slice(b"$y");
 }
 
 #[cfg(test)]
@@ -355,6 +441,61 @@ mod tests {
         let mut buf = Vec::new();
         write_reset_mode(&mut buf, &[Mode::ALT_SCREEN_SAVE_CURSOR]).unwrap();
         assert_eq!(buf, b"\x1b[?1049l");
+    }
+
+    #[test]
+    fn push_mode_writers_match_write_writers() {
+        let cases: &[&[Mode]] = &[
+            &[],
+            &[Mode::ALT_SCREEN_SAVE_CURSOR],
+            &[Mode::MOUSE_ANY, Mode::INSERT, Mode::MOUSE_SGR],
+        ];
+        for modes in cases {
+            let mut pushed = Vec::new();
+            let mut written = Vec::new();
+            push_set_mode(&mut pushed, modes);
+            write_set_mode(&mut written, modes).unwrap();
+            assert_eq!(pushed, written);
+
+            pushed.clear();
+            written.clear();
+            push_reset_mode(&mut pushed, modes);
+            write_reset_mode(&mut written, modes).unwrap();
+            assert_eq!(pushed, written);
+        }
+
+        let mut pushed = Vec::new();
+        let mut written = Vec::new();
+        push_request_mode(&mut pushed, Mode::ALT_SCREEN_SAVE_CURSOR);
+        write_request_mode(&mut written, Mode::ALT_SCREEN_SAVE_CURSOR).unwrap();
+        assert_eq!(pushed, written);
+
+        pushed.clear();
+        written.clear();
+        push_report_mode(&mut pushed, Mode::INSERT, ModeSetting::PermanentlyReset);
+        write_report_mode(&mut written, Mode::INSERT, ModeSetting::PermanentlyReset).unwrap();
+        assert_eq!(pushed, written);
+    }
+
+    #[test]
+    fn mode_push_methods_match_free_functions() {
+        let mut pushed = Vec::new();
+        let mut written = Vec::new();
+        Mode::ALT_SCREEN_SAVE_CURSOR.push_set(&mut pushed);
+        write_set_mode(&mut written, &[Mode::ALT_SCREEN_SAVE_CURSOR]).unwrap();
+        assert_eq!(pushed, written);
+
+        pushed.clear();
+        written.clear();
+        Mode::ALT_SCREEN_SAVE_CURSOR.push_reset(&mut pushed);
+        write_reset_mode(&mut written, &[Mode::ALT_SCREEN_SAVE_CURSOR]).unwrap();
+        assert_eq!(pushed, written);
+
+        pushed.clear();
+        written.clear();
+        Mode::ALT_SCREEN_SAVE_CURSOR.push_request(&mut pushed);
+        write_request_mode(&mut written, Mode::ALT_SCREEN_SAVE_CURSOR).unwrap();
+        assert_eq!(pushed, written);
     }
 
     #[test]

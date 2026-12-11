@@ -21,6 +21,7 @@
 use std::io::{self, Write};
 
 use super::params::Params;
+use super::seq::push_u16;
 use crate::style::{Style, read_style_groups};
 
 /// Owned SGR parameters, with semicolon groups and colon subparameters.
@@ -112,6 +113,28 @@ pub fn write_sgr<W: Write>(w: &mut W, params: &[&[u16]]) -> io::Result<()> {
     w.write_all(b"m")
 }
 
+/// Append the SGR bytes of [`write_sgr`] to `buf`.
+pub fn push_sgr(buf: &mut Vec<u8>, params: &[&[u16]]) {
+    buf.extend_from_slice(b"\x1b[");
+    let mut first = true;
+    for group in params {
+        if group.is_empty() {
+            continue;
+        }
+        if !first {
+            buf.push(b';');
+        }
+        first = false;
+        for (index, parameter) in group.iter().enumerate() {
+            if index > 0 {
+                buf.push(b':');
+            }
+            push_u16(buf, *parameter);
+        }
+    }
+    buf.push(b'm');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +185,22 @@ mod tests {
         let mut buf = Vec::new();
         write_sgr(&mut buf, &[]).unwrap();
         assert_eq!(buf, b"\x1b[m");
+    }
+
+    #[test]
+    fn push_sgr_matches_write_sgr() {
+        let params: &[&[u16]] = &[&[1], &[], &[38, 2, 0, 10, 20, 30], &[4, 3]];
+        let mut pushed = Vec::new();
+        let mut written = Vec::new();
+        push_sgr(&mut pushed, params);
+        write_sgr(&mut written, params).unwrap();
+        assert_eq!(pushed, written);
+
+        pushed.clear();
+        written.clear();
+        push_sgr(&mut pushed, &[]);
+        write_sgr(&mut written, &[]).unwrap();
+        assert_eq!(pushed, written);
     }
 
     #[test]

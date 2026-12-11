@@ -42,3 +42,15 @@ pub fn write_focus<W: Write>(w: &mut W) -> io::Result<()> {
 pub fn write_blur<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(BLUR)
 }
+
+/// Append the bytes written by [`write_focus`] to `buf`.
+#[inline]
+pub fn push_focus(buf: &mut Vec<u8>) {
+    write_focus(buf).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_blur`] to `buf`.
+#[inline]
+pub fn push_blur(buf: &mut Vec<u8>) {
+    write_blur(buf).expect("writing to a Vec cannot fail");
+}

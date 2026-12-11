@@ -27,3 +27,9 @@ pub fn write_urxvt_ext<W: Write>(w: &mut W, extension: &str, params: &[&str]) ->
     }
     w.write_all(b"\x07")
 }
+
+/// Append the bytes written by [`write_urxvt_ext`] to `buf`.
+#[inline]
+pub fn push_urxvt_ext(buf: &mut Vec<u8>, extension: &str, params: &[&str]) {
+    write_urxvt_ext(buf, extension, params).expect("writing to a Vec cannot fail");
+}

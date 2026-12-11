@@ -36,6 +36,12 @@ pub fn write_xtgettcap<W: Write>(w: &mut W, caps: &[&str]) -> io::Result<()> {
     w.write_all(b"\x1b\\")
 }
 
+/// Append the bytes written by [`write_xtgettcap`] to `buf`.
+#[inline]
+pub fn push_xtgettcap(buf: &mut Vec<u8>, caps: &[&str]) {
+    write_xtgettcap(buf, caps).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

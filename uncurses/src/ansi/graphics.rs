@@ -74,6 +74,18 @@ pub fn write_kitty_graphics<W: Write>(
     w.write_all(b"\x1b\\")
 }
 
+/// Append the bytes written by [`write_sixel`] to `buf`.
+#[inline]
+pub fn push_sixel(buf: &mut Vec<u8>, p1: i32, p2: i32, p3: i32, payload: &[u8]) {
+    write_sixel(buf, p1, p2, p3, payload).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_kitty_graphics`] to `buf`.
+#[inline]
+pub fn push_kitty_graphics(buf: &mut Vec<u8>, options: &[&str], payload: &[u8]) {
+    write_kitty_graphics(buf, options, payload).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

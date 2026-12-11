@@ -57,6 +57,24 @@ pub fn write_clear_clipboard<W: Write>(w: &mut W, pc: u8) -> io::Result<()> {
     write!(w, "\x1b]52;{};\x07", pc as char)
 }
 
+/// Append the bytes written by [`write_set_clipboard`] to `buf`.
+#[inline]
+pub fn push_set_clipboard(buf: &mut Vec<u8>, pc: u8, data: &[u8]) {
+    write_set_clipboard(buf, pc, data).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_request_clipboard`] to `buf`.
+#[inline]
+pub fn push_request_clipboard(buf: &mut Vec<u8>, pc: u8) {
+    write_request_clipboard(buf, pc).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_clear_clipboard`] to `buf`.
+#[inline]
+pub fn push_clear_clipboard(buf: &mut Vec<u8>, pc: u8) {
+    write_clear_clipboard(buf, pc).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

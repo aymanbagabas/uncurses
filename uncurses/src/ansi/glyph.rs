@@ -268,9 +268,77 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
 }
 
+/// Append the bytes written by [`write_glyph_register`] to `buf`.
+///
+/// Returns `InvalidInput` before appending when the registration is invalid.
+#[inline]
+pub fn push_glyph_register(
+    buf: &mut Vec<u8>,
+    registration: &GlyphRegistration<'_>,
+) -> io::Result<()> {
+    write_glyph_register(buf, registration)
+}
+
+/// Append the bytes written by [`write_glyph_query`] to `buf`.
+#[inline]
+pub fn push_glyph_query(buf: &mut Vec<u8>, codepoint: char) {
+    write_glyph_query(buf, codepoint).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_glyph_query_grapheme`] to `buf`.
+///
+/// Returns `InvalidInput` before appending when `cluster` has an invalid length.
+#[inline]
+pub fn push_glyph_query_grapheme(buf: &mut Vec<u8>, cluster: &str) -> io::Result<()> {
+    write_glyph_query_grapheme(buf, cluster)
+}
+
+/// Append the bytes written by [`write_glyph_clear`] to `buf`.
+#[inline]
+pub fn push_glyph_clear(buf: &mut Vec<u8>, codepoint: Option<char>, replies: GlyphReplies) {
+    write_glyph_clear(buf, codepoint, replies).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_validated_writers_match_and_preserve_invalid_output() {
+        let registration = GlyphRegistration::new('\u{100000}', GlyphPayload::Glyf(b"glyph"));
+        let mut pushed = b"prefix".to_vec();
+        let mut written = pushed.clone();
+        push_glyph_register(&mut pushed, &registration).unwrap();
+        write_glyph_register(&mut written, &registration).unwrap();
+        assert_eq!(pushed, written);
+
+        pushed.clear();
+        written.clear();
+        push_glyph_query_grapheme(&mut pushed, "a\u{301}").unwrap();
+        write_glyph_query_grapheme(&mut written, "a\u{301}").unwrap();
+        assert_eq!(pushed, written);
+
+        pushed = b"prefix".to_vec();
+        assert!(push_glyph_query_grapheme(&mut pushed, "").is_err());
+        assert_eq!(pushed, b"prefix");
+
+        let invalid = GlyphRegistration {
+            payload: GlyphPayload::Vg {
+                view_box: [f32::NAN, 0.0, 1.0, 1.0],
+                layers: "M0 0",
+            },
+            ..GlyphRegistration::new(
+                '\u{100000}',
+                GlyphPayload::Vg {
+                    view_box: [0.0, 0.0, 1.0, 1.0],
+                    layers: "M0 0",
+                },
+            )
+        };
+        pushed = b"prefix".to_vec();
+        assert!(push_glyph_register(&mut pushed, &invalid).is_err());
+        assert_eq!(pushed, b"prefix");
+    }
 
     fn written(f: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
         let mut buf = Vec::new();

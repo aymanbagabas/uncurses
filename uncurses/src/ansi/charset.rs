@@ -57,6 +57,12 @@ pub const LS3: &[u8] = b"\x1bo";
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
 pub const LS3R: &[u8] = b"\x1b|";
 
+/// Append the bytes written by [`write_select_charset`] to `buf`.
+#[inline]
+pub fn push_select_charset(buf: &mut Vec<u8>, gset: u8, charset: u8) {
+    write_select_charset(buf, gset, charset).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -101,6 +101,34 @@ pub fn write_pop_kitty_keyboard<W: Write>(w: &mut W, count: u16) -> io::Result<(
     }
 }
 
+/// Append the bytes written by [`write_request_kitty_keyboard`] to `buf`.
+#[inline]
+pub fn push_request_kitty_keyboard(buf: &mut Vec<u8>) {
+    write_request_kitty_keyboard(buf).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_set_kitty_keyboard`] to `buf`.
+#[inline]
+pub fn push_set_kitty_keyboard(
+    buf: &mut Vec<u8>,
+    flags: KittyKeyboardFlags,
+    mode: KittyKeyboardMode,
+) {
+    write_set_kitty_keyboard(buf, flags, mode).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_push_kitty_keyboard`] to `buf`.
+#[inline]
+pub fn push_push_kitty_keyboard(buf: &mut Vec<u8>, flags: KittyKeyboardFlags) {
+    write_push_kitty_keyboard(buf, flags).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_pop_kitty_keyboard`] to `buf`.
+#[inline]
+pub fn push_pop_kitty_keyboard(buf: &mut Vec<u8>, count: u16) {
+    write_pop_kitty_keyboard(buf, count).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

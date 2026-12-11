@@ -256,6 +256,14 @@ pub fn write_program_status<W: Write>(w: &mut W, report: &ProgramStatus<'_>) -> 
     w.write_all(sequence.as_bytes())
 }
 
+/// Append the bytes written by [`write_program_status`] to `buf`.
+///
+/// Returns `InvalidInput` before appending when the report is invalid.
+#[inline]
+pub fn push_program_status(buf: &mut Vec<u8>, report: &ProgramStatus<'_>) -> io::Result<()> {
+    write_program_status(buf, report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +290,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn push_program_status_matches_and_preserves_invalid_output() {
+        let report = ProgramStatus::new(ProgramStatusState::WORKING);
+        let mut pushed = b"prefix".to_vec();
+        let mut written = pushed.clone();
+        push_program_status(&mut pushed, &report).unwrap();
+        write_program_status(&mut written, &report).unwrap();
+        assert_eq!(pushed, written);
+
+        let invalid = ProgramStatus::new(ProgramStatusState::new("bad value"));
+        pushed = b"prefix".to_vec();
+        assert!(push_program_status(&mut pushed, &invalid).is_err());
+        assert_eq!(pushed, b"prefix");
     }
 
     #[test]

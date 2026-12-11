@@ -60,6 +60,12 @@ pub fn write_window_op<W: Write>(w: &mut W, p: u16, ps: &[u16]) -> io::Result<()
     w.write_all(b"t")
 }
 
+/// Append the bytes written by [`write_window_op`] to `buf`.
+#[inline]
+pub fn push_window_op(buf: &mut Vec<u8>, p: u16, ps: &[u16]) {
+    write_window_op(buf, p, ps).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

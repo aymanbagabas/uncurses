@@ -50,6 +50,18 @@ pub fn write_query_key_modifier_options<W: Write>(w: &mut W, resource: u16) -> i
     write!(w, "\x1b[?{resource}m")
 }
 
+/// Append the bytes written by [`write_set_key_modifier_options`] to `buf`.
+#[inline]
+pub fn push_set_key_modifier_options(buf: &mut Vec<u8>, resource: u16, value: Option<u16>) {
+    write_set_key_modifier_options(buf, resource, value).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_query_key_modifier_options`] to `buf`.
+#[inline]
+pub fn push_query_key_modifier_options(buf: &mut Vec<u8>, resource: u16) {
+    write_query_key_modifier_options(buf, resource).expect("writing to a Vec cannot fail");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

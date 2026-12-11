@@ -1,11 +1,10 @@
 //! Build each frame in one buffer with the `push_*` sequence functions.
 //!
-//! The `push_*` functions in [`ansi::cursor`](uncurses::ansi::cursor) and
-//! [`ansi::screen`](uncurses::ansi::screen) append a sequence to a
-//! `Vec<u8>`. They return nothing, because a `Vec` push cannot fail. This
-//! example animates three progress bars below the shell prompt. Each frame
-//! moves the cursor up with `push_cuu`, rewrites each row after `push_cha` and
-//! `push_el`, and reaches the output with one `write_all`.
+//! ANSI `push_*` functions append sequences to a `Vec<u8>`. Most return
+//! nothing. Functions that validate input return `io::Result`. This example
+//! shows mode and SGR changes, then animates three progress bars. Each frame
+//! moves the cursor with `push_cuu`, rewrites rows with `push_cha` and
+//! `push_el`, then reaches the output with one `write_all`.
 //!
 //! Run with `cargo run --example push_frame`. It runs for a few seconds and
 //! needs no raw mode.
@@ -15,7 +14,9 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use uncurses::ansi::cursor::{push_cha, push_cuu};
+use uncurses::ansi::mode::{Mode, push_reset_mode, push_set_mode};
 use uncurses::ansi::screen::push_el;
+use uncurses::ansi::sgr::push_sgr;
 
 const BARS: [&str; 3] = ["fetch", "build", "test"];
 const WIDTH: u16 = 30;
@@ -24,6 +25,14 @@ const FRAMES: u16 = 60;
 fn main() -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     let mut frame = Vec::with_capacity(256);
+
+    push_set_mode(&mut frame, &[Mode::BRACKETED_PASTE]);
+    push_sgr(&mut frame, &[&[1]]);
+    frame.extend_from_slice(b"push frame: bold label");
+    push_sgr(&mut frame, &[]);
+    push_reset_mode(&mut frame, &[Mode::BRACKETED_PASTE]);
+    frame.push(b'\n');
+    out.write_all(&frame)?;
 
     // Reserve one row for each bar, then draw over those rows.
     out.write_all(&b"\n".repeat(BARS.len()))?;

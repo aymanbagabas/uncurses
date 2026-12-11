@@ -47,3 +47,21 @@ pub fn write_set_error_progress_bar<W: Write>(w: &mut W, percentage: i32) -> io:
 pub fn write_set_warning_progress_bar<W: Write>(w: &mut W, percentage: i32) -> io::Result<()> {
     write!(w, "\x1b]9;4;4;{}\x07", clamp_percentage(percentage))
 }
+
+/// Append the bytes written by [`write_set_progress_bar`] to `buf`.
+#[inline]
+pub fn push_set_progress_bar(buf: &mut Vec<u8>, percentage: i32) {
+    write_set_progress_bar(buf, percentage).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_set_error_progress_bar`] to `buf`.
+#[inline]
+pub fn push_set_error_progress_bar(buf: &mut Vec<u8>, percentage: i32) {
+    write_set_error_progress_bar(buf, percentage).expect("writing to a Vec cannot fail");
+}
+
+/// Append the bytes written by [`write_set_warning_progress_bar`] to `buf`.
+#[inline]
+pub fn push_set_warning_progress_bar(buf: &mut Vec<u8>, percentage: i32) {
+    write_set_warning_progress_bar(buf, percentage).expect("writing to a Vec cannot fail");
+}
