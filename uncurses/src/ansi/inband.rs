@@ -34,19 +34,6 @@ pub fn write_in_band_resize<W: Write>(
     )
 }
 
-/// Append the bytes written by [`write_in_band_resize`] to `buf`.
-#[inline]
-pub fn push_in_band_resize(
-    buf: &mut Vec<u8>,
-    height_cells: u16,
-    width_cells: u16,
-    height_pixels: u16,
-    width_pixels: u16,
-) {
-    write_in_band_resize(buf, height_cells, width_cells, height_pixels, width_pixels)
-        .expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

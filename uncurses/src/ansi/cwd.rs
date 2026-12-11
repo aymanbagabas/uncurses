@@ -24,12 +24,6 @@ pub fn write_notify_working_directory<W: Write>(w: &mut W, url: &str) -> io::Res
     write!(w, "\x1b]7;{url}\x07")
 }
 
-/// Append the bytes written by [`write_notify_working_directory`] to `buf`.
-#[inline]
-pub fn push_notify_working_directory(buf: &mut Vec<u8>, url: &str) {
-    write_notify_working_directory(buf, url).expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

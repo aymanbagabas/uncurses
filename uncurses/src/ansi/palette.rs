@@ -30,12 +30,6 @@ pub fn write_set_palette<W: Write>(w: &mut W, index: u8, r: u8, g: u8, b: u8) ->
 /// Reset the Linux-console palette: exact bytes `ESC ] R BEL` (`b"\x1b]R\x07"`).
 pub const RESET_PALETTE: &[u8] = b"\x1b]R\x07";
 
-/// Append the bytes written by [`write_set_palette`] to `buf`.
-#[inline]
-pub fn push_set_palette(buf: &mut Vec<u8>, index: u8, r: u8, g: u8, b: u8) {
-    write_set_palette(buf, index, r, g, b).expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

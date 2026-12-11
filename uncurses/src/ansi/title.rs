@@ -35,21 +35,3 @@ pub fn write_icon_name<W: Write>(w: &mut W, name: &str) -> io::Result<()> {
 pub fn write_window_title<W: Write>(w: &mut W, title: &str) -> io::Result<()> {
     write!(w, "\x1b]2;{title}\x1b\\")
 }
-
-/// Append the bytes written by [`write_window_title_and_icon`] to `buf`.
-#[inline]
-pub fn push_window_title_and_icon(buf: &mut Vec<u8>, title: &str) {
-    write_window_title_and_icon(buf, title).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_icon_name`] to `buf`.
-#[inline]
-pub fn push_icon_name(buf: &mut Vec<u8>, name: &str) {
-    write_icon_name(buf, name).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_window_title`] to `buf`.
-#[inline]
-pub fn push_window_title(buf: &mut Vec<u8>, title: &str) {
-    write_window_title(buf, title).expect("writing to a Vec cannot fail");
-}

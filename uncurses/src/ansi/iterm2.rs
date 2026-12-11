@@ -23,9 +23,3 @@ use std::io::{self, Write};
 pub fn write_iterm2<W: Write>(w: &mut W, payload: &str) -> io::Result<()> {
     write!(w, "\x1b]1337;{payload}\x07")
 }
-
-/// Append the bytes written by [`write_iterm2`] to `buf`.
-#[inline]
-pub fn push_iterm2(buf: &mut Vec<u8>, payload: &str) {
-    write_iterm2(buf, payload).expect("writing to a Vec cannot fail");
-}

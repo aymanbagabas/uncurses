@@ -53,12 +53,6 @@ pub fn write_drag_drop<W: Write>(w: &mut W, options: &[&str], payload: &[u8]) ->
     w.write_all(b"\x1b\\")
 }
 
-/// Append the bytes written by [`write_drag_drop`] to `buf`.
-#[inline]
-pub fn push_drag_drop(buf: &mut Vec<u8>, options: &[&str], payload: &[u8]) {
-    write_drag_drop(buf, options, payload).expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

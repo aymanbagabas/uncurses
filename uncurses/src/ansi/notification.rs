@@ -41,15 +41,3 @@ pub fn write_desktop_notification<W: Write>(
     }
     write!(w, ";{body}\x07")
 }
-
-/// Append the bytes written by [`write_notify`] to `buf`.
-#[inline]
-pub fn push_notify(buf: &mut Vec<u8>, body: &str) {
-    write_notify(buf, body).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_desktop_notification`] to `buf`.
-#[inline]
-pub fn push_desktop_notification(buf: &mut Vec<u8>, body: &str, metadata: &[&str]) {
-    write_desktop_notification(buf, body, metadata).expect("writing to a Vec cannot fail");
-}

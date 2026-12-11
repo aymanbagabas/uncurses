@@ -121,30 +121,9 @@ pub fn write_sized_text<W: Write + ?Sized>(
     )
 }
 
-/// Append the bytes written by [`write_sized_text`] to `buf`.
-///
-/// Returns `InvalidInput` before appending when the text or sizing is invalid.
-#[inline]
-pub fn push_sized_text(buf: &mut Vec<u8>, text: &str, sizing: TextSizing) -> io::Result<()> {
-    write_sized_text(buf, text, sizing)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn push_sized_text_matches_and_preserves_invalid_output() {
-        let mut pushed = b"prefix".to_vec();
-        let mut written = pushed.clone();
-        push_sized_text(&mut pushed, "text", TextSizing::default()).unwrap();
-        write_sized_text(&mut written, "text", TextSizing::default()).unwrap();
-        assert_eq!(pushed, written);
-
-        pushed = b"prefix".to_vec();
-        assert!(push_sized_text(&mut pushed, "\x1b", TextSizing::default()).is_err());
-        assert_eq!(pushed, b"prefix");
-    }
 
     #[test]
     fn encodes_explicit_and_automatic_width_without_cursor_moves() {

@@ -56,18 +56,6 @@ pub fn write_tmux_passthrough<W: Write>(w: &mut W, seq: &[u8]) -> io::Result<()>
     w.write_all(b"\x1b\\")
 }
 
-/// Append the bytes written by [`write_screen_passthrough`] to `buf`.
-#[inline]
-pub fn push_screen_passthrough(buf: &mut Vec<u8>, seq: &[u8], limit: usize) {
-    write_screen_passthrough(buf, seq, limit).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_tmux_passthrough`] to `buf`.
-#[inline]
-pub fn push_tmux_passthrough(buf: &mut Vec<u8>, seq: &[u8]) {
-    write_tmux_passthrough(buf, seq).expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

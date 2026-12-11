@@ -62,33 +62,3 @@ pub fn write_request_tertiary_da<W: Write>(w: &mut W) -> io::Result<()> {
 pub fn write_request_xtversion<W: Write>(w: &mut W) -> io::Result<()> {
     w.write_all(REQUEST_XTVERSION)
 }
-
-/// Append the bytes written by [`write_ris`] to `buf`.
-#[inline]
-pub fn push_ris(buf: &mut Vec<u8>) {
-    write_ris(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_request_primary_da`] to `buf`.
-#[inline]
-pub fn push_request_primary_da(buf: &mut Vec<u8>) {
-    write_request_primary_da(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_request_secondary_da`] to `buf`.
-#[inline]
-pub fn push_request_secondary_da(buf: &mut Vec<u8>) {
-    write_request_secondary_da(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_request_tertiary_da`] to `buf`.
-#[inline]
-pub fn push_request_tertiary_da(buf: &mut Vec<u8>) {
-    write_request_tertiary_da(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_request_xtversion`] to `buf`.
-#[inline]
-pub fn push_request_xtversion(buf: &mut Vec<u8>) {
-    write_request_xtversion(buf).expect("writing to a Vec cannot fail");
-}

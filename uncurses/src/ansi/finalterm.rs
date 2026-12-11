@@ -54,33 +54,3 @@ pub fn write_command_finished<W: Write>(w: &mut W, exit_code: Option<i32>) -> io
         None => w.write_all(b"\x1b]133;D\x07"),
     }
 }
-
-/// Append the bytes written by [`write_finalterm`] to `buf`.
-#[inline]
-pub fn push_finalterm(buf: &mut Vec<u8>, params: &[&str]) {
-    write_finalterm(buf, params).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_prompt_start`] to `buf`.
-#[inline]
-pub fn push_prompt_start(buf: &mut Vec<u8>) {
-    write_prompt_start(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_command_start`] to `buf`.
-#[inline]
-pub fn push_command_start(buf: &mut Vec<u8>) {
-    write_command_start(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_command_executed`] to `buf`.
-#[inline]
-pub fn push_command_executed(buf: &mut Vec<u8>) {
-    write_command_executed(buf).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_command_finished`] to `buf`.
-#[inline]
-pub fn push_command_finished(buf: &mut Vec<u8>, exit_code: Option<i32>) {
-    write_command_finished(buf, exit_code).expect("writing to a Vec cannot fail");
-}

@@ -42,26 +42,20 @@
 //!
 //! ## Writers and pushers
 //!
-//! Every ANSI sequence writer has a matching `push_*` function. A `write_*`
-//! function writes to any [`std::io::Write`]. A `push_*` function appends the
-//! same bytes to a `Vec<u8>`. It returns nothing unless it must report invalid
-//! input. A renderer can build a full frame and write it once:
+//! A `write_*` function writes one sequence to any [`std::io::Write`]. Every
+//! cursor and screen-editing sequence, and the hyperlink sequence, also has a
+//! `push_*` form. It appends the same bytes to a `Vec<u8>` and returns
+//! nothing, so a renderer can build a full frame and write it once:
 //!
 //! ```rust
 //! use uncurses::ansi::cursor::push_cup;
-//! use uncurses::ansi::mode::{push_reset_mode, push_set_mode, Mode};
 //! use uncurses::ansi::screen::push_el;
-//! use uncurses::ansi::sgr::push_sgr;
 //!
 //! let mut frame = Vec::new();
-//! push_set_mode(&mut frame, &[Mode::BRACKETED_PASTE]);
-//! push_sgr(&mut frame, &[&[1]]);
 //! push_cup(&mut frame, 4, 9);
 //! push_el(&mut frame, 0);
 //! frame.extend_from_slice(b"status");
-//! push_sgr(&mut frame, &[]);
-//! push_reset_mode(&mut frame, &[Mode::BRACKETED_PASTE]);
-//! assert_eq!(frame, b"\x1b[?2004h\x1b[1m\x1b[5;10H\x1b[Kstatus\x1b[m\x1b[?2004l");
+//! assert_eq!(frame, b"\x1b[5;10H\x1b[Kstatus");
 //! ```
 //!
 //! ## Example
@@ -116,9 +110,6 @@ pub mod urxvt;
 pub mod winop;
 pub mod wrap;
 pub mod xterm;
-
-#[cfg(test)]
-mod push_tests;
 
 #[cfg(uncurses_bench)]
 mod bench;

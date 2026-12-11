@@ -107,42 +107,6 @@ pub fn xparse_rgb(r: u8, g: u8, b: u8) -> String {
     format!("rgb:{r:04x}/{g:04x}/{b:04x}")
 }
 
-/// Append the bytes written by [`write_set_foreground_color`] to `buf`.
-#[inline]
-pub fn push_set_foreground_color(buf: &mut Vec<u8>, color: &str) {
-    write_set_foreground_color(buf, color).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_set_background_color`] to `buf`.
-#[inline]
-pub fn push_set_background_color(buf: &mut Vec<u8>, color: &str) {
-    write_set_background_color(buf, color).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_set_cursor_color`] to `buf`.
-#[inline]
-pub fn push_set_cursor_color(buf: &mut Vec<u8>, color: &str) {
-    write_set_cursor_color(buf, color).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_set_palette_color`] to `buf`.
-#[inline]
-pub fn push_set_palette_color(buf: &mut Vec<u8>, index: u8, color: &str) {
-    write_set_palette_color(buf, index, color).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_request_palette_color`] to `buf`.
-#[inline]
-pub fn push_request_palette_color(buf: &mut Vec<u8>, index: u8) {
-    write_request_palette_color(buf, index).expect("writing to a Vec cannot fail");
-}
-
-/// Append the bytes written by [`write_reset_palette_color`] to `buf`.
-#[inline]
-pub fn push_reset_palette_color(buf: &mut Vec<u8>, index: u8) {
-    write_reset_palette_color(buf, index).expect("writing to a Vec cannot fail");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

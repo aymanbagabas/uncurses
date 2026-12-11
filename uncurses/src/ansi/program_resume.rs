@@ -211,33 +211,6 @@ pub fn write_program_resume_clear<W: Write>(
     w.write_all(finish(format!("pid={pid}:time={time}:clear=1"), token)?.as_bytes())
 }
 
-/// Append the bytes written by [`write_program_resume`] to `buf`.
-///
-/// Returns `InvalidInput` before appending when the report is invalid.
-#[inline]
-pub fn push_program_resume(
-    buf: &mut Vec<u8>,
-    report: &ProgramResume<'_>,
-    pid: u32,
-    time: u64,
-    token: &str,
-) -> io::Result<()> {
-    write_program_resume(buf, report, pid, time, token)
-}
-
-/// Append the bytes written by [`write_program_resume_clear`] to `buf`.
-///
-/// Returns `InvalidInput` before appending when the authentication values are invalid.
-#[inline]
-pub fn push_program_resume_clear(
-    buf: &mut Vec<u8>,
-    pid: u32,
-    time: u64,
-    token: &str,
-) -> io::Result<()> {
-    write_program_resume_clear(buf, pid, time, token)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,30 +266,6 @@ mod tests {
             b"\x1b]7577;pid=74877:time=1795543200:clear=1\
               :mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93\x1b\\"
         );
-    }
-
-    #[test]
-    fn push_resume_writers_match_and_preserve_invalid_output() {
-        let report = ProgramResume::new(&["resume-wrap", "ssh"]);
-        let mut pushed = b"prefix".to_vec();
-        let mut written = pushed.clone();
-        push_program_resume(&mut pushed, &report, PID, TIME, TOKEN).unwrap();
-        write_program_resume(&mut written, &report, PID, TIME, TOKEN).unwrap();
-        assert_eq!(pushed, written);
-
-        pushed.clear();
-        written.clear();
-        push_program_resume_clear(&mut pushed, PID, TIME, TOKEN).unwrap();
-        write_program_resume_clear(&mut written, PID, TIME, TOKEN).unwrap();
-        assert_eq!(pushed, written);
-
-        pushed = b"prefix".to_vec();
-        assert!(
-            push_program_resume(&mut pushed, &ProgramResume::new(&[]), PID, TIME, TOKEN).is_err()
-        );
-        assert_eq!(pushed, b"prefix");
-        assert!(push_program_resume_clear(&mut pushed, 0, TIME, TOKEN).is_err());
-        assert_eq!(pushed, b"prefix");
     }
 
     #[test]
