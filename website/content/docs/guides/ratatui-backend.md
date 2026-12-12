@@ -12,10 +12,12 @@ The samples on this page target the current checkout.
 
 ## Install
 
-Add the backend alongside Ratatui:
+Add the backend, the core crate, and Ratatui. The samples import event,
+color, and terminal types from `uncurses`:
 
 ```toml
 [dependencies]
+uncurses = { git = "https://github.com/aymanbagabas/uncurses" }
 uncurses-ratatui = { git = "https://github.com/aymanbagabas/uncurses" }
 ratatui = "0.30"
 ```
@@ -24,18 +26,24 @@ The features mirror the core crate: `unicode-rs` (default), `icu`, and `async`.
 
 ## Setup and teardown
 
-`try_init` enters raw mode, switches to the alternate screen, and hands you a
-ready Ratatui `Terminal`; `restore` restores the terminal state. One call each,
-bracketing your app.
+`UncursesBackend::stdio` creates a backend over process stdio. `init` enters
+raw mode, and `enter_alt_screen` switches to the alternate screen. Give the
+backend to a Ratatui `Terminal`. At the end, `restore` restores the terminal
+state, even after an error in your app.
 
 ```rust
 use std::io;
 
+use uncurses_ratatui::UncursesBackend;
+
 fn main() -> io::Result<()> {
-    let mut terminal = uncurses_ratatui::try_init()?;
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
     let result = run(&mut terminal);
-    uncurses_ratatui::restore(&mut terminal);
-    result
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
 }
 
 fn run(_: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
@@ -43,35 +51,31 @@ fn run(_: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 }
 ```
 
-`try_init` returns an `io::Result`; if you would rather panic on failure, `init`
-gives you the terminal directly. There are `*_with_options` variants when you
-want to pass Ratatui `TerminalOptions` and `uncurses_ratatui::BackendOptions`.
-Backend options select bracketed paste, mouse input, and legacy key mappings.
+`init` enters raw mode and writes no modes. Turn on features with backend
+methods such as `enable_bracketed_paste` and `enable_mouse`. Pass Ratatui
+`TerminalOptions` to `Terminal::with_options`. An inline viewport stays on the
+main screen, so skip `enter_alt_screen`.
 The backend attempts cleanup on Drop, including after setup errors.
-Use `try_restore()` to receive restoration errors explicitly.
 A separate `Probe` selects queries.
 
 ```rust
 use std::io;
 
 use ratatui::{TerminalOptions, Viewport};
-use uncurses_ratatui::BackendOptions;
+use uncurses_ratatui::UncursesBackend;
 
 fn main() -> io::Result<()> {
-    let backend_options = BackendOptions {
-        bracketed_paste: false,
-        ..BackendOptions::default()
-    };
-
-    let mut terminal = uncurses_ratatui::try_init_with_options(
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enable_bracketed_paste()?;
+    let mut terminal = ratatui::Terminal::with_options(
+        backend,
         TerminalOptions {
-            viewport: Viewport::Fullscreen,
+            viewport: Viewport::Inline(3),
         },
-        backend_options,
     )?;
 
-    uncurses_ratatui::restore(&mut terminal);
-    Ok(())
+    terminal.backend_mut().restore()
 }
 ```
 
@@ -112,8 +116,8 @@ Each method produces uncurses `Event` values.
 `event_source()` shares the decoder for configuration or input handoff.
 Use one input reader at a time.
 
-Use `BackendOptions::mouse` for [mouse input]({{< relref "mouse-input.md" >}}).
-`BackendOptions::bracketed_paste` enables [paste events]({{< relref "handling-paste.md" >}}).
+Call `enable_mouse` for [mouse input]({{< relref "mouse-input.md" >}}).
+Call `enable_bracketed_paste` for [paste events]({{< relref "handling-paste.md" >}}).
 The backend writes Ratatui colors as specified, including indexed and RGB colors.
 
 {{< callout type="info" >}}

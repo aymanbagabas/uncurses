@@ -11,10 +11,13 @@ use ratatui::widgets::{Block, Paragraph};
 use uncurses::event::{Event, KeyCode};
 
 fn main() -> io::Result<()> {
-    let mut terminal = uncurses_ratatui::try_init()?;
+    let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
     let result = run(&mut terminal);
-    uncurses_ratatui::restore(&mut terminal);
-    result
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
 }
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {

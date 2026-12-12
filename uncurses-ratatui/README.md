@@ -16,15 +16,20 @@ It owns a `Terminal` for raw mode and a shared `EventSource` for input.
 
 ## Usage
 
-This sample targets the current checkout. `try_init()` prepares a fullscreen
-session. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
+This sample targets the current checkout. `UncursesBackend::stdio()` creates the
+backend. `init()` enters raw mode, and `enter_alt_screen()` switches to the alt
+screen. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
 
 ```rust,ignore
 use ratatui::widgets::Paragraph;
 use uncurses::event::{Event, Key};
+use uncurses_ratatui::UncursesBackend;
 
 fn main() -> std::io::Result<()> {
-    let mut terminal = uncurses_ratatui::try_init()?;
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
     let result = (|| {
         let q: Key = "q".parse().unwrap();
         loop {
@@ -42,15 +47,16 @@ fn main() -> std::io::Result<()> {
         }
         Ok(())
     })();
-    let restore = uncurses_ratatui::try_restore(&mut terminal);
+    let restore = terminal.backend_mut().restore();
     result.and(restore)
 }
 ```
 
-`try_restore()` reports restoration errors when the session succeeds.
+`restore()` reports restoration errors when the session succeeds.
 The backend also attempts cleanup on Drop, including after setup errors.
 
-`BackendOptions` selects bracketed paste, mouse input, and legacy key mappings.
+Methods such as `enable_bracketed_paste()` and `enable_mouse()` turn on terminal modes.
+`BackendOptions` selects the legacy key mappings that `init()` applies.
 `terminal()` exposes the device and environment. `event_source()` shares the decoder.
 `try_read_event()` returns `io::Result<Option<Event>>`.
 The `async` feature adds `event_stream()` over the same source.

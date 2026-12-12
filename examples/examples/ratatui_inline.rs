@@ -24,15 +24,17 @@ use uncurses_ratatui::Probe;
 const INLINE_HEIGHT: u16 = 3;
 
 fn main() -> io::Result<()> {
-    let mut terminal = uncurses_ratatui::try_init_with_options(
+    let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
+    backend.init()?;
+    let mut terminal = ratatui::Terminal::with_options(
+        backend,
         TerminalOptions {
             viewport: Viewport::Inline(INLINE_HEIGHT),
         },
-        uncurses_ratatui::BackendOptions::default(),
     )?;
     let result = run(&mut terminal);
-    uncurses_ratatui::restore(&mut terminal);
-    result
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
 }
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
