@@ -21,10 +21,13 @@ use uncurses_ratatui::{
 };
 
 fn main() -> io::Result<()> {
-    let mut terminal = uncurses_ratatui::try_init()?;
+    let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
     let result = setup(&mut terminal).and_then(|()| run(&mut terminal));
-    uncurses_ratatui::restore(&mut terminal);
-    result
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
 }
 
 fn setup(terminal: &mut DefaultTerminal) -> io::Result<()> {

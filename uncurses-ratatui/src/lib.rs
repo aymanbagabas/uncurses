@@ -14,14 +14,21 @@
 //!
 //! ## Setup and restoration
 //!
-//! [`try_init`] prepares a fullscreen session over process stdio.
-//! [`try_init_with_options`] accepts Ratatui terminal options and
-//! [`BackendOptions`]. Fullscreen and fixed viewports use the alt screen.
-//! Inline viewports use the main screen.
+//! [`UncursesBackend::stdio`] creates a backend over process stdio.
+//! Constructors leave terminal modes unchanged. [`UncursesBackend::init`]
+//! enters raw mode and applies [`BackendOptions`].
+//! [`UncursesBackend::enter_alt_screen`] switches to the alt screen, and
+//! [`UncursesBackend::leave_alt_screen`] returns to the main screen. For an
+//! inline viewport, stay on the main screen.
 //!
 //! ```no_run
+//! use uncurses_ratatui::UncursesBackend;
+//!
 //! fn main() -> std::io::Result<()> {
-//!     let mut terminal = uncurses_ratatui::try_init()?;
+//!     let mut backend = UncursesBackend::stdio()?;
+//!     backend.init()?;
+//!     backend.enter_alt_screen()?;
+//!     let mut terminal = ratatui::Terminal::new(backend)?;
 //!     let result = (|| {
 //!         terminal.draw(|frame| {
 //!             frame.render_widget("Hello from Ratatui", frame.area());
@@ -29,15 +36,13 @@
 //!         terminal.backend_mut().read_event()?;
 //!         Ok(())
 //!     })();
-//!     let restore = uncurses_ratatui::try_restore(&mut terminal);
+//!     let restore = terminal.backend_mut().restore();
 //!     result.and(restore)
 //! }
 //! ```
 //!
-//! Constructors leave terminal modes unchanged. For manual setup, call
-//! [`UncursesBackend::init`] and [`UncursesBackend::enter_alt_screen`] as needed.
-//! [`UncursesBackend::leave_alt_screen`] returns to the main screen.
-//! Explicit restoration reports errors; Drop attempts cleanup and logs errors.
+//! [`UncursesBackend::restore`] reports errors. Drop attempts cleanup and
+//! logs errors.
 //!
 //! ## Terminal modes
 //!
@@ -67,7 +72,6 @@ use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::{Cell, CellWidth};
 use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
-use ratatui::{TerminalOptions, Viewport};
 use uncurses::ansi::seq::SmallSeq;
 use uncurses::ansi::{cursor, kitty, mode::Mode, screen, sgr};
 use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
@@ -668,68 +672,6 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
 /// A Ratatui terminal over process standard input and output.
 pub type DefaultTerminal = ratatui::Terminal<UncursesBackend<Stdin, Stdout>>;
-
-/// Initialize a fullscreen terminal.
-///
-/// Panics with `failed to initialize terminal` if setup fails.
-pub fn init() -> DefaultTerminal {
-    try_init().expect("failed to initialize terminal")
-}
-
-/// Initialize a fullscreen terminal with default backend settings.
-///
-/// Returns terminal, input, or output errors. Setup failures trigger cleanup.
-pub fn try_init() -> io::Result<DefaultTerminal> {
-    try_init_with_options(
-        TerminalOptions {
-            viewport: Viewport::Fullscreen,
-        },
-        BackendOptions::default(),
-    )
-}
-
-/// Initialize a terminal with explicit viewport and backend settings.
-///
-/// Panics with `failed to initialize terminal` if setup fails.
-pub fn init_with_options(
-    options: TerminalOptions,
-    backend_options: BackendOptions,
-) -> DefaultTerminal {
-    try_init_with_options(options, backend_options).expect("failed to initialize terminal")
-}
-
-/// Enter raw mode, apply startup settings, and hide the cursor.
-///
-/// Fullscreen and fixed viewports enter the alt screen. Inline viewports keep
-/// the main screen. Returns terminal, input, or output errors. The backend
-/// attempts cleanup on any setup failure.
-pub fn try_init_with_options(
-    options: TerminalOptions,
-    backend_options: BackendOptions,
-) -> io::Result<DefaultTerminal> {
-    let mut backend = UncursesBackend::with_options(Terminal::stdio(), backend_options)?;
-    backend.init()?;
-    if !matches!(options.viewport, Viewport::Inline(_)) {
-        backend.enter_alt_screen()?;
-    }
-    ratatui::backend::Backend::hide_cursor(&mut backend)?;
-    ratatui::Terminal::with_options(backend, options)
-}
-
-/// Restore the session and log any error to standard error.
-pub fn restore(terminal: &mut DefaultTerminal) {
-    if let Err(error) = try_restore(terminal) {
-        eprintln!("failed to restore terminal: {error}");
-    }
-}
-
-/// Restore terminal modes, styles, cursor visibility, and raw mode.
-///
-/// Returns output or terminal errors. Raw-mode restoration runs even if output
-/// fails. Drop streams and finish external reads before this call.
-pub fn try_restore(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    terminal.backend_mut().restore()
-}
 
 // At most 11 modifier codes and three RGB colors, plus CSI framing.
 const SGR_CAPACITY: usize = 100;
