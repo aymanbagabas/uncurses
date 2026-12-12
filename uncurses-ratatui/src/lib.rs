@@ -649,6 +649,70 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 }
 
+/// Lets a [`ratatui::Terminal`] borrow the backend.
+///
+/// Ratatui fixes the viewport when it creates a terminal. Build a new terminal
+/// over `&mut backend` to change the viewport at runtime. The backend keeps its
+/// input queue and terminal modes across the change.
+impl<I: Input + Copy, O: Output> Backend for &mut UncursesBackend<I, O> {
+    type Error = io::Error;
+
+    fn draw<'a, J>(&mut self, content: J) -> io::Result<()>
+    where
+        J: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        (**self).draw(content)
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        (**self).append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        (**self).hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        (**self).show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        (**self).get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        (**self).set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        (**self).clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        (**self).clear_region(clear_type)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        (**self).size()
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        (**self).window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(*self)
+    }
+
+    fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        (**self).scroll_region_up(region, amount)
+    }
+
+    fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        (**self).scroll_region_down(region, amount)
+    }
+}
+
 /// A Ratatui terminal over process standard input and output.
 pub type DefaultTerminal = ratatui::Terminal<UncursesBackend<Stdin, Stdout>>;
 
