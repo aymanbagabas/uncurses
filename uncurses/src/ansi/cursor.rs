@@ -345,6 +345,13 @@ pub fn write_set_pointer_shape<W: Write>(w: &mut W, shape: &str) -> io::Result<(
     write!(w, "\x1b]22;{shape}\x1b\\")
 }
 
+/// Push the bytes of [`write_set_pointer_shape`] onto the end of `buf`.
+pub fn push_set_pointer_shape(buf: &mut Vec<u8>, shape: &str) {
+    buf.extend_from_slice(b"\x1b]22;");
+    buf.extend_from_slice(shape.as_bytes());
+    buf.extend_from_slice(b"\x1b\\");
+}
+
 /// Request an extended cursor-position report with `ESC [ ? 6 n` (DECXCPR).
 ///
 /// Compatible terminals reply with a private cursor-position report such as `ESC [ ? <line> ; <column> R`.
@@ -489,6 +496,12 @@ impl CursorStyle {
 /// The numeric parameter comes from [`CursorStyle`]: `0` for default, `1/2` block, `3/4` underline, and `5/6` bar.
 pub fn write_cursor_style<W: Write>(w: &mut W, style: CursorStyle) -> io::Result<()> {
     write!(w, "\x1b[{} q", style.param())
+}
+
+/// Push the bytes of [`write_cursor_style`] onto the end of `buf`.
+#[inline]
+pub fn push_cursor_style(buf: &mut Vec<u8>, style: CursorStyle) {
+    buf.extend_from_slice(&[0x1b, b'[', b'0' + style.param(), b' ', b'q']);
 }
 
 /// Request a standard cursor-position report with `ESC [ 6 n` (DSR 6).
@@ -690,5 +703,20 @@ mod tests {
             push(&mut got);
             assert_eq!(got, want, "{name}");
         }
+    }
+
+    #[test]
+    fn push_matches_write_for_style_and_pointer() {
+        for param in 0..=6 {
+            let style = CursorStyle::from_param(param).unwrap();
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_cursor_style(&mut want, style).unwrap();
+            push_cursor_style(&mut got, style);
+            assert_eq!(got, want, "{style:?}");
+        }
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        write_set_pointer_shape(&mut want, "text").unwrap();
+        push_set_pointer_shape(&mut got, "text");
+        assert_eq!(got, want);
     }
 }
