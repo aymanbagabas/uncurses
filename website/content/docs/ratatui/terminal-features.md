@@ -172,17 +172,32 @@ The backend remembers the selected setting and resets it when you call
 
 ## Synchronized output
 
-Synchronized output lets a supported terminal display the changed cells
-together. To check support, call `request_mode(Mode::SYNCHRONIZED_OUTPUT)`.
-If the matching `ModeReport` returns `ModeSetting::Set` or `ModeSetting::Reset`,
-call `backend.set_synchronized_output(true)`.
+Request support once after setup. Pass each event from your event loop to this
+handler:
 
-Synchronized output is off by default. With it off, the backend hides a
-visible cursor during each cell update, then shows it again. With it on,
-the terminal displays the update together, so the backend skips this step.
-Ratatui still sets the final cursor position and visibility separately.
+```rust
+use uncurses::ansi::mode::Mode;
+use uncurses::event::Event;
+use uncurses_ratatui::DefaultTerminal;
 
-Run `cargo run --example ratatui_modes` to see the support check in use.
+fn handle_sync_report(terminal: &mut DefaultTerminal, event: Event) -> Option<Event> {
+    match event {
+        Event::ModeReport {
+            mode: Mode::SYNCHRONIZED_OUTPUT,
+            setting,
+        } => {
+            terminal.backend_mut().set_synchronized_output(setting.is_available());
+            None
+        }
+        event => Some(event),
+    }
+}
+```
+
+Send the request with `request_mode(Mode::SYNCHRONIZED_OUTPUT)`. Keep returned
+events in your app's normal event handling. Synchronized output is off by
+default. A supported terminal displays cell changes together. Otherwise, the
+backend hides and restores a visible cursor around each update.
 
 ## Keep cleanup simple
 
