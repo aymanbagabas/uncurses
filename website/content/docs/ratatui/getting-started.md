@@ -117,6 +117,7 @@ use your app:
 ```rust
 use std::io::{self, Read};
 
+use uncurses::event::Event;
 use uncurses_ratatui::UncursesBackend;
 
 fn main() -> io::Result<()> {
@@ -130,12 +131,13 @@ fn main() -> io::Result<()> {
     backend.enter_alt_screen()?;
     let mut terminal = ratatui::Terminal::new(backend)?;
 
-    let result = (|| {
+    let result = (|| loop {
         terminal.draw(|frame| {
             frame.render_widget(format!("{} lines from the pipe", piped.lines().count()), frame.area());
         })?;
-        terminal.backend_mut().read_event()?;
-        Ok(())
+        if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+            return Ok(());
+        }
     })();
 
     let restore = terminal.backend_mut().restore();

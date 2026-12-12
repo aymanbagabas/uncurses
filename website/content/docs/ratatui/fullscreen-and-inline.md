@@ -20,6 +20,7 @@ Call `enter_alt_screen()` before you build the Ratatui terminal:
 use std::io;
 
 use ratatui::widgets::{Block, Paragraph};
+use uncurses::event::Event;
 use uncurses_ratatui::UncursesBackend;
 
 fn main() -> io::Result<()> {
@@ -28,13 +29,14 @@ fn main() -> io::Result<()> {
     backend.enter_alt_screen()?;
     let mut terminal = ratatui::Terminal::new(backend)?;
 
-    let result = (|| {
+    let result = (|| loop {
         terminal.draw(|frame| {
             let block = Block::bordered().title("Fullscreen");
             frame.render_widget(Paragraph::new("Press any key").block(block), frame.area());
         })?;
-        terminal.backend_mut().read_event()?;
-        Ok(())
+        if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+            return Ok(());
+        }
     })();
 
     // `restore` also leaves the alt screen.
