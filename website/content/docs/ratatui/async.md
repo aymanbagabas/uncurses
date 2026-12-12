@@ -64,7 +64,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 }
             }
             _ = tick.tick() => {
-                frames += 1;
+                frames = frames.wrapping_add(1);
                 terminal.draw(|frame| {
                     frame.render_widget(
                         format!("Async frame {frames}. Press q to quit."),
