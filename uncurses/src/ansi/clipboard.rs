@@ -45,7 +45,9 @@ pub fn write_set_clipboard<W: Write>(w: &mut W, pc: u8, data: &[u8]) -> io::Resu
 
 /// Push the bytes of [`write_set_clipboard`] onto the end of `buf`.
 pub fn push_set_clipboard(buf: &mut Vec<u8>, pc: u8, data: &[u8]) {
-    buf.extend_from_slice(&[0x1b, b']', b'5', b'2', b';', pc, b';']);
+    buf.extend_from_slice(b"\x1b]52;");
+    push_selector(buf, pc);
+    buf.push(b';');
     let start = buf.len();
     buf.resize(start + data.len().div_ceil(3) * 4, 0);
     let written = STANDARD
@@ -64,7 +66,15 @@ pub fn write_request_clipboard<W: Write>(w: &mut W, pc: u8) -> io::Result<()> {
 
 /// Push the bytes of [`write_request_clipboard`] onto the end of `buf`.
 pub fn push_request_clipboard(buf: &mut Vec<u8>, pc: u8) {
-    buf.extend_from_slice(&[0x1b, b']', b'5', b'2', b';', pc, b';', b'?', 0x07]);
+    buf.extend_from_slice(b"\x1b]52;");
+    push_selector(buf, pc);
+    buf.extend_from_slice(b";?\x07");
+}
+
+/// Push `pc` as a UTF-8 character, like the `write_*` functions do.
+fn push_selector(buf: &mut Vec<u8>, pc: u8) {
+    let mut bytes = [0; 2];
+    buf.extend_from_slice(char::from(pc).encode_utf8(&mut bytes).as_bytes());
 }
 
 /// Clear a clipboard or selection with `ESC ] 52 ; <pc> ; BEL`.
@@ -100,9 +110,15 @@ mod tests {
             push_set_clipboard(&mut got, PRIMARY_CLIPBOARD, data);
             assert_eq!(got, want, "{data:?}");
         }
-        let (mut want, mut got) = (Vec::new(), Vec::new());
-        write_request_clipboard(&mut want, SYSTEM_CLIPBOARD).unwrap();
-        push_request_clipboard(&mut got, SYSTEM_CLIPBOARD);
-        assert_eq!(got, want);
+        for pc in [SYSTEM_CLIPBOARD, 0xe9] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_set_clipboard(&mut want, pc, b"hi").unwrap();
+            push_set_clipboard(&mut got, pc, b"hi");
+            assert_eq!(got, want, "{pc:#x}");
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_request_clipboard(&mut want, pc).unwrap();
+            push_request_clipboard(&mut got, pc);
+            assert_eq!(got, want, "{pc:#x}");
+        }
     }
 }

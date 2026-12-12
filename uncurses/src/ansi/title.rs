@@ -52,7 +52,9 @@ pub fn push_window_title(buf: &mut Vec<u8>, title: &str) {
 }
 
 fn push_title(buf: &mut Vec<u8>, code: u8, title: &str) {
-    buf.extend_from_slice(&[0x1b, b']', code, b';']);
+    buf.extend_from_slice(b"\x1b]");
+    buf.push(code);
+    buf.push(b';');
     buf.extend_from_slice(title.as_bytes());
     buf.extend_from_slice(b"\x1b\\");
 }

@@ -501,7 +501,9 @@ pub fn write_cursor_style<W: Write>(w: &mut W, style: CursorStyle) -> io::Result
 /// Push the bytes of [`write_cursor_style`] onto the end of `buf`.
 #[inline]
 pub fn push_cursor_style(buf: &mut Vec<u8>, style: CursorStyle) {
-    buf.extend_from_slice(&[0x1b, b'[', b'0' + style.param(), b' ', b'q']);
+    buf.extend_from_slice(b"\x1b[");
+    buf.push(b'0' + style.param());
+    buf.extend_from_slice(b" q");
 }
 
 /// Request a standard cursor-position report with `ESC [ 6 n` (DSR 6).
