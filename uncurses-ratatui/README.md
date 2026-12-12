@@ -55,7 +55,8 @@ fn main() -> std::io::Result<()> {
 `restore()` reports restoration errors when the session succeeds.
 The backend also attempts cleanup on Drop, including after setup errors.
 
-`BackendOptions` selects bracketed paste, mouse input, and legacy key mappings.
+Methods such as `enable_bracketed_paste()` and `enable_mouse()` turn on terminal modes.
+`BackendOptions` selects the legacy key mappings that `init()` applies.
 `terminal()` exposes the device and environment. `event_source()` shares the decoder.
 `try_read_event()` returns `io::Result<Option<Event>>`.
 The `async` feature adds `event_stream()` over the same source.

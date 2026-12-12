@@ -16,7 +16,8 @@
 //!
 //! [`UncursesBackend::stdio`] creates a backend over process stdio.
 //! Constructors leave terminal modes unchanged. [`UncursesBackend::init`]
-//! enters raw mode and applies [`BackendOptions`].
+//! enters raw mode. Methods such as [`UncursesBackend::enable_bracketed_paste`]
+//! and [`UncursesBackend::enable_mouse`] turn on terminal modes.
 //! [`UncursesBackend::enter_alt_screen`] switches to the alt screen, and
 //! [`UncursesBackend::leave_alt_screen`] returns to the main screen. For an
 //! inline viewport, stay on the main screen.
@@ -102,24 +103,14 @@ pub trait Output: Write + Copy + std::os::windows::io::AsHandle {}
 impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
 
 /// Startup settings applied by [`UncursesBackend::init`].
-#[derive(Debug, Clone)]
+///
+/// Terminal modes such as bracketed paste and mouse input have their own
+/// methods, for example [`UncursesBackend::enable_bracketed_paste`] and
+/// [`UncursesBackend::enable_mouse`].
+#[derive(Debug, Clone, Default)]
 pub struct BackendOptions {
-    /// Enable bracketed paste. Defaults to `true`.
-    pub bracketed_paste: bool,
-    /// Enable button and drag reports with SGR encoding, plus these extras.
-    pub mouse: Option<MouseTracking>,
     /// Select the initial legacy key mappings.
     pub legacy_keys: DecoderFlags,
-}
-
-impl Default for BackendOptions {
-    fn default() -> Self {
-        Self {
-            bracketed_paste: true,
-            mouse: None,
-            legacy_keys: DecoderFlags::empty(),
-        }
-    }
 }
 
 const CURSOR_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
@@ -242,31 +233,17 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         uncurses::event::EventStream::from_shared(self.event_source())
     }
 
-    /// Enter raw mode and apply startup settings.
+    /// Enter raw mode and apply the legacy key mappings from [`BackendOptions`].
     ///
-    /// Returns terminal or output errors. Cleanup remains available after errors.
-    /// A second call applies only the settings that are not active.
+    /// Returns terminal errors. Cleanup remains available after errors.
+    /// `init` writes no output. Enable terminal modes with their own methods.
     pub fn init(&mut self) -> io::Result<()> {
         self.enter_raw()?;
         self.source
             .lock()
             .unwrap()
             .set_decoder_flags(self.options.legacy_keys);
-        self.frame.clear();
-        // Track each mode before output, so cleanup covers partial writes.
-        if self.options.bracketed_paste && !self.state.chosen.contains(&Mode::BRACKETED_PASTE) {
-            self.state.bracketed_paste = true;
-            self.state.chosen.insert(Mode::BRACKETED_PASTE);
-            Mode::BRACKETED_PASTE.push_set(&mut self.frame);
-        }
-        if let Some(mouse) = self.options.mouse
-            && !self.state.chosen.contains(&Mode::MOUSE_NORMAL)
-        {
-            self.state.mouse = Some(mouse);
-            self.state.chosen.insert(Mode::MOUSE_NORMAL);
-            modes::push_mouse_modes(&mut self.frame, mouse);
-        }
-        self.write_frame_buffer()
+        Ok(())
     }
 
     fn enter_raw(&mut self) -> io::Result<()> {
@@ -1269,6 +1246,7 @@ mod pty_tests {
             backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON != 0
         };
         backend.init().unwrap();
+        backend.enable_bracketed_paste().unwrap();
         backend
             .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
             .unwrap();
@@ -1322,6 +1300,7 @@ mod pty_tests {
             return;
         };
         backend.init().unwrap();
+        backend.enable_bracketed_paste().unwrap();
         out.take();
         out.fail_next.store(true, Ordering::Relaxed);
         assert!(backend.pause().is_err());
@@ -1338,6 +1317,7 @@ mod pty_tests {
             return;
         };
         backend.init().unwrap();
+        backend.enable_bracketed_paste().unwrap();
         backend.pause().unwrap();
         out.take();
         backend.resume().unwrap();
@@ -1367,8 +1347,9 @@ mod pty_tests {
         let before = backend.terminal.get_state().unwrap();
         let canonical = before.input.unwrap().c_lflag & libc::ICANON;
         assert_ne!(canonical, 0);
+        backend.init().unwrap();
         out.fail_next.store(true, Ordering::Relaxed);
-        assert!(backend.init().is_err());
+        assert!(backend.enable_bracketed_paste().is_err());
         assert_eq!(
             backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON,
             0
@@ -1382,10 +1363,8 @@ mod pty_tests {
     }
 
     #[test]
-    fn startup_options_apply_once_and_preserve_the_saved_terminal_state() {
+    fn init_applies_legacy_keys_and_preserves_the_saved_terminal_state() {
         let Some((mut backend, out)) = backend_with_options(super::BackendOptions {
-            bracketed_paste: false,
-            mouse: Some(super::MouseTracking::MOTION | super::MouseTracking::PIXELS),
             legacy_keys: uncurses::event::DecoderFlags::LF_IS_ENTER,
         }) else {
             return;
@@ -1394,10 +1373,7 @@ mod pty_tests {
         let canonical = before.input.unwrap().c_lflag & libc::ICANON;
         assert_ne!(canonical, 0);
         backend.init().unwrap();
-        assert_eq!(
-            out.take(),
-            b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1016h"
-        );
+        assert!(out.take().is_empty());
         assert_eq!(
             backend.event_source().lock().unwrap().decoder_flags(),
             uncurses::event::DecoderFlags::LF_IS_ENTER
@@ -1409,10 +1385,7 @@ mod pty_tests {
             backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON,
             canonical
         );
-        assert_eq!(
-            out.take(),
-            b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[m\x1b[?25h"
-        );
+        assert_eq!(out.take(), b"\x1b[m\x1b[?25h");
     }
 }
 

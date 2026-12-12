@@ -242,7 +242,8 @@ See `examples/examples/async_screen.rs` for an event loop with a frame timer.
 
 `uncurses-ratatui::UncursesBackend` owns a terminal and a shared `EventSource`.
 Ratatui selects changed cells, and the backend encodes them with uncurses ANSI helpers.
-Use `BackendOptions` for bracketed paste, mouse input, and legacy key mappings.
+`init()` enters raw mode only. Call `enable_bracketed_paste()`, `enable_mouse()`, and other mode methods after it.
+Use `BackendOptions` for legacy key mappings.
 Access the device through `terminal()` and the decoder through `event_source()`.
 Sync backend reads and the async backend stream yield the same events.
 Create a probe with `Probe::new(backend.terminal().env())`.

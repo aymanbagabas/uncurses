@@ -49,8 +49,8 @@ fn run(_: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 }
 ```
 
-`UncursesBackend::with_options` accepts `BackendOptions`, which select bracketed
-paste, mouse input, and legacy key mappings. `init` applies them. Pass Ratatui
+`init` enters raw mode and writes no modes. Turn on features with backend
+methods such as `enable_bracketed_paste` and `enable_mouse`. Pass Ratatui
 `TerminalOptions` to `Terminal::with_options`. An inline viewport stays on the
 main screen, so skip `enter_alt_screen`.
 The backend attempts cleanup on Drop, including after setup errors.
@@ -60,17 +60,12 @@ A separate `Probe` selects queries.
 use std::io;
 
 use ratatui::{TerminalOptions, Viewport};
-use uncurses::terminal::Terminal;
-use uncurses_ratatui::{BackendOptions, UncursesBackend};
+use uncurses_ratatui::UncursesBackend;
 
 fn main() -> io::Result<()> {
-    let backend_options = BackendOptions {
-        bracketed_paste: false,
-        ..BackendOptions::default()
-    };
-
-    let mut backend = UncursesBackend::with_options(Terminal::stdio(), backend_options)?;
+    let mut backend = UncursesBackend::stdio()?;
     backend.init()?;
+    backend.enable_bracketed_paste()?;
     let mut terminal = ratatui::Terminal::with_options(
         backend,
         TerminalOptions {
@@ -119,8 +114,8 @@ Each method produces uncurses `Event` values.
 `event_source()` shares the decoder for configuration or input handoff.
 Use one input reader at a time.
 
-Use `BackendOptions::mouse` for [mouse input]({{< relref "mouse-input.md" >}}).
-`BackendOptions::bracketed_paste` enables [paste events]({{< relref "handling-paste.md" >}}).
+Call `enable_mouse` for [mouse input]({{< relref "mouse-input.md" >}}).
+Call `enable_bracketed_paste` for [paste events]({{< relref "handling-paste.md" >}}).
 The backend writes Ratatui colors as specified, including indexed and RGB colors.
 
 {{< callout type="info" >}}
