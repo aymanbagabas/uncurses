@@ -10,6 +10,9 @@ and ANSI output. Ratatui compares frames and selects changed cells.
 `UncursesBackend` encodes those cells directly and flushes a buffered writer.
 It owns a `Terminal` for raw mode and a shared `EventSource` for input.
 
+Read the [Ratatui guide](https://uncurses.org/docs/ratatui/) for setup, input,
+inline views, terminal features, queries, and pause or suspend.
+
 <p align="center">
   <img src="https://media.githubusercontent.com/media/aymanbagabas/uncurses/main/assets/ratatui_popup.gif" width="440" alt="Ratatui popup rendered through uncurses">
 </p>
@@ -22,7 +25,7 @@ screen. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
 
 ```rust,ignore
 use ratatui::widgets::Paragraph;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses_ratatui::UncursesBackend;
 
 fn main() -> std::io::Result<()> {
@@ -31,7 +34,6 @@ fn main() -> std::io::Result<()> {
     backend.enter_alt_screen()?;
     let mut terminal = ratatui::Terminal::new(backend)?;
     let result = (|| {
-        let q: Key = "q".parse().unwrap();
         loop {
             terminal.draw(|frame| {
                 frame.render_widget(
@@ -41,7 +43,7 @@ fn main() -> std::io::Result<()> {
             })?;
 
             let ev = terminal.backend_mut().read_event()?;
-            if matches!(ev, Event::KeyPress(k) if k == q) {
+            if matches!(ev, Event::KeyPress(key) if key.matches("q")) {
                 break;
             }
         }
@@ -60,10 +62,9 @@ Methods such as `enable_bracketed_paste()` and `enable_mouse()` turn on terminal
 `terminal()` exposes the device and environment. `event_source()` shares the decoder.
 `try_read_event()` returns `io::Result<Option<Event>>`.
 The `async` feature adds `event_stream()` over the same source.
-Select queries on `Probe::new(backend.terminal().env())`, then write through
-the backend's `std::io::Write` implementation. Flush once after all probes.
-Pass identified replies to `caps.record(&ev)` and detect DA1 in your loop.
-Use a deadline and preserve keys for the application.
+Use `request_background_color()`, `request_mode()`, and other request methods
+to ask the terminal for what you need. Handle replies alongside input events.
+Use a deadline if you need to wait for a reply.
 Backend methods set other terminal modes, such as the window title, Kitty
 keyboard flags, focus reports, and terminal colors. The backend records each
 mode. `pause()` and `restore()` reset them, and `resume()` applies them again.
@@ -71,9 +72,7 @@ mode. `pause()` and `restore()` reset them, and `resume()` applies them again.
 Ratatui asks for the
 cursor position during inline setup and on a resized draw. The backend sends the
 request and waits for the first cursor report. It drops the F3 key that a row-1
-report also spells, and puts other events back for your loop. So query after you
-build the terminal. Select capability queries without cursor measurements for
-a bounded wait before `draw`. A timeout leaves cursor replies pending.
+report also spells, and puts other events back for your loop.
 Read replies to your own cursor requests before the next `draw`.
 
 That's the shape of it; the full API and guides live at

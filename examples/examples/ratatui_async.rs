@@ -1,0 +1,53 @@
+//! Draw Ratatui frames while an async stream reads terminal input.
+//!
+//! Run with `cargo run --example ratatui_async`. The app updates a frame
+//! counter on a timer and exits when you press `q`.
+
+use std::io;
+use std::time::Duration;
+
+use tokio_stream::StreamExt;
+use uncurses::event::Event;
+use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
+
+    let result = run(&mut terminal).await;
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
+}
+
+async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let mut events = terminal.backend_mut().event_stream();
+    let mut tick = tokio::time::interval(Duration::from_millis(16)); // ~60 FPS
+    let mut frames = 0u64;
+
+    loop {
+        tokio::select! {
+            event = events.next() => {
+                let Some(event) = event else {
+                    return Ok(());
+                };
+                if let Event::KeyPress(key) = event?
+                    && key.matches("q")
+                {
+                    return Ok(());
+                }
+            }
+            _ = tick.tick() => {
+                frames = frames.wrapping_add(1);
+                terminal.draw(|frame| {
+                    frame.render_widget(
+                        format!("Async frame {frames}. Press q to quit."),
+                        frame.area(),
+                    );
+                })?;
+            }
+        }
+    }
+}

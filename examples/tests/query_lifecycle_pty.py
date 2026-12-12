@@ -1,6 +1,6 @@
-"""Check capability-query cleanup in the examples.
+"""Check terminal input and cleanup in the examples.
 
-Run after building the eaw_width, ratatui_inline, and async_screen examples:
+Build eaw_width, ratatui_alt_screen, ratatui_inline, and async_screen first:
 python3 examples/tests/query_lifecycle_pty.py
 """
 
@@ -83,17 +83,40 @@ inline = Example("ratatui_inline")
 try:
     inline.until(b"\x1b[6n")
     os.write(inline.master, b"\x1b[2;1R")
-    inline.until(b"\x1b[c")
+    inline.until(b"\x1b[16t")
     os.write(inline.master, b"q")
     time.sleep(0.1)
     if inline.process.poll() is not None:
-        raise AssertionError("The inline example exited before the capability reply")
-    os.write(inline.master, b"\x1b[?2048;2$y\x1b[?1;2c")
+        raise AssertionError("The inline example exited before the cell size reply")
+    os.write(inline.master, b"\x1b[6;16;8t")
     inline.finish()
-    if MODE_2048_SET in inline.output:
-        raise AssertionError("The inline example adopted capabilities while exiting")
+    inline.assert_input_drained()
 finally:
     inline.close()
+
+inline_size = Example("ratatui_inline")
+try:
+    inline_size.until(b"\x1b[6n")
+    os.write(inline_size.master, b"\x1b[2;1R")
+    inline_size.until(b"\x1b[16t")
+    os.write(inline_size.master, b"\x1b[6;16;8t")
+    inline_size.until(b"8x16")
+    os.write(inline_size.master, b"q")
+    inline_size.finish()
+finally:
+    inline_size.close()
+
+toggle = Example("ratatui_alt_screen")
+try:
+    toggle.until(b"\x1b[6n")
+    os.write(toggle.master, b"\x1b[2;1R")
+    toggle.until(b"Inline")
+    os.write(toggle.master, b"aq")
+    toggle.finish()
+    if b"Fullscreen" not in toggle.output:
+        raise AssertionError(f"Toggle did not reach fullscreen: {bytes(toggle.output)!r}")
+finally:
+    toggle.close()
 
 async_screen = Example("async_screen")
 try:
@@ -118,4 +141,4 @@ try:
 finally:
     silent.close()
 
-print("Verified capability replies are drained before the examples exit.")
+print("Verified terminal replies and cleanup in the examples.")

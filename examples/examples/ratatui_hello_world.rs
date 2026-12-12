@@ -7,7 +7,7 @@ use std::io;
 use std::time::Duration;
 
 use ratatui::widgets::Paragraph;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 
 fn main() -> io::Result<()> {
     let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
@@ -31,7 +31,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         if events.poll_event(Some(Duration::from_millis(250)))?
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(k) = ev
-            && k.code == KeyCode::Char('q')
+            && k.matches("q")
         {
             break;
         }

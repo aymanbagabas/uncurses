@@ -23,6 +23,7 @@
 //! inline viewport, stay on the main screen.
 //!
 //! ```no_run
+//! use uncurses::event::Event;
 //! use uncurses_ratatui::UncursesBackend;
 //!
 //! fn main() -> std::io::Result<()> {
@@ -30,12 +31,13 @@
 //!     backend.init()?;
 //!     backend.enter_alt_screen()?;
 //!     let mut terminal = ratatui::Terminal::new(backend)?;
-//!     let result = (|| {
+//!     let result = (|| loop {
 //!         terminal.draw(|frame| {
 //!             frame.render_widget("Hello from Ratatui", frame.area());
 //!         })?;
-//!         terminal.backend_mut().read_event()?;
-//!         Ok(())
+//!         if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+//!             return Ok(());
+//!         }
 //!     })();
 //!     let restore = terminal.backend_mut().restore();
 //!     result.and(restore)
@@ -56,14 +58,13 @@
 //!
 //! ## Terminal queries
 //!
-//! Create a [`Probe`] from `backend.terminal().env()`, then write its queries
-//! through the backend's [`std::io::Write`] implementation. Flush once and pass
-//! replies from the event source to the capability record.
-//! The application owns the deadline and any additional terminal modes.
+//! Use methods such as [`UncursesBackend::request_background_color`] or
+//! [`UncursesBackend::request_mode`] to send individual requests. Each method
+//! flushes its request. Handle replies alongside input events and set a
+//! deadline if you need to wait for a reply.
 //!
 //! Ratatui requests cursor reports for inline setup and resized draws.
 //! Read replies to application cursor requests before the next draw.
-//! Select queries without cursor measurements for a bounded startup wait.
 
 use std::io::{self, BufWriter, Write};
 use std::sync::{Arc, Mutex};
@@ -84,8 +85,6 @@ pub use uncurses::ansi::cursor::CursorShape;
 pub use uncurses::ansi::kitty::KittyKeyboardFlags;
 #[doc(no_inline)]
 pub use uncurses::event::ModifyOtherKeysMode;
-#[doc(no_inline)]
-pub use uncurses::probe::Probe;
 #[doc(no_inline)]
 pub use uncurses::program::{MouseTracking, ProgressState};
 
@@ -110,6 +109,11 @@ impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
 #[derive(Debug, Clone, Default)]
 pub struct BackendOptions {
     /// Select the initial legacy key mappings.
+    ///
+    /// [`UncursesBackend::init`] applies these flags. To change them after
+    /// initialization, lock the handle from [`UncursesBackend::event_source`]
+    /// and call [`EventSource::set_decoder_flags`]. Release the lock before
+    /// reading events through the backend.
     pub legacy_keys: DecoderFlags,
 }
 
@@ -644,6 +648,70 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             }
             cursor::push_restore_cursor(frame);
         })
+    }
+}
+
+/// Lets a [`ratatui::Terminal`] borrow the backend.
+///
+/// Ratatui fixes the viewport when it creates a terminal. Build a new terminal
+/// over `&mut backend` to change the viewport at runtime. The backend keeps its
+/// input queue and terminal modes across the change.
+impl<I: Input + Copy, O: Output> Backend for &mut UncursesBackend<I, O> {
+    type Error = io::Error;
+
+    fn draw<'a, J>(&mut self, content: J) -> io::Result<()>
+    where
+        J: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        (**self).draw(content)
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        (**self).append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        (**self).hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        (**self).show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        (**self).get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        (**self).set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        (**self).clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        (**self).clear_region(clear_type)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        (**self).size()
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        (**self).window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(*self)
+    }
+
+    fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        (**self).scroll_region_up(region, amount)
+    }
+
+    fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
+        (**self).scroll_region_down(region, amount)
     }
 }
 
