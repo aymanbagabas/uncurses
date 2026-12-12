@@ -12,10 +12,12 @@ The samples on this page target the current checkout.
 
 ## Install
 
-Add the backend alongside Ratatui:
+Add the backend, the core crate, and Ratatui. The samples import event,
+color, and terminal types from `uncurses`:
 
 ```toml
 [dependencies]
+uncurses = { git = "https://github.com/aymanbagabas/uncurses" }
 uncurses-ratatui = { git = "https://github.com/aymanbagabas/uncurses" }
 ratatui = "0.30"
 ```
