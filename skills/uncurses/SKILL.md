@@ -248,7 +248,9 @@ Sync backend reads and the async backend stream yield the same events.
 Create a probe with `Probe::new(backend.terminal().env())`.
 Start discovery with `probe.query_capabilities(backend, true)?` after you build the
 terminal, then flush the backend with `std::io::Write::flush`.
-The application owns additional terminal modes and their restoration.
+Backend methods such as `set_title`, `set_kitty_keyboard`, and `enable_focus_events`
+record each mode. `pause`, `resume`, Unix `suspend`, and `restore` replay or reset them.
+Call `terminal.clear()` after `resume` to repaint the full frame.
 Ratatui asks for the cursor position during inline setup and on a
 resized draw. The backend sends the request, waits up to 100 ms for the first
 cursor report, drops the F3 key that a row-1 report also spells, and puts the
@@ -313,7 +315,7 @@ revision before reading an example. From an uncurses checkout, run
   `custom_events.rs`
 - **Capabilities / colors:** `query.rs`, `query_colors.rs`
 - **Output / low level:** `draw_only.rs`, `low_level.rs`, `terminal.rs`, `offscreen.rs`
-- **ratatui:** `ratatui_hello_world.rs`, `ratatui_user_input.rs`, `ratatui_popup.rs`
+- **ratatui:** `ratatui_hello_world.rs`, `ratatui_user_input.rs`, `ratatui_popup.rs`, `ratatui_modes.rs`
 - **Styling:** `styles.rs`, `gradient.rs`
 - **Raw drag and drop:** `drag_drop.rs`
 - **Glyph Protocol:** `glyph.rs`
