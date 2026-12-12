@@ -64,23 +64,29 @@ use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 fn main() -> io::Result<()> {
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
     let mut fullscreen = false;
     loop {
-        let mut backend = UncursesBackend::stdio()?;
-        backend.init()?;
         let viewport = if fullscreen {
-            backend.enter_alt_screen()?;
             Viewport::Fullscreen
         } else {
             Viewport::Inline(3)
         };
-        let mut terminal =
-            ratatui::Terminal::with_options(backend, TerminalOptions { viewport })?;
+        let mut terminal = ratatui::Terminal::with_options(backend, TerminalOptions { viewport })?;
         let result = run(&mut terminal, fullscreen);
-        let restore = terminal.backend_mut().restore();
-        let switch = result.and_then(|switch| restore.map(|()| switch))?;
-        if !switch {
-            return Ok(());
+        if !matches!(result, Ok(true)) {
+            let restore = terminal.backend_mut().restore();
+            return result.map(|_| ()).and(restore);
+        }
+
+        // Let Ratatui finish cursor cleanup before it drops the placeholder.
+        terminal.show_cursor()?;
+        backend = std::mem::replace(terminal.backend_mut(), UncursesBackend::stdio()?);
+        if fullscreen {
+            backend.leave_alt_screen()?;
+        } else {
+            backend.enter_alt_screen()?;
         }
         fullscreen = !fullscreen;
     }
@@ -116,14 +122,16 @@ fn run(terminal: &mut DefaultTerminal, fullscreen: bool) -> io::Result<bool> {
 }
 ```
 
-Ratatui sets the viewport when you create its `Terminal`. This example restores
-the current session, then creates a new terminal for the next view.
-Keep application data outside that loop so it survives each switch.
+Ratatui sets the viewport when you create its `Terminal`. On each switch,
+the example moves the active backend to a new `Terminal`. An inactive backend
+takes its place in the old `Terminal`. The active backend keeps raw mode
+and preserves unread input. Keep application data outside the loop so it
+survives each switch.
 
 Before each expansion, the example clears the inline panel and returns the
-cursor to its start. When the fullscreen session ends, `restore()` returns to
-the main screen. The new inline panel starts at the same place, while the
-shell history stays above it.
+cursor to its start. `leave_alt_screen()` returns to that position on the
+main screen. The new inline panel starts there, with the shell history above
+it. `restore()` gives the terminal back to the shell when the app exits.
 
 Run the complete example with `cargo run -p examples --example ratatui_alt_screen`.
 

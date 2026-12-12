@@ -1,6 +1,6 @@
-"""Check capability-query cleanup in the examples.
+"""Check terminal input and cleanup in the examples.
 
-Run after building the eaw_width, ratatui_inline, and async_screen examples:
+Build eaw_width, ratatui_alt_screen, ratatui_inline, and async_screen first:
 python3 examples/tests/query_lifecycle_pty.py
 """
 
@@ -105,6 +105,18 @@ try:
     inline_size.finish()
 finally:
     inline_size.close()
+
+toggle = Example("ratatui_alt_screen")
+try:
+    toggle.until(b"\x1b[6n")
+    os.write(toggle.master, b"\x1b[2;1R")
+    toggle.until(b"Inline")
+    os.write(toggle.master, b"aq")
+    toggle.finish()
+    if b"Fullscreen" not in toggle.output:
+        raise AssertionError(f"Toggle did not reach fullscreen: {bytes(toggle.output)!r}")
+finally:
+    toggle.close()
 
 async_screen = Example("async_screen")
 try:

@@ -11,24 +11,30 @@ use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 fn main() -> io::Result<()> {
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
     let mut fullscreen = false;
     loop {
-        let mut backend = UncursesBackend::stdio()?;
-        backend.init()?;
         let viewport = if fullscreen {
-            backend.enter_alt_screen()?;
             Viewport::Fullscreen
         } else {
             Viewport::Inline(3)
         };
         let mut terminal = ratatui::Terminal::with_options(backend, TerminalOptions { viewport })?;
         let result = run(&mut terminal, fullscreen);
-        let restore = terminal.backend_mut().restore();
-        let switch = result.and_then(|switch| restore.map(|()| switch))?;
-        if !switch {
-            return Ok(());
+        if !matches!(result, Ok(true)) {
+            let restore = terminal.backend_mut().restore();
+            return result.map(|_| ()).and(restore);
         }
-        // A new terminal gives Ratatui fresh buffers for the next viewport.
+
+        // Let Ratatui finish cursor cleanup before it drops the placeholder.
+        terminal.show_cursor()?;
+        backend = std::mem::replace(terminal.backend_mut(), UncursesBackend::stdio()?);
+        if fullscreen {
+            backend.leave_alt_screen()?;
+        } else {
+            backend.enter_alt_screen()?;
+        }
         fullscreen = !fullscreen;
     }
 }
