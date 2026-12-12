@@ -136,6 +136,7 @@ pub mod event;
 pub mod layout;
 pub mod probe;
 pub mod program;
+pub mod region;
 pub mod renderer;
 pub mod screen;
 pub mod style;

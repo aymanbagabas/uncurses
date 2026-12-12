@@ -748,7 +748,7 @@ mod tests {
         }
         let cell = buffer.cell((0, 0).into()).unwrap();
         assert_eq!(cell.content(), expected);
-        assert_eq!(cell.link.as_deref().unwrap().url, "https://example.test");
+        assert_eq!(cell.link().unwrap().url, "https://example.test");
 
         buffer.set_str((0, 0), "x", Style::EMPTY);
         let cell = buffer.cell((0, 0).into()).unwrap();

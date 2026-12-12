@@ -224,6 +224,9 @@ impl<W: Write> Screen<W> {
     }
 
     /// Borrow the cell at `pos` mutably, marking its columns touched.
+    ///
+    /// Use [`set_cell`](Self::set_cell) or [`place`](crate::buffer::SurfaceMut::place) to store a
+    /// cell that holds a region placement.
     pub fn cell_mut(&mut self, pos: impl Into<Position>) -> Option<&mut Cell> {
         self.front_buf.cell_mut(pos.into())
     }
@@ -240,12 +243,19 @@ impl<W: Write> Screen<W> {
     /// [`set_cursor_position`](Self::set_cursor_position), the cursor is moved
     /// there at the end of the frame, inside the same hide/synchronized-output
     /// bracket as the cell diff, so it lands atomically and without flicker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the writer fails. Returns the first error from
+    /// a region's `draw` or `clear` after the frame is written and flushed.
     pub fn render(&mut self) -> io::Result<()> {
         let changed = self.renderer.sync_front(&mut self.front_buf);
+        let mut frame = Ok(());
         if changed || self.cursor_move_pending() {
-            self.write_frame();
+            frame = self.write_frame();
         }
-        self.flush()
+        self.flush()?;
+        frame
     }
 
     /// Force a full redraw on the next [`render`](Self::render).
@@ -370,6 +380,7 @@ impl<W: Write> Screen<W> {
         }
 
         self.renderer.set_cursor_position(Position { y: 0, x: 0 });
+        self.renderer.displace_regions();
         self.flush()
     }
 
@@ -870,7 +881,7 @@ impl<W: Write> Screen<W> {
     /// synchronized output is the caller's choice via
     /// [`set_synchronized_output`](Self::set_synchronized_output), not gated on
     /// detected capabilities.
-    fn write_frame(&mut self) {
+    fn write_frame(&mut self) -> io::Result<()> {
         let bracket_cursor = self.cursor_visible && !self.sync_updates;
 
         if self.sync_updates {
@@ -882,7 +893,9 @@ impl<W: Write> Screen<W> {
             mode::Mode::CURSOR_VISIBLE.reset(&mut self.out_buf).unwrap();
         }
 
-        self.renderer.render_back(&mut self.out_buf).unwrap();
+        // Only a region payload can fail here. The frame is complete
+        // anyway, so the error waits until the bracket closes.
+        let frame = self.renderer.render_back(&mut self.out_buf);
 
         // Apply the declarative resting position (if any) inside the same
         // bracket as the cell diff, so the cursor lands atomically.
@@ -903,6 +916,7 @@ impl<W: Write> Screen<W> {
                 .reset(&mut self.out_buf)
                 .unwrap();
         }
+        frame
     }
 
     /// Stage a cursor move without flushing. See
