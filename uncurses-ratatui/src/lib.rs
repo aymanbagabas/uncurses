@@ -139,6 +139,7 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     paused: bool,
     raw: bool,
     cursor_visible: bool,
+    sync_output: bool,
     frame: Vec<u8>,
 }
 
@@ -183,8 +184,29 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             paused: false,
             raw: false,
             cursor_visible: true,
+            sync_output: false,
             frame: Vec::new(),
         })
+    }
+
+    /// Enable synchronized output for non-empty [`Backend::draw`] updates.
+    ///
+    /// Off by default. When enabled, the backend wraps cell changes in DEC mode
+    /// 2026 so terminals that support it can display them together. Otherwise,
+    /// the backend hides a visible cursor during the update and shows it again
+    /// afterward. An already hidden cursor stays hidden.
+    ///
+    /// This only sets a preference for future draws. Use
+    /// [`request_mode`](Self::request_mode) with [`Mode::SYNCHRONIZED_OUTPUT`]
+    /// to check terminal support before you enable it. Ratatui sets the final
+    /// cursor position and visibility separately after the cell update.
+    pub fn set_synchronized_output(&mut self, enabled: bool) {
+        self.sync_output = enabled;
+    }
+
+    /// Whether synchronized output is enabled for cell updates.
+    pub fn synchronized_output(&self) -> bool {
+        self.sync_output
     }
 
     /// Borrow the terminal for environment and device queries.
@@ -461,14 +483,25 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     where
         J: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        let mut content = content.peekable();
+        if content.peek().is_none() {
+            return Ok(());
+        }
+
+        let sync_output = self.sync_output;
+        let bracket_cursor = self.cursor_visible && !sync_output;
         let Self { writer, frame, .. } = self;
         frame.clear();
+        if sync_output {
+            Mode::SYNCHRONIZED_OUTPUT.push_set(frame);
+        } else if bracket_cursor {
+            Mode::CURSOR_VISIBLE.push_reset(frame);
+        }
+
         let mut next_position = None;
-        let mut drawn = false;
         let mut colors = [Color::Reset; 3];
         let mut modifiers = Modifier::empty();
         for (x, y, cell) in content {
-            drawn = true;
             if next_position != Some((usize::from(x), y)) {
                 if next_position.is_some_and(|(_, row)| row == y) {
                     cursor::push_cha(frame, x);
@@ -489,8 +522,11 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             next_position = (width <= 1 || !symbol.contains('\u{FE0F}'))
                 .then_some((usize::from(x) + usize::from(width), y));
         }
-        if drawn {
-            sgr::push_sgr(frame, &[]);
+        sgr::push_sgr(frame, &[]);
+        if sync_output {
+            Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
+        } else if bracket_cursor {
+            Mode::CURSOR_VISIBLE.push_set(frame);
         }
         writer.write_all(frame)
     }
@@ -1038,6 +1074,8 @@ mod pty_tests {
 
     fn drawn(cells: &[(u16, u16, &Cell)]) -> Option<Vec<u8>> {
         let (mut backend, out) = backend()?;
+        backend.hide_cursor().unwrap();
+        out.take();
         backend.draw(cells.iter().copied()).unwrap();
         Backend::flush(&mut backend).unwrap();
         Some(out.take())
@@ -1045,8 +1083,12 @@ mod pty_tests {
 
     #[test]
     fn empty_updates_write_nothing() {
-        if let Some(bytes) = drawn(&[]) {
-            assert!(bytes.is_empty());
+        let (mut backend, out) = backend().expect("PTY backend");
+        for enabled in [false, true] {
+            backend.set_synchronized_output(enabled);
+            backend.draw(std::iter::empty()).unwrap();
+            Backend::flush(&mut backend).unwrap();
+            assert!(out.take().is_empty());
         }
     }
 
@@ -1130,7 +1172,7 @@ mod pty_tests {
             Backend::flush(&mut backend).unwrap();
             assert_eq!(
                 out.take(),
-                b"\x1b[H\x1b[1;38;2;1;2;3;48;5;200;58;5;14m \x1b[22;39;49;59m \x1b[m"
+                b"\x1b[?25l\x1b[H\x1b[1;38;2;1;2;3;48;5;200;58;5;14m \x1b[22;39;49;59m \x1b[m\x1b[?25h"
             );
         }
     }
@@ -1199,8 +1241,49 @@ mod pty_tests {
         backend.draw([(4, 8, &cell)].into_iter()).unwrap();
         assert!(out.take().is_empty());
         Backend::flush(&mut backend).unwrap();
-        assert_eq!(out.take(), b"\x1b[9;5Hx\x1b[m");
+        assert_eq!(out.take(), b"\x1b[?25l\x1b[9;5Hx\x1b[m\x1b[?25h");
         Backend::flush(&mut backend).unwrap();
+        assert!(out.take().is_empty());
+    }
+
+    #[test]
+    fn draw_uses_sync_or_cursor_fallback() {
+        let (mut backend, out) = backend().expect("PTY backend");
+        let mut cell = Cell::default();
+        cell.set_symbol("x");
+        for (sync, visible, expected) in [
+            (
+                true,
+                true,
+                b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?2026l".as_slice(),
+            ),
+            (true, false, b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?2026l"),
+            (false, false, b"\x1b[Hx\x1b[m"),
+            (false, true, b"\x1b[?25l\x1b[Hx\x1b[m\x1b[?25h"),
+        ] {
+            if visible {
+                backend.show_cursor().unwrap();
+            } else {
+                backend.hide_cursor().unwrap();
+            }
+            out.take();
+            backend.set_synchronized_output(sync);
+            backend.draw([(0, 0, &cell)].into_iter()).unwrap();
+            assert!(out.take().is_empty());
+            Backend::flush(&mut backend).unwrap();
+            assert_eq!(out.take(), expected, "sync={sync}, visible={visible}");
+        }
+    }
+
+    #[test]
+    fn draw_returns_the_write_error_without_extra_output() {
+        let (mut backend, out) = backend().expect("PTY backend");
+        backend.set_synchronized_output(true);
+        let mut cell = Cell::default();
+        cell.set_symbol(&"x".repeat(backend.writer.capacity() + 1));
+        out.fail_next.store(true, Ordering::Relaxed);
+        let error = backend.draw([(0, 0, &cell)].into_iter()).unwrap_err();
+        assert_eq!(error.to_string(), "injected write failure");
         assert!(out.take().is_empty());
     }
 

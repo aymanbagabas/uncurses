@@ -170,6 +170,20 @@ fn set_backspace_mode(terminal: &mut DefaultTerminal) -> io::Result<()> {
 The backend remembers the selected setting and resets it when you call
 `restore()`.
 
+## Synchronized output
+
+Synchronized output lets a supported terminal display the changed cells
+together. To check support, call `request_mode(Mode::SYNCHRONIZED_OUTPUT)`.
+If the matching `ModeReport` returns `ModeSetting::Set` or `ModeSetting::Reset`,
+call `backend.set_synchronized_output(true)`.
+
+Synchronized output is off by default. With it off, the backend hides a
+visible cursor during each cell update, then shows it again. With it on,
+the terminal displays the update together, so the backend skips this step.
+Ratatui still sets the final cursor position and visibility separately.
+
+Run `cargo run --example ratatui_modes` to see the support check in use.
+
 ## Keep cleanup simple
 
 The backend records each mode and setting that it changes. Call `restore()`
