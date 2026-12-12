@@ -10,6 +10,9 @@ and ANSI output. Ratatui compares frames and selects changed cells.
 `UncursesBackend` encodes those cells directly and flushes a buffered writer.
 It owns a `Terminal` for raw mode and a shared `EventSource` for input.
 
+Read the [Ratatui guide](https://uncurses.org/docs/ratatui/) for setup, input,
+inline views, terminal features, queries, and pause or suspend.
+
 <p align="center">
   <img src="https://media.githubusercontent.com/media/aymanbagabas/uncurses/main/assets/ratatui_popup.gif" width="440" alt="Ratatui popup rendered through uncurses">
 </p>

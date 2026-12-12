@@ -1,0 +1,80 @@
+---
+title: Async apps
+weight: 6
+---
+
+Enable the backend's `async` feature to read terminal input as a stream.
+Then use `tokio::select!` to wait for input and a timer in the same loop.
+The stream yields the same `Event` values as `read_event()`.
+
+## Enable the feature
+
+Add the feature to your dependency:
+
+```toml
+[dependencies]
+uncurses = { git = "https://github.com/aymanbagabas/uncurses", features = ["async"] }
+uncurses-ratatui = { git = "https://github.com/aymanbagabas/uncurses", features = ["async"] }
+ratatui = "0.30"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-stream = "0.1"
+```
+
+## Read input and draw on a timer
+
+This app draws every 16 milliseconds. It also stops when the user presses
+`q`. The stream owns a handle to the shared input source, so the loop can
+draw through the backend while the stream stays open:
+
+```rust
+use std::io;
+use std::time::Duration;
+
+use tokio_stream::StreamExt;
+use uncurses::event::{Event, KeyCode};
+use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    backend.enter_alt_screen()?;
+    let mut terminal = ratatui::Terminal::new(backend)?;
+
+    let result = run(&mut terminal).await;
+    let restore = terminal.backend_mut().restore();
+    result.and(restore)
+}
+
+async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let mut events = terminal.backend_mut().event_stream();
+    let mut tick = tokio::time::interval(Duration::from_millis(16));
+
+    loop {
+        tokio::select! {
+            event = events.next() => {
+                let Some(event) = event else {
+                    return Ok(());
+                };
+                if let Event::KeyPress(key) = event?
+                    && key.code == KeyCode::Char('q')
+                {
+                    return Ok(());
+                }
+            }
+            _ = tick.tick() => {
+                terminal.draw(|frame| frame.render_widget("Async frame", frame.area()))?;
+            }
+        }
+    }
+}
+```
+
+## Use one reader
+
+The stream and `read_event`, `try_read_event`, and `poll_event` all use the
+same input source. Choose one reader for the lifetime of the loop. Do not
+read from the stream and a synchronous method at the same time.
+
+The `async` feature uses `futures-core`; it does not require Tokio. The
+example uses Tokio for its timer and `select!` macro.
