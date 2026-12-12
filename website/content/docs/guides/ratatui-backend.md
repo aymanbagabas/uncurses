@@ -121,8 +121,36 @@ Select queries on `Probe::new(backend.terminal().env())`.
 Write the probe through the backend, then flush once.
 Pass identified replies to `caps.record(&ev)`.
 The application detects DA1 and owns the deadline.
-The application owns additional terminal modes and their restoration.
 {{< /callout >}}
+
+## Terminal modes and suspend
+
+The backend sets other terminal modes, such as the window title, Kitty keyboard
+flags, focus reports, cursor style, and terminal colors. It records each mode.
+`restore` resets the recorded modes. `pause` resets them too, and `resume`
+applies them again. On Unix, `suspend` pauses the session and stops the process.
+
+The screen can hold other output after a pause, so call `terminal.clear()`
+after `resume`. Ratatui then repaints the full frame.
+
+```rust
+use uncurses_ratatui::{DefaultTerminal, KittyKeyboardFlags};
+
+fn run(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+    let backend = terminal.backend_mut();
+    backend.set_title("my app")?;
+    backend.set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+    backend.enable_focus_events()?;
+
+    backend.pause()?;
+    std::process::Command::new("vi").status()?;
+    backend.resume()?;
+    terminal.clear()?;
+    Ok(())
+}
+```
+
+See `examples/examples/ratatui_modes.rs` for a complete program.
 
 ## Cursor reports
 
@@ -213,4 +241,4 @@ relref "async-events.md" >}}) for the full pattern.
 
 See the `ratatui_minimal` example for the smallest complete program, and browse
 the other `ratatui_*` examples for more, such as `ratatui_popup`,
-`ratatui_inline`, and `ratatui_user_input`.
+`ratatui_inline`, `ratatui_user_input`, and `ratatui_modes`.

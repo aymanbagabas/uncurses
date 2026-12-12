@@ -39,6 +39,15 @@
 //! [`UncursesBackend::leave_alt_screen`] returns to the main screen.
 //! Explicit restoration reports errors; Drop attempts cleanup and logs errors.
 //!
+//! ## Terminal modes
+//!
+//! Backend methods set other terminal modes, such as the window title, Kitty
+//! keyboard flags, focus reports, cursor style, and terminal colors. The backend
+//! records each mode. [`UncursesBackend::restore`] resets them.
+//! [`UncursesBackend::pause`] resets them and keeps the record, and
+//! [`UncursesBackend::resume`] applies them again. On Unix,
+//! `UncursesBackend::suspend` also stops the process.
+//!
 //! ## Terminal queries
 //!
 //! Create a [`Probe`] from `backend.terminal().env()`, then write its queries
@@ -60,14 +69,22 @@ use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 use ratatui::{TerminalOptions, Viewport};
 use uncurses::ansi::seq::SmallSeq;
-use uncurses::ansi::{cursor, mode::Mode, screen, sgr};
+use uncurses::ansi::{cursor, kitty, mode::Mode, screen, sgr};
 use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
 use uncurses::terminal::{Stdin, Stdout, Terminal, TtyInput, TtyOutput};
 
 #[doc(no_inline)]
+pub use uncurses::ansi::cursor::CursorShape;
+#[doc(no_inline)]
+pub use uncurses::ansi::kitty::KittyKeyboardFlags;
+#[doc(no_inline)]
+pub use uncurses::event::ModifyOtherKeysMode;
+#[doc(no_inline)]
 pub use uncurses::probe::Probe;
 #[doc(no_inline)]
-pub use uncurses::program::MouseTracking;
+pub use uncurses::program::{MouseTracking, ProgressState};
+
+mod modes;
 
 /// A copyable terminal output handle.
 #[cfg(unix)]
@@ -119,7 +136,8 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     writer: BufWriter<O>,
     source: Arc<Mutex<EventSource<I>>>,
     options: BackendOptions,
-    modes: Vec<Mode>,
+    state: modes::State,
+    paused: bool,
     raw: bool,
     cursor_visible: bool,
     frame: Vec<u8>,
@@ -162,7 +180,8 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             writer,
             source: Arc::new(Mutex::new(source)),
             options,
-            modes: Vec::new(),
+            state: modes::State::default(),
+            paused: false,
             raw: false,
             cursor_visible: true,
             frame: Vec::new(),
@@ -219,52 +238,62 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         uncurses::event::EventStream::from_shared(self.event_source())
     }
 
-    fn enable_mode(&mut self, mode: Mode) {
-        if !self.modes.contains(&mode) {
-            // Track the mode before output so cleanup covers partial writes.
-            self.modes.push(mode);
-            mode.push_set(&mut self.frame);
-        }
-    }
-
     /// Enter raw mode and apply startup settings.
     ///
     /// Returns terminal or output errors. Cleanup remains available after errors.
+    /// A second call applies only the settings that are not active.
     pub fn init(&mut self) -> io::Result<()> {
+        self.enter_raw()?;
+        self.source
+            .lock()
+            .unwrap()
+            .set_decoder_flags(self.options.legacy_keys);
         self.frame.clear();
-        if !self.raw {
-            self.terminal.make_raw()?;
-            self.raw = true;
+        // Track each mode before output, so cleanup covers partial writes.
+        if self.options.bracketed_paste && !self.state.chosen.contains(&Mode::BRACKETED_PASTE) {
+            self.state.bracketed_paste = true;
+            self.state.chosen.insert(Mode::BRACKETED_PASTE);
+            Mode::BRACKETED_PASTE.push_set(&mut self.frame);
         }
+        if let Some(mouse) = self.options.mouse
+            && !self.state.chosen.contains(&Mode::MOUSE_NORMAL)
         {
-            let mut source = self.source.lock().unwrap();
-            source.set_decoder_flags(self.options.legacy_keys);
-            #[cfg(windows)]
-            source.set_vt_input(uncurses::terminal::has_vt_input(
-                &self.terminal.get_state()?,
-            ));
-        }
-        if self.options.bracketed_paste {
-            self.enable_mode(Mode::BRACKETED_PASTE);
-        }
-        if let Some(mouse) = self.options.mouse {
-            self.enable_mode(Mode::MOUSE_NORMAL);
-            self.enable_mode(Mode::MOUSE_BUTTON);
-            if mouse.contains(MouseTracking::MOTION) {
-                self.enable_mode(Mode::MOUSE_ANY);
-            }
-            self.enable_mode(Mode::MOUSE_SGR);
-            if mouse.contains(MouseTracking::PIXELS) {
-                self.enable_mode(Mode::MOUSE_SGR_PIXEL);
-            }
+            self.state.mouse = Some(mouse);
+            self.state.chosen.insert(Mode::MOUSE_NORMAL);
+            modes::push_mouse_modes(&mut self.frame, mouse);
         }
         self.write_frame_buffer()
     }
 
+    fn enter_raw(&mut self) -> io::Result<()> {
+        if !self.raw {
+            self.terminal.make_raw()?;
+            self.raw = true;
+        }
+        let mut source = self.source.lock().unwrap();
+        #[cfg(windows)]
+        source.set_vt_input(uncurses::terminal::has_vt_input(
+            &self.terminal.get_state()?,
+        ));
+        #[cfg(unix)]
+        source.set_handle_resize(!self.state.in_band_resize);
+        Ok(())
+    }
+
     /// Enter the alternate screen and flush output.
+    ///
+    /// Cursor visibility and the Kitty keyboard flags apply to the new buffer.
+    /// Does nothing if the alternate screen is active.
     pub fn enter_alt_screen(&mut self) -> io::Result<()> {
+        if self.state.alt_screen {
+            return Ok(());
+        }
+        // Track the mode before output so cleanup covers partial writes.
+        self.state.alt_screen = true;
+        self.state.chosen.insert(Mode::ALT_SCREEN_SAVE_CURSOR);
         self.frame.clear();
-        self.enable_mode(Mode::ALT_SCREEN_SAVE_CURSOR);
+        Mode::ALT_SCREEN_SAVE_CURSOR.push_set(&mut self.frame);
+        self.push_buffer_modes();
         self.write_frame_buffer()
     }
 
@@ -273,35 +302,115 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Does nothing if the backend did not enter the alternate screen. After an
     /// output error, [`restore`](Self::restore) still leaves the alternate screen.
     pub fn leave_alt_screen(&mut self) -> io::Result<()> {
-        let mode = Mode::ALT_SCREEN_SAVE_CURSOR;
-        let Some(index) = self.modes.iter().position(|m| *m == mode) else {
+        if !self.state.alt_screen {
             return Ok(());
-        };
+        }
         self.frame.clear();
-        mode.push_reset(&mut self.frame);
+        if self.state.kitty_keyboard.is_some() {
+            // Clear the alternate buffer's flags. That buffer stays inactive.
+            kitty::push_set_kitty_keyboard(
+                &mut self.frame,
+                kitty::KittyKeyboardFlags::empty(),
+                kitty::KittyKeyboardMode::Set,
+            );
+        }
+        Mode::ALT_SCREEN_SAVE_CURSOR.push_reset(&mut self.frame);
+        self.push_buffer_modes();
         self.write_frame_buffer()?;
         // Forget the mode only after the write, so restore() can retry it.
-        self.modes.remove(index);
+        self.state.alt_screen = false;
+        Ok(())
+    }
+
+    /// Push the per-buffer modes for a newly active screen buffer.
+    fn push_buffer_modes(&mut self) {
+        if self.cursor_visible {
+            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
+        } else {
+            Mode::CURSOR_VISIBLE.push_reset(&mut self.frame);
+        }
+        if let Some(flags) = self.state.kitty_keyboard {
+            kitty::push_set_kitty_keyboard(&mut self.frame, flags, kitty::KittyKeyboardMode::Set);
+        }
+    }
+
+    /// Give the terminal back to the shell and keep the session state.
+    ///
+    /// Resets every applied mode, shows the cursor, and leaves raw mode.
+    /// Terminal restoration runs even if output fails. Returns the first error.
+    /// Call [`resume`](Self::resume) to continue the session.
+    pub fn pause(&mut self) -> io::Result<()> {
+        let (output, terminal) = self.release();
+        self.paused = true;
+        output.and(terminal)
+    }
+
+    /// Take the terminal back after [`pause`](Self::pause) or `suspend`.
+    ///
+    /// Enters raw mode and applies every recorded mode again. The screen
+    /// can hold other output, so call Ratatui's `Terminal::clear` next to
+    /// repaint the full frame.
+    pub fn resume(&mut self) -> io::Result<()> {
+        self.enter_raw()?;
+        self.paused = false;
+        self.frame.clear();
+        self.state
+            .push_reapply(&mut self.frame, self.cursor_visible);
+        self.write_frame_buffer()?;
+        if self.state.chosen.contains(&Mode::BACKARROW_KEY) {
+            self.source
+                .lock()
+                .unwrap()
+                .set_backspace_mode(self.state.backspace_mode);
+        }
+        Ok(())
+    }
+
+    /// Pause the session, then stop the process with `SIGTSTP`.
+    ///
+    /// Returns after the shell puts the process in the foreground again.
+    /// Call [`resume`](Self::resume) next.
+    #[cfg(unix)]
+    pub fn suspend(&mut self) -> io::Result<()> {
+        self.pause()?;
+        // SAFETY: raise is async-signal-safe.
+        unsafe { uncurses::libc::raise(uncurses::libc::SIGTSTP) };
         Ok(())
     }
 
     /// Reset session modes and styles, show the cursor, and restore raw mode.
     ///
     /// Terminal restoration runs even if output fails. Returns the first error.
-    /// Drop streams and finish external reads before this call.
+    /// Drop streams and finish external reads before this call. After a
+    /// successful call, the backend forgets every applied mode.
     pub fn restore(&mut self) -> io::Result<()> {
-        let output = (|| {
-            self.frame.clear();
-            for mode in self.modes.iter().rev() {
-                mode.push_reset(&mut self.frame);
+        let in_band_resize = self.state.in_band_resize;
+        let (output, terminal) = self.release();
+        if output.is_ok() {
+            #[cfg(unix)]
+            if in_band_resize {
+                self.source.lock().unwrap().set_handle_resize(true);
             }
-            sgr::push_sgr(&mut self.frame, &[]);
-            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
-            self.write_frame_buffer()?;
-            self.modes.clear();
+            #[cfg(not(unix))]
+            let _ = in_band_resize;
+            self.state = modes::State::default();
             self.cursor_visible = true;
-            Ok(())
-        })();
+            self.paused = false;
+        }
+        output.and(terminal)
+    }
+
+    /// Write the teardown sequences, then restore the saved terminal state.
+    /// Returns the output result and the terminal result.
+    fn release(&mut self) -> (io::Result<()>, io::Result<()>) {
+        self.frame.clear();
+        self.state.push_teardown(&mut self.frame);
+        sgr::push_sgr(&mut self.frame, &[]);
+        Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
+        let output = self.write_frame_buffer();
+        if output.is_ok() && self.state.chosen.contains(&Mode::BACKARROW_KEY) {
+            self.source.lock().unwrap().set_backspace_mode(false);
+        }
         let terminal = self.terminal.restore();
         if terminal.is_ok() {
             self.raw = false;
@@ -315,13 +424,15 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
                 .set_vt_input(uncurses::terminal::has_vt_input(&state));
             Ok(())
         });
-        output.and(terminal)
+        (output, terminal)
     }
 }
 
 impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
     fn drop(&mut self) {
-        if (self.raw || !self.modes.is_empty() || !self.cursor_visible)
+        let active = self.raw || self.state != modes::State::default() || !self.cursor_visible;
+        if !self.paused
+            && active
             && let Err(error) = self.restore()
         {
             eprintln!("failed to restore terminal: {error}");
@@ -1176,16 +1287,80 @@ mod pty_tests {
         backend.leave_alt_screen().unwrap();
         assert!(out.take().is_empty());
         backend.enter_alt_screen().unwrap();
-        assert_eq!(out.take(), b"\x1b[?1049h");
+        assert_eq!(out.take(), b"\x1b[?1049h\x1b[?25h");
         out.fail_next.store(true, Ordering::Relaxed);
         assert!(backend.leave_alt_screen().is_err());
         backend.restore().unwrap();
         // The failed write reaches the recorder, and restore() retries it.
-        assert_eq!(out.take(), b"\x1b[?1049l\x1b[?1049l\x1b[m\x1b[?25h");
+        assert_eq!(
+            out.take(),
+            b"\x1b[?1049l\x1b[?25h\x1b[?1049l\x1b[m\x1b[?25h"
+        );
         backend.enter_alt_screen().unwrap();
         backend.leave_alt_screen().unwrap();
         backend.restore().unwrap();
-        assert_eq!(out.take(), b"\x1b[?1049h\x1b[?1049l\x1b[m\x1b[?25h");
+        assert_eq!(
+            out.take(),
+            b"\x1b[?1049h\x1b[?25h\x1b[?1049l\x1b[?25h\x1b[m\x1b[?25h"
+        );
+    }
+
+    #[test]
+    fn pause_and_resume_replay_modes_in_screen_buffer_order() {
+        use super::KittyKeyboardFlags;
+
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        let canonical = |backend: &super::UncursesBackend<&'static File, Recorder>| {
+            backend.terminal.get_state().unwrap().input.unwrap().c_lflag & libc::ICANON != 0
+        };
+        backend.init().unwrap();
+        backend
+            .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))
+            .unwrap();
+        backend.enter_alt_screen().unwrap();
+        backend.disable_focus_events().unwrap();
+        backend.set_title("app").unwrap();
+        backend.hide_cursor().unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b[?2004h\x1b[=1;1u\x1b[?1049h\x1b[?25h\x1b[=1;1u\x1b[?1004l\x1b]0;app\x1b\\\x1b[?25l"
+        );
+
+        // Pause clears the Kitty flags on each buffer and keeps the state.
+        backend.pause().unwrap();
+        assert!(canonical(&backend));
+        assert_eq!(
+            out.take(),
+            b"\x1b[?2004l\x1b]0;\x1b\\\x1b[=0;1u\x1b[?1049l\x1b[=0;1u\x1b[m\x1b[?25h"
+        );
+        backend.resume().unwrap();
+        assert!(!canonical(&backend));
+        // The explicit focus reset is applied again.
+        assert_eq!(
+            out.take(),
+            b"\x1b[=1;1u\x1b[?1049h\x1b[=1;1u\x1b[?25l\x1b[?2004h\x1b[?1004l\x1b]0;app\x1b\\"
+        );
+
+        // Restore forgets the state, so a later resume applies nothing.
+        backend.restore().unwrap();
+        out.take();
+        backend.resume().unwrap();
+        assert!(out.take().is_empty());
+        backend.restore().unwrap();
+    }
+
+    #[test]
+    fn drop_after_pause_writes_nothing() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.init().unwrap();
+        backend.pause().unwrap();
+        out.take();
+        drop(backend);
+        assert!(out.take().is_empty());
     }
 
     #[test]

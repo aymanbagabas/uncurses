@@ -1,0 +1,87 @@
+//! Apply terminal modes through the Ratatui backend, then pause and resume.
+//!
+//! Run with `cargo run --example ratatui_modes`. The backend sets a title,
+//! the Kitty keyboard flags, mouse and focus reports, a cursor style, a
+//! progress report, and a cursor color. It also requests the background color.
+//!
+//! Keys:
+//! - `p` pauses the session for two seconds, then resumes it.
+//! - `Ctrl+Z` suspends the process on Unix. Run `fg` to continue.
+//! - `q` quits. `restore` resets every mode that the backend applied.
+
+use std::io;
+use std::time::Duration;
+
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Paragraph};
+use uncurses::color::Color;
+use uncurses::event::{Event, KeyCode};
+use uncurses_ratatui::{
+    CursorShape, DefaultTerminal, KittyKeyboardFlags, MouseTracking, ProgressState,
+};
+
+fn main() -> io::Result<()> {
+    let mut terminal = uncurses_ratatui::try_init()?;
+    let result = setup(&mut terminal).and_then(|()| run(&mut terminal));
+    uncurses_ratatui::restore(&mut terminal);
+    result
+}
+
+fn setup(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let backend = terminal.backend_mut();
+    backend.set_title("uncurses modes")?;
+    backend.set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+    backend.enable_mouse(MouseTracking::MOTION)?;
+    backend.enable_focus_events()?;
+    backend.set_cursor_style(CursorShape::Bar, true)?;
+    backend.set_progress_state(ProgressState::Indeterminate)?;
+    backend.set_cursor_color(Color::Rgb(0xff, 0x5f, 0x87))?;
+    backend.request_background_color()
+}
+
+fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let mut last = String::from("(none)");
+    loop {
+        terminal.draw(|frame| {
+            let text = vec![
+                Line::from("p: pause for 2s   Ctrl+Z: suspend   q: quit"),
+                Line::from(""),
+                Line::from(format!("Last event: {last}")),
+            ];
+            frame.render_widget(
+                Paragraph::new(text).block(Block::bordered().title("Modes")),
+                frame.area(),
+            );
+        })?;
+        let backend = terminal.backend_mut();
+        if !backend.poll_event(None)? {
+            continue;
+        }
+        let Some(event) = backend.try_read_event()? else {
+            continue;
+        };
+        match &event {
+            Event::KeyPress(key) if key.code == KeyCode::Char('q') => return Ok(()),
+            Event::KeyPress(key) if key.code == KeyCode::Char('p') && !key.repeat => {
+                backend.pause()?;
+                println!("Paused. The terminal is in its normal state for 2 seconds.");
+                std::thread::sleep(Duration::from_secs(2));
+                backend.resume()?;
+                // Other output can change the screen, so repaint all of it.
+                terminal.clear()?;
+                last = String::from("resumed after pause");
+            }
+            #[cfg(unix)]
+            Event::KeyPress(key)
+                if key.code == KeyCode::Char('z')
+                    && key.modifiers == uncurses::event::KeyModifiers::CTRL =>
+            {
+                backend.suspend()?;
+                backend.resume()?;
+                terminal.clear()?;
+                last = String::from("resumed after suspend");
+            }
+            _ => last = format!("{event:?}"),
+        }
+    }
+}
