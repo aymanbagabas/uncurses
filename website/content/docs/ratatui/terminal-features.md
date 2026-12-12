@@ -100,7 +100,13 @@ Enable these modes when your app uses the related events:
 | `enable_focus_events()` | `FocusIn` and `FocusOut` |
 | `enable_color_scheme_updates()` | `ColorScheme` |
 | `enable_visibility_reports()` | `Visibility` |
-| `enable_in_band_resize()` | Resize reports inside the input stream |
+| `enable_in_band_resize()` after a support check | Resize reports inside the input stream |
+
+Before you enable in-band resize, call `request_mode(Mode::IN_BAND_RESIZE)`.
+Enable it only if the matching `ModeReport` returns `true` from
+`setting.is_available()`. On Unix, in-band reports replace resize signals.
+If the mode is unavailable or no reply arrives, keep the default resize
+handling. See [Check a mode]({{< relref "asking-the-terminal.md#check-a-mode" >}}).
 
 Call the matching `disable_...` method to stop receiving the reports.
 `restore()` disables them as part of cleanup.
