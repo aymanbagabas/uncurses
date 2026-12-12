@@ -27,11 +27,18 @@
 
 use std::io::{self, Write};
 
+use super::seq::push_u16;
+
 /// Set the default text foreground color with `ESC ] 10 ; <color> BEL`.
 ///
 /// The `color` string is emitted verbatim. Use values accepted by the terminal, such as `#rrggbb` or [`xparse_rgb`] output. This changes the default color, not the current SGR foreground attribute.
 pub fn write_set_foreground_color<W: Write>(w: &mut W, color: &str) -> io::Result<()> {
     write!(w, "\x1b]10;{color}\x07")
+}
+
+/// Push the bytes of [`write_set_foreground_color`] onto the end of `buf`.
+pub fn push_set_foreground_color(buf: &mut Vec<u8>, color: &str) {
+    push_osc_color(buf, b"10", color);
 }
 
 /// Set the default text background color with `ESC ] 11 ; <color> BEL`.
@@ -41,6 +48,11 @@ pub fn write_set_background_color<W: Write>(w: &mut W, color: &str) -> io::Resul
     write!(w, "\x1b]11;{color}\x07")
 }
 
+/// Push the bytes of [`write_set_background_color`] onto the end of `buf`.
+pub fn push_set_background_color(buf: &mut Vec<u8>, color: &str) {
+    push_osc_color(buf, b"11", color);
+}
+
 /// Set the cursor color with `ESC ] 12 ; <color> BEL`.
 ///
 /// The `color` payload is emitted verbatim. Use this when the cursor color should differ from the terminal theme default.
@@ -48,11 +60,25 @@ pub fn write_set_cursor_color<W: Write>(w: &mut W, color: &str) -> io::Result<()
     write!(w, "\x1b]12;{color}\x07")
 }
 
+/// Push the bytes of [`write_set_cursor_color`] onto the end of `buf`.
+pub fn push_set_cursor_color(buf: &mut Vec<u8>, color: &str) {
+    push_osc_color(buf, b"12", color);
+}
+
 /// Set one indexed palette entry with `ESC ] 4 ; <index> ; <color> BEL`.
 ///
 /// `index` is written as a decimal palette index and `color` is emitted verbatim. Use [`xparse_rgb`] to build an `rgb:RRRR/GGGG/BBBB` payload from 8-bit channels.
 pub fn write_set_palette_color<W: Write>(w: &mut W, index: u8, color: &str) -> io::Result<()> {
     write!(w, "\x1b]4;{index};{color}\x07")
+}
+
+/// Push the bytes of [`write_set_palette_color`] onto the end of `buf`.
+pub fn push_set_palette_color(buf: &mut Vec<u8>, index: u8, color: &str) {
+    buf.extend_from_slice(b"\x1b]4;");
+    push_u16(buf, index.into());
+    buf.push(b';');
+    buf.extend_from_slice(color.as_bytes());
+    buf.push(0x07);
 }
 
 /// Request the default foreground color: exact bytes `ESC ] 10 ; ? BEL` (`b"\x1b]10;?\x07"`).
@@ -77,11 +103,31 @@ pub fn write_request_palette_color<W: Write>(w: &mut W, index: u8) -> io::Result
     write!(w, "\x1b]4;{index};?\x07")
 }
 
+/// Push the bytes of [`write_request_palette_color`] onto the end of `buf`.
+pub fn push_request_palette_color(buf: &mut Vec<u8>, index: u8) {
+    push_set_palette_color(buf, index, "?");
+}
+
 /// Reset one indexed palette entry with `ESC ] 104 ; <index> BEL`.
 ///
 /// `index` is written as a decimal palette index and the terminal restores that entry to its configured default.
 pub fn write_reset_palette_color<W: Write>(w: &mut W, index: u8) -> io::Result<()> {
     write!(w, "\x1b]104;{index}\x07")
+}
+
+/// Push the bytes of [`write_reset_palette_color`] onto the end of `buf`.
+pub fn push_reset_palette_color(buf: &mut Vec<u8>, index: u8) {
+    buf.extend_from_slice(b"\x1b]104;");
+    push_u16(buf, index.into());
+    buf.push(0x07);
+}
+
+fn push_osc_color(buf: &mut Vec<u8>, code: &[u8], color: &str) {
+    buf.extend_from_slice(b"\x1b]");
+    buf.extend_from_slice(code);
+    buf.push(b';');
+    buf.extend_from_slice(color.as_bytes());
+    buf.push(0x07);
 }
 
 /// Reset all indexed palette colors: exact bytes `ESC ] 104 BEL` (`b"\x1b]104\x07"`).
@@ -147,5 +193,32 @@ mod tests {
     #[test]
     fn test_reset_palette_color_all() {
         assert_eq!(RESET_PALETTE_COLORS, b"\x1b]104\x07");
+    }
+
+    #[test]
+    fn push_matches_write() {
+        type Write1 = fn(&mut Vec<u8>, &str) -> io::Result<()>;
+        type Push1 = fn(&mut Vec<u8>, &str);
+        let defaults: [(Write1, Push1); 3] = [
+            (write_set_foreground_color, push_set_foreground_color),
+            (write_set_background_color, push_set_background_color),
+            (write_set_cursor_color, push_set_cursor_color),
+        ];
+        for (write, push) in defaults {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write(&mut want, "rgb:ffff/0000/8080").unwrap();
+            push(&mut got, "rgb:ffff/0000/8080");
+            assert_eq!(got, want);
+        }
+        for index in [0, 9, 10, 255] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_set_palette_color(&mut want, index, "#102030").unwrap();
+            write_request_palette_color(&mut want, index).unwrap();
+            write_reset_palette_color(&mut want, index).unwrap();
+            push_set_palette_color(&mut got, index, "#102030");
+            push_request_palette_color(&mut got, index);
+            push_reset_palette_color(&mut got, index);
+            assert_eq!(got, want, "index {index}");
+        }
     }
 }

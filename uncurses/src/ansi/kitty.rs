@@ -24,6 +24,8 @@
 
 use std::io::{self, Write};
 
+use super::seq::push_u16;
+
 bitflags::bitflags! {
     /// Bitflags for progressive keyboard reporting.
     ///
@@ -83,6 +85,17 @@ pub fn write_set_kitty_keyboard<W: Write>(
     write!(w, "\x1b[={};{}u", flags.bits(), mode as u8)
 }
 
+/// Push the bytes of [`write_set_kitty_keyboard`] onto the end of `buf`.
+pub fn push_set_kitty_keyboard(
+    buf: &mut Vec<u8>,
+    flags: KittyKeyboardFlags,
+    mode: KittyKeyboardMode,
+) {
+    buf.extend_from_slice(b"\x1b[=");
+    push_u16(buf, flags.bits().into());
+    buf.extend_from_slice(&[b';', b'0' + mode as u8, b'u']);
+}
+
 /// Push a keyboard enhancement stack frame with `ESC [ > <flags> u`.
 ///
 /// The decimal flag mask is taken from `flags.bits()`.
@@ -127,5 +140,21 @@ mod tests {
         let flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES;
         write_set_kitty_keyboard(&mut buf, flags, KittyKeyboardMode::Add).unwrap();
         assert_eq!(buf, b"\x1b[=1;2u");
+    }
+
+    #[test]
+    fn push_set_matches_write() {
+        for mode in [
+            KittyKeyboardMode::Set,
+            KittyKeyboardMode::Add,
+            KittyKeyboardMode::Remove,
+        ] {
+            for flags in [KittyKeyboardFlags::empty(), KittyKeyboardFlags::ALL] {
+                let (mut want, mut got) = (Vec::new(), Vec::new());
+                write_set_kitty_keyboard(&mut want, flags, mode).unwrap();
+                push_set_kitty_keyboard(&mut got, flags, mode);
+                assert_eq!(got, want, "{flags:?} {mode:?}");
+            }
+        }
     }
 }

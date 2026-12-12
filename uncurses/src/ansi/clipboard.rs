@@ -43,11 +43,28 @@ pub fn write_set_clipboard<W: Write>(w: &mut W, pc: u8, data: &[u8]) -> io::Resu
     write!(w, "\x1b]52;{};{}\x07", pc as char, encoded)
 }
 
+/// Push the bytes of [`write_set_clipboard`] onto the end of `buf`.
+pub fn push_set_clipboard(buf: &mut Vec<u8>, pc: u8, data: &[u8]) {
+    buf.extend_from_slice(&[0x1b, b']', b'5', b'2', b';', pc, b';']);
+    let start = buf.len();
+    buf.resize(start + data.len().div_ceil(3) * 4, 0);
+    let written = STANDARD
+        .encode_slice(data, &mut buf[start..])
+        .expect("the buffer holds padded base64");
+    buf.truncate(start + written);
+    buf.push(0x07);
+}
+
 /// Request clipboard contents with `ESC ] 52 ; <pc> ; ? BEL`.
 ///
 /// `pc` is written as a single selector character. Replies, when allowed by terminal policy, arrive asynchronously as OSC 52 data.
 pub fn write_request_clipboard<W: Write>(w: &mut W, pc: u8) -> io::Result<()> {
     write!(w, "\x1b]52;{};?\x07", pc as char)
+}
+
+/// Push the bytes of [`write_request_clipboard`] onto the end of `buf`.
+pub fn push_request_clipboard(buf: &mut Vec<u8>, pc: u8) {
+    buf.extend_from_slice(&[0x1b, b']', b'5', b'2', b';', pc, b';', b'?', 0x07]);
 }
 
 /// Clear a clipboard or selection with `ESC ] 52 ; <pc> ; BEL`.
@@ -73,5 +90,19 @@ mod tests {
         let mut buf = Vec::new();
         write_request_clipboard(&mut buf, PRIMARY_CLIPBOARD).unwrap();
         assert_eq!(buf, b"\x1b]52;p;?\x07");
+    }
+
+    #[test]
+    fn push_matches_write() {
+        for data in [&b""[..], b"h", b"hi", b"hey", b"hello, world"] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_set_clipboard(&mut want, PRIMARY_CLIPBOARD, data).unwrap();
+            push_set_clipboard(&mut got, PRIMARY_CLIPBOARD, data);
+            assert_eq!(got, want, "{data:?}");
+        }
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        write_request_clipboard(&mut want, SYSTEM_CLIPBOARD).unwrap();
+        push_request_clipboard(&mut got, SYSTEM_CLIPBOARD);
+        assert_eq!(got, want);
     }
 }
