@@ -140,6 +140,7 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     raw: bool,
     cursor_visible: bool,
     sync_output: bool,
+    sync_pending: bool,
     frame: Vec<u8>,
 }
 
@@ -185,26 +186,28 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             raw: false,
             cursor_visible: true,
             sync_output: false,
+            sync_pending: false,
             frame: Vec::new(),
         })
     }
 
-    /// Enable synchronized output for non-empty [`Backend::draw`] updates.
+    /// Enable or disable synchronized output for Ratatui draws.
     ///
-    /// Off by default. When enabled, the backend wraps cell changes in DEC mode
-    /// 2026 so terminals that support it can display them together. Otherwise,
-    /// the backend hides a visible cursor during the update and shows it again
-    /// afterward. An already hidden cursor stays hidden.
+    /// Off by default. When enabled, the backend wraps cell changes and the
+    /// final cursor update in DEC mode 2026. Otherwise, the backend hides a
+    /// visible cursor during the update and shows it again afterward. An
+    /// already hidden cursor stays hidden.
     ///
     /// This only sets a preference for future draws. Use
     /// [`request_mode`](Self::request_mode) with [`Mode::SYNCHRONIZED_OUTPUT`]
-    /// to check terminal support before you enable it. Ratatui sets the final
-    /// cursor position and visibility separately after the cell update.
+    /// to check terminal support before you enable it. When enabled, direct
+    /// calls to [`Backend::draw`] stage cell and cursor updates. Call
+    /// [`Backend::flush`] to send the update.
     pub fn set_synchronized_output(&mut self, enabled: bool) {
         self.sync_output = enabled;
     }
 
-    /// Whether synchronized output is enabled for cell updates.
+    /// Whether synchronized output is enabled for Ratatui draws.
     pub fn synchronized_output(&self) -> bool {
         self.sync_output
     }
@@ -295,6 +298,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         if self.state.alt_screen {
             return Ok(());
         }
+        self.finish_sync_draw()?;
         // Track the mode before output so cleanup covers partial writes.
         self.state.alt_screen = true;
         self.state.chosen.insert(Mode::ALT_SCREEN_SAVE_CURSOR);
@@ -312,6 +316,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         if !self.state.alt_screen {
             return Ok(());
         }
+        self.finish_sync_draw()?;
         self.frame.clear();
         if self.state.kitty_keyboard.is_some() {
             // Clear the alternate buffer's flags. That buffer stays inactive.
@@ -359,6 +364,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// can hold other output, so call Ratatui's `Terminal::clear` next to
     /// repaint the full frame.
     pub fn resume(&mut self) -> io::Result<()> {
+        self.finish_sync_draw()?;
         self.enter_raw()?;
         let paused = std::mem::replace(&mut self.paused, false);
         self.frame.clear();
@@ -415,6 +421,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Write the teardown sequences, then restore the saved terminal state.
     /// Returns the output result and the terminal result.
     fn release(&mut self) -> (io::Result<()>, io::Result<()>) {
+        let draw = self.finish_sync_draw();
         self.frame.clear();
         self.state.push_teardown(&mut self.frame);
         sgr::push_sgr(&mut self.frame, &[]);
@@ -436,7 +443,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
                 .set_vt_input(uncurses::terminal::has_vt_input(&state));
             Ok(())
         });
-        (output, terminal)
+        (draw.and(output), terminal)
     }
 }
 
@@ -454,25 +461,118 @@ impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
 
 impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.finish_sync_draw()?;
+        Self::flush_before_write(&mut self.writer, buf.len())?;
         self.writer.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
+        self.flush_output()
     }
 }
 
 impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
+    fn flush_output(&mut self) -> io::Result<()> {
+        self.finish_sync_draw()?;
+        Self::flush_buffer(&mut self.writer)
+    }
+
+    fn flush_buffer(writer: &mut BufWriter<O>) -> io::Result<()> {
+        let queued = writer.buffer().len();
+        let result = writer.flush();
+        // BufWriter retains the exact unwritten bytes, which may start mid-sequence.
+        let remaining = writer.buffer().len();
+        if result.is_err()
+            && (1..queued).contains(&remaining)
+            && let Err(cleanup) = writer.flush()
+        {
+            eprintln!("failed to finish buffered terminal output: {cleanup}");
+        }
+        result
+    }
+
+    fn flush_before_write(writer: &mut BufWriter<O>, len: usize) -> io::Result<()> {
+        // Route implicit flushes through the same recovery path.
+        let queued = writer.buffer().len();
+        if queued != 0 && len > writer.capacity() - queued {
+            Self::flush_buffer(writer)?;
+        }
+        Ok(())
+    }
+
+    fn queue_draw(writer: &mut BufWriter<O>, frame: &[u8], end: usize) -> io::Result<()> {
+        Self::flush_before_write(writer, frame.len())?;
+        if let Err(error) = writer.write_all(frame) {
+            // Large writes can bypass BufWriter and fail before the closing sequence.
+            if end < frame.len()
+                && let Err(cleanup) = writer
+                    .write_all(&frame[end..])
+                    .and_then(|()| Self::flush_buffer(writer))
+            {
+                eprintln!("failed to close Ratatui draw: {cleanup}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn sync_draw_buffer(&mut self) -> &mut Vec<u8> {
+        if self.frame.is_empty() {
+            Mode::SYNCHRONIZED_OUTPUT.push_set(&mut self.frame);
+        }
+        &mut self.frame
+    }
+
+    fn finish_sync_draw(&mut self) -> io::Result<()> {
+        if !std::mem::take(&mut self.sync_pending) || self.frame.is_empty() {
+            return Ok(());
+        }
+        let end = self.frame.len();
+        Mode::SYNCHRONIZED_OUTPUT.push_reset(&mut self.frame);
+        Self::queue_draw(&mut self.writer, &self.frame, end)
+    }
+
+    fn queue_frame(&mut self) -> io::Result<()> {
+        Self::flush_before_write(&mut self.writer, self.frame.len())?;
+        self.writer.write_all(&self.frame)
+    }
+
     fn write_frame_buffer(&mut self) -> io::Result<()> {
-        self.writer.write_all(&self.frame)?;
-        self.writer.flush()
+        self.queue_frame()?;
+        self.flush_output()
     }
 
     /// Build sequences in the frame buffer, then write and flush them once.
     fn write_frame(&mut self, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
+        self.finish_sync_draw()?;
         self.frame.clear();
         build(&mut self.frame);
         self.write_frame_buffer()
+    }
+
+    fn set_cursor_visibility(&mut self, visible: bool) -> io::Result<()> {
+        if self.cursor_visible != visible {
+            let frame = if self.sync_pending {
+                self.sync_draw_buffer()
+            } else {
+                self.frame.clear();
+                &mut self.frame
+            };
+            if visible {
+                Mode::CURSOR_VISIBLE.push_set(frame);
+            } else {
+                Mode::CURSOR_VISIBLE.push_reset(frame);
+            }
+            if !self.sync_pending {
+                self.queue_frame()?;
+            }
+            self.cursor_visible = visible;
+        }
+        if self.sync_pending {
+            Ok(())
+        } else {
+            self.flush_output()
+        }
     }
 }
 
@@ -483,6 +583,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     where
         J: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        if !self.sync_output {
+            self.finish_sync_draw()?;
+        } else if !self.sync_pending {
+            // An empty cell diff can still have a Ratatui cursor update.
+            self.frame.clear();
+            self.sync_pending = true;
+        }
         let mut content = content.peekable();
         if content.peek().is_none() {
             return Ok(());
@@ -490,11 +597,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
         let sync_output = self.sync_output;
         let bracket_cursor = self.cursor_visible && !sync_output;
-        let Self { writer, frame, .. } = self;
-        frame.clear();
-        if sync_output {
-            Mode::SYNCHRONIZED_OUTPUT.push_set(frame);
-        } else if bracket_cursor {
+        let frame = if sync_output {
+            self.sync_draw_buffer()
+        } else {
+            self.frame.clear();
+            &mut self.frame
+        };
+        if bracket_cursor {
             Mode::CURSOR_VISIBLE.push_reset(frame);
         }
 
@@ -523,35 +632,18 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 .then_some((usize::from(x) + usize::from(width), y));
         }
         sgr::push_sgr(frame, &[]);
-        let end = frame.len();
         if sync_output {
-            Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
-        } else if bracket_cursor {
+            return Ok(());
+        }
+        let end = frame.len();
+        if bracket_cursor {
             Mode::CURSOR_VISIBLE.push_set(frame);
         }
-
-        if let Err(error) = writer.write_all(frame) {
-            // Large writes can bypass BufWriter and fail before the closing sequence.
-            if end < frame.len()
-                && let Err(cleanup) = writer
-                    .write_all(&frame[end..])
-                    .and_then(|()| writer.flush())
-            {
-                eprintln!("failed to close Ratatui draw: {cleanup}");
-            }
-            return Err(error);
-        }
-        Ok(())
+        Self::queue_draw(&mut self.writer, &self.frame, end)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        if self.cursor_visible {
-            self.frame.clear();
-            Mode::CURSOR_VISIBLE.push_reset(&mut self.frame);
-            self.writer.write_all(&self.frame)?;
-            self.cursor_visible = false;
-        }
-        self.writer.flush()
+        self.set_cursor_visibility(false)
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
@@ -561,13 +653,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             self.cursor_visible = true;
             return Ok(());
         }
-        if !self.cursor_visible {
-            self.frame.clear();
-            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
-            self.writer.write_all(&self.frame)?;
-            self.cursor_visible = true;
-        }
-        self.writer.flush()
+        self.set_cursor_visibility(true)
     }
 
     /// Request a cursor report and wait up to 100 ms.
@@ -614,6 +700,10 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
         let position = position.into();
+        if self.sync_pending {
+            cursor::push_cup(self.sync_draw_buffer(), position.y, position.x);
+            return Ok(());
+        }
         self.write_frame(|frame| cursor::push_cup(frame, position.y, position.x))
     }
 
@@ -645,7 +735,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
+        self.flush_output()
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
@@ -1297,7 +1387,7 @@ mod pty_tests {
     }
 
     #[test]
-    fn draw_closes_the_update_after_a_partial_write() {
+    fn draw_closes_the_update_after_a_large_partial_write() {
         let (mut backend, out) = backend().expect("PTY backend");
         let mut cell = Cell::default();
         cell.set_symbol(&"x".repeat(backend.writer.capacity() + 1));
@@ -1306,14 +1396,99 @@ mod pty_tests {
             (false, b"\x1b[?25l", b"\x1b[?25h"),
         ] {
             backend.set_synchronized_output(sync);
+            if sync {
+                backend.draw([(0, 0, &cell)].into_iter()).unwrap();
+                assert!(out.take().is_empty());
+            }
             out.short_write_then_fail.store(true, Ordering::Relaxed);
-            let error = backend.draw([(0, 0, &cell)].into_iter()).unwrap_err();
+            let error = if sync {
+                Backend::flush(&mut backend).unwrap_err()
+            } else {
+                backend.draw([(0, 0, &cell)].into_iter()).unwrap_err()
+            };
             assert_eq!(error.to_string(), "injected write failure");
             let bytes = out.take();
             assert_eq!(bytes.len(), 16 + close.len());
             assert!(bytes.starts_with(open));
             assert!(bytes.ends_with(close));
         }
+    }
+
+    #[test]
+    fn buffered_draw_closes_the_update_after_a_partial_flush() {
+        let mut cell = Cell::default();
+        cell.set_symbol("x");
+        type Flush = fn(&mut UncursesBackend<&'static File, Recorder>) -> io::Result<()>;
+        let cases: [(bool, Flush, &[u8]); 4] = [
+            (true, Backend::flush, b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?2026l"),
+            (false, Write::flush, b"\x1b[?25l\x1b[Hx\x1b[m\x1b[?25h"),
+            (
+                true,
+                |backend| {
+                    backend.hide_cursor()?;
+                    Backend::flush(backend)
+                },
+                b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?25l\x1b[?2026l",
+            ),
+            (
+                true,
+                |backend| {
+                    let bytes = vec![b'y'; backend.writer.capacity()];
+                    backend.write_all(&bytes)
+                },
+                b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?2026l",
+            ),
+        ];
+        for (sync, flush, expected) in cases {
+            let (mut backend, out) = backend().expect("PTY backend");
+            backend.set_synchronized_output(sync);
+            backend.draw([(0, 0, &cell)].into_iter()).unwrap();
+            assert!(out.take().is_empty());
+            out.short_write_then_fail.store(true, Ordering::Relaxed);
+
+            let error = flush(&mut backend).unwrap_err();
+            assert_eq!(error.to_string(), "injected write failure");
+            assert_eq!(out.take(), expected);
+            Backend::flush(&mut backend).unwrap();
+            assert!(out.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn synchronized_ratatui_draw_includes_the_final_cursor() {
+        let (mut backend, out) = backend().expect("PTY backend");
+        backend.set_synchronized_output(true);
+        let mut terminal = ratatui::Terminal::with_options(
+            backend,
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 6, 2)),
+            },
+        )
+        .unwrap();
+
+        terminal
+            .draw(|frame| frame.render_widget("x", frame.area()))
+            .unwrap();
+        assert_eq!(out.take(), b"\x1b[?2026h\x1b[Hx\x1b[m\x1b[?25l\x1b[?2026l");
+
+        terminal
+            .draw(|frame| {
+                frame.render_widget("y", frame.area());
+                frame.set_cursor_position((2, 1));
+            })
+            .unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b[?2026h\x1b[Hy\x1b[m\x1b[?25h\x1b[2;3H\x1b[?2026l"
+        );
+
+        terminal
+            .draw(|frame| {
+                frame.render_widget("y", frame.area());
+                frame.set_cursor_position((3, 1));
+            })
+            .unwrap();
+        assert_eq!(out.take(), b"\x1b[?2026h\x1b[2;4H\x1b[?2026l");
     }
 
     #[test]
