@@ -88,6 +88,13 @@ pub fn write_decrqss<W: Write>(w: &mut W, selector: &str) -> io::Result<()> {
     write!(w, "\x1bP$q{selector}\x1b\\")
 }
 
+/// Push the bytes of [`write_decrqss`] onto the end of `buf`.
+pub fn push_decrqss(buf: &mut Vec<u8>, selector: &str) {
+    buf.extend_from_slice(b"\x1bP$q");
+    buf.extend_from_slice(selector.as_bytes());
+    buf.extend_from_slice(b"\x1b\\");
+}
+
 /// Encode a Device Status Report request.
 ///
 /// When `dec` is `false`, the format is `ESC [ <ps> n`; when `dec` is `true`, the format is `ESC [ ? <ps> n`.
@@ -234,5 +241,13 @@ mod tests {
         write_visibility_report(&mut buf, true).unwrap();
         write_visibility_report(&mut buf, false).unwrap();
         assert_eq!(buf, b"\x1b[?999;1n\x1b[?999;2n");
+    }
+
+    #[test]
+    fn push_decrqss_matches_write() {
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        write_decrqss(&mut want, " q").unwrap();
+        push_decrqss(&mut got, " q");
+        assert_eq!(got, want);
     }
 }

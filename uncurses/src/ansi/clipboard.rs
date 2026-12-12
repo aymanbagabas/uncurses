@@ -43,11 +43,38 @@ pub fn write_set_clipboard<W: Write>(w: &mut W, pc: u8, data: &[u8]) -> io::Resu
     write!(w, "\x1b]52;{};{}\x07", pc as char, encoded)
 }
 
+/// Push the bytes of [`write_set_clipboard`] onto the end of `buf`.
+pub fn push_set_clipboard(buf: &mut Vec<u8>, pc: u8, data: &[u8]) {
+    buf.extend_from_slice(b"\x1b]52;");
+    push_selector(buf, pc);
+    buf.push(b';');
+    let start = buf.len();
+    buf.resize(start + data.len().div_ceil(3) * 4, 0);
+    let written = STANDARD
+        .encode_slice(data, &mut buf[start..])
+        .expect("the buffer holds padded base64");
+    buf.truncate(start + written);
+    buf.push(0x07);
+}
+
 /// Request clipboard contents with `ESC ] 52 ; <pc> ; ? BEL`.
 ///
 /// `pc` is written as a single selector character. Replies, when allowed by terminal policy, arrive asynchronously as OSC 52 data.
 pub fn write_request_clipboard<W: Write>(w: &mut W, pc: u8) -> io::Result<()> {
     write!(w, "\x1b]52;{};?\x07", pc as char)
+}
+
+/// Push the bytes of [`write_request_clipboard`] onto the end of `buf`.
+pub fn push_request_clipboard(buf: &mut Vec<u8>, pc: u8) {
+    buf.extend_from_slice(b"\x1b]52;");
+    push_selector(buf, pc);
+    buf.extend_from_slice(b";?\x07");
+}
+
+/// Push `pc` as a UTF-8 character, like the `write_*` functions do.
+fn push_selector(buf: &mut Vec<u8>, pc: u8) {
+    let mut bytes = [0; 2];
+    buf.extend_from_slice(char::from(pc).encode_utf8(&mut bytes).as_bytes());
 }
 
 /// Clear a clipboard or selection with `ESC ] 52 ; <pc> ; BEL`.
@@ -73,5 +100,25 @@ mod tests {
         let mut buf = Vec::new();
         write_request_clipboard(&mut buf, PRIMARY_CLIPBOARD).unwrap();
         assert_eq!(buf, b"\x1b]52;p;?\x07");
+    }
+
+    #[test]
+    fn push_matches_write() {
+        for data in [&b""[..], b"h", b"hi", b"hey", b"hello, world"] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_set_clipboard(&mut want, PRIMARY_CLIPBOARD, data).unwrap();
+            push_set_clipboard(&mut got, PRIMARY_CLIPBOARD, data);
+            assert_eq!(got, want, "{data:?}");
+        }
+        for pc in [SYSTEM_CLIPBOARD, 0xe9] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_set_clipboard(&mut want, pc, b"hi").unwrap();
+            push_set_clipboard(&mut got, pc, b"hi");
+            assert_eq!(got, want, "{pc:#x}");
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            write_request_clipboard(&mut want, pc).unwrap();
+            push_request_clipboard(&mut got, pc);
+            assert_eq!(got, want, "{pc:#x}");
+        }
     }
 }

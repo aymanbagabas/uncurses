@@ -307,6 +307,29 @@ impl Mode {
     pub fn request<W: Write>(self, w: &mut W) -> io::Result<()> {
         write_request_mode(w, self)
     }
+
+    /// Push the DECRQM/RQM request for this mode onto `buf`.
+    ///
+    /// ```rust
+    /// use uncurses::ansi::mode::Mode;
+    ///
+    /// let mut frame = Vec::new();
+    /// Mode::BRACKETED_PASTE.push_request(&mut frame);
+    /// assert_eq!(frame, b"\x1b[?2004$p");
+    /// ```
+    #[inline]
+    pub fn push_request(self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(b"\x1b[");
+        let n = match self {
+            Mode::Dec(n) => {
+                buf.push(b'?');
+                n
+            }
+            Mode::Ansi(n) => n,
+        };
+        super::seq::push_u16(buf, n);
+        buf.extend_from_slice(b"$p");
+    }
 }
 
 #[inline]
@@ -511,5 +534,15 @@ mod tests {
         assert_eq!(Mode::ALT_SCREEN_LEGACY, Mode::Dec(47));
         assert_eq!(Mode::LIGHT_DARK, Mode::Dec(2031));
         assert_eq!(Mode::VISIBILITY_REPORTS, Mode::Dec(2033));
+    }
+
+    #[test]
+    fn push_request_matches_write() {
+        for mode in [Mode::Ansi(4), Mode::Ansi(20), Mode::Dec(1), Mode::Dec(2004)] {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            mode.request(&mut want).unwrap();
+            mode.push_request(&mut got);
+            assert_eq!(got, want, "{mode:?}");
+        }
     }
 }
