@@ -341,7 +341,8 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Call [`resume`](Self::resume) to continue the session.
     pub fn pause(&mut self) -> io::Result<()> {
         let (output, terminal) = self.release();
-        self.paused = true;
+        // After a failure, Drop still runs restore().
+        self.paused = output.is_ok() && terminal.is_ok();
         output.and(terminal)
     }
 
@@ -352,10 +353,14 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// repaint the full frame.
     pub fn resume(&mut self) -> io::Result<()> {
         self.enter_raw()?;
-        self.paused = false;
+        let paused = std::mem::replace(&mut self.paused, false);
         self.frame.clear();
         self.state
             .push_reapply(&mut self.frame, self.cursor_visible);
+        // Other programs can hide the cursor during the pause.
+        if paused && self.cursor_visible {
+            Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
+        }
         self.write_frame_buffer()?;
         if self.state.chosen.contains(&Mode::BACKARROW_KEY) {
             self.source
@@ -516,6 +521,12 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
+        // Ratatui's Terminal calls this on drop. While paused, another
+        // program owns the terminal, so only record the state.
+        if self.paused {
+            self.cursor_visible = true;
+            return Ok(());
+        }
         if !self.cursor_visible {
             self.frame.clear();
             Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
@@ -1360,6 +1371,49 @@ mod pty_tests {
         backend.pause().unwrap();
         out.take();
         drop(backend);
+        assert!(out.take().is_empty());
+    }
+
+    #[test]
+    fn drop_restores_after_failed_pause() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.init().unwrap();
+        out.take();
+        out.fail_next.store(true, Ordering::Relaxed);
+        assert!(backend.pause().is_err());
+        drop(backend);
+        assert_eq!(
+            out.take(),
+            b"\x1b[?2004l\x1b[m\x1b[?25h\x1b[?2004l\x1b[m\x1b[?25h"
+        );
+    }
+
+    #[test]
+    fn resume_shows_the_cursor_after_pause() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.init().unwrap();
+        backend.pause().unwrap();
+        out.take();
+        backend.resume().unwrap();
+        assert_eq!(out.take(), b"\x1b[?2004h\x1b[?25h");
+        backend.restore().unwrap();
+    }
+
+    #[test]
+    fn dropping_a_paused_terminal_writes_nothing() {
+        let Some((backend, out)) = backend() else {
+            return;
+        };
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.backend_mut().init().unwrap();
+        terminal.hide_cursor().unwrap();
+        terminal.backend_mut().pause().unwrap();
+        out.take();
+        drop(terminal);
         assert!(out.take().is_empty());
     }
 
