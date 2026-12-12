@@ -523,25 +523,12 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 .then_some((usize::from(x) + usize::from(width), y));
         }
         sgr::push_sgr(frame, &[]);
-        let end = frame.len();
         if sync_output {
             Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
         } else if bracket_cursor {
             Mode::CURSOR_VISIBLE.push_set(frame);
         }
-
-        if let Err(error) = writer.write_all(frame) {
-            // Large writes can bypass BufWriter and fail before the closing sequence.
-            if end < frame.len()
-                && let Err(cleanup) = writer
-                    .write_all(&frame[end..])
-                    .and_then(|()| writer.flush())
-            {
-                eprintln!("failed to close Ratatui draw: {cleanup}");
-            }
-            return Err(error);
-        }
-        Ok(())
+        writer.write_all(frame)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
@@ -1003,7 +990,6 @@ mod pty_tests {
         tty: &'static File,
         bytes: Mutex<Vec<u8>>,
         fail_next: AtomicBool,
-        short_write_then_fail: AtomicBool,
     }
 
     impl Recorded {
@@ -1020,12 +1006,6 @@ mod pty_tests {
             if self.0.fail_next.swap(false, Ordering::Relaxed) {
                 return Err(io::Error::other("injected write failure"));
             }
-            let buf = if self.0.short_write_then_fail.swap(false, Ordering::Relaxed) {
-                self.0.fail_next.store(true, Ordering::Relaxed);
-                &buf[..buf.len().min(16)]
-            } else {
-                buf
-            };
             self.0.bytes.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
@@ -1084,7 +1064,6 @@ mod pty_tests {
             tty,
             bytes: Mutex::new(Vec::new()),
             fail_next: AtomicBool::new(false),
-            short_write_then_fail: AtomicBool::new(false),
         }));
         let terminal = Terminal::new(tty, Recorder(recorded), EnvList::new());
         Some((
@@ -1297,23 +1276,15 @@ mod pty_tests {
     }
 
     #[test]
-    fn draw_closes_the_update_after_a_partial_write() {
+    fn draw_returns_the_write_error_without_extra_output() {
         let (mut backend, out) = backend().expect("PTY backend");
+        backend.set_synchronized_output(true);
         let mut cell = Cell::default();
         cell.set_symbol(&"x".repeat(backend.writer.capacity() + 1));
-        for (sync, open, close) in [
-            (true, b"\x1b[?2026h".as_slice(), b"\x1b[?2026l".as_slice()),
-            (false, b"\x1b[?25l", b"\x1b[?25h"),
-        ] {
-            backend.set_synchronized_output(sync);
-            out.short_write_then_fail.store(true, Ordering::Relaxed);
-            let error = backend.draw([(0, 0, &cell)].into_iter()).unwrap_err();
-            assert_eq!(error.to_string(), "injected write failure");
-            let bytes = out.take();
-            assert_eq!(bytes.len(), 16 + close.len());
-            assert!(bytes.starts_with(open));
-            assert!(bytes.ends_with(close));
-        }
+        out.fail_next.store(true, Ordering::Relaxed);
+        let error = backend.draw([(0, 0, &cell)].into_iter()).unwrap_err();
+        assert_eq!(error.to_string(), "injected write failure");
+        assert!(out.take().is_empty());
     }
 
     #[test]
