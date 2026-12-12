@@ -2,7 +2,8 @@
 //!
 //! Run with `cargo run --example ratatui_modes`. The backend sets a title,
 //! the Kitty keyboard flags, mouse and focus reports, a cursor style, a
-//! progress report, and a cursor color. It also requests the background color.
+//! progress report, and a cursor color. It requests the background color and
+//! enables synchronized output when the terminal reports support.
 //!
 //! Keys:
 //! - `p` pauses the session for two seconds, then resumes it.
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
+use uncurses::ansi::mode::{Mode, ModeSetting};
 use uncurses::color::Color;
 use uncurses::event::Event;
 use uncurses_ratatui::{
@@ -39,16 +41,22 @@ fn setup(terminal: &mut DefaultTerminal) -> io::Result<()> {
     backend.set_cursor_style(CursorShape::Bar, true)?;
     backend.set_progress_state(ProgressState::Indeterminate)?;
     backend.set_cursor_color(Color::Rgb(0xff, 0x5f, 0x87))?;
-    backend.request_background_color()
+    backend.request_background_color()?;
+    backend.request_mode(Mode::SYNCHRONIZED_OUTPUT)
 }
 
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut last = String::from("(none)");
     loop {
+        let synchronized = terminal.backend().synchronized_output();
         terminal.draw(|frame| {
             let text = vec![
                 Line::from("p: pause for 2s   Ctrl+Z: suspend   q: quit"),
-                Line::from(""),
+                Line::from(if synchronized {
+                    "Synchronized output: on"
+                } else {
+                    "Synchronized output: off"
+                }),
                 Line::from(format!("Last event: {last}")),
             ];
             frame.render_widget(
@@ -65,6 +73,13 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
         };
         match &event {
             Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            Event::ModeReport {
+                mode: Mode::SYNCHRONIZED_OUTPUT,
+                setting: ModeSetting::Set | ModeSetting::Reset,
+            } => {
+                backend.set_synchronized_output(true);
+                last = format!("{event:?}");
+            }
             Event::KeyPress(key) if key.matches("p") && !key.repeat => {
                 backend.pause()?;
                 println!("Paused. The terminal is in its normal state for 2 seconds.");
