@@ -56,14 +56,13 @@
 //!
 //! ## Terminal queries
 //!
-//! Create a [`Probe`] from `backend.terminal().env()`, then write its queries
-//! through the backend's [`std::io::Write`] implementation. Flush once and pass
-//! replies from the event source to the capability record.
-//! The application owns the deadline and any additional terminal modes.
+//! Use methods such as [`UncursesBackend::request_background_color`] or
+//! [`UncursesBackend::request_mode`] to send individual requests. Each method
+//! flushes its request. Handle replies alongside input events and set a
+//! deadline if you need to wait for a reply.
 //!
 //! Ratatui requests cursor reports for inline setup and resized draws.
 //! Read replies to application cursor requests before the next draw.
-//! Select queries without cursor measurements for a bounded startup wait.
 
 use std::io::{self, BufWriter, Write};
 use std::sync::{Arc, Mutex};
@@ -84,8 +83,6 @@ pub use uncurses::ansi::cursor::CursorShape;
 pub use uncurses::ansi::kitty::KittyKeyboardFlags;
 #[doc(no_inline)]
 pub use uncurses::event::ModifyOtherKeysMode;
-#[doc(no_inline)]
-pub use uncurses::probe::Probe;
 #[doc(no_inline)]
 pub use uncurses::program::{MouseTracking, ProgressState};
 
@@ -110,6 +107,11 @@ impl<T: Write + Copy + std::os::windows::io::AsHandle> Output for T {}
 #[derive(Debug, Clone, Default)]
 pub struct BackendOptions {
     /// Select the initial legacy key mappings.
+    ///
+    /// [`UncursesBackend::init`] applies these flags. To change them after
+    /// initialization, lock the handle from [`UncursesBackend::event_source`]
+    /// and call [`EventSource::set_decoder_flags`]. Release the lock before
+    /// reading events through the backend.
     pub legacy_keys: DecoderFlags,
 }
 

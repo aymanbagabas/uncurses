@@ -15,7 +15,7 @@ use std::time::Duration;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
 use uncurses::color::Color;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses_ratatui::{
     CursorShape, DefaultTerminal, KittyKeyboardFlags, MouseTracking, ProgressState,
 };
@@ -64,8 +64,8 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             continue;
         };
         match &event {
-            Event::KeyPress(key) if key.code == KeyCode::Char('q') => return Ok(()),
-            Event::KeyPress(key) if key.code == KeyCode::Char('p') && !key.repeat => {
+            Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            Event::KeyPress(key) if key.matches("p") && !key.repeat => {
                 backend.pause()?;
                 println!("Paused. The terminal is in its normal state for 2 seconds.");
                 std::thread::sleep(Duration::from_secs(2));
@@ -75,10 +75,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 last = String::from("resumed after pause");
             }
             #[cfg(unix)]
-            Event::KeyPress(key)
-                if key.code == KeyCode::Char('z')
-                    && key.modifiers == uncurses::event::KeyModifiers::CTRL =>
-            {
+            Event::KeyPress(key) if key.matches("ctrl+z") => {
                 backend.suspend()?;
                 backend.resume()?;
                 terminal.clear()?;

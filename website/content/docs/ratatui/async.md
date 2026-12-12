@@ -22,16 +22,16 @@ tokio-stream = "0.1"
 
 ## Read input and draw on a timer
 
-This app draws every 16 milliseconds. It also stops when the user presses
-`q`. The stream owns a handle to the shared input source, so the loop can
-draw through the backend while the stream stays open:
+This app shows a frame counter. The timer updates it about every 16
+milliseconds, and `q` quits the app. The loop can draw through the backend
+while the stream stays open:
 
 ```rust
 use std::io;
 use std::time::Duration;
 
 use tokio_stream::StreamExt;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 #[tokio::main]
@@ -49,6 +49,7 @@ async fn main() -> io::Result<()> {
 async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut events = terminal.backend_mut().event_stream();
     let mut tick = tokio::time::interval(Duration::from_millis(16));
+    let mut frames = 0u64;
 
     loop {
         tokio::select! {
@@ -57,18 +58,26 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     return Ok(());
                 };
                 if let Event::KeyPress(key) = event?
-                    && key.code == KeyCode::Char('q')
+                    && key.matches("q")
                 {
                     return Ok(());
                 }
             }
             _ = tick.tick() => {
-                terminal.draw(|frame| frame.render_widget("Async frame", frame.area()))?;
+                frames += 1;
+                terminal.draw(|frame| {
+                    frame.render_widget(
+                        format!("Async frame {frames}. Press q to quit."),
+                        frame.area(),
+                    );
+                })?;
             }
         }
     }
 }
 ```
+
+Run `cargo run --example ratatui_async` to see the counter update.
 
 ## Use one reader
 

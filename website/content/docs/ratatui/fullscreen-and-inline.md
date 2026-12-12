@@ -46,46 +46,86 @@ fn main() -> io::Result<()> {
 Ratatui fills the whole window and follows the window size when the user
 resizes it.
 
-## Switch screens while the app runs
+## Switch between inline and fullscreen
 
-An app can go back to the main screen to show output, then return to the alt
-screen. After each switch, call `terminal.clear()`. Each screen holds
-different text, so Ratatui must draw the next frame in full.
+A picker can start below the shell prompt, then expand to fill the window.
+Press `a` in this example to switch between a three-line panel and fullscreen.
+Press `q` to quit from either view.
+
+Each switch changes both the screen and the Ratatui viewport. The inline
+view uses the main screen. The fullscreen view uses the alt screen.
 
 ```rust
 use std::io;
 
-use uncurses::event::{Event, KeyCode};
-use uncurses_ratatui::DefaultTerminal;
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::{TerminalOptions, Viewport};
+use uncurses::event::Event;
+use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
-fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let mut on_alt_screen = true;
+fn main() -> io::Result<()> {
+    let mut fullscreen = false;
     loop {
-        let title = if on_alt_screen { "Alt screen" } else { "Main screen" };
-        terminal.draw(|frame| frame.render_widget(title, frame.area()))?;
+        let mut backend = UncursesBackend::stdio()?;
+        backend.init()?;
+        let viewport = if fullscreen {
+            backend.enter_alt_screen()?;
+            Viewport::Fullscreen
+        } else {
+            Viewport::Inline(3)
+        };
+        let mut terminal =
+            ratatui::Terminal::with_options(backend, TerminalOptions { viewport })?;
+        let result = run(&mut terminal, fullscreen);
+        let restore = terminal.backend_mut().restore();
+        let switch = result.and_then(|switch| restore.map(|()| switch))?;
+        if !switch {
+            return Ok(());
+        }
+        fullscreen = !fullscreen;
+    }
+}
 
-        let backend = terminal.backend_mut();
-        let Event::KeyPress(key) = backend.read_event()? else { continue };
-        match key.code {
-            KeyCode::Char('q') => return Ok(()),
-            KeyCode::Char('s') => {
-                if on_alt_screen {
-                    backend.leave_alt_screen()?;
-                } else {
-                    backend.enter_alt_screen()?;
-                }
-                on_alt_screen = !on_alt_screen;
+fn run(terminal: &mut DefaultTerminal, fullscreen: bool) -> io::Result<bool> {
+    loop {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            let view = if fullscreen { "Fullscreen" } else { "Inline" };
+            let title = format!("{view} ({}x{})", area.width, area.height);
+            frame.render_widget(
+                Paragraph::new("Press 'a' to switch views, 'q' to quit")
+                    .block(Block::bordered().title(title)),
+                area,
+            );
+        })?;
+        let Event::KeyPress(key) = terminal.backend_mut().read_event()? else {
+            continue;
+        };
+        if key.matches("q") {
+            return Ok(false);
+        }
+        if key.matches("a") && !key.repeat {
+            if !fullscreen {
+                let origin = terminal.get_frame().area().as_position();
                 terminal.clear()?;
+                terminal.set_cursor_position(origin)?;
             }
-            _ => {}
+            return Ok(true);
         }
     }
 }
 ```
 
-The backend keeps a separate cursor state and keyboard state for each screen,
-and it sets them again after each switch. See the `ratatui_alt_screen`
-example for a complete program.
+Ratatui sets the viewport when you create its `Terminal`. This example restores
+the current session, then creates a new terminal for the next view.
+Keep application data outside that loop so it survives each switch.
+
+Before each expansion, the example clears the inline panel and returns the
+cursor to its start. When the fullscreen session ends, `restore()` returns to
+the main screen. The new inline panel starts at the same place, while the
+shell history stays above it.
+
+Run the complete example with `cargo run -p examples --example ratatui_alt_screen`.
 
 ## Inline apps
 

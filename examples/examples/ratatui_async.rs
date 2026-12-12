@@ -1,14 +1,13 @@
 //! Draw Ratatui frames while an async stream reads terminal input.
 //!
-//! Run with `cargo run --example ratatui_async`. The app redraws on a timer
-//! and exits when you press `q`.
+//! Run with `cargo run --example ratatui_async`. The app updates a frame
+//! counter on a timer and exits when you press `q`.
 
 use std::io;
 use std::time::Duration;
 
-use ratatui::widgets::Paragraph;
 use tokio_stream::StreamExt;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 #[tokio::main]
@@ -35,7 +34,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     return Ok(());
                 };
                 if let Event::KeyPress(key) = event?
-                    && key.code == KeyCode::Char('q')
+                    && key.matches("q")
                 {
                     return Ok(());
                 }
@@ -44,7 +43,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 frames += 1;
                 terminal.draw(|frame| {
                     frame.render_widget(
-                        Paragraph::new(format!("Async frame {frames}. Press q to quit.")),
+                        format!("Async frame {frames}. Press q to quit."),
                         frame.area(),
                     );
                 })?;

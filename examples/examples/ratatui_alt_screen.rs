@@ -1,58 +1,64 @@
-//! Switch between the alternate screen and the main screen.
+//! Switch between a three-line inline view and a fullscreen view.
 //!
 //! Run with `cargo run --example ratatui_alt_screen`. Press `a` to toggle the
-//! alternate screen and `q` to quit. `restore` leaves the alternate screen if
-//! the program quits while it is active.
+//! view and `q` to quit. The fullscreen view uses the alternate screen.
 
 use std::io;
 
-use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph};
-use uncurses::event::{Event, KeyCode};
+use ratatui::{TerminalOptions, Viewport};
+use uncurses::event::Event;
+use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 fn main() -> io::Result<()> {
-    let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
-    backend.init()?;
-    backend.enter_alt_screen()?;
-    let mut terminal = ratatui::Terminal::new(backend)?;
-    let result = run(&mut terminal);
-    let restore = terminal.backend_mut().restore();
-    result.and(restore)
+    let mut fullscreen = false;
+    loop {
+        let mut backend = UncursesBackend::stdio()?;
+        backend.init()?;
+        let viewport = if fullscreen {
+            backend.enter_alt_screen()?;
+            Viewport::Fullscreen
+        } else {
+            Viewport::Inline(3)
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, TerminalOptions { viewport })?;
+        let result = run(&mut terminal, fullscreen);
+        let restore = terminal.backend_mut().restore();
+        let switch = result.and_then(|switch| restore.map(|()| switch))?;
+        if !switch {
+            return Ok(());
+        }
+        // A new terminal gives Ratatui fresh buffers for the next viewport.
+        fullscreen = !fullscreen;
+    }
 }
 
-fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
-    let mut alt_screen = true;
+fn run(terminal: &mut DefaultTerminal, fullscreen: bool) -> io::Result<bool> {
     loop {
-        let title = if alt_screen {
-            "Alternate screen"
-        } else {
-            "Main screen"
-        };
         terminal.draw(|frame| {
-            let text = Line::from("Press 'a' to switch screens, 'q' to quit");
+            let area = frame.area();
+            let view = if fullscreen { "Fullscreen" } else { "Inline" };
+            let title = format!("{view} ({}x{})", area.width, area.height);
             frame.render_widget(
-                Paragraph::new(text).block(Block::bordered().title(title)),
-                frame.area(),
+                Paragraph::new("Press 'a' to switch views, 'q' to quit")
+                    .block(Block::bordered().title(title)),
+                area,
             );
         })?;
-        let backend = terminal.backend_mut();
-        if backend.poll_event(None)?
-            && let Some(Event::KeyPress(key)) = backend.try_read_event()?
-        {
-            match key.code {
-                KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('a') if !key.repeat => {
-                    if alt_screen {
-                        backend.leave_alt_screen()?;
-                    } else {
-                        backend.enter_alt_screen()?;
-                    }
-                    alt_screen = !alt_screen;
-                    // The other screen holds different cells, so repaint all of it.
-                    terminal.clear()?;
-                }
-                _ => {}
+        let Event::KeyPress(key) = terminal.backend_mut().read_event()? else {
+            continue;
+        };
+        if key.matches("q") {
+            return Ok(false);
+        }
+        if key.matches("a") && !key.repeat {
+            if !fullscreen {
+                // Remove the inline panel before the main screen returns later.
+                let origin = terminal.get_frame().area().as_position();
+                terminal.clear()?;
+                terminal.set_cursor_position(origin)?;
             }
+            return Ok(true);
         }
     }
 }

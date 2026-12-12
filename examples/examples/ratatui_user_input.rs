@@ -11,7 +11,7 @@ use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, Paragraph};
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 
 enum InputMode {
     Normal,
@@ -92,7 +92,7 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     let mut app = App::new();
 
-    'outer: loop {
+    loop {
         terminal.draw(|frame| render(frame, &app))?;
         let events = terminal.backend_mut();
         if !events.poll_event(None)? {
@@ -105,24 +105,33 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             continue;
         };
         match app.input_mode {
-            InputMode::Normal => match key.code {
-                KeyCode::Char('e') => app.input_mode = InputMode::Editing,
-                KeyCode::Char('q') => break 'outer,
-                _ => {}
-            },
-            InputMode::Editing => match key.code {
-                KeyCode::Enter => app.submit_message(),
-                KeyCode::Char(c) => app.enter_char(c),
-                KeyCode::Backspace => app.delete_char(),
-                KeyCode::Left => app.move_cursor_left(),
-                KeyCode::Right => app.move_cursor_right(),
-                KeyCode::Escape => app.input_mode = InputMode::Normal,
-                _ => {}
-            },
+            InputMode::Normal => {
+                if key.matches("q") {
+                    return Ok(());
+                }
+                if key.matches("e") {
+                    app.input_mode = InputMode::Editing;
+                }
+            }
+            InputMode::Editing => {
+                if key.matches("enter") {
+                    app.submit_message();
+                } else if key.matches("backspace") {
+                    app.delete_char();
+                } else if key.matches("left") {
+                    app.move_cursor_left();
+                } else if key.matches("right") {
+                    app.move_cursor_right();
+                } else if key.matches("esc") {
+                    app.input_mode = InputMode::Normal;
+                } else if let Some(text) = key.text {
+                    for character in text.chars() {
+                        app.enter_char(character);
+                    }
+                }
+            }
         }
     }
-
-    Ok(())
 }
 
 fn render(frame: &mut Frame, app: &App) {

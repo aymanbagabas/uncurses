@@ -15,16 +15,16 @@ the terminal sends an event:
 ```rust
 use std::io;
 
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses_ratatui::DefaultTerminal;
 
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
-        if let Event::KeyPress(key) = terminal.backend_mut().read_event()? {
-            if key.code == KeyCode::Char('q') {
-                return Ok(());
-            }
+        if let Event::KeyPress(key) = terminal.backend_mut().read_event()?
+            && key.matches("q")
+        {
+            return Ok(());
         }
     }
 }
@@ -35,20 +35,21 @@ reports and your app enables them, the backend also sends `KeyRelease`.
 
 ## Match key combinations
 
-`Key::matches` reads common key names and combinations. It ignores keypad
-location, so `"enter"` matches either Enter key:
+Use `key.matches("enter")` for one shortcut. It accepts both the main Enter
+key and keypad Enter. Use `key.matches_any` when several shortcuts do the
+same thing:
 
 ```rust
 use uncurses::event::Key;
 
 fn is_quit(key: &Key) -> bool {
-    key.matches("q") || key.matches("ctrl+c") || key.matches("esc")
+    key.matches_any(["q", "ctrl+c", "esc"])
 }
 ```
 
-Use key codes when you want to inspect a key by its type, such as
-`KeyCode::Char('q')` or `KeyCode::Enter`. Use `matches` when you want one
-short binding string, such as `"shift+f1"` or `"alt+left"`.
+Use `key.text` for text entry. It contains the text the user typed, when
+available. The `ratatui_user_input` example uses shortcuts to move the cursor
+and typed text to fill the input field.
 
 ## Add a timer
 
@@ -168,31 +169,6 @@ fn keep_non_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
 }
 ```
 
-## Share input settings
-
-`event_source()` returns a shared handle to the decoder. Set legacy key
-rules before reading, then let the backend read events:
-
-```rust
-use std::io;
-
-use uncurses::event::DecoderFlags;
-use uncurses_ratatui::UncursesBackend;
-
-fn configure_keys() -> io::Result<()> {
-    let mut backend = UncursesBackend::stdio()?;
-    backend.init()?;
-    let source = backend.event_source();
-    source
-        .lock()
-        .unwrap()
-        .set_decoder_flags(DecoderFlags::CTRL_I | DecoderFlags::DEL_IS_DELETE);
-    drop(source);
-
-    backend.restore()
-}
-```
-
-Choose one reader at a time. Do not read from the backend and from a second
-`EventSource` reader at the same time. See
-[Async apps]({{< relref "async.md" >}}) for the shared async reader.
+See [Older key encodings]({{< relref "getting-started.md#older-key-encodings" >}})
+to set legacy key rules and [Async apps]({{< relref "async.md" >}}) to read
+events through a stream.

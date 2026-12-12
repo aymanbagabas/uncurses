@@ -246,17 +246,16 @@ Ratatui selects changed cells, and the backend encodes them with uncurses ANSI h
 Use `BackendOptions` for legacy key mappings.
 Access the device through `terminal()` and the decoder through `event_source()`.
 Sync backend reads and the async backend stream yield the same events.
-Create a probe with `Probe::new(backend.terminal().env())`.
-Start discovery with `probe.query_capabilities(backend, true)?` after you build the
-terminal, then flush the backend with `std::io::Write::flush`.
+Use `request_background_color()`, `request_mode()`, and other request methods
+to query only the values the app needs. Each method flushes its request.
+Handle replies in the event loop and use a deadline if the app needs to wait.
 Backend methods such as `set_title`, `set_kitty_keyboard`, and `enable_focus_events`
 record each mode. `pause`, `resume`, Unix `suspend`, and `restore` replay or reset them.
 Call `terminal.clear()` after `resume` to repaint the full frame.
 Ratatui asks for the cursor position during inline setup and on a
 resized draw. The backend sends the request, waits up to 100 ms for the first
 cursor report, drops the F3 key that a row-1 report also spells, and puts the
-other events back for your loop. Use capability queries without cursor measurements
-for a bounded wait before `draw`. A timeout leaves cursor replies pending.
+other events back for your loop. A timeout leaves cursor replies pending.
 Read replies to your own cursor requests before the next `draw`.
 
 See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.

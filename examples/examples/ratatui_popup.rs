@@ -11,7 +11,7 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 
 fn main() -> io::Result<()> {
     let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
@@ -33,10 +33,11 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(key) = ev
         {
-            match key.code {
-                KeyCode::Char('q') => break,
-                KeyCode::Char('p') if !key.repeat => show_popup = !show_popup,
-                _ => {}
+            if key.matches("q") {
+                break;
+            }
+            if key.matches("p") && !key.repeat {
+                show_popup = !show_popup;
             }
         }
     }

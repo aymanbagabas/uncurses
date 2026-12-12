@@ -40,7 +40,7 @@ Every app follows the same three steps:
 ```rust
 use std::io;
 
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 fn main() -> io::Result<()> {
@@ -61,10 +61,10 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
-        if let Event::KeyPress(key) = terminal.backend_mut().read_event()? {
-            if key.code == KeyCode::Char('q') {
-                return Ok(());
-            }
+        if let Event::KeyPress(key) = terminal.backend_mut().read_event()?
+            && key.matches("q")
+        {
+            return Ok(());
         }
     }
 }
@@ -184,6 +184,7 @@ use uncurses_ratatui::{BackendOptions, UncursesBackend};
 
 fn main() -> io::Result<()> {
     let options = BackendOptions {
+        // init() applies these flags. Use event_source() for later changes.
         legacy_keys: DecoderFlags::CTRL_I | DecoderFlags::DEL_IS_DELETE,
     };
     let mut backend = UncursesBackend::with_options(Terminal::stdio(), options)?;
