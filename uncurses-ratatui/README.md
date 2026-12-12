@@ -58,7 +58,10 @@ Select queries on `Probe::new(backend.terminal().env())`, then write through
 the backend's `std::io::Write` implementation. Flush once after all probes.
 Pass identified replies to `caps.record(&ev)` and detect DA1 in your loop.
 Use a deadline and preserve keys for the application.
-The application owns additional terminal modes and their restoration.
+Backend methods set other terminal modes, such as the window title, Kitty
+keyboard flags, focus reports, and terminal colors. The backend records each
+mode. `pause()` and `restore()` reset them, and `resume()` applies them again.
+`suspend()` pauses the session and stops the process on Unix.
 Ratatui asks for the
 cursor position during inline setup and on a resized draw. The backend sends the
 request and waits for the first cursor report. It drops the F3 key that a row-1
