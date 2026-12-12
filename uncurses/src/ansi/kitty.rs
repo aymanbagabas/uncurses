@@ -93,7 +93,9 @@ pub fn push_set_kitty_keyboard(
 ) {
     buf.extend_from_slice(b"\x1b[=");
     push_u16(buf, flags.bits().into());
-    buf.extend_from_slice(&[b';', b'0' + mode as u8, b'u']);
+    buf.push(b';');
+    buf.push(b'0' + mode as u8);
+    buf.push(b'u');
 }
 
 /// Push a keyboard enhancement stack frame with `ESC [ > <flags> u`.

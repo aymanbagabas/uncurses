@@ -30,7 +30,9 @@ fn clamp_percentage(p: i32) -> u8 {
 }
 
 fn push_progress(buf: &mut Vec<u8>, state: u8, percentage: i32) {
-    buf.extend_from_slice(&[0x1b, b']', b'9', b';', b'4', b';', state, b';']);
+    buf.extend_from_slice(b"\x1b]9;4;");
+    buf.push(state);
+    buf.push(b';');
     push_u16(buf, clamp_percentage(percentage).into());
     buf.push(0x07);
 }
