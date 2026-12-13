@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::canvas::{Canvas, Cursor, Planes, Span};
+use super::pen::ColorChange;
 use super::{Glyph, Pen};
 use crate::ansi::cursor::{Cha, Cub, Cud, Cuf, Cup, Cuu};
 use crate::ansi::emit::{Emit, Sink, Writer, digits};
@@ -30,13 +31,18 @@ impl Canvas {
     /// default pen, so later output is unstyled. The cursor is left after
     /// the last change; position it afterward if it should be elsewhere.
     pub fn render(&mut self, out: &mut Vec<u8>) {
+        if !self.painted && !self.erase {
+            return;
+        }
+        self.painted = false;
         if self.erase {
             self.erase_screen(out);
         }
+        self.find_changed_rows();
         self.scroll_moved_rows(out);
         for y in 0..self.height {
             let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
-            if !span.is_clean() {
+            if self.scratch.changed[usize::from(y)] {
                 self.render_row(out, y, span);
             }
         }
@@ -44,6 +50,19 @@ impl Canvas {
             self.set_pen(out, Pen::DEFAULT);
         }
         self.collect_garbage();
+    }
+
+    /// Note which painted rows differ from the shown ones. Writes only
+    /// change the columns they mark, so comparing those suffices.
+    fn find_changed_rows(&mut self) {
+        let w = usize::from(self.width);
+        let mut changed = std::mem::take(&mut self.scratch.changed);
+        changed.clear();
+        changed.extend(self.damage.iter().enumerate().map(|(y, span)| {
+            let (lo, hi) = (usize::from(span.lo), usize::from(span.hi).min(w));
+            lo < hi && !self.next.same(&self.shown, y * w + lo..y * w + hi)
+        }));
+        self.scratch.changed = changed;
     }
 
     fn erase_screen(&mut self, out: &mut Vec<u8>) {
@@ -116,15 +135,18 @@ impl Canvas {
     ) -> usize {
         let w = usize::from(self.width);
         loop {
-            // Draw whole glyphs up to the next unchanged cell.
+            // The first glyph may be unchanged itself: the owner of a
+            // changed continuation.
+            x = self.draw(out, row, x, y);
             loop {
-                x = self.draw(out, row, x, y);
-                if x >= hi || self.unchanged(row + x) {
+                if x >= hi {
+                    return x;
+                }
+                let end = first_unchanged(&self.next, &self.shown, row + x, row + hi) - row;
+                if end == x {
                     break;
                 }
-            }
-            if x >= hi {
-                return x;
+                x = self.draw_changed(out, row, x, end, y);
             }
             let limit = (x + MAX_GAP + 1).min(hi);
             let change = first_difference(&self.next, &self.shown, row + x, row + limit) - row;
@@ -136,6 +158,53 @@ impl Canvas {
                 x = self.draw(out, row, x, y);
             }
         }
+    }
+
+    /// Draw the changed columns `x..end`, every one of which differs, and
+    /// return the column after the last glyph drawn. Runs of single-byte
+    /// glyphs in one pen go out as one narrowing copy of the glyph plane.
+    fn draw_changed(
+        &mut self,
+        out: &mut Vec<u8>,
+        row: usize,
+        mut x: usize,
+        end: usize,
+        y: u16,
+    ) -> usize {
+        while x < end {
+            let i = row + x;
+            let pen = self.next.pens[i];
+            let glyphs = &self.next.glyphs[i..row + end];
+            let pens = &self.next.pens[i..row + end];
+            let ascii = glyphs
+                .iter()
+                .zip(pens)
+                .take_while(|&(g, &p)| g.is_ascii() && p == pen)
+                .count();
+            if ascii == 0 {
+                x = self.draw(out, row, x, y);
+                continue;
+            }
+            if self.cursor != (Cursor::At { x: x as u16, y }) {
+                self.move_to(out, x as u16, y, true);
+            }
+            let change =
+                ColorChange::new(self.wire, pen).filter(|_| self.profile == Profile::TrueColor);
+            if pen != self.wire && change.is_none() {
+                self.set_pen(out, pen);
+            }
+            // A color-only change and the text it colors go out together.
+            out.emit((change, Ascii(&self.next.glyphs[i..i + ascii])));
+            self.wire = pen;
+            self.copy_shown(i, i + ascii);
+            x += ascii;
+            self.cursor = if x == usize::from(self.width) {
+                Cursor::PendingWrap { y }
+            } else {
+                Cursor::At { x: x as u16, y }
+            };
+        }
+        x
     }
 
     /// Draw the glyph at column `x` and return the column after it.
@@ -184,11 +253,6 @@ impl Canvas {
     fn copy_shown(&mut self, from: usize, to: usize) {
         self.shown.glyphs[from..to].copy_from_slice(&self.next.glyphs[from..to]);
         self.shown.pens[from..to].copy_from_slice(&self.next.pens[from..to]);
-    }
-
-    #[inline(always)]
-    fn unchanged(&self, i: usize) -> bool {
-        self.next.glyphs[i] == self.shown.glyphs[i] && self.next.pens[i] == self.shown.pens[i]
     }
 
     /// The bytes it takes to print cells `from..to` again, or `usize::MAX`
@@ -267,6 +331,13 @@ impl Canvas {
 
     /// Change the terminal's pen.
     pub(super) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
+        if self.profile == Profile::TrueColor
+            && let Some(change) = ColorChange::new(self.wire, pen)
+        {
+            out.emit(change);
+            self.wire = pen;
+            return;
+        }
         let (from, from_link) = self.pens.resolve(self.wire);
         let (to, to_link) = self.pens.resolve(pen);
         out.emit(StyleDiff {
@@ -316,27 +387,17 @@ impl Canvas {
 
 /// The first cell in `from..to` where the frames differ, or `to`.
 ///
-/// Equal stretches are skipped a chunk at a time: the XOR of each plane's
-/// words, ORed across the chunk, is zero exactly when the chunk is
-/// unchanged, and the fixed-size fold compiles to vector instructions.
+/// Equal stretches are skipped a chunk at a time: each plane's chunk of
+/// words compares as one block of bytes.
 #[inline]
 fn first_difference(next: &Planes, shown: &Planes, from: usize, to: usize) -> usize {
-    let (next_glyphs, _) = next.glyphs[from..to].as_chunks::<CHUNK>();
-    let (shown_glyphs, _) = shown.glyphs[from..to].as_chunks::<CHUNK>();
-    let (next_pens, _) = next.pens[from..to].as_chunks::<CHUNK>();
-    let (shown_pens, _) = shown.pens[from..to].as_chunks::<CHUNK>();
+    let (next_glyphs, _) = next.glyph_words(from..to).as_chunks::<CHUNK>();
+    let (shown_glyphs, _) = shown.glyph_words(from..to).as_chunks::<CHUNK>();
+    let (next_pens, _) = next.pen_words(from..to).as_chunks::<CHUNK>();
+    let (shown_pens, _) = shown.pen_words(from..to).as_chunks::<CHUNK>();
     let mut i = from;
-    for (((ng, sg), np), sp) in next_glyphs
-        .iter()
-        .zip(shown_glyphs)
-        .zip(next_pens)
-        .zip(shown_pens)
-    {
-        let mut changed = 0u64;
-        for k in 0..CHUNK {
-            changed |= u64::from(ng[k].0 ^ sg[k].0) | (np[k].0 ^ sp[k].0);
-        }
-        if changed != 0 {
+    for k in 0..next_glyphs.len() {
+        if next_glyphs[k] != shown_glyphs[k] || next_pens[k] != shown_pens[k] {
             break;
         }
         i += CHUNK;
@@ -345,6 +406,29 @@ fn first_difference(next: &Planes, shown: &Planes, from: usize, to: usize) -> us
         i += 1;
     }
     i
+}
+
+/// The first cell in `from..to` where the frames agree, or `to`.
+#[inline]
+fn first_unchanged(next: &Planes, shown: &Planes, from: usize, to: usize) -> usize {
+    (from..to)
+        .find(|&i| next.glyphs[i] == shown.glyphs[i] && next.pens[i] == shown.pens[i])
+        .unwrap_or(to)
+}
+
+/// Single-byte glyphs, written as their low bytes.
+struct Ascii<'a>(&'a [Glyph]);
+
+// SAFETY: one byte per glyph.
+unsafe impl Emit for Ascii<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        self.0.len()
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.map_bytes(self.0, |g| g.0 as u8);
+    }
 }
 
 /// A scalar glyph's UTF-8 bytes, written with one store.

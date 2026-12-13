@@ -24,6 +24,41 @@ impl Planes {
             pens: vec![pen; cells],
         }
     }
+
+    /// The glyph words of cells `range`.
+    #[inline(always)]
+    pub fn glyph_words(&self, range: std::ops::Range<usize>) -> &[u32] {
+        let glyphs = &self.glyphs[range];
+        // SAFETY: `Glyph` is a `repr(transparent)` `u32`.
+        unsafe { std::slice::from_raw_parts(glyphs.as_ptr().cast(), glyphs.len()) }
+    }
+
+    /// The pen words of cells `range`.
+    #[inline(always)]
+    pub fn pen_words(&self, range: std::ops::Range<usize>) -> &[u64] {
+        let pens = &self.pens[range];
+        // SAFETY: `Pen` is a `repr(transparent)` `u64`.
+        unsafe { std::slice::from_raw_parts(pens.as_ptr().cast(), pens.len()) }
+    }
+
+    /// Whether cells `range` of the two frames are equal, compared as
+    /// bytes.
+    #[inline(always)]
+    pub fn same(&self, other: &Self, range: std::ops::Range<usize>) -> bool {
+        self.glyph_words(range.clone()) == other.glyph_words(range.clone())
+            && self.pen_words(range.clone()) == other.pen_words(range)
+    }
+}
+
+/// Buffers a render reuses, so a steady stream of frames allocates nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Scratch {
+    /// Which rows differ from what is shown.
+    pub changed: Vec<bool>,
+    /// Shown rows by hash, sorted.
+    pub shown_rows: Vec<(u64, u16)>,
+    /// Votes per scroll distance.
+    pub votes: Vec<u32>,
 }
 
 /// Columns of a row written since the last render, as a half-open range.
@@ -39,11 +74,6 @@ impl Span {
         lo: u16::MAX,
         hi: 0,
     };
-
-    #[inline(always)]
-    pub fn is_clean(self) -> bool {
-        self.lo >= self.hi
-    }
 
     #[inline(always)]
     fn add(&mut self, lo: u16, hi: u16) {
@@ -111,6 +141,9 @@ pub struct Canvas {
     pub(crate) wire: Pen,
     /// The next render starts by erasing the screen.
     pub(crate) erase: bool,
+    /// Some row was painted since the last render.
+    pub(crate) painted: bool,
+    pub(crate) scratch: Scratch,
 }
 
 impl Canvas {
@@ -135,6 +168,8 @@ impl Canvas {
             cursor: Cursor::Unknown,
             wire: Pen::DEFAULT,
             erase: true,
+            painted: false,
+            scratch: Scratch::default(),
         }
     }
 
@@ -220,6 +255,7 @@ impl Canvas {
             lo: 0,
             hi: self.width,
         });
+        self.painted = true;
     }
 
     /// The pen that draws `style`.
@@ -298,6 +334,7 @@ impl Canvas {
             lo: 0,
             hi: self.width,
         });
+        self.painted = true;
     }
 
     /// Paint columns `x..x + len` of row `y` with `glyph` and `pen`,
@@ -427,6 +464,7 @@ impl Canvas {
     fn touch(&mut self, y: u16, lo: usize, hi: usize) {
         if lo < hi {
             self.damage[usize::from(y)].add(lo as u16, hi as u16);
+            self.painted = true;
         }
     }
 

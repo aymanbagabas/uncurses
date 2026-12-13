@@ -36,6 +36,9 @@ const ATTRS: u32 = 52;
 const UNDERLINE: u32 = 60;
 const TABLE: u64 = 1 << 63;
 
+/// The bits of one color field: a 2-bit kind over a 24-bit value.
+const COLOR: u64 = (1 << 26) - 1;
+
 const KIND_NAMED: u32 = 1;
 const KIND_INDEXED: u32 = 2;
 const KIND_RGB: u32 = 3;
@@ -161,6 +164,82 @@ impl fmt::Debug for Pen {
             (Some(style), _) => write!(f, "Pen({style:?})"),
             (_, Some(index)) => write!(f, "Pen(table {index})"),
             _ => unreachable!(),
+        }
+    }
+}
+
+/// The SGR change between two inline pens that differ only in colors the
+/// target sets: one sequence with the changed colors' parameters, written
+/// straight from the packed bits.
+///
+/// Any other change between inline pens is a [`StyleDiff`] of their styles.
+///
+/// [`StyleDiff`]: crate::style::StyleDiff
+#[derive(Clone, Copy)]
+pub(crate) struct ColorChange {
+    from: Pen,
+    to: Pen,
+}
+
+impl ColorChange {
+    /// The change from `from` to `to`, when it is only colors the target
+    /// sets.
+    #[inline(always)]
+    pub fn new(from: Pen, to: Pen) -> Option<Self> {
+        let changed = from.0 ^ to.0;
+        let fg_set = (to.0 >> FG) & COLOR >= 1 << 24;
+        let bg_set = (to.0 >> BG) & COLOR >= 1 << 24;
+        let only_colors = (from.0 | to.0) & TABLE == 0
+            && changed & !((COLOR << FG) | (COLOR << BG)) == 0
+            && (changed & (COLOR << FG) == 0 || fg_set)
+            && (changed & (COLOR << BG) == 0 || bg_set);
+        (only_colors && changed != 0).then_some(Self { from, to })
+    }
+}
+
+// SAFETY: the introducer and at most two colors of `38;2;255;255;255;`.
+unsafe impl crate::ansi::emit::Emit for ColorChange {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        2 + 2 * 17
+    }
+
+    #[inline(always)]
+    fn emit(&self, w: &mut crate::ansi::emit::Writer<'_>) {
+        let changed = self.from.0 ^ self.to.0;
+        w.array(*b"\x1b[");
+        for (shift, base) in [(FG, 30), (BG, 40)] {
+            if changed & (COLOR << shift) != 0 {
+                color_params(w, (self.to.0 >> shift) & COLOR, base);
+            }
+        }
+        // The last parameter's `;` becomes the final byte.
+        w.rewind(w.written() - 1);
+        w.byte(b'm');
+    }
+}
+
+/// Write the parameters of a set color field, each followed by `;`.
+#[inline(always)]
+fn color_params(w: &mut crate::ansi::emit::Writer<'_>, bits: u64, base: u8) {
+    let value = bits as u32 & 0x00FF_FFFF;
+    let extended = [b'0' + base / 10, b'8', b';'];
+    match (bits >> 24) as u32 {
+        KIND_NAMED => {
+            let n = value as u8;
+            w.decimal_u8_then(if n < 8 { base + n } else { base + 52 + n }, b';');
+        }
+        KIND_INDEXED => {
+            w.array(extended);
+            w.array(*b"5;");
+            w.decimal_u8_then(value as u8, b';');
+        }
+        _ => {
+            w.array(extended);
+            w.array(*b"2;");
+            w.decimal_u8_then((value >> 16) as u8, b';');
+            w.decimal_u8_then((value >> 8) as u8, b';');
+            w.decimal_u8_then(value as u8, b';');
         }
     }
 }
