@@ -337,6 +337,18 @@ fn short_moves_use_backspace_and_line_feed_where_they_keep_their_meaning() {
 }
 
 #[test]
+fn the_pen_can_carry_over_between_renders() {
+    let mut h = Harness::new(20, 2);
+    h.canvas.set_keep_pen(true);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "a", red);
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[31ma");
+    h.canvas.put_str(1, 0, "b", red);
+    assert_eq!(h.render(), b"b");
+    h.assert_shown("carried pen");
+}
+
+#[test]
 fn pens_a_profile_draws_alike_need_no_change() {
     let mut h = Harness::new(20, 2);
     h.profile = Profile::Ansi256;

@@ -51,7 +51,7 @@ impl Canvas {
                 self.render_row(out, y, span);
             }
         }
-        if self.wire != Pen::DEFAULT {
+        if !self.keep_pen && self.wire != Pen::DEFAULT {
             self.set_pen(out, Pen::DEFAULT);
         }
         self.collect_garbage();

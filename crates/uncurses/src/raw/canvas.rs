@@ -143,6 +143,8 @@ pub struct Canvas {
     pub(crate) erase: bool,
     /// Some row was painted since the last render.
     pub(crate) painted: bool,
+    /// The terminal's pen carries over from one render to the next.
+    pub(crate) keep_pen: bool,
     /// Inline pens as the color profile reduces them, by hash.
     pub(crate) reduced: Vec<(Pen, Pen)>,
     pub(crate) scratch: Scratch,
@@ -171,6 +173,7 @@ impl Canvas {
             wire: Pen::DEFAULT,
             erase: true,
             painted: false,
+            keep_pen: false,
             reduced: Vec::new(),
             scratch: Scratch::default(),
         }
@@ -195,6 +198,17 @@ impl Canvas {
     pub fn set_color_profile(&mut self, profile: Profile) {
         self.profile = profile;
         self.reduced.clear();
+    }
+
+    /// Set whether the terminal's pen carries over from one render to the
+    /// next. Off by default: a render ends by resetting the pen, so output
+    /// written afterward is unstyled.
+    ///
+    /// Turn it on when only the canvas writes to the terminal: the pen of
+    /// the last cell drawn carries over, which saves the reset and the pen
+    /// change after it on every frame.
+    pub fn set_keep_pen(&mut self, keep: bool) {
+        self.keep_pen = keep;
     }
 
     /// Set the sequences the terminal supports beyond cursor addressing.
@@ -224,6 +238,7 @@ impl Canvas {
         resized.profile = self.profile;
         resized.optimizations = self.optimizations;
         resized.autowrap = self.autowrap;
+        resized.keep_pen = self.keep_pen;
         // The tables keep their entries so pens stay valid.
         resized.pens = std::mem::take(&mut self.pens);
         resized.clusters = std::mem::take(&mut self.clusters);
