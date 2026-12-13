@@ -499,7 +499,8 @@ impl Canvas {
     /// reuse, call this now and then to free them. Afterward, a pen or
     /// cluster glyph made before the call that the frames do not hold is
     /// invalid: make it again. An invalid pen draws with the default look,
-    /// and an invalid cluster glyph draws a replacement character.
+    /// and an invalid cluster glyph draws a replacement character in the
+    /// columns it claims.
     pub fn compact(&mut self) {
         let old_name = self.pens.name();
         let mut live = vec![false; self.pens.len()];
@@ -527,23 +528,36 @@ impl Canvas {
         self.shown.pens.iter_mut().for_each(renumber);
         renumber(&mut self.wire);
 
-        let cluster = |glyph: &Glyph, len: usize| {
-            glyph
+        // Cluster glyphs by cell, with the pool slot each holds; slots are
+        // read before `retain` moves the pool's indices.
+        let clusters = &self.clusters;
+        let mut live = vec![false; clusters.len()];
+        let mut held = Vec::new();
+        for (at, glyph) in self
+            .next
+            .glyphs
+            .iter()
+            .chain(&self.shown.glyphs)
+            .enumerate()
+        {
+            if let Some(slot) = glyph
                 .cluster_index()
-                .filter(|&index| *glyph != Glyph::UNKNOWN && (index as usize) < len)
-        };
-        let mut live = vec![false; self.clusters.len()];
-        for glyph in self.next.glyphs.iter().chain(&self.shown.glyphs) {
-            if let Some(index) = cluster(glyph, live.len()) {
-                live[index as usize] = true;
+                .filter(|_| *glyph != Glyph::UNKNOWN)
+                .and_then(|index| clusters.slot(index))
+            {
+                live[slot] = true;
+                held.push((at, slot));
             }
         }
-        let len = live.len();
+        let cells = self.next.glyphs.len();
         let remap = self.clusters.retain(&live);
-        for glyph in self.next.glyphs.iter_mut().chain(&mut self.shown.glyphs) {
-            if let Some(index) = cluster(glyph, len) {
-                *glyph = Glyph::cluster(remap[index as usize], glyph.width());
-            }
+        for (at, slot) in held {
+            let glyph = if at < cells {
+                &mut self.next.glyphs[at]
+            } else {
+                &mut self.shown.glyphs[at - cells]
+            };
+            *glyph = Glyph::cluster(remap[slot], glyph.width());
         }
         self.reduced.clear();
     }

@@ -737,6 +737,27 @@ fn malformed_rows_and_empty_sizes_render_without_panicking() {
     h.render();
 }
 
+/// A cluster glyph kept from before a compaction never names another
+/// cluster; it draws a replacement in the columns it claims.
+#[test]
+fn a_kept_cluster_glyph_never_names_another_after_compacting() {
+    let mut canvas = Canvas::new(4, 1);
+    let kept = canvas.glyph("e\u{301}").unwrap();
+    let live = canvas.glyph("o\u{308}").unwrap();
+    canvas.put(0, 0, live, Pen::DEFAULT);
+    canvas.render(&mut Vec::new());
+    canvas.compact();
+    assert_eq!(&*canvas.text(kept), "\u{fffd}");
+    assert_eq!(&*canvas.text(canvas.get(0, 0).unwrap().0), "o\u{308}");
+    assert_eq!(
+        canvas
+            .glyph("e\u{301}")
+            .map(|g| canvas.text(g).to_string())
+            .as_deref(),
+        Some("e\u{301}")
+    );
+}
+
 #[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
