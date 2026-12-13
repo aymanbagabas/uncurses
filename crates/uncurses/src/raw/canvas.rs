@@ -288,7 +288,11 @@ impl Canvas {
         self.glyph_of_width(cluster, width)
     }
 
-    fn glyph_of_width(&mut self, cluster: &str, width: u8) -> Option<Glyph> {
+    /// The glyph for one grapheme cluster that takes `width` columns, as
+    /// measured elsewhere, such as by a layout engine that placed it.
+    ///
+    /// Returns `None` for a width of zero or an empty cluster.
+    pub fn glyph_of_width(&mut self, cluster: &str, width: u8) -> Option<Glyph> {
         if width == 0 {
             return None;
         }
