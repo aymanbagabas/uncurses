@@ -152,24 +152,6 @@ fn set_modify_other_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
 The protocols improve key details in different ways. Choose one based on
 the terminals your app supports.
 
-## Backspace mode
-
-Some terminals use different bytes for Backspace and Delete. Use
-`set_backspace_mode` to select the terminal's backspace behavior:
-
-```rust
-use std::io;
-
-use uncurses_ratatui::DefaultTerminal;
-
-fn set_backspace_mode(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    terminal.backend_mut().set_backspace_mode(true)
-}
-```
-
-The backend remembers the selected setting and resets it when you call
-`restore()`.
-
 ## Synchronized output
 
 Request support once after setup. Pass each event from your event loop to this
