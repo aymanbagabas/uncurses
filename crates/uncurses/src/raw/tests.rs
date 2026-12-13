@@ -361,6 +361,26 @@ fn painting_over_half_a_wide_glyph_blanks_the_other_half() {
 }
 
 #[test]
+fn the_cursor_is_placed_from_where_rendering_left_it() {
+    let mut h = Harness::new(80, 24);
+    h.canvas.put_str(0, 3, "prompt>", Pen::DEFAULT);
+    h.render();
+    // The cursor waits after the text, so the caret is already there.
+    h.out.clear();
+    h.canvas.place_cursor(&mut h.out, 7, 3);
+    assert!(h.out.is_empty());
+    h.canvas.place_cursor(&mut h.out, 10, 3);
+    assert_eq!(h.out, b"\x1b[3C");
+    h.vt.process(&h.out);
+    assert_eq!(h.vt.screen().cursor_position(), (3, 10));
+    // After someone else moves it, the next move is absolute.
+    h.canvas.forget_cursor();
+    h.out.clear();
+    h.canvas.place_cursor(&mut h.out, 11, 3);
+    assert_eq!(h.out, b"\x1b[4;12H");
+}
+
+#[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
     assert_eq!(canvas.put_str(0, 0, "ab\u{4e2d}", Pen::DEFAULT), 3);

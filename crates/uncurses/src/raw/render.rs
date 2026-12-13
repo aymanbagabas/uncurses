@@ -52,6 +52,20 @@ impl Canvas {
         self.collect_garbage();
     }
 
+    /// Move the terminal's cursor to `(x, y)` with the cheapest sequence
+    /// from where rendering left it, such as to show an input caret.
+    pub fn place_cursor(&mut self, out: &mut Vec<u8>, x: u16, y: u16) {
+        if x < self.width && y < self.height {
+            self.move_to(out, x, y, false);
+        }
+    }
+
+    /// Note that something other than this canvas moved the cursor, so the
+    /// next move is absolute.
+    pub fn forget_cursor(&mut self) {
+        self.cursor = Cursor::Unknown;
+    }
+
     /// Note which painted rows differ from the shown ones. Writes only
     /// change the columns they mark, so comparing those suffices.
     fn find_changed_rows(&mut self) {
