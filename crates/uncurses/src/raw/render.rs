@@ -100,7 +100,8 @@ impl Canvas {
             let row = (top - 1) * w..top * w;
             let blank = self.next.glyph_words(row.clone()) == &self.scratch.blank.0[..]
                 && self.next.pen_words(row.clone()) == &self.scratch.blank.1[..];
-            if !blank {
+            // The erase reaches every row below; each must be the canvas's.
+            if !blank || !self.known(row) {
                 break;
             }
             top -= 1;
@@ -117,6 +118,13 @@ impl Canvas {
         self.shown.glyphs[top * w..].fill(Glyph::SPACE);
         self.shown.pens[top * w..].fill(Pen::DEFAULT);
         self.scratch.changed[top..].fill(false);
+    }
+
+    /// Whether the canvas may erase or scroll the cells `range`: it owns the
+    /// screen, or it drew every one of them.
+    #[inline]
+    pub(super) fn known(&self, range: std::ops::Range<usize>) -> bool {
+        self.owns_screen || !self.shown.glyph_words(range).contains(&Glyph::UNKNOWN.0)
     }
 
     fn erase_screen(&mut self, out: &mut Vec<u8>) {
@@ -160,6 +168,7 @@ impl Canvas {
             if let Some((from, pen)) = tail
                 && x >= from
                 && w - x > El::Right.max_len()
+                && self.known(row + x..row + w)
             {
                 // Everything from here on is blank in one erasable pen.
                 self.move_to(out, x as u16, y, false);
@@ -244,7 +253,7 @@ impl Canvas {
                     .zip(pens)
                     .take_while(|&(&g, &p)| g == Glyph::SPACE && p == pen)
                     .count();
-                if blanks >= MIN_ERASE {
+                if blanks >= MIN_ERASE && self.known(i..i + blanks) {
                     // Erase in place; the next glyph moves past the blanks.
                     if self.cursor != (Cursor::At { x: x as u16, y }) {
                         self.move_to(out, x as u16, y, false);
@@ -294,6 +303,10 @@ impl Canvas {
     fn draw(&mut self, out: &mut Vec<u8>, row: usize, x: usize, y: u16) -> usize {
         let i = row + x;
         let glyph = self.next.glyphs[i];
+        if glyph == Glyph::UNKNOWN {
+            // Never painted: not the canvas's to draw.
+            return x + 1;
+        }
         if glyph.is_continuation() {
             // Its owner drew it; only a malformed row reaches one alone.
             self.shown.glyphs[i] = glyph;

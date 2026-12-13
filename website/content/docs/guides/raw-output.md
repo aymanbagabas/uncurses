@@ -97,6 +97,10 @@ first render erases the screen. A render ends with the default pen, so output
 written afterward is unstyled; call `set_keep_pen(true)` when only the canvas
 writes to the terminal.
 
+A canvas owns the screen by default. To draw below a shell prompt or in part
+of the window, call `set_owns_screen(false)`: the canvas then draws only what
+you paint and erases or scrolls only rows it has drawn in full.
+
 Tell the canvas what the terminal can do:
 
 - `set_optimizations` lists the sequences it may use. Add

@@ -64,13 +64,18 @@ impl Canvas {
         // The best-voted distances get a verified block each, best first,
         // until one covers every changed row; the block that saves the most
         // bytes scrolls.
+        let w = usize::from(self.width);
         let mut best: Option<(isize, usize, usize, usize)> = None;
         for distance in candidates.into_iter().flatten() {
             let Some((first, last, saved)) = self.verified_block(distance) else {
                 continue;
             };
+            let (top, bottom) = region(first, last, distance);
             let cost = SCROLL_COST + self.exposure_cost(first, last, distance);
-            if saved > cost && best.is_none_or(|(_, _, _, net)| saved - cost > net) {
+            if saved > cost
+                && best.is_none_or(|(_, _, _, net)| saved - cost > net)
+                && self.known(top * w..(bottom + 1) * w)
+            {
                 best = Some((distance, first, last, saved - cost));
             }
             // The rows a scroll exposes are painted after it either way.

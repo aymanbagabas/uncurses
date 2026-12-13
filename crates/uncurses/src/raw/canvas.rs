@@ -145,8 +145,12 @@ pub struct Canvas {
     pub(crate) wire: Pen,
     /// The next render starts by erasing the screen.
     pub(crate) erase: bool,
+    /// The canvas owns the whole screen and may erase and scroll any of it.
+    pub(crate) owns_screen: bool,
     /// Some row was painted since the last render.
     pub(crate) painted: bool,
+    /// Some column was painted since the canvas was made or reset.
+    pub(crate) painted_ever: bool,
     /// The terminal's pen carries over from one render to the next.
     pub(crate) keep_pen: bool,
     /// Inline pens as the color profile reduces them, by hash.
@@ -155,10 +159,12 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// A blank canvas of `width` columns and `height` rows.
+    /// A blank canvas of `width` columns and `height` rows that owns the
+    /// screen.
     ///
     /// The first render erases the screen, so the shown frame starts out
-    /// known to be blank.
+    /// known to be blank. To draw over a screen the canvas shares, such as
+    /// below a shell prompt, see [`set_owns_screen`](Self::set_owns_screen).
     pub fn new(width: u16, height: u16) -> Self {
         let cells = usize::from(width) * usize::from(height);
         Self {
@@ -176,7 +182,9 @@ impl Canvas {
             cursor: Cursor::Unknown,
             wire: Pen::DEFAULT,
             erase: true,
+            owns_screen: true,
             painted: false,
+            painted_ever: false,
             keep_pen: false,
             reduced: Vec::new(),
             scratch: Scratch::default(),
@@ -215,6 +223,22 @@ impl Canvas {
         self.keep_pen = keep;
     }
 
+    /// Set whether the canvas owns the whole screen. On by default.
+    ///
+    /// A canvas that owns the screen erases it before its first frame and
+    /// after [`invalidate`](Self::invalidate), and may erase and scroll any
+    /// row. One that does not starts from a screen it does not know, draws
+    /// only what is painted, and erases or scrolls only rows it has drawn in
+    /// full, so content around it, such as a shell's history, survives.
+    pub fn set_owns_screen(&mut self, owns: bool) {
+        self.owns_screen = owns;
+        self.erase &= owns;
+        if !owns && !self.painted_ever {
+            // Nothing is painted yet, so nothing is the canvas's to draw.
+            self.next.glyphs.fill(Glyph::UNKNOWN);
+        }
+    }
+
     /// Set the sequences the terminal supports beyond cursor addressing.
     ///
     /// The canvas uses [`BCE`](Optimizations::BCE) to erase a colored
@@ -243,6 +267,8 @@ impl Canvas {
         resized.optimizations = self.optimizations;
         resized.autowrap = self.autowrap;
         resized.keep_pen = self.keep_pen;
+        resized.set_owns_screen(self.owns_screen);
+        resized.painted_ever = self.painted_ever;
         // The tables keep their entries, so pens and glyphs stay valid.
         resized.pens = std::mem::take(&mut self.pens);
         resized.clusters = std::mem::take(&mut self.clusters);
@@ -267,12 +293,35 @@ impl Canvas {
         *self = resized;
     }
 
-    /// Forget what the terminal shows. The next render erases the screen
-    /// and repaints everything, as after the terminal was cleared or written
-    /// to by someone else.
+    /// Forget what the terminal shows, as after it was written to by someone
+    /// else. The next render repaints everything, erasing the screen first
+    /// when the canvas owns it.
     pub fn invalidate(&mut self) {
-        self.erase = true;
+        self.erase = self.owns_screen;
         self.cursor = Cursor::Unknown;
+        self.forget_shown();
+    }
+
+    /// Forget both frames: what was painted and what the terminal shows, as
+    /// after the terminal moved content under the canvas.
+    ///
+    /// A canvas that owns the screen starts over from a blank frame and
+    /// erases the screen on the next render. One that does not draws nothing
+    /// until painted again, and leaves what the terminal shows alone.
+    pub fn reset(&mut self) {
+        let glyph = if self.owns_screen {
+            Glyph::SPACE
+        } else {
+            Glyph::UNKNOWN
+        };
+        self.next.glyphs.fill(glyph);
+        self.next.pens.fill(Pen::DEFAULT);
+        self.painted_ever = false;
+        self.invalidate();
+    }
+
+    /// Treat every column as unknown, so the next render draws all of them.
+    fn forget_shown(&mut self) {
         self.shown.glyphs.fill(Glyph::UNKNOWN);
         self.damage.fill(Span {
             lo: 0,
@@ -285,6 +334,12 @@ impl Canvas {
     /// by `CSI 2 J`, so everything shown is blank. Painted columns that are
     /// not blank are drawn again by the next render.
     pub fn assume_blank(&mut self) {
+        // Columns never painted are blank on the screen now.
+        for glyph in &mut self.next.glyphs {
+            if *glyph == Glyph::UNKNOWN {
+                *glyph = Glyph::SPACE;
+            }
+        }
         self.erase = false;
         self.cursor = Cursor::Unknown;
         self.shown.glyphs.fill(Glyph::SPACE);
@@ -363,10 +418,12 @@ impl Canvas {
         }
     }
 
-    /// The glyph and pen at a column of the frame being painted.
+    /// The glyph and pen at a column of the frame being painted: `None`
+    /// outside the canvas, and for a column never painted on a canvas that
+    /// does not own the screen.
     pub fn get(&self, x: u16, y: u16) -> Option<(Glyph, Pen)> {
         let i = self.index(x, y)?;
-        Some((self.next.glyphs[i], self.next.pens[i]))
+        (self.next.glyphs[i] != Glyph::UNKNOWN).then(|| (self.next.glyphs[i], self.next.pens[i]))
     }
 
     #[inline(always)]
@@ -384,6 +441,7 @@ impl Canvas {
             hi: self.width,
         });
         self.painted = true;
+        self.painted_ever = true;
     }
 
     /// Paint columns `x..x + len` of row `y` with `glyph` and `pen`,
@@ -534,6 +592,7 @@ impl Canvas {
         if lo < hi {
             self.damage[usize::from(y)].add(lo as u16, hi as u16);
             self.painted = true;
+            self.painted_ever = true;
         }
     }
 
