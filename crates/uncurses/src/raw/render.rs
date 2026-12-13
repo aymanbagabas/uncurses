@@ -408,6 +408,9 @@ impl Canvas {
             Cursor::Unknown => None,
         };
         let cha = self.optimizations.contains(Optimizations::CHA);
+        let bs = self.optimizations.contains(Optimizations::BS);
+        // Without ONLCR, a line feed moves down and keeps the column.
+        let lf = !self.optimizations.contains(Optimizations::ONLCR);
         let relative = from.map(|(cr, cx, cy)| {
             if x == 0 && y > cy && y - cy <= 4 {
                 // Carriage return and line feeds: one byte a row. A line
@@ -416,8 +419,8 @@ impl Canvas {
                 let feeds = usize::from(y - cy);
                 return (1 + feeds, Move::Lines(y - cy));
             }
-            let (v_len, v) = vertical(cy, y);
-            let (h_len, h) = horizontal(cx, x, cha);
+            let (v_len, v) = vertical(cy, y, lf);
+            let (h_len, h) = horizontal(cx, x, cha, bs);
             (usize::from(cr) + v_len + h_len, Move::Relative(cr, v, h))
         });
         match relative {
@@ -631,7 +634,7 @@ fn cup_len(x: u16, y: u16) -> usize {
 
 /// The cheapest move within a row, from column `from` to column `to`.
 #[inline]
-fn horizontal(from: u16, to: u16, cha: bool) -> (usize, Option<Horizontal>) {
+fn horizontal(from: u16, to: u16, cha: bool, bs: bool) -> (usize, Option<Horizontal>) {
     use Horizontal::*;
     if from == to {
         return (0, None);
@@ -640,6 +643,8 @@ fn horizontal(from: u16, to: u16, cha: bool) -> (usize, Option<Horizontal>) {
         (csi_len(u32::from(to - from)), Forward(to - from))
     } else if to == 0 {
         (1, Return)
+    } else if bs && from - to <= 2 {
+        (usize::from(from - to), Backspace(from - to))
     } else {
         (csi_len(u32::from(from - to)), Back(from - to))
     };
@@ -650,6 +655,24 @@ fn horizontal(from: u16, to: u16, cha: bool) -> (usize, Option<Horizontal>) {
         absolute
     };
     (len, Some(h))
+}
+
+/// The cheapest move between rows, keeping the column. Line feeds keep it
+/// only when `lf` says so.
+#[inline]
+fn vertical(from: u16, to: u16, lf: bool) -> (usize, Option<Vertical>) {
+    if from == to {
+        (0, None)
+    } else if to > from && lf && to - from <= 2 {
+        (usize::from(to - from), Some(Vertical::LineFeed(to - from)))
+    } else if to > from {
+        (
+            csi_len(u32::from(to - from)),
+            Some(Vertical::Down(to - from)),
+        )
+    } else {
+        (csi_len(u32::from(from - to)), Some(Vertical::Up(from - to)))
+    }
 }
 
 /// A relative cursor move.
@@ -686,25 +709,12 @@ unsafe impl Emit for Move {
     }
 }
 
-/// The cheapest move between rows, keeping the column.
-#[inline]
-fn vertical(from: u16, to: u16) -> (usize, Option<Vertical>) {
-    if from == to {
-        (0, None)
-    } else if to > from {
-        (
-            csi_len(u32::from(to - from)),
-            Some(Vertical::Down(to - from)),
-        )
-    } else {
-        (csi_len(u32::from(from - to)), Some(Vertical::Up(from - to)))
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Horizontal {
     Forward(u16),
     Back(u16),
+    /// At most two backspaces.
+    Backspace(u16),
     Column(u16),
     Return,
 }
@@ -713,6 +723,8 @@ enum Horizontal {
 enum Vertical {
     Down(u16),
     Up(u16),
+    /// At most two line feeds.
+    LineFeed(u16),
 }
 
 // SAFETY: each arm writes one sequence within `CSI_LEN`.
@@ -728,6 +740,7 @@ unsafe impl Emit for Horizontal {
             Self::Back(n) => Cub::new(n).emit(w),
             Self::Column(x) => Cha(x).emit(w),
             Self::Return => w.byte(b'\r'),
+            Self::Backspace(n) => w.word(0x0808, usize::from(n)),
         }
     }
 }
@@ -743,6 +756,7 @@ unsafe impl Emit for Vertical {
         match *self {
             Self::Down(n) => Cud::new(n).emit(w),
             Self::Up(n) => Cuu::new(n).emit(w),
+            Self::LineFeed(n) => w.word(0x0A0A, usize::from(n)),
         }
     }
 }

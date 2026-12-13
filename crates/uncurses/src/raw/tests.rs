@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::{Canvas, Glyph, Pen};
 use crate::color::{Color, Profile};
+use crate::renderer::Optimizations;
 use crate::style::{Link, Style, UnderlineStyle};
 
 /// A canvas and the emulator its output feeds.
@@ -17,6 +18,7 @@ struct Harness {
     vt: vt100::Parser,
     out: Vec<u8>,
     profile: Profile,
+    onlcr: bool,
 }
 
 impl Harness {
@@ -26,6 +28,7 @@ impl Harness {
             vt: vt100::Parser::new(height, width, 0),
             out: Vec::new(),
             profile: Profile::TrueColor,
+            onlcr: false,
         }
     }
 
@@ -33,7 +36,19 @@ impl Harness {
     fn render(&mut self) -> &[u8] {
         self.out.clear();
         self.canvas.render(&mut self.out);
-        self.vt.process(&self.out);
+        if self.onlcr {
+            // The terminal driver turns each line feed into CR LF.
+            let mut cooked = Vec::with_capacity(self.out.len());
+            for &b in &self.out {
+                if b == b'\n' {
+                    cooked.push(b'\r');
+                }
+                cooked.push(b);
+            }
+            self.vt.process(&cooked);
+        } else {
+            self.vt.process(&self.out);
+        }
         &self.out
     }
 
@@ -300,6 +315,25 @@ fn repeating_rows_scroll_by_the_shortest_distance() {
     h.assert_shown("repeating rows");
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.starts_with("\x1b[1;15r\x1b[S\x1b[r"), "{text:?}");
+}
+
+#[test]
+fn short_moves_use_backspace_and_line_feed_where_they_keep_their_meaning() {
+    let mut h = Harness::new(20, 4);
+    h.canvas
+        .set_optimizations(Optimizations::xterm() | Optimizations::BS);
+    h.canvas.put_str(0, 0, "abcdef", Pen::DEFAULT);
+    h.render();
+    let mut caret = Vec::new();
+    h.canvas.place_cursor(&mut caret, 4, 0);
+    h.vt.process(&caret);
+    h.canvas.put_str(2, 0, "X", Pen::DEFAULT);
+    // Two backspaces, not `CSI 2 D`.
+    assert_eq!(h.render(), b"\x08\x08X");
+    h.canvas.put_str(3, 1, "Y", Pen::DEFAULT);
+    // Without ONLCR a line feed keeps the column.
+    assert_eq!(h.render(), b"\nY");
+    h.assert_shown("short moves");
 }
 
 #[test]

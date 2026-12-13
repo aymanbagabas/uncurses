@@ -78,6 +78,7 @@ use uncurses::ansi::seq::SmallSeq;
 use uncurses::ansi::{cursor, kitty, mode::Mode, screen, sgr};
 use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
 use uncurses::raw::{Canvas, Glyph, Pen};
+use uncurses::renderer::Optimizations;
 use uncurses::terminal::{Stdin, Stdout, Terminal, TtyInput, TtyOutput};
 
 #[doc(no_inline)]
@@ -517,6 +518,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             frame,
             canvas,
             terminal,
+            raw,
             ..
         } = self;
         frame.clear();
@@ -527,6 +529,13 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         }
 
         if let Some(canvas) = canvas {
+            // Outside raw mode the terminal driver turns a line feed into CR LF.
+            let onlcr = if *raw {
+                Optimizations::empty()
+            } else {
+                Optimizations::ONLCR
+            };
+            canvas.set_optimizations(Optimizations::default() | onlcr);
             paint_cells(canvas, terminal, content);
             canvas.render(frame);
             if sync_output {

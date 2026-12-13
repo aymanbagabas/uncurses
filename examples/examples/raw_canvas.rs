@@ -20,6 +20,7 @@ use uncurses::ansi::emit::Sink;
 use uncurses::ansi::mode::{Mode, ResetModes, SetModes};
 use uncurses::color::Color;
 use uncurses::raw::{Canvas, Glyph, Pen};
+use uncurses::renderer::Optimizations;
 use uncurses::style::Style;
 use uncurses::terminal::Terminal;
 
@@ -47,6 +48,8 @@ fn main() -> std::io::Result<()> {
 
 fn run(out: &mut impl Write, width: u16, height: u16) -> std::io::Result<()> {
     let mut canvas = Canvas::new(width, height);
+    // Without raw mode the terminal driver turns a line feed into CR LF.
+    canvas.set_optimizations(Optimizations::default() | Optimizations::ONLCR);
     let plasma_rows = height / 2;
     let log_rows = height - plasma_rows - 1;
     let log_pen = canvas.pen(&Style::new().fg(Color::BrightBlack));
