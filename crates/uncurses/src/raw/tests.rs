@@ -578,6 +578,24 @@ fn fuzz_random_frames_with_resizes() {
             1 + (next(&mut state) % 30) as u16,
         );
         let mut h = Harness::new(width, height);
+        // Each round draws on a different terminal.
+        let mut optimizations = Optimizations::xterm();
+        for flag in [
+            Optimizations::BS,
+            Optimizations::ONLCR,
+            Optimizations::ECH,
+            Optimizations::BCE,
+            Optimizations::CHA,
+            Optimizations::CSR,
+        ] {
+            optimizations.set(flag, next(&mut state).is_multiple_of(2));
+        }
+        h.onlcr = optimizations.contains(Optimizations::ONLCR);
+        h.profile =
+            [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][(next(&mut state) % 3) as usize];
+        h.canvas.set_optimizations(optimizations);
+        h.canvas.set_color_profile(h.profile);
+        h.canvas.set_keep_pen(next(&mut state).is_multiple_of(2));
         let pens = pens(&mut h.canvas);
         for frame in 0..200 {
             if next(&mut state).is_multiple_of(50) {
@@ -591,7 +609,10 @@ fn fuzz_random_frames_with_resizes() {
             }
             paint_randomly(&mut h.canvas, &pens, &mut state);
             h.render();
-            h.assert_shown(&format!("round {round} {width}x{height} frame {frame}"));
+            h.assert_shown(&format!(
+                "round {round} {width}x{height} frame {frame} {optimizations:?} {:?}",
+                h.profile
+            ));
         }
     }
 }
