@@ -78,6 +78,7 @@ pub mod ctrl;
 pub mod cursor;
 pub mod cwd;
 pub mod drag_drop;
+pub mod emit;
 pub mod finalterm;
 pub mod focus;
 pub mod glyph;
