@@ -143,6 +143,8 @@ pub struct Canvas {
     pub(crate) erase: bool,
     /// Some row was painted since the last render.
     pub(crate) painted: bool,
+    /// Inline pens as the color profile reduces them, by hash.
+    pub(crate) reduced: Vec<(Pen, Pen)>,
     pub(crate) scratch: Scratch,
 }
 
@@ -169,6 +171,7 @@ impl Canvas {
             wire: Pen::DEFAULT,
             erase: true,
             painted: false,
+            reduced: Vec::new(),
             scratch: Scratch::default(),
         }
     }
@@ -191,6 +194,7 @@ impl Canvas {
     /// Set the color profile colors are reduced to on output.
     pub fn set_color_profile(&mut self, profile: Profile) {
         self.profile = profile;
+        self.reduced.clear();
     }
 
     /// Set the sequences the terminal supports beyond cursor addressing.

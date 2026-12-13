@@ -429,9 +429,13 @@ impl Canvas {
 
     /// Change the terminal's pen.
     pub(super) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
-        if self.profile == Profile::TrueColor
-            && let Some(change) = ColorChange::new(self.wire, pen)
-        {
+        let (from, to) = (self.reduce(self.wire), self.reduce(pen));
+        if from == to && from.table_index().is_none() {
+            // The profile draws both the same way.
+            self.wire = pen;
+            return;
+        }
+        if let Some(change) = ColorChange::new(from, to) {
             out.emit(change);
             self.wire = pen;
             return;
@@ -446,6 +450,31 @@ impl Canvas {
             out.emit(LinkChange(to_link));
         }
         self.wire = pen;
+    }
+
+    /// An inline pen as the color profile draws it; a pen kept in the table
+    /// is returned as is. Reductions are remembered in a small cache, so a
+    /// frame of few pens reduces each once.
+    #[inline]
+    fn reduce(&mut self, pen: Pen) -> Pen {
+        if self.profile == Profile::TrueColor || pen.table_index().is_some() {
+            return pen;
+        }
+        const SLOTS: usize = 256;
+        if self.reduced.is_empty() {
+            // A table pen never is a key, so it marks an empty slot.
+            self.reduced
+                .resize(SLOTS, (Pen::from_table_index(0), Pen::DEFAULT));
+        }
+        let slot = (pen.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+        let (key, reduced) = self.reduced[slot];
+        if key == pen {
+            return reduced;
+        }
+        let style = pen.style().unwrap_or_default();
+        let reduced = Pen::inline(&convert_style(style, self.profile)).unwrap_or(Pen::DEFAULT);
+        self.reduced[slot] = (pen, reduced);
+        reduced
     }
 
     /// Drop pen-table entries and clusters no frame refers to, once the

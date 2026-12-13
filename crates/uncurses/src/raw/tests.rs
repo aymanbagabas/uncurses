@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use super::{Canvas, Glyph, Pen};
-use crate::color::Color;
+use crate::color::{Color, Profile};
 use crate::style::{Link, Style, UnderlineStyle};
 
 /// A canvas and the emulator its output feeds.
@@ -16,6 +16,7 @@ struct Harness {
     canvas: Canvas,
     vt: vt100::Parser,
     out: Vec<u8>,
+    profile: Profile,
 }
 
 impl Harness {
@@ -24,6 +25,7 @@ impl Harness {
             canvas: Canvas::new(width, height),
             vt: vt100::Parser::new(height, width, 0),
             out: Vec::new(),
+            profile: Profile::TrueColor,
         }
     }
 
@@ -58,6 +60,7 @@ impl Harness {
                     text => text,
                 };
                 let (style, _) = self.canvas.pen_style(pen);
+                let style = crate::style::diff::convert_style(style, self.profile);
                 let has = |flag| style.attrs.contains(flag);
                 use crate::style::AttrFlags as A;
                 let checks = [
@@ -297,6 +300,20 @@ fn repeating_rows_scroll_by_the_shortest_distance() {
     h.assert_shown("repeating rows");
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.starts_with("\x1b[1;15r\x1b[S\x1b[r"), "{text:?}");
+}
+
+#[test]
+fn pens_a_profile_draws_alike_need_no_change() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.canvas.set_color_profile(h.profile);
+    // Both reduce to the same palette entry.
+    let a = h.canvas.pen(&Style::new().fg(Color::Rgb(255, 0, 0)));
+    let b = h.canvas.pen(&Style::new().fg(Color::Rgb(254, 1, 1)));
+    h.canvas.put_str(0, 0, "a", a);
+    h.canvas.put_str(1, 0, "b", b);
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[38;5;196mab\x1b[m");
+    h.assert_shown("reduced pens");
 }
 
 #[test]
