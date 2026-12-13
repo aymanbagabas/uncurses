@@ -162,7 +162,8 @@ fn set_modify_other_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
 ```
 
 The protocols improve key details in different ways. Choose one based on
-the terminals your app supports. To check the active protocol, see
+the terminals your app supports. To set the Kitty flags only when the
+terminal supports them, see
 [Check the key protocol]({{< relref "asking-the-terminal.md#check-the-key-protocol" >}}).
 [Keys and events]({{< relref "events.md#match-key-combinations" >}}) shows
 how to match the keys that arrive.

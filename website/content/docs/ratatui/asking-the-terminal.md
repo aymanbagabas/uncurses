@@ -63,7 +63,7 @@ Use the reply event that matches each request:
 | `request_cursor_style()` | `SettingReport` | Save the user's cursor shape before you change it. |
 | `request_visibility()` | `Visibility` | Stop animations while the window is hidden. |
 | `request_color_scheme()` | `ColorScheme` | Follow the system light or dark setting. |
-| `request_kitty_keyboard()` | `KittyKeyboardEnhancements` | Check which key details arrive. See [Check the key protocol](#check-the-key-protocol). |
+| `request_kitty_keyboard()` | `KittyKeyboardEnhancements` | Find out if the terminal supports the Kitty keyboard protocol. See [Check the key protocol](#check-the-key-protocol). |
 | `request_modify_other_keys()` | `ModifyOtherKeys` | Check the xterm key protocol. |
 
 Replies do not have request IDs. Read the reply before sending another
@@ -117,29 +117,41 @@ Use `is_available()` to check if your app can use the reported mode.
 
 ## Check the key protocol
 
-`set_kitty_keyboard` asks for better key reports, but a terminal without the
-Kitty keyboard protocol ignores it. To find out what the terminal applied,
-call `request_kitty_keyboard()` after it. A terminal with the protocol
-replies with its active flags. A terminal without it does not reply.
-
-An app can show its `Ctrl+I` shortcut only when the terminal can tell it
-from `Tab`:
+A terminal with the Kitty keyboard protocol replies to
+`request_kitty_keyboard()` with its active flags. A terminal without the
+protocol does not reply. Ask during setup, and set the flags when the reply
+arrives. An app can then show its `Ctrl+I` shortcut, because the terminal
+can tell it from `Tab`:
 
 ```rust
-use uncurses::event::Event;
-use uncurses_ratatui::KittyKeyboardFlags;
+use std::io;
 
-fn update_ctrl_i_support(event: &Event, ctrl_i_works: &mut bool) {
-    if let Event::KittyKeyboardEnhancements(flags) = event {
-        *ctrl_i_works = flags.contains(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES);
+use uncurses::event::Event;
+use uncurses_ratatui::{DefaultTerminal, KittyKeyboardFlags};
+
+fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    terminal.backend_mut().request_kitty_keyboard()?;
+    let mut ctrl_i_works = false;
+    loop {
+        let help = if ctrl_i_works { "Ctrl+I: info, q: quit" } else { "q: quit" };
+        terminal.draw(|frame| frame.render_widget(help, frame.area()))?;
+        match terminal.backend_mut().read_event()? {
+            Event::KittyKeyboardEnhancements(_) => {
+                terminal
+                    .backend_mut()
+                    .set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+                ctrl_i_works = true;
+            }
+            Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            _ => {}
+        }
     }
 }
 ```
 
-Start with `ctrl_i_works` set to `false`, so a terminal that does not reply
-keeps the older behavior. See
-[Better keys]({{< relref "terminal-features.md#better-keys" >}}) to set the
-flags.
+Without a reply, `ctrl_i_works` stays `false` and the app keeps the older
+key behavior. See [Better keys]({{< relref "terminal-features.md#better-keys" >}})
+for the other flags.
 
 ## Ratatui asks too
 
