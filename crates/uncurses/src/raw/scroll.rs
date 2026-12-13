@@ -47,19 +47,39 @@ impl Canvas {
         {
             return;
         }
-        if self.scratch.changed.iter().filter(|&&c| c).count() < MIN_CHANGED_ROWS {
+        let changed = self.scratch.changed.iter().filter(|&&c| c).count();
+        if changed < MIN_CHANGED_ROWS {
             return;
         }
-        // The best-voted distances each get a verified block, and the
-        // block that saves the most bytes scrolls.
+        let candidates = self.likely_distances();
+        if candidates[0].is_none() {
+            return;
+        }
+        // What repainting each row would take, worked out once per frame
+        // for the rows a candidate block reaches.
+        self.scratch.repaint.clear();
+        self.scratch
+            .repaint
+            .resize(usize::from(self.height), u32::MAX);
+        // The best-voted distances get a verified block each, best first,
+        // until one covers every changed row; the block that saves the most
+        // bytes scrolls.
         let mut best: Option<(isize, usize, usize, usize)> = None;
-        for distance in self.likely_distances().into_iter().flatten() {
+        for distance in candidates.into_iter().flatten() {
             let Some((first, last, saved)) = self.verified_block(distance) else {
                 continue;
             };
             let cost = SCROLL_COST + self.exposure_cost(first, last, distance);
             if saved > cost && best.is_none_or(|(_, _, _, net)| saved - cost > net) {
                 best = Some((distance, first, last, saved - cost));
+            }
+            // The rows a scroll exposes are painted after it either way.
+            let covered = self.scratch.changed[first..=last]
+                .iter()
+                .filter(|&&c| c)
+                .count();
+            if covered + distance.unsigned_abs() >= changed {
+                break;
             }
         }
         if let Some((distance, first, last, _)) = best {
@@ -68,8 +88,11 @@ impl Canvas {
     }
 
     /// The distances most changed rows moved by, positive when content
-    /// moved up, voted for by row hashes: up to three that share the most
-    /// votes, shortest first.
+    /// moved up, voted for by row hashes: the three with the most votes,
+    /// ties going to the shorter distance.
+    ///
+    /// Each changed row votes for the shown rows nearest it that hash the
+    /// same, so in repeating content the short distances collect the votes.
     fn likely_distances(&mut self) -> [Option<isize>; 3] {
         let h = usize::from(self.height);
         let mut shown_rows = std::mem::take(&mut self.scratch.shown_rows);
@@ -83,10 +106,13 @@ impl Canvas {
         for y in (0..h).filter(|&y| self.scratch.changed[y]) {
             let hash = self.row_hash(y, true);
             let first = shown_rows.partition_point(|&(other, _)| other < hash);
-            let same = shown_rows[first..]
-                .iter()
-                .take_while(|&&(other, _)| other == hash);
-            for &(_, from) in same.take(MAX_VOTES_PER_ROW) {
+            let last = shown_rows.partition_point(|&(other, _)| other <= hash);
+            // Rows of one hash are sorted by row: start where `y` would be.
+            let at =
+                first + shown_rows[first..last].partition_point(|&(_, row)| usize::from(row) < y);
+            let below = at.saturating_sub(MAX_VOTES_PER_ROW / 2).max(first);
+            let above = (at + MAX_VOTES_PER_ROW / 2).min(last);
+            for &(_, from) in &shown_rows[below..above] {
                 let from = usize::from(from);
                 if from != y {
                     votes[h - 1 + from - y] += 1;
@@ -112,30 +138,21 @@ impl Canvas {
         }
         self.scratch.shown_rows = shown_rows;
         self.scratch.votes = votes;
-        // Only a distance with as many votes as the best can beat it.
-        let top = best[0].map_or(0, |(count, _)| count);
-        best.map(|entry| {
-            entry
-                .filter(|&(count, _)| count == top)
-                .map(|(_, distance)| distance)
-        })
+        best.map(|entry| entry.map(|(_, distance)| distance))
     }
 
     /// The longest block of rows that the painted frame holds `distance`
     /// rows from where the shown frame has them, and about the bytes
     /// scrolling it saves: what repainting its changed rows would take.
-    fn verified_block(&self, distance: isize) -> Option<(usize, usize, usize)> {
-        let changed = &self.scratch.changed;
-        let h = changed.len() as isize;
+    fn verified_block(&mut self, distance: isize) -> Option<(usize, usize, usize)> {
+        let h = self.scratch.changed.len() as isize;
         let (mut best, mut run_start, mut run_saved) = (None::<(usize, usize, usize)>, None, 0);
         for y in 0..h {
             let from = y + distance;
             let moved = (0..h).contains(&from) && self.row_equal(y as usize, from as usize);
             if moved {
                 let start = *run_start.get_or_insert(y as usize);
-                if changed[y as usize] {
-                    run_saved += self.repaint_cost(y as usize);
-                }
+                run_saved += self.cached_repaint_cost(y as usize);
                 if best.is_none_or(|(_, _, saved)| run_saved > saved) {
                     best = Some((start, y as usize, run_saved));
                 }
@@ -151,7 +168,7 @@ impl Canvas {
     /// row pass write beyond what it writes anyway: a row the scroll exposes
     /// starts blank, so each of its painted cells that is not blank is
     /// drawn, where without the scroll only its changed cells would be.
-    fn exposure_cost(&self, first: usize, last: usize, distance: isize) -> usize {
+    fn exposure_cost(&mut self, first: usize, last: usize, distance: isize) -> usize {
         let n = distance.unsigned_abs();
         let exposed = if distance > 0 {
             last + 1..last + 1 + n
@@ -159,28 +176,23 @@ impl Canvas {
             first - n..first
         };
         let w = usize::from(self.width);
-        exposed
-            .map(|y| {
-                let row = y * w..(y + 1) * w;
-                let drawn = self.next.glyphs[row.clone()]
-                    .iter()
-                    .zip(&self.next.pens[row])
-                    .filter(|&(&g, &p)| g != Glyph::SPACE || p != Pen::DEFAULT)
-                    .count();
-                (drawn + MOVE_COST).saturating_sub(self.repaint_cost(y))
-            })
-            .sum()
+        let mut cost = 0;
+        for y in exposed {
+            let row = y * w..(y + 1) * w;
+            let drawn = self.next.glyphs[row.clone()]
+                .iter()
+                .zip(&self.next.pens[row])
+                .filter(|&(&g, &p)| g != Glyph::SPACE || p != Pen::DEFAULT)
+                .count();
+            cost += (drawn + MOVE_COST).saturating_sub(self.cached_repaint_cost(y));
+        }
+        cost
     }
 
     /// Scroll painted rows `first..=last` into place: they are shown
     /// `distance` rows away.
     fn scroll(&mut self, out: &mut Vec<u8>, first: usize, last: usize, distance: isize) {
-        // The region spans the rows the block moves between.
-        let (top, bottom) = if distance > 0 {
-            (first, last + distance as usize)
-        } else {
-            (first - distance.unsigned_abs(), last)
-        };
+        let (top, bottom) = region(first, last, distance);
         let n = distance.unsigned_abs() as u16;
         // Scrolled-in rows take the pen's background; keep them default.
         if self.wire != Pen::DEFAULT {
@@ -231,6 +243,18 @@ impl Canvas {
             && self.next.pen_words(next) == self.shown.pen_words(shown)
     }
 
+    /// [`repaint_cost`](Self::repaint_cost) of row `y`, remembered for the
+    /// frame; an unchanged row costs nothing.
+    fn cached_repaint_cost(&mut self, y: usize) -> usize {
+        if !self.scratch.changed[y] {
+            return 0;
+        }
+        if self.scratch.repaint[y] == u32::MAX {
+            self.scratch.repaint[y] = self.repaint_cost(y) as u32;
+        }
+        self.scratch.repaint[y] as usize
+    }
+
     /// About the bytes repainting row `y` takes: a byte per changed cell
     /// and a cursor move per run of them.
     ///
@@ -274,5 +298,15 @@ impl Canvas {
             hash = (hash ^ u64::from(g) ^ p.rotate_left(29)).wrapping_mul(K);
         }
         hash ^ (hash >> 32)
+    }
+}
+
+/// The scroll region for moving painted rows `first..=last` that are shown
+/// `distance` rows away: it spans the rows the block moves between.
+fn region(first: usize, last: usize, distance: isize) -> (usize, usize) {
+    if distance > 0 {
+        (first, last + distance as usize)
+    } else {
+        (first - distance.unsigned_abs(), last)
     }
 }

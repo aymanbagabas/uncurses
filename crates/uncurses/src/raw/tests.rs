@@ -631,6 +631,33 @@ fn controls_are_refused_in_glyphs_and_links() {
     assert_eq!(pen, Pen::DEFAULT);
 }
 
+/// Rows that repeat every four, moved up one: the shortest distance gets
+/// the votes, and one row is repainted.
+#[test]
+fn periodic_rows_scroll_by_one() {
+    let mut h = Harness::new(40, 80);
+    let pens: Vec<Pen> = (0..4u8)
+        .map(|k| h.canvas.pen(&Style::new().fg(Color::Rgb(40 * k, 200, 100))))
+        .collect();
+    let row = "x".repeat(40);
+    let paint = |canvas: &mut Canvas, shift: usize| {
+        for y in 0..80 {
+            canvas.put_str(0, y, &row, pens[(usize::from(y) + shift) % 4]);
+        }
+    };
+    paint(&mut h.canvas, 0);
+    h.render();
+    paint(&mut h.canvas, 1);
+    let bytes = h.render().to_vec();
+    h.assert_shown("periodic");
+    assert!(
+        bytes.starts_with(b"\x1b[1;80r\x1b[S\x1b[r"),
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(bytes.len() < 100, "{} bytes", bytes.len());
+}
+
 #[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
