@@ -76,6 +76,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 use uncurses::ansi::seq::SmallSeq;
 use uncurses::ansi::{cursor, kitty, mode::Mode, screen, sgr};
+use uncurses::color::Profile;
 use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
 use uncurses::raw::{Canvas, Glyph, Pen};
 use uncurses::renderer::Optimizations;
@@ -201,13 +202,22 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// plans the cheapest cursor moves, so a scrolling list or log costs a
     /// few bytes per frame rather than a repaint.
     ///
-    /// Use it with a fullscreen viewport: the canvas addresses the whole
-    /// window and erases it before its first frame. Turning it off drops the
+    /// On the alternate screen the canvas owns the window. On the main
+    /// screen, under an inline or fixed viewport, it draws only what Ratatui
+    /// sends and erases or scrolls only rows it drew in full, so the shell's
+    /// history around the viewport survives. Colors are reduced to the
+    /// profile the terminal's environment reports. Turning it off drops the
     /// canvas.
     pub fn set_canvas(&mut self, enabled: bool) {
-        if enabled != self.canvas.is_some() {
-            self.canvas = enabled.then(|| Canvas::new(0, 0));
+        if enabled == self.canvas.is_some() {
+            return;
         }
+        self.canvas = enabled.then(|| {
+            let mut canvas = Canvas::new(0, 0);
+            canvas.set_owns_screen(self.state.alt_screen);
+            canvas.set_color_profile(Profile::detect_from(self.terminal.env(), true));
+            canvas
+        });
     }
 
     /// Whether draws go through a canvas.
@@ -327,7 +337,13 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.frame.clear();
         Mode::ALT_SCREEN_SAVE_CURSOR.push_set(&mut self.frame);
         self.push_buffer_modes();
-        self.write_frame_buffer()
+        self.write_frame_buffer()?;
+        if let Some(canvas) = &mut self.canvas {
+            // The alternate screen starts blank and is the application's.
+            canvas.set_owns_screen(true);
+            canvas.assume_blank();
+        }
+        Ok(())
     }
 
     /// Leave the alternate screen and flush output.
@@ -352,6 +368,11 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.write_frame_buffer()?;
         // Forget the mode only after the write, so restore() can retry it.
         self.state.alt_screen = false;
+        if let Some(canvas) = &mut self.canvas {
+            // The main screen holds what was there before; share it.
+            canvas.set_owns_screen(false);
+            canvas.reset();
+        }
         Ok(())
     }
 
@@ -484,10 +505,11 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.writer.flush()
     }
 
-    /// Note that output outside the canvas changed the screen.
+    /// Note that output outside the canvas moved what the screen shows: the
+    /// canvas forgets both frames and draws what Ratatui sends next.
     fn forget_screen(&mut self) {
         if let Some(canvas) = &mut self.canvas {
-            canvas.invalidate();
+            canvas.reset();
         }
     }
 
@@ -684,7 +706,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 }
                 canvas.assume_blank();
             } else {
-                canvas.invalidate();
+                canvas.reset();
             }
         }
         Ok(())
@@ -1243,13 +1265,26 @@ mod pty_tests {
     fn backend_with_options(
         options: super::BackendOptions,
     ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        backend_with(options, EnvList::new())
+    }
+
+    fn backend_in(
+        env: EnvList,
+    ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        backend_with(super::BackendOptions::default(), env)
+    }
+
+    fn backend_with(
+        options: super::BackendOptions,
+        env: EnvList,
+    ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
         let tty = pty_slave()?;
         let recorded = Box::leak(Box::new(Recorded {
             tty,
             bytes: Mutex::new(Vec::new()),
             fail_next: AtomicBool::new(false),
         }));
-        let terminal = Terminal::new(tty, Recorder(recorded), EnvList::new());
+        let terminal = Terminal::new(tty, Recorder(recorded), env);
         Some((
             UncursesBackend::with_options(terminal, options).expect("backend over a PTY"),
             recorded,
@@ -1767,9 +1802,15 @@ mod pty_tests {
         cols: u16,
         rows: u16,
     ) -> Option<(RecordedTerminal, &'static Recorded, vt100::Parser)> {
-        let (mut backend, out) = backend()?;
+        let (mut backend, out) = backend_in(EnvList::from_pairs([
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+        ]))?;
         set_window_size(out.tty, cols, rows);
         backend.set_canvas(true);
+        // The canvas owns the screen once it is cleared, as ratatui does
+        // for a fullscreen viewport.
+        backend.clear().unwrap();
         let terminal = ratatui::Terminal::new(backend).unwrap();
         Some((terminal, out, vt100::Parser::new(rows, cols, 0)))
     }
@@ -1806,6 +1847,55 @@ mod pty_tests {
                 );
             }
         }
+    }
+
+    /// On the main screen the canvas shares the window: a fixed viewport
+    /// draws its rows and leaves the shell's lines above it alone.
+    #[test]
+    fn a_canvas_under_a_fixed_viewport_keeps_rows_outside_it() {
+        use ratatui::text::Line;
+        use ratatui::widgets::Paragraph;
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        set_window_size(out.tty, 20, 10);
+        backend.set_canvas(true);
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 6, 20, 3)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let mut vt = vt100::Parser::new(10, 20, 0);
+        vt.process(b"shell history line");
+        for text in ["in the viewport", "changed", "in the viewport"] {
+            terminal
+                .draw(|f| f.render_widget(Paragraph::new(Line::from(text)), f.area()))
+                .unwrap();
+            vt.process(&out.take());
+            assert_eq!(
+                vt.screen().rows(0, 20).next().unwrap(),
+                "shell history line"
+            );
+            assert_eq!(vt.screen().rows(0, 20).nth(6).unwrap().trim_end(), text);
+        }
+    }
+
+    /// The canvas reduces colors to the profile the environment reports.
+    #[test]
+    fn a_canvas_reduces_colors_for_a_256_color_terminal() {
+        let Some((mut backend, out)) =
+            backend_in(EnvList::from_pairs([("TERM", "xterm-256color")]))
+        else {
+            return;
+        };
+        set_window_size(out.tty, 10, 2);
+        backend.set_canvas(true);
+        let mut cell = Cell::default();
+        cell.set_symbol("x").set_fg(Color::Rgb(255, 0, 0));
+        out.take();
+        backend.draw([(0u16, 0u16, &cell)].into_iter()).unwrap();
+        Backend::flush(&mut backend).unwrap();
+        let bytes = String::from_utf8_lossy(&out.take()).into_owned();
+        assert!(bytes.contains("\x1b[38;5;196mx"), "{bytes:?}");
     }
 
     /// Ratatui does not sanitize symbols; the canvas draws a control as a
