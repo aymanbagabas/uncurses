@@ -36,7 +36,6 @@ pub(crate) struct State {
     pub(crate) color_scheme_updates: bool,
     pub(crate) visibility_reports: bool,
     pub(crate) in_band_resize: bool,
-    pub(crate) backspace_mode: bool,
     pub(crate) kitty_keyboard: Option<KittyKeyboardFlags>,
     pub(crate) modify_other_keys: Option<ModifyOtherKeysMode>,
     pub(crate) cursor_style: CursorStyle,
@@ -61,7 +60,6 @@ impl Default for State {
             color_scheme_updates: false,
             visibility_reports: false,
             in_band_resize: false,
-            backspace_mode: false,
             kitty_keyboard: None,
             modify_other_keys: None,
             cursor_style: CursorStyle::Default,
@@ -183,9 +181,6 @@ impl State {
         if self.in_band_resize {
             Mode::IN_BAND_RESIZE.push_reset(buf);
         }
-        if self.chosen.contains(&Mode::BACKARROW_KEY) {
-            Mode::BACKARROW_KEY.push_reset(buf);
-        }
         if self
             .modify_other_keys
             .is_some_and(|mode| mode != ModifyOtherKeysMode::Disabled)
@@ -251,7 +246,6 @@ impl State {
         self.push_boolean_mode(buf, Mode::LIGHT_DARK, self.color_scheme_updates);
         self.push_boolean_mode(buf, Mode::VISIBILITY_REPORTS, self.visibility_reports);
         self.push_boolean_mode(buf, Mode::IN_BAND_RESIZE, self.in_band_resize);
-        self.push_boolean_mode(buf, Mode::BACKARROW_KEY, self.backspace_mode);
         if let Some(mode) = self.modify_other_keys {
             push_modify_other_keys(buf, mode);
         }
@@ -387,15 +381,6 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     pub fn disable_in_band_resize(&mut self) -> io::Result<()> {
         self.source.lock().unwrap().set_handle_resize(true);
         self.set_boolean_mode(Mode::IN_BAND_RESIZE, false, |s| &mut s.in_band_resize)
-    }
-
-    /// Set Backarrow mode (DECBKM), flush, and update key decoding.
-    ///
-    /// `true` selects BS (`0x08`) for Backspace, and `false` selects DEL (`0x7f`).
-    pub fn set_backspace_mode(&mut self, enabled: bool) -> io::Result<()> {
-        self.set_boolean_mode(Mode::BACKARROW_KEY, enabled, |s| &mut s.backspace_mode)?;
-        self.source.lock().unwrap().set_backspace_mode(enabled);
-        Ok(())
     }
 
     /// Set the Kitty keyboard flags for the active screen buffer and flush.
