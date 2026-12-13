@@ -237,9 +237,7 @@ fn color_params(w: &mut crate::ansi::emit::Writer<'_>, bits: u64, base: u8) {
         _ => {
             w.array(extended);
             w.array(*b"2;");
-            w.decimal_u8_then((value >> 16) as u8, b';');
-            w.decimal_u8_then((value >> 8) as u8, b';');
-            w.decimal_u8_then(value as u8, b';');
+            w.rgb_then((value >> 16) as u8, (value >> 8) as u8, value as u8, b';');
         }
     }
 }
