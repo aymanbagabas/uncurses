@@ -543,6 +543,18 @@ fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
 }
 
 #[test]
+fn painting_nothing_leaves_a_wide_glyph_whole() {
+    let mut canvas = Canvas::new(6, 1);
+    canvas.put_str(0, 0, "\u{4e2d}", Pen::DEFAULT);
+    let wide = canvas.get(0, 0).unwrap().0;
+    canvas.put_str(1, 0, "", Pen::DEFAULT);
+    canvas.put_str(1, 0, "\n\t", Pen::DEFAULT);
+    canvas.fill(1, 0, 0, Glyph::SPACE, Pen::DEFAULT);
+    assert_eq!(canvas.get(0, 0).unwrap().0, wide);
+    assert!(canvas.get(1, 0).unwrap().0.is_continuation());
+}
+
+#[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
     assert_eq!(canvas.put_str(0, 0, "ab\u{4e2d}", Pen::DEFAULT), 3);

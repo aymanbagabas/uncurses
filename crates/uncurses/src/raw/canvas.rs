@@ -378,7 +378,7 @@ impl Canvas {
     /// Paint columns `x..x + len` of row `y` with `glyph` and `pen`,
     /// clipped to the row. A wide glyph repeats as long as it fits whole.
     pub fn fill(&mut self, x: u16, y: u16, len: u16, glyph: Glyph, pen: Pen) {
-        if y >= self.height || x >= self.width || glyph.is_continuation() {
+        if y >= self.height || x >= self.width || len == 0 || glyph.is_continuation() {
             return;
         }
         let row = usize::from(y) * usize::from(self.width);
@@ -442,7 +442,9 @@ impl Canvas {
         let row = usize::from(y) * usize::from(self.width);
         let end = row + usize::from(self.width);
         let start = row + usize::from(x);
-        self.unhook_left(row, start);
+        // Painting over the tail of a wide glyph blanks its head, but only
+        // once something is painted.
+        let owner = self.next.glyphs[start].is_continuation();
 
         let bytes = text.as_bytes();
         let (mut i, mut col) = (0, start);
@@ -486,8 +488,13 @@ impl Canvas {
             self.next.pens[col..col + w].fill(pen);
             col += w;
         }
-        self.unhook_right(row, col);
-        self.touch(y, start - row, col - row);
+        if col > start {
+            if owner {
+                self.blank_owner(row, start);
+            }
+            self.unhook_right(row, col);
+            self.touch(y, start - row, col - row);
+        }
         (col - row) as u16
     }
 
@@ -522,13 +529,18 @@ impl Canvas {
     /// Before painting from cell `at`, blank a wide glyph left of it whose
     /// continuation `at` is.
     fn unhook_left(&mut self, row: usize, at: usize) {
-        if at >= self.next.glyphs.len() || !self.next.glyphs[at].is_continuation() {
-            return;
+        if at < self.next.glyphs.len() && self.next.glyphs[at].is_continuation() {
+            self.blank_owner(row, at);
         }
+    }
+
+    /// Blank the wide glyph whose continuation cell `at` held, up to `at`.
+    fn blank_owner(&mut self, row: usize, at: usize) {
         let mut owner = at;
-        while owner > row && self.next.glyphs[owner].is_continuation() {
+        while owner > row && self.next.glyphs[owner - 1].is_continuation() {
             owner -= 1;
         }
+        let owner = owner.saturating_sub(1).max(row);
         self.next.glyphs[owner..at].fill(Glyph::SPACE);
         self.touch_cells(row, owner, at);
     }
