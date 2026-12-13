@@ -143,6 +143,8 @@ pub struct Canvas {
     pub(crate) cursor: Cursor,
     /// The pen the terminal draws with.
     pub(crate) wire: Pen,
+    /// Someone else wrote to the terminal, so its pen may not be `wire`.
+    pub(crate) wire_unknown: bool,
     /// The next render starts by erasing the screen.
     pub(crate) erase: bool,
     /// The canvas owns the whole screen and may erase and scroll any of it.
@@ -181,6 +183,7 @@ impl Canvas {
             autowrap: true,
             cursor: Cursor::Unknown,
             wire: Pen::DEFAULT,
+            wire_unknown: false,
             erase: true,
             owns_screen: true,
             painted: false,
@@ -310,6 +313,7 @@ impl Canvas {
     pub fn invalidate(&mut self) {
         self.erase = self.owns_screen;
         self.cursor = Cursor::Unknown;
+        self.wire_unknown = true;
         self.forget_shown();
     }
 
@@ -353,6 +357,7 @@ impl Canvas {
         }
         self.erase = false;
         self.cursor = Cursor::Unknown;
+        self.wire_unknown = true;
         self.shown.glyphs.fill(Glyph::SPACE);
         self.shown.pens.fill(Pen::DEFAULT);
         self.damage.fill(Span {

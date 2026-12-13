@@ -39,6 +39,14 @@ impl Canvas {
             return;
         }
         self.painted = false;
+        if self.erase || self.wire_unknown {
+            // Start from a pen the terminal is known to have, closing a link
+            // the canvas left open.
+            let linked = self.pens.resolve(self.wire).1.is_some();
+            out.emit((*b"\x1b[m", linked.then_some(HYPERLINK_RESET)));
+            self.wire = Pen::DEFAULT;
+            self.wire_unknown = false;
+        }
         if self.erase {
             self.erase_screen(out);
         }
@@ -128,8 +136,7 @@ impl Canvas {
     }
 
     fn erase_screen(&mut self, out: &mut Vec<u8>) {
-        out.emit((b"\x1b[m", Cup::HOME, Ed::All));
-        self.wire = Pen::DEFAULT;
+        out.emit((Cup::HOME, Ed::All));
         self.cursor = Cursor::At { x: 0, y: 0 };
         self.shown.glyphs.fill(Glyph::SPACE);
         self.shown.pens.fill(Pen::DEFAULT);

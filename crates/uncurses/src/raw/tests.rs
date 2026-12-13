@@ -547,7 +547,8 @@ fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
     h.render();
     h.vt.process(b"\x1b[2J");
     h.canvas.assume_blank();
-    assert_eq!(h.render(), b"\x1b[2;3Hkept");
+    // The pen is taken back first: the erase came from someone else.
+    assert_eq!(h.render(), b"\x1b[m\x1b[2;3Hkept");
     h.assert_shown("after clear");
 }
 
@@ -713,8 +714,11 @@ fn a_shared_screen_keeps_what_the_canvas_did_not_draw() {
             }
         );
     }
+    // After a reset the canvas draws nothing; it only takes back the pen.
     h.canvas.reset();
-    assert!(h.render().is_empty());
+    assert_eq!(h.render(), b"\x1b[m");
+    let rows: Vec<String> = h.vt.screen().rows(0, 20).collect();
+    assert_eq!(&rows[..3], ["history 0", "history 1", "history 2"]);
 }
 
 #[test]
@@ -735,6 +739,21 @@ fn malformed_rows_and_empty_sizes_render_without_panicking() {
     h.canvas.resize(5, 2);
     h.canvas.put_str(0, 1, "x", Pen::DEFAULT);
     h.render();
+}
+
+/// Whoever erased the screen reset the pen first, so a kept pen is set
+/// again rather than trusted.
+#[test]
+fn a_kept_pen_is_set_again_after_an_outside_erase() {
+    let mut h = Harness::new(10, 2);
+    h.canvas.set_keep_pen(true);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "ab", red);
+    h.render();
+    h.vt.process(b"\x1b[m\x1b[2J");
+    h.canvas.assume_blank();
+    h.render();
+    h.assert_shown("after an outside erase");
 }
 
 /// A cluster glyph kept from before a compaction never names another
@@ -852,8 +871,14 @@ fn fuzz_painting_over_a_shared_screen() {
             })
             .collect();
         h.vt.process(&fill);
+        h.canvas.set_keep_pen(next(&mut state).is_multiple_of(2));
         let pens = pens(&mut h.canvas);
         for frame in 0..100 {
+            if next(&mut state).is_multiple_of(37) {
+                // Someone else resets the pen and erases the screen.
+                h.vt.process(b"\x1b[m\x1b[2J");
+                h.canvas.assume_blank();
+            }
             for _ in 0..(next(&mut state) % 6) {
                 let x = (next(&mut state) % u64::from(width)) as u16;
                 let y = (next(&mut state) % u64::from(height)) as u16;
