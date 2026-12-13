@@ -61,6 +61,8 @@ pub(crate) struct Scratch {
     pub votes: Vec<u32>,
     /// The bytes repainting each row would take, once computed this frame.
     pub repaint: Vec<u32>,
+    /// A blank row's glyph and pen words, for comparing whole rows.
+    pub blank: (Vec<u32>, Vec<u64>),
 }
 
 /// Columns of a row written since the last render, as a half-open range.

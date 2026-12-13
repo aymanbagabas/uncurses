@@ -87,22 +87,22 @@ impl Canvas {
     /// more than one of them changed, rather than an `EL` per row. A frame
     /// cleared to blank costs a move and three bytes.
     fn erase_blank_bottom(&mut self, out: &mut Vec<u8>) {
-        let w = usize::from(self.width);
-        let h = usize::from(self.height);
-        if w == 0 {
+        let (w, h) = (usize::from(self.width), usize::from(self.height));
+        if w == 0 || self.scratch.changed.iter().filter(|&&c| c).count() < 2 {
             return;
         }
-        let blank = |y: usize| {
-            let row = y * w..(y + 1) * w;
-            self.next
-                .glyph_words(row.clone())
-                .iter()
-                .all(|&g| g == u32::from(b' '))
-                && self.next.pen_words(row).iter().all(|&p| p == 0)
-        };
+        if self.scratch.blank.0.len() != w {
+            self.scratch.blank = (vec![u32::from(b' '); w], vec![0; w]);
+        }
         let mut top = h;
         let mut changed = 0;
-        while top > 0 && blank(top - 1) {
+        while top > 0 {
+            let row = (top - 1) * w..top * w;
+            let blank = self.next.glyph_words(row.clone()) == &self.scratch.blank.0[..]
+                && self.next.pen_words(row.clone()) == &self.scratch.blank.1[..];
+            if !blank {
+                break;
+            }
             top -= 1;
             changed += usize::from(self.scratch.changed[top]);
         }
