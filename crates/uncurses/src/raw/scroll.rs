@@ -50,21 +50,27 @@ impl Canvas {
         if self.scratch.changed.iter().filter(|&&c| c).count() < MIN_CHANGED_ROWS {
             return;
         }
-        let Some(distance) = self.likely_distance() else {
-            return;
-        };
-        let Some((first, last, saved)) = self.verified_block(distance) else {
-            return;
-        };
-        if saved <= SCROLL_COST + self.exposure_cost(first, last, distance) {
-            return;
+        // The best-voted distances each get a verified block, and the
+        // block that saves the most bytes scrolls.
+        let mut best: Option<(isize, usize, usize, usize)> = None;
+        for distance in self.likely_distances().into_iter().flatten() {
+            let Some((first, last, saved)) = self.verified_block(distance) else {
+                continue;
+            };
+            let cost = SCROLL_COST + self.exposure_cost(first, last, distance);
+            if saved > cost && best.is_none_or(|(_, _, _, net)| saved - cost > net) {
+                best = Some((distance, first, last, saved - cost));
+            }
         }
-        self.scroll(out, first, last, distance);
+        if let Some((distance, first, last, _)) = best {
+            self.scroll(out, first, last, distance);
+        }
     }
 
-    /// The distance most changed rows moved by, positive when content moved
-    /// up, voted for by row hashes.
-    fn likely_distance(&mut self) -> Option<isize> {
+    /// The distances most changed rows moved by, positive when content
+    /// moved up, voted for by row hashes: up to three that share the most
+    /// votes, shortest first.
+    fn likely_distances(&mut self) -> [Option<isize>; 3] {
         let h = usize::from(self.height);
         let mut shown_rows = std::mem::take(&mut self.scratch.shown_rows);
         let mut votes = std::mem::take(&mut self.scratch.votes);
@@ -87,13 +93,32 @@ impl Canvas {
                 }
             }
         }
-        let best = votes.iter().enumerate().max_by_key(|&(_, &count)| count);
-        let distance = best
-            .filter(|&(_, &count)| count >= 2)
-            .map(|(best, _)| best as isize - (h as isize - 1));
+        let mut best = [None::<(u32, isize)>; 3];
+        for (index, &count) in votes.iter().enumerate().filter(|&(_, &count)| count >= 2) {
+            let distance = index as isize - (h as isize - 1);
+            // More votes first, then the shorter distance.
+            let rank = |(c, d): (u32, isize)| (c, std::cmp::Reverse(d.unsigned_abs()));
+            let mut entry = (count, distance);
+            for slot in &mut best {
+                match slot {
+                    None => {
+                        *slot = Some(entry);
+                        break;
+                    }
+                    Some(held) if rank(entry) > rank(*held) => std::mem::swap(held, &mut entry),
+                    Some(_) => {}
+                }
+            }
+        }
         self.scratch.shown_rows = shown_rows;
         self.scratch.votes = votes;
-        distance
+        // Only a distance with as many votes as the best can beat it.
+        let top = best[0].map_or(0, |(count, _)| count);
+        best.map(|entry| {
+            entry
+                .filter(|&(count, _)| count == top)
+                .map(|(_, distance)| distance)
+        })
     }
 
     /// The longest block of rows that the painted frame holds `distance`

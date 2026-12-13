@@ -278,6 +278,28 @@ fn repeated_rows_still_find_their_distance() {
 }
 
 #[test]
+fn repeating_rows_scroll_by_the_shortest_distance() {
+    // Rows that repeat every three match at distances 1, 4, -2, and more;
+    // the block that moved by one is the longest, and it wins.
+    let mut h = Harness::new(30, 15);
+    let rows = ["aaaa aaaa", "bbbb bbbb", "cccc cccc"];
+    for y in 0..15 {
+        h.canvas
+            .put_str(0, y, rows[usize::from(y) % 3], Pen::DEFAULT);
+    }
+    h.render();
+    for y in 0..15 {
+        h.canvas.fill(0, y, 30, Glyph::SPACE, Pen::DEFAULT);
+        h.canvas
+            .put_str(0, y, rows[(usize::from(y) + 1) % 3], Pen::DEFAULT);
+    }
+    let bytes = h.render().to_vec();
+    h.assert_shown("repeating rows");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.starts_with("\x1b[1;15r\x1b[S\x1b[r"), "{text:?}");
+}
+
+#[test]
 fn random_frames_render_to_what_is_painted() {
     for (width, height) in [(1, 1), (2, 3), (13, 5), (40, 12), (80, 3)] {
         let mut state = 0x2545_f491_4f6c_dd1d ^ u64::from(width) << 32 ^ u64::from(height);
