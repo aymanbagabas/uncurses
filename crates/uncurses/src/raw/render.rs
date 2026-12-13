@@ -381,7 +381,7 @@ impl Canvas {
     /// with that pen. An erase writes the blanks with the background color,
     /// so the pen must show nothing else on a blank, and without background
     /// color erase it must have no background.
-    fn blank_tail(&self, row: usize) -> Option<(usize, Pen)> {
+    pub(super) fn blank_tail(&self, row: usize) -> Option<(usize, Pen)> {
         let w = usize::from(self.width);
         let glyphs = &self.next.glyphs[row..row + w];
         let pens = &self.next.pens[row..row + w];

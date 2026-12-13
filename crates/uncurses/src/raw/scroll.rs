@@ -16,8 +16,9 @@
 
 use super::canvas::{Canvas, Cursor, Span};
 use super::{Glyph, Pen};
+use crate::ansi::emit::Emit;
 use crate::ansi::emit::{CSI_LEN, CSI2_LEN, Sink};
-use crate::ansi::screen::{ScrollRegion, Sd, Su};
+use crate::ansi::screen::{El, ScrollRegion, Sd, Su};
 use crate::renderer::Optimizations;
 
 /// Rows that must change before a render looks for a scroll.
@@ -93,8 +94,8 @@ impl Canvas {
     }
 
     /// The distances most changed rows moved by, positive when content
-    /// moved up, voted for by row hashes: the three with the most votes,
-    /// ties going to the shorter distance.
+    /// moved up, voted for by row hashes: up to three that share the most
+    /// votes, shortest first.
     ///
     /// Each changed row votes for the shown rows nearest it that hash the
     /// same, so in repeating content the short distances collect the votes.
@@ -111,7 +112,13 @@ impl Canvas {
         for y in (0..h).filter(|&y| self.scratch.changed[y]) {
             let hash = self.row_hash(y, true);
             let first = shown_rows.partition_point(|&(other, _)| other < hash);
-            let last = shown_rows.partition_point(|&(other, _)| other <= hash);
+            if shown_rows
+                .get(first)
+                .is_none_or(|&(other, _)| other != hash)
+            {
+                continue;
+            }
+            let last = first + shown_rows[first..].partition_point(|&(other, _)| other == hash);
             // Rows of one hash are sorted by row: start where `y` would be.
             let at =
                 first + shown_rows[first..last].partition_point(|&(_, row)| usize::from(row) < y);
@@ -143,7 +150,13 @@ impl Canvas {
         }
         self.scratch.shown_rows = shown_rows;
         self.scratch.votes = votes;
-        best.map(|entry| entry.map(|(_, distance)| distance))
+        // Only a distance with as many votes as the best can beat it.
+        let top = best[0].map_or(0, |(count, _)| count);
+        best.map(|entry| {
+            entry
+                .filter(|&(count, _)| count == top)
+                .map(|(_, distance)| distance)
+        })
     }
 
     /// The longest block of rows that the painted frame holds `distance`
@@ -255,7 +268,15 @@ impl Canvas {
             return 0;
         }
         if self.scratch.repaint[y] == u32::MAX {
-            self.scratch.repaint[y] = self.repaint_cost(y) as u32;
+            let mut cost = self.repaint_cost(y);
+            if self
+                .blank_tail(y * usize::from(self.width))
+                .is_some_and(|(from, _)| from == 0)
+            {
+                // A row that ends up blank is a move and an erase.
+                cost = cost.min(MOVE_COST + El::Right.max_len());
+            }
+            self.scratch.repaint[y] = cost as u32;
         }
         self.scratch.repaint[y] as usize
     }
