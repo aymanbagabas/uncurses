@@ -49,26 +49,25 @@ so a terminal that cannot report pixels keeps reporting cells.
 ## Reading mouse events
 
 Mouse activity arrives as four event kinds, each carrying a position, button,
-and modifiers. A mouse event's `x` and `y` are plain `u16`, so build a
-`Position` from them and work in the layout types from there.
+and modifiers. Call `m.position()` to get the event's `x` and `y` as a
+`Position`, then work in the layout types from there.
 
 ```rust
 use uncurses::event::{Event, MouseButton};
-use uncurses::layout::Position;
 
 let ev = program.read_event()?;
 
 match ev {
     Event::MouseClick(m) => {
-        let at = Position::new(m.x, m.y); // use m.button to inspect the button
+        let at = m.position(); // use m.button to inspect the button
     }
     Event::MouseRelease(m) => {
-        let at = Position::new(m.x, m.y); // the button came back up
+        let at = m.position(); // the button came back up
     }
     Event::MouseMove(m) => {
         // Motion while a button is held always arrives; buttonless hover
         // motion only when you asked for `MouseTracking::MOTION`.
-        let at = Position::new(m.x, m.y);
+        let at = m.position();
     }
     Event::MouseWheel(m) => match m.button {
         MouseButton::WheelUp => {}
@@ -102,14 +101,14 @@ use uncurses::layout::Rect;
 let button = Rect::new(10, 4, 14, 3); // x, y, width, height
 
 if let Event::MouseClick(m) = event {
-    if button.contains((m.x, m.y)) {
+    if button.contains(m.position()) {
         // the click landed on the button
     }
 }
 ```
 
-`Rect::contains` takes anything that converts into a `Position`. A `Position` is
-`From<(u16, u16)>`, so the tuple form works directly.
+`Rect::contains` takes anything that converts into a `Position`, including a
+`(u16, u16)` tuple.
 
 ## Pixel mode
 
@@ -146,7 +145,6 @@ This current-source fragment stores the text-area pixel dimensions:
 
 ```rust
 use uncurses::event::{Event, mouse_pixel_to_cell};
-use uncurses::layout::Position;
 
 match event {
     Event::WindowPixelSize(size) => window_pixels = Some(size.into()),
@@ -158,7 +156,7 @@ match event {
             }
             _ => m, // already in cells, or the size is not known yet
         };
-        let at = Position::new(m.x, m.y);
+        let at = m.position();
     }
     _ => {}
 }
