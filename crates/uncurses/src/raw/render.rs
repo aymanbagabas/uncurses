@@ -54,7 +54,6 @@ impl Canvas {
         if !self.keep_pen && self.wire != Pen::DEFAULT {
             self.set_pen(out, Pen::DEFAULT);
         }
-        self.collect_garbage();
     }
 
     /// Move the terminal's cursor to `(x, y)` with the cheapest sequence
@@ -466,8 +465,7 @@ impl Canvas {
         const SLOTS: usize = 256;
         if self.reduced.is_empty() {
             // A table pen never is a key, so it marks an empty slot.
-            self.reduced
-                .resize(SLOTS, (Pen::from_table_index(0), Pen::DEFAULT));
+            self.reduced.resize(SLOTS, (Pen::UNNAMED, Pen::DEFAULT));
         }
         let slot = (pen.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
         let (key, reduced) = self.reduced[slot];
@@ -480,38 +478,61 @@ impl Canvas {
         reduced
     }
 
-    /// Drop pen-table entries and clusters no frame refers to, once the
-    /// tables outgrow what the frames could use.
-    fn collect_garbage(&mut self) {
-        let budget = 4 * self.next.glyphs.len() + 1024;
-        if self.pens.len() > budget {
-            let mut live = vec![false; self.pens.len()];
-            for pen in self.next.pens.iter().chain(&self.shown.pens) {
-                if let Some(index) = pen.table_index() {
-                    live[index as usize] = true;
-                }
-            }
-            let remap = self.pens.retain(&live);
-            for pen in self.next.pens.iter_mut().chain(&mut self.shown.pens) {
-                if let Some(index) = pen.table_index() {
-                    *pen = Pen::from_table_index(remap[index as usize]);
-                }
-            }
-        }
-        if self.clusters.len() > budget {
-            let mut live = vec![false; self.clusters.len()];
-            for glyph in self.next.glyphs.iter().chain(&self.shown.glyphs) {
-                if let Some(index) = glyph.cluster_index().filter(|_| *glyph != Glyph::UNKNOWN) {
-                    live[index as usize] = true;
-                }
-            }
-            let remap = self.clusters.retain(&live);
-            for glyph in self.next.glyphs.iter_mut().chain(&mut self.shown.glyphs) {
-                if let Some(index) = glyph.cluster_index().filter(|_| *glyph != Glyph::UNKNOWN) {
-                    *glyph = Glyph::cluster(remap[index as usize], glyph.width());
-                }
+    /// Drop the pen-table entries and clusters that neither frame uses.
+    ///
+    /// The tables keep every styled pen and cluster they hand out, so pens
+    /// and glyphs stay valid for the life of the canvas. In a long session
+    /// that draws many links, underline colors, or clusters it does not
+    /// reuse, call this now and then to free them. Afterward, a pen or
+    /// cluster glyph made before the call that the frames do not hold is
+    /// invalid: make it again. An invalid pen draws with the default look,
+    /// and an invalid cluster glyph draws a replacement character.
+    pub fn compact(&mut self) {
+        let old_name = self.pens.name();
+        let mut live = vec![false; self.pens.len()];
+        for &pen in self
+            .next
+            .pens
+            .iter()
+            .chain(&self.shown.pens)
+            .chain([&self.wire])
+        {
+            if self.pens.owns(pen) {
+                live[pen.table_index().unwrap_or_default() as usize] = true;
             }
         }
+        let remap = self.pens.retain(&live);
+        let pens = &self.pens;
+        let renumber = |pen: &mut Pen| {
+            if let Some(index) = pen.table_index().filter(|_| pen.table() == old_name)
+                && let Some(&new) = remap.get(index as usize)
+            {
+                *pen = pens.pen_at(new);
+            }
+        };
+        self.next.pens.iter_mut().for_each(renumber);
+        self.shown.pens.iter_mut().for_each(renumber);
+        renumber(&mut self.wire);
+
+        let cluster = |glyph: &Glyph, len: usize| {
+            glyph
+                .cluster_index()
+                .filter(|&index| *glyph != Glyph::UNKNOWN && (index as usize) < len)
+        };
+        let mut live = vec![false; self.clusters.len()];
+        for glyph in self.next.glyphs.iter().chain(&self.shown.glyphs) {
+            if let Some(index) = cluster(glyph, live.len()) {
+                live[index as usize] = true;
+            }
+        }
+        let len = live.len();
+        let remap = self.clusters.retain(&live);
+        for glyph in self.next.glyphs.iter_mut().chain(&mut self.shown.glyphs) {
+            if let Some(index) = cluster(glyph, len) {
+                *glyph = Glyph::cluster(remap[index as usize], glyph.width());
+            }
+        }
+        self.reduced.clear();
     }
 }
 

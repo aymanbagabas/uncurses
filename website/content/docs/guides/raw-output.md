@@ -110,6 +110,10 @@ To show a caret after rendering, call `place_cursor`, which moves from where
 rendering left the cursor with the shortest sequence. If something else writes
 to the terminal, call `forget_cursor`, or `invalidate` to repaint everything.
 
+Pens and glyphs stay valid for the life of the canvas. A long session that
+makes many links, underline colors, or clusters can call `compact` to free the
+ones no frame uses, and then makes again any it kept.
+
 ## Keeping the terminal clean
 
 A canvas does not enter raw mode or the alt screen. Set those up with

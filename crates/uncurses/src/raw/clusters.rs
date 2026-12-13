@@ -34,16 +34,19 @@ impl Clusters {
     }
 
     /// Whether terminals disagree on the cluster's width, so the cursor
-    /// position after it is not known.
+    /// position after it is not known. An index past the pool is uncertain.
     #[inline]
     pub fn uncertain(&self, index: u32) -> bool {
-        self.uncertain[index as usize]
+        self.uncertain.get(index as usize).copied().unwrap_or(true)
     }
 
-    /// The text of a cluster glyph.
+    /// The text of a cluster glyph; a replacement character for an index past
+    /// the pool, such as one kept from before a compaction.
     #[inline]
     pub fn get(&self, index: u32) -> &str {
-        &self.text[index as usize]
+        self.text
+            .get(index as usize)
+            .map_or("\u{fffd}", |text| text)
     }
 
     pub fn len(&self) -> usize {

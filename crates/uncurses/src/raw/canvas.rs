@@ -239,7 +239,7 @@ impl Canvas {
         resized.optimizations = self.optimizations;
         resized.autowrap = self.autowrap;
         resized.keep_pen = self.keep_pen;
-        // The tables keep their entries so pens stay valid.
+        // The tables keep their entries, so pens and glyphs stay valid.
         resized.pens = std::mem::take(&mut self.pens);
         resized.clusters = std::mem::take(&mut self.clusters);
         let (copy_w, copy_h) = (width.min(self.width), height.min(self.height));

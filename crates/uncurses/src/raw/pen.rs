@@ -22,10 +22,14 @@ use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
 ///
 /// with the color kinds none, named (`0..=15`), indexed (`0..=255`), and RGB.
 /// A style that also has an underline color or a hyperlink sets bit 63 and
-/// keeps the style in its canvas's pen table, with the table index in the
-/// low bits. The table hands out one index per distinct style, so two pens
-/// are equal exactly when they look the same, and a canvas compares two
-/// columns' looks with one integer comparison.
+/// keeps the style in its canvas's pen table: the low 32 bits are the table
+/// index, and bits 32..63 name the table. The table hands out one index per
+/// distinct style, so two pens are equal exactly when they look the same,
+/// and a canvas compares two columns' looks with one integer comparison.
+///
+/// A table pen stays valid for the life of its canvas, until
+/// [`Canvas::compact`](super::Canvas::compact). A pen from another canvas, or
+/// from before a compaction, draws with the default look.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct Pen(pub(crate) u64);
@@ -97,10 +101,20 @@ impl Pen {
         }
     }
 
+    /// The pen for entry `index` of the table named `table`.
     #[inline(always)]
-    pub(crate) const fn from_table_index(index: u32) -> Self {
-        Self(TABLE | index as u64)
+    pub(crate) const fn from_table(table: u32, index: u32) -> Self {
+        Self(TABLE | ((table as u64 & 0x7FFF_FFFF) << 32) | index as u64)
     }
+
+    /// The name of the table a table pen belongs to.
+    #[inline(always)]
+    pub(crate) const fn table(self) -> u32 {
+        (self.0 >> 32) as u32 & 0x7FFF_FFFF
+    }
+
+    /// A table pen no table names, which marks an empty cache slot.
+    pub(crate) const UNNAMED: Self = Self(TABLE | (0x7FFF_FFFF << 32) | u32::MAX as u64);
 
     /// Whether the pen paints a space the way the terminal's background
     /// color erase does: no attribute, underline, or link that shows on a
@@ -244,10 +258,31 @@ fn color_params(w: &mut crate::ansi::emit::Writer<'_>, bits: u64, base: u8) {
 
 /// The styles of pens that do not fit in a word, one entry per distinct
 /// style and link.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct PenTable {
+    /// The name this table's pens carry; another table, or this one after a
+    /// compaction, has another.
+    name: u32,
     entries: Vec<Entry>,
     index: FxHashMap<Entry, u32>,
+}
+
+impl Default for PenTable {
+    fn default() -> Self {
+        Self {
+            name: fresh_name(),
+            entries: Vec::new(),
+            index: FxHashMap::default(),
+        }
+    }
+}
+
+/// A table name not handed out before in this process, short of wrapping
+/// 2^31 tables.
+fn fresh_name() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed) % 0x7FFF_FFFF
 }
 
 /// A style and link kept in a [`PenTable`].
@@ -271,24 +306,46 @@ impl PenTable {
             link: link.cloned(),
         };
         if let Some(&index) = self.index.get(&entry) {
-            return Pen::from_table_index(index);
+            return Pen::from_table(self.name, index);
         }
         let index = u32::try_from(self.entries.len()).expect("pen table overflow");
         self.entries.push(entry.clone());
         self.index.insert(entry, index);
-        Pen::from_table_index(index)
+        Pen::from_table(self.name, index)
     }
 
     /// The style and link a pen stands for.
+    ///
+    /// A pen from another table draws with the default look.
     #[inline]
     pub fn resolve(&self, pen: Pen) -> (Style, Option<&Arc<Link>>) {
-        match pen.table_index() {
-            None => (pen.style().unwrap_or_default(), None),
-            Some(index) => {
-                let entry = &self.entries[index as usize];
-                (entry.style, entry.link.as_ref())
-            }
+        let Some(index) = pen.table_index() else {
+            return (pen.style().unwrap_or_default(), None);
+        };
+        match self.entries.get(index as usize) {
+            Some(entry) if pen.table() == self.name => (entry.style, entry.link.as_ref()),
+            _ => (Style::default(), None),
         }
+    }
+
+    /// Whether a table pen is one of this table's.
+    #[inline]
+    pub fn owns(&self, pen: Pen) -> bool {
+        pen.table() == self.name
+            && pen
+                .table_index()
+                .is_some_and(|i| (i as usize) < self.entries.len())
+    }
+
+    /// The name this table's pens carry.
+    pub fn name(&self) -> u32 {
+        self.name
+    }
+
+    /// The pen for entry `index`.
+    #[inline]
+    pub fn pen_at(&self, index: u32) -> Pen {
+        Pen::from_table(self.name, index)
     }
 
     pub fn len(&self) -> usize {
@@ -296,8 +353,10 @@ impl PenTable {
     }
 
     /// Keep only the entries `live` reports, renumbered in order, and return
-    /// the map from old index to new.
+    /// the map from old index to new. The table takes a new name, so pens
+    /// from before belong to no table.
     pub fn retain(&mut self, live: &[bool]) -> Vec<u32> {
+        self.name = fresh_name();
         let mut remap = vec![u32::MAX; self.entries.len()];
         let mut kept = Vec::new();
         self.index.clear();
@@ -391,6 +450,6 @@ mod tests {
         ] {
             assert!(!Pen::inline(&style).unwrap().erases_like_blank());
         }
-        assert!(!Pen::from_table_index(0).erases_like_blank());
+        assert!(!Pen::from_table(0, 0).erases_like_blank());
     }
 }

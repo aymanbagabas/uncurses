@@ -554,6 +554,68 @@ fn painting_nothing_leaves_a_wide_glyph_whole() {
     assert!(canvas.get(1, 0).unwrap().0.is_continuation());
 }
 
+fn link(url: &str) -> Arc<Link> {
+    Arc::new(Link {
+        url: url.into(),
+        params: String::new(),
+    })
+}
+
+/// Tables keep every entry they hand out, so a kept pen or glyph means the
+/// same thing however many others were made and however many frames pass.
+#[test]
+fn kept_pens_and_glyphs_stay_valid_across_renders() {
+    let mut h = Harness::new(4, 1);
+    let kept = h
+        .canvas
+        .linked_pen(&Style::new(), &link("https://kept.example"));
+    let cluster = h.canvas.glyph("o\u{308}\u{301}").unwrap();
+    for i in 0..3000 {
+        let pen = h
+            .canvas
+            .linked_pen(&Style::new(), &link(&format!("https://{i}.example")));
+        h.canvas
+            .glyph(&format!("{}\u{301}", char::from_u32(0x4e00 + i).unwrap()));
+        h.canvas.put_str(0, 0, "x", pen);
+        h.render();
+    }
+    assert_eq!(
+        h.canvas.pen_style(kept).1.unwrap().url,
+        "https://kept.example"
+    );
+    assert_eq!(&*h.canvas.text(cluster), "o\u{308}\u{301}");
+}
+
+/// Compacting keeps what the frames and the terminal use, and a pen made
+/// before it, or by another canvas, draws with the default look rather than
+/// another entry's link.
+#[test]
+fn compacting_keeps_live_pens_and_retires_the_rest() {
+    let mut h = Harness::new(4, 1);
+    h.canvas.set_keep_pen(true);
+    let stale = h
+        .canvas
+        .linked_pen(&Style::new(), &link("https://bank.example"));
+    let live = h.canvas.linked_pen(
+        &Style::new().underline_color(Color::Red),
+        &link("https://live.example"),
+    );
+    h.canvas.put_str(0, 0, "x", live);
+    h.render();
+    h.canvas.compact();
+    let (_, url) = h.canvas.pen_style(stale);
+    assert!(url.is_none(), "a retired pen resolved to {url:?}");
+    // The terminal still draws with the live pen; changing it closes the link.
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "y", red);
+    let bytes = String::from_utf8_lossy(h.render()).into_owned();
+    assert!(bytes.contains("\x1b]8;;\x1b\\"), "{bytes:?}");
+    h.assert_shown("after compacting");
+
+    let other = Canvas::new(1, 1).linked_pen(&Style::new(), &link("https://other.example"));
+    assert!(h.canvas.pen_style(other).1.is_none());
+}
+
 #[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
