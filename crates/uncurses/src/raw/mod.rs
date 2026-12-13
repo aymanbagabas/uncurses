@@ -25,13 +25,16 @@
 //! SGR and OSC 8 changes, and the glyphs, copying the run into the shown
 //! frame as it goes. Short unchanged gaps are printed again when that is
 //! shorter than moving past them, and a row that ends in blanks ends with an
-//! erase.
+//! erase. Before the row pass, a block of rows that moved together is
+//! scrolled into place inside a scroll region when that costs fewer bytes
+//! than painting it again.
 
 mod canvas;
 mod clusters;
 mod glyph;
 mod pen;
 mod render;
+mod scroll;
 
 pub use canvas::Canvas;
 pub use glyph::{Glyph, GlyphText};

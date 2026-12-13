@@ -176,8 +176,9 @@ fn paint_randomly(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
         let x = (next(state) % u64::from(w)) as u16;
         let y = (next(state) % u64::from(h)) as u16;
         let pen = pens[(next(state) % pens.len() as u64) as usize];
-        match next(state) % 10 {
+        match next(state) % 11 {
             0 => canvas.clear(),
+            10 => shift_rows(canvas, &mut *state),
             1 => {
                 let len = (next(state) % u64::from(w)) as u16;
                 let glyph = [
@@ -197,6 +198,83 @@ fn paint_randomly(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
             }
         }
     }
+}
+
+/// Move a random block of rows up or down, as a scrolling view does.
+fn shift_rows(canvas: &mut Canvas, state: &mut u64) {
+    let h = canvas.height();
+    if h < 2 {
+        return;
+    }
+    let distance = 1 + (next(state) % u64::from(h - 1)) as u16;
+    let rows: Vec<(Vec<Glyph>, Vec<Pen>)> = (0..h)
+        .map(|y| {
+            let (g, p) = canvas.row_mut(y).unwrap();
+            (g.to_vec(), p.to_vec())
+        })
+        .collect();
+    let up = next(state).is_multiple_of(2);
+    for y in 0..h - distance {
+        let (to, from) = if up {
+            (y, y + distance)
+        } else {
+            (y + distance, y)
+        };
+        let (g, p) = canvas.row_mut(to).unwrap();
+        g.copy_from_slice(&rows[usize::from(from)].0);
+        p.copy_from_slice(&rows[usize::from(from)].1);
+    }
+}
+
+/// A log view: numbered lines above a status bar.
+fn log_frame(canvas: &mut Canvas, first_line: usize, status: Pen) {
+    let h = canvas.height();
+    canvas.clear();
+    for y in 0..h - 1 {
+        let n = first_line + usize::from(y);
+        let line = format!("{n:>4} | request served in {} ms", n * 7 % 97);
+        canvas.put_str(0, y, &line, Pen::DEFAULT);
+    }
+    canvas.put_str(0, h - 1, &format!(" status: line {first_line} "), status);
+}
+
+#[test]
+fn a_log_that_grows_by_a_line_scrolls_its_region() {
+    let mut h = Harness::new(60, 12);
+    let status = h.canvas.pen(&Style::new().reverse());
+    log_frame(&mut h.canvas, 0, status);
+    h.render();
+    log_frame(&mut h.canvas, 1, status);
+    let bytes = h.render().to_vec();
+    h.assert_shown("scrolled log");
+    // The moved lines are scrolled, not repainted: the region covers the
+    // lines and leaves the status bar alone.
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(bytes.starts_with(b"\x1b[1;11r\x1b[S\x1b[r"), "{text:?}");
+    assert!(bytes.len() < 90, "{} bytes: {text:?}", bytes.len());
+
+    // Moving back down scrolls the other way.
+    log_frame(&mut h.canvas, 0, status);
+    let bytes = h.render().to_vec();
+    h.assert_shown("scrolled back");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(bytes.starts_with(b"\x1b[1;11r\x1b[T\x1b[r"), "{text:?}");
+}
+
+#[test]
+fn repeated_rows_still_find_their_distance() {
+    // Rows that repeat vote for many distances; the block's own distance
+    // still collects the most votes.
+    let mut h = Harness::new(20, 10);
+    let line = "x".repeat(20);
+    for y in 0..10 {
+        h.canvas
+            .put_str(0, y, if y % 2 == 0 { "====" } else { &line }, Pen::DEFAULT);
+    }
+    h.render();
+    shift_rows(&mut h.canvas, &mut 7);
+    h.render();
+    h.assert_shown("repeated rows");
 }
 
 #[test]

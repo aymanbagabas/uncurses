@@ -33,6 +33,7 @@ impl Canvas {
         if self.erase {
             self.erase_screen(out);
         }
+        self.scroll_moved_rows(out);
         for y in 0..self.height {
             let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
             if !span.is_clean() {
@@ -265,7 +266,7 @@ impl Canvas {
     }
 
     /// Change the terminal's pen.
-    fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
+    pub(super) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
         let (from, from_link) = self.pens.resolve(self.wire);
         let (to, to_link) = self.pens.resolve(pen);
         out.emit(StyleDiff {
