@@ -177,7 +177,7 @@ impl Canvas {
             clusters: Clusters::default(),
             policy: WidthPolicy::default(),
             profile: Profile::TrueColor,
-            optimizations: Optimizations::default(),
+            optimizations: Optimizations::default() | Optimizations::ONLCR,
             autowrap: true,
             cursor: Cursor::Unknown,
             wire: Pen::DEFAULT,
@@ -245,8 +245,15 @@ impl Canvas {
 
     /// Set the sequences the terminal supports beyond cursor addressing.
     ///
-    /// The canvas uses [`BCE`](Optimizations::BCE) to erase a colored
-    /// tail of a row and [`CHA`](Optimizations::CHA) to move within one.
+    /// The canvas uses [`BCE`](Optimizations::BCE) to erase a colored tail
+    /// of a row, [`ECH`](Optimizations::ECH) to erase blanks inside one,
+    /// [`CHA`](Optimizations::CHA) to move within one,
+    /// [`CSR`](Optimizations::CSR) and [`SU_SD`](Optimizations::SU_SD) to
+    /// scroll, and [`BS`](Optimizations::BS) to step back. The default is
+    /// [`Optimizations::default`] with [`ONLCR`](Optimizations::ONLCR), which
+    /// keeps line feeds for moves to the first column; in raw mode, where a
+    /// line feed keeps the column, leave `ONLCR` out so short moves down use
+    /// it.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
         self.optimizations = optimizations;
     }

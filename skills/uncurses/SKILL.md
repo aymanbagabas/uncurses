@@ -29,8 +29,8 @@ An installed copy of this skill can be separate from the uncurses checkout.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `uncurses::raw::Canvas` is a separate, faster renderer over planes of
   `Glyph` and `Pen` values. It renders into a `Vec<u8>` and touches no mode.
-  It owns the screen unless `set_owns_screen(false)`. Declare
-  `Optimizations::ONLCR` with `set_optimizations` outside raw mode.
+  It owns the screen unless `set_owns_screen(false)`; in raw mode, drop
+  `Optimizations::ONLCR` from `set_optimizations` for shorter moves.
 - `program.init()` enters raw mode and applies default session settings.
   Select queries on `uncurses::probe::Probe::new(program.env())`.
   `probe.query_capabilities(program.screen_mut(), true)?` writes requests and

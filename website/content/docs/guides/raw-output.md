@@ -103,10 +103,11 @@ you paint and erases or scrolls only rows it has drawn in full.
 
 Tell the canvas what the terminal can do:
 
-- `set_optimizations` lists the sequences it may use. Add
-  `Optimizations::ONLCR` when the terminal is not in raw mode, because the
-  terminal driver then turns a line feed into a carriage return and a line
-  feed. Add `Optimizations::BS` when backspace moves the cursor left.
+- `set_optimizations` lists the sequences it may use. The default includes
+  `Optimizations::ONLCR`, which assumes the terminal driver turns a line feed
+  into a carriage return and a line feed. In raw mode, leave it out so short
+  moves down can use a line feed. Add `Optimizations::BS` when backspace moves
+  the cursor left.
 - `set_color_profile` reduces colors for terminals with fewer of them.
 - `set_width_policy` measures text the way the terminal does.
 
