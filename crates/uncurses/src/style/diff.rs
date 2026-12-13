@@ -11,10 +11,9 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use super::sgr::{
-    RESET, SgrBuf, SgrSeq, push_bg_params, push_fg_params, push_sep, push_underline_color_params,
-};
+use super::sgr::{KNOWN, Params, RESET, SGR_LEN};
 use super::{AttrFlags, Style, UnderlineStyle};
+use crate::ansi::emit::{self, Emit, Sink, Writer};
 
 /// Append an OSC 8 transition from borrowed hyperlink values.
 ///
@@ -42,20 +41,112 @@ pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -
     }
 }
 
+/// The shortest SGR sequence this crate knows that changes the terminal from
+/// one style to another.
+///
+/// Attributes that SGR clears in pairs are handled together: clearing bold
+/// with `22` also clears faint, so a faint that survives is set again, and
+/// `25` does the same for the two blinks. Transitions to a style with no SGR
+/// state write the reset `CSI m`; transitions from one write the target's
+/// opener. Equal styles write nothing.
+///
+/// ```rust
+/// use uncurses::ansi::emit::to_vec;
+/// use uncurses::color::Color;
+/// use uncurses::style::{Style, StyleDiff};
+///
+/// let from = Style::default().bold().faint();
+/// let to = Style::default().faint().fg(Color::Red);
+/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[22;2;31m");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StyleDiff {
+    /// The style the terminal has.
+    pub from: Style,
+    /// The style it should have.
+    pub to: Style,
+}
+
+// SAFETY: one `Params` sequence; see `SGR_LEN` for the widest transition.
+unsafe impl Emit for StyleDiff {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        SGR_LEN
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let Self { from, to } = self;
+        if from == to {
+            return;
+        }
+        if to.is_sgr_empty() {
+            w.bytes(RESET);
+            return;
+        }
+        if from.is_sgr_empty() {
+            to.emit(w);
+            return;
+        }
+
+        const INTENSITY: u16 = AttrFlags::BOLD.bits() | AttrFlags::FAINT.bits();
+        const BLINK: u16 = AttrFlags::SLOW_BLINK.bits() | AttrFlags::RAPID_BLINK.bits();
+        let (from_attrs, to_attrs) = (from.attrs.bits() & KNOWN, to.attrs.bits() & KNOWN);
+        let removed = from_attrs & !to_attrs;
+        let mut added = to_attrs & !from_attrs;
+
+        let mut p = Params::open(w);
+        // `22` and `25` each clear a pair, so whatever half the target keeps
+        // is set again right after.
+        for (pair, clear) in [(INTENSITY, 22), (BLINK, 25)] {
+            if removed & pair != 0 {
+                p.code(clear);
+                p.set_attrs(to_attrs & pair);
+                added &= !pair;
+            }
+        }
+        p.clear_attrs(removed & !(INTENSITY | BLINK));
+        p.set_attrs(added);
+
+        if from.underline != to.underline {
+            match to.underline {
+                UnderlineStyle::None => p.code(24),
+                shape => p.underline(shape),
+            }
+        }
+        for (from, to, base) in [(from.fg, to.fg, 30), (from.bg, to.bg, 40)] {
+            if from != to {
+                match to {
+                    Some(color) => p.color(color, base),
+                    None => p.code(base + 9),
+                }
+            }
+        }
+        if from.underline_color != to.underline_color {
+            match to.underline_color {
+                Some(color) => p.underline_color(color),
+                None => p.code(59),
+            }
+        }
+        p.close();
+    }
+}
+
 /// Write a compact SGR sequence that transitions from `from` to `to`.
 ///
 /// Returns `Ok(true)` if any bytes were written and `Ok(false)` if the two
 /// styles have identical SGR state. The emitted bytes, when present, are one
 /// `CSI ... m` sequence. [`push_link_diff`] handles the separate OSC 8 delta.
-///
-/// The function returns I/O errors from `w` and does not panic.
 pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
-    let mut seq = SgrSeq::new();
-    fill_style_diff(&mut seq, from, to);
-    if seq.is_empty() {
+    let diff = StyleDiff {
+        from: *from,
+        to: *to,
+    };
+    let bytes = emit::to_vec(&diff);
+    if bytes.is_empty() {
         return Ok(false);
     }
-    seq.write_to(w)?;
+    w.write_all(&bytes)?;
     Ok(true)
 }
 
@@ -63,153 +154,14 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
 ///
 /// Appends the same bytes as [`write_style_diff`] and returns `true` if any
 /// bytes were appended.
+#[inline]
 pub(crate) fn push_style_diff(buf: &mut Vec<u8>, from: &Style, to: &Style) -> bool {
     let start = buf.len();
-    fill_style_diff(buf, from, to);
+    buf.emit(StyleDiff {
+        from: *from,
+        to: *to,
+    });
     buf.len() > start
-}
-
-/// Append the SGR transition from `from` to `to` to `buf`.
-///
-/// Appends nothing when the two styles have identical SGR state.
-#[inline]
-fn fill_style_diff<B: SgrBuf>(buf: &mut B, from: &Style, to: &Style) {
-    let start = buf.len();
-    if from == to {
-        return;
-    }
-
-    if to.is_sgr_empty() {
-        buf.extend_from_slice(RESET);
-        return;
-    }
-
-    if from.is_sgr_empty() {
-        super::sgr::fill_style(buf, to);
-        return;
-    }
-
-    // Compute which attrs need to be cleared. SGR 22 clears both bold and
-    // faint together; SGR 25 clears both blink kinds together. We coordinate
-    // those by re-emitting any attrs in `to` that 22/25 would also wipe.
-    let removed_attrs = from.attrs & !to.attrs;
-
-    buf.extend_from_slice(b"\x1b[");
-    let body_start = buf.len();
-
-    // If bold or faint is being removed, SGR 22 (normal intensity) turns off
-    // *both*. Re-emit whichever of bold/faint survives in `to`.
-    if removed_attrs.intersects(AttrFlags::BOLD | AttrFlags::FAINT) {
-        push_sep(buf, body_start);
-        buf.extend_from_slice(b"22");
-        if to.attrs.contains(AttrFlags::BOLD) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(b"1");
-        }
-        if to.attrs.contains(AttrFlags::FAINT) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(b"2");
-        }
-    }
-
-    // If slow or rapid blink is being removed, SGR 25 turns off both kinds.
-    if removed_attrs.intersects(AttrFlags::SLOW_BLINK | AttrFlags::RAPID_BLINK) {
-        push_sep(buf, body_start);
-        buf.extend_from_slice(b"25");
-        if to.attrs.contains(AttrFlags::SLOW_BLINK) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(b"5");
-        }
-        if to.attrs.contains(AttrFlags::RAPID_BLINK) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(b"6");
-        }
-    }
-
-    // Remove individually-removable attrs.
-    for (flag, code) in [
-        (AttrFlags::ITALIC, b"23" as &[u8]),
-        (AttrFlags::REVERSE, b"27"),
-        (AttrFlags::CONCEAL, b"28"),
-        (AttrFlags::STRIKETHROUGH, b"29"),
-    ] {
-        if removed_attrs.contains(flag) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(code);
-        }
-    }
-
-    // Add new attrs.
-    let added_attrs = to.attrs & !from.attrs;
-    let bold_faint_handled = removed_attrs.intersects(AttrFlags::BOLD | AttrFlags::FAINT);
-    let blink_handled = removed_attrs.intersects(AttrFlags::SLOW_BLINK | AttrFlags::RAPID_BLINK);
-    for (flag, code) in [
-        (AttrFlags::BOLD, b"1" as &[u8]),
-        (AttrFlags::FAINT, b"2"),
-        (AttrFlags::ITALIC, b"3"),
-        (AttrFlags::SLOW_BLINK, b"5"),
-        (AttrFlags::RAPID_BLINK, b"6"),
-        (AttrFlags::REVERSE, b"7"),
-        (AttrFlags::CONCEAL, b"8"),
-        (AttrFlags::STRIKETHROUGH, b"9"),
-    ] {
-        // bold/faint and blink-kind additions are only emitted by the
-        // SGR 22 / SGR 25 coordination block above when something was
-        // being removed. If nothing was removed, we still need to emit
-        // the additions explicitly.
-        if bold_faint_handled && matches!(flag, AttrFlags::BOLD | AttrFlags::FAINT) {
-            continue;
-        }
-        if blink_handled && matches!(flag, AttrFlags::SLOW_BLINK | AttrFlags::RAPID_BLINK) {
-            continue;
-        }
-        if added_attrs.contains(flag) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(code);
-        }
-    }
-
-    if from.underline != to.underline {
-        let token: &[u8] = match to.underline {
-            UnderlineStyle::None => b"24",
-            UnderlineStyle::Single => b"4",
-            UnderlineStyle::Double => b"4:2",
-            UnderlineStyle::Curly => b"4:3",
-            UnderlineStyle::Dotted => b"4:4",
-            UnderlineStyle::Dashed => b"4:5",
-        };
-        push_sep(buf, body_start);
-        buf.extend_from_slice(token);
-    }
-
-    if from.fg != to.fg {
-        push_sep(buf, body_start);
-        match to.fg {
-            Some(c) => push_fg_params(buf, c),
-            None => buf.extend_from_slice(b"39"),
-        }
-    }
-    if from.bg != to.bg {
-        push_sep(buf, body_start);
-        match to.bg {
-            Some(c) => push_bg_params(buf, c),
-            None => buf.extend_from_slice(b"49"),
-        }
-    }
-    if from.underline_color != to.underline_color {
-        push_sep(buf, body_start);
-        match to.underline_color {
-            Some(c) => push_underline_color_params(buf, c),
-            None => buf.extend_from_slice(b"59"),
-        }
-    }
-
-    if buf.len() == body_start {
-        buf.truncate(start);
-        return;
-    }
-
-    buf.push(b'm');
 }
 
 /// Convert a style to fit a color capability profile.
@@ -453,5 +405,81 @@ mod tests {
         let converted = convert_style(s, crate::color::Profile::Ascii);
         assert!(converted.attrs.contains(AttrFlags::BOLD));
         assert_eq!(converted.fg, None);
+    }
+
+    /// Reading a transition back with this crate's own SGR reader, starting
+    /// from its source, lands on its target. Random pairs cover every
+    /// attribute (including bits SGR cannot express), every underline shape,
+    /// every color kind, and the empty style at both ends.
+    #[test]
+    fn a_transition_read_back_from_its_source_yields_its_target() {
+        use crate::ansi::params::Params;
+        use crate::style::read_style;
+
+        fn next(state: &mut u64) -> u64 {
+            let mut x = *state;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *state = x;
+            x
+        }
+        fn color(state: &mut u64) -> Option<Color> {
+            match next(state) % 4 {
+                0 => None,
+                1 => Color::from_named((next(state) % 16) as u8),
+                2 => Some(Color::Indexed(next(state) as u8)),
+                _ => Some(Color::Rgb(
+                    next(state) as u8,
+                    next(state) as u8,
+                    next(state) as u8,
+                )),
+            }
+        }
+        fn style(state: &mut u64) -> Style {
+            if next(state).is_multiple_of(8) {
+                return Style::default();
+            }
+            let mut style = Style::new()
+                .attrs(AttrFlags::from_bits_retain((next(state) & 0x1FF) as u16))
+                .underline_style(match next(state) % 6 {
+                    0 => UnderlineStyle::None,
+                    1 => UnderlineStyle::Single,
+                    2 => UnderlineStyle::Double,
+                    3 => UnderlineStyle::Curly,
+                    4 => UnderlineStyle::Dotted,
+                    _ => UnderlineStyle::Dashed,
+                });
+            style.fg = color(state);
+            style.bg = color(state);
+            style.underline_color = color(state);
+            style
+        }
+        // SGR carries only the known attributes, and the reader takes the
+        // first sixteen palette indices as the named colors they are.
+        fn known(mut style: Style) -> Style {
+            style.attrs = AttrFlags::from_bits_retain(style.attrs.bits() & KNOWN);
+            for color in [&mut style.fg, &mut style.bg, &mut style.underline_color] {
+                if let Some(Color::Indexed(n)) = *color {
+                    *color = Color::from_named(n).or(*color);
+                }
+            }
+            style
+        }
+
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..100_000 {
+            let (from, to) = (style(&mut state), style(&mut state));
+            let bytes = emit::to_vec(&StyleDiff { from, to });
+            assert!(bytes.len() <= SGR_LEN, "{from:?} -> {to:?}");
+            let mut read = from;
+            if let Some(body) = bytes.strip_prefix(b"\x1b[") {
+                let body = body.strip_suffix(b"m").expect("one SGR sequence");
+                read_style(Params::from_raw(body), &mut read);
+            } else {
+                assert!(bytes.is_empty());
+            }
+            assert_eq!(known(read), known(to), "{from:?} -> {to:?}: {bytes:?}");
+        }
     }
 }
