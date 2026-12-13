@@ -6,6 +6,7 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, MouseButton};
+use uncurses::layout::Position;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -70,7 +71,7 @@ impl App {
                     dirty = true;
                 }
                 Event::MouseClick(m)
-                    if m.button == MouseButton::Left && hit(self.button_rect, m.x, m.y) =>
+                    if m.button == MouseButton::Left && hit(self.button_rect, m.position()) =>
                 {
                     self.count = self.count.saturating_add(1);
                     dirty = true;
@@ -122,11 +123,11 @@ fn button_bounds(screen: &Screen<Stdout>, count: u32) -> Option<(u16, u16, u16)>
     Some((x, y, inner_w))
 }
 
-fn hit(rect: Option<(u16, u16, u16)>, mx: u16, my: u16) -> bool {
+fn hit(rect: Option<(u16, u16, u16)>, at: Position) -> bool {
     let Some((x, y, w)) = rect else {
         return false;
     };
-    my == y && mx >= x && mx < x + w
+    at.y == y && at.x >= x && at.x < x + w
 }
 
 fn redraw(screen: &mut Screen<Stdout>, count: u32) {

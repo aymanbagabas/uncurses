@@ -368,14 +368,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         if paused && self.cursor_visible {
             Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
         }
-        self.write_frame_buffer()?;
-        if self.state.chosen.contains(&Mode::BACKARROW_KEY) {
-            self.source
-                .lock()
-                .unwrap()
-                .set_backspace_mode(self.state.backspace_mode);
-        }
-        Ok(())
+        self.write_frame_buffer()
     }
 
     /// Pause the session, then stop the process with `SIGTSTP`.
@@ -420,9 +413,6 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         sgr::push_sgr(&mut self.frame, &[]);
         Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
         let output = self.write_frame_buffer();
-        if output.is_ok() && self.state.chosen.contains(&Mode::BACKARROW_KEY) {
-            self.source.lock().unwrap().set_backspace_mode(false);
-        }
         let terminal = self.terminal.restore();
         if terminal.is_ok() {
             self.raw = false;
