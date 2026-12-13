@@ -21,7 +21,10 @@ backend recorded.
 ## Titles, clipboard, and progress
 
 Set a title for the terminal tab or window. A file viewer can show the
-open file. An empty title resets it:
+open file. An empty title resets it. The backend sends the title as it is.
+Remove control characters from text that comes from outside the app, such
+as a file name, because they can end the title and start a different
+terminal command:
 
 ```rust
 use std::io;
@@ -29,6 +32,7 @@ use std::io;
 use uncurses_ratatui::DefaultTerminal;
 
 fn show_file_name(terminal: &mut DefaultTerminal, name: &str) -> io::Result<()> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
     terminal.backend_mut().set_title(&format!("{name} - viewer"))
 }
 ```

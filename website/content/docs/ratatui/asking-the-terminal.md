@@ -172,8 +172,10 @@ Otherwise, Ratatui takes the earlier reply as its own. Ratatui's reply then
 arrives later as an ordinary event in your loop.
 
 To find the cursor position yourself, call Ratatui's
-`terminal.get_cursor_position()`. It waits for its own reply, so no reply
-stays unread:
+`terminal.get_cursor_position()`. It waits up to 100 ms and reads its own
+reply, so no request stays open in the usual case. A terminal that replies
+later sends a `CursorPosition` event to your loop, and the next cursor query
+can take that reply instead of its own:
 
 ```rust
 use std::io;

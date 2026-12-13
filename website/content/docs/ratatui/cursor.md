@@ -47,12 +47,14 @@ fn show_mode(terminal: &mut DefaultTerminal, inserting: bool) -> io::Result<()> 
         backend.set_cursor_style(CursorShape::Bar, true)?;
         backend.set_cursor_color(Color::rgb(255, 95, 135))
     } else {
-        // Give the terminal its default cursor back.
-        backend.reset_cursor_style()?;
+        backend.set_cursor_style(CursorShape::Block, false)?;
         backend.reset_cursor_color()
     }
 }
 ```
+
+Call `reset_cursor_style()` when the app exits to give the user their own
+cursor shape back. `restore()` also does this.
 
 `CursorShape` has `Block`, `Underline`, and `Bar` choices. The second
 argument to `set_cursor_style` selects blinking.
