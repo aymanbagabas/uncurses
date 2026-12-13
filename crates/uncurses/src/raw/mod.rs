@@ -29,6 +29,8 @@
 //! scrolled into place inside a scroll region when that costs fewer bytes
 //! than painting it again.
 
+#[cfg(uncurses_bench)]
+mod bench;
 mod canvas;
 mod clusters;
 mod glyph;
