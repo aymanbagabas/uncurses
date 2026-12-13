@@ -381,6 +381,17 @@ fn the_cursor_is_placed_from_where_rendering_left_it() {
 }
 
 #[test]
+fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
+    let mut h = Harness::new(20, 3);
+    h.canvas.put_str(2, 1, "kept", Pen::DEFAULT);
+    h.render();
+    h.vt.process(b"\x1b[2J");
+    h.canvas.assume_blank();
+    assert_eq!(h.render(), b"\x1b[2;3Hkept");
+    h.assert_shown("after clear");
+}
+
+#[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);
     assert_eq!(canvas.put_str(0, 0, "ab\u{4e2d}", Pen::DEFAULT), 3);
