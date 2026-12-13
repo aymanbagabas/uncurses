@@ -388,6 +388,16 @@ impl Canvas {
         if glyph.is_continuation() {
             return;
         }
+        // One column over one column: nothing wide to unhook.
+        if let Some(i) = self.index(x, y)
+            && glyph.width() == 1
+            && self.next.glyphs[i].width() == 1
+        {
+            self.next.glyphs[i] = glyph;
+            self.next.pens[i] = pen;
+            self.touch(y, usize::from(x), usize::from(x) + 1);
+            return;
+        }
         let w = glyph.width();
         self.fill(
             x,

@@ -334,6 +334,12 @@ impl Canvas {
 
     #[inline(always)]
     fn copy_shown(&mut self, from: usize, to: usize) {
+        if to == from + 1 {
+            // A lone cell is two moves, not two copy calls.
+            self.shown.glyphs[from] = self.next.glyphs[from];
+            self.shown.pens[from] = self.next.pens[from];
+            return;
+        }
         self.shown.glyphs[from..to].copy_from_slice(&self.next.glyphs[from..to]);
         self.shown.pens[from..to].copy_from_slice(&self.next.pens[from..to]);
     }
