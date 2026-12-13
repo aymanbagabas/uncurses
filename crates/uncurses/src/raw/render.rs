@@ -9,7 +9,7 @@ use super::{Glyph, Pen};
 use crate::ansi::cursor::{Cha, Cub, Cud, Cuf, Cup, Cuu};
 use crate::ansi::emit::{Emit, Sink, Writer, digits};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::{Ed, El};
+use crate::ansi::screen::{Ech, Ed, El};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
@@ -17,6 +17,10 @@ use crate::style::{Link, StyleDiff};
 
 /// Cells compared per step when skipping an unchanged stretch.
 const CHUNK: usize = 8;
+
+/// The shortest run of blanks erased with `ECH` rather than written: the
+/// erase and the move past it each take up to four bytes.
+const MIN_ERASE: usize = 9;
 
 /// The longest stretch of unchanged cells worth printing again to reach the
 /// next change, rather than moving past it. `CUF` costs at least three bytes
@@ -40,6 +44,7 @@ impl Canvas {
         }
         self.find_changed_rows();
         self.scroll_moved_rows(out);
+        self.erase_blank_bottom(out);
         for y in 0..self.height {
             let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
             if self.scratch.changed[usize::from(y)] {
@@ -77,6 +82,42 @@ impl Canvas {
             lo < hi && !self.next.same(&self.shown, y * w + lo..y * w + hi)
         }));
         self.scratch.changed = changed;
+    }
+
+    /// Erase the rows at the bottom that became blank with one `ED`, when
+    /// more than one of them changed, rather than an `EL` per row. A frame
+    /// cleared to blank costs a move and three bytes.
+    fn erase_blank_bottom(&mut self, out: &mut Vec<u8>) {
+        let w = usize::from(self.width);
+        let h = usize::from(self.height);
+        if w == 0 {
+            return;
+        }
+        let blank = |y: usize| {
+            let row = y * w..(y + 1) * w;
+            self.next
+                .glyph_words(row.clone())
+                .iter()
+                .all(|&g| g == u32::from(b' '))
+                && self.next.pen_words(row).iter().all(|&p| p == 0)
+        };
+        let mut top = h;
+        let mut changed = 0;
+        while top > 0 && blank(top - 1) {
+            top -= 1;
+            changed += usize::from(self.scratch.changed[top]);
+        }
+        if changed < 2 {
+            return;
+        }
+        self.move_to(out, 0, top as u16, false);
+        if self.wire != Pen::DEFAULT {
+            self.set_pen(out, Pen::DEFAULT);
+        }
+        out.emit(Ed::Below);
+        self.shown.glyphs[top * w..].fill(Glyph::SPACE);
+        self.shown.pens[top * w..].fill(Pen::DEFAULT);
+        self.scratch.changed[top..].fill(false);
     }
 
     fn erase_screen(&mut self, out: &mut Vec<u8>) {
@@ -149,9 +190,14 @@ impl Canvas {
     ) -> usize {
         let w = usize::from(self.width);
         loop {
-            // The first glyph may be unchanged itself: the owner of a
-            // changed continuation.
-            x = self.draw(out, row, x, y);
+            // A run can start at an unchanged glyph: the owner of a changed
+            // continuation. It is drawn on its own.
+            let i = row + x;
+            if self.next.glyphs[i] == self.shown.glyphs[i]
+                && self.next.pens[i] == self.shown.pens[i]
+            {
+                x = self.draw(out, row, x, y);
+            }
             loop {
                 if x >= hi {
                     return x;
@@ -190,6 +236,29 @@ impl Canvas {
             let pen = self.next.pens[i];
             let glyphs = &self.next.glyphs[i..row + end];
             let pens = &self.next.pens[i..row + end];
+            if glyphs[0] == Glyph::SPACE
+                && self.optimizations.contains(Optimizations::ECH)
+                && self.erasable(pen)
+            {
+                let blanks = glyphs
+                    .iter()
+                    .zip(pens)
+                    .take_while(|&(&g, &p)| g == Glyph::SPACE && p == pen)
+                    .count();
+                if blanks >= MIN_ERASE {
+                    // Erase in place; the next glyph moves past the blanks.
+                    if self.cursor != (Cursor::At { x: x as u16, y }) {
+                        self.move_to(out, x as u16, y, false);
+                    }
+                    if pen != self.wire {
+                        self.set_pen(out, pen);
+                    }
+                    out.emit(Ech::new(blanks as u16));
+                    self.copy_shown(i, i + blanks);
+                    x += blanks;
+                    continue;
+                }
+            }
             let ascii = glyphs
                 .iter()
                 .zip(pens)
@@ -292,8 +361,7 @@ impl Canvas {
         let glyphs = &self.next.glyphs[row..row + w];
         let pens = &self.next.pens[row..row + w];
         let pen = *pens.last()?;
-        let bce = self.optimizations.contains(Optimizations::BCE);
-        if !pen.erases_like_blank() || (!bce && pen.background_only() != Pen::DEFAULT) {
+        if !self.erasable(pen) {
             return None;
         }
         let blanks = glyphs
@@ -303,6 +371,16 @@ impl Canvas {
             .take_while(|&(&g, &p)| g == Glyph::SPACE && p == pen)
             .count();
         (blanks > 0).then(|| (w - blanks, pen))
+    }
+
+    /// Whether an erase leaves blanks that look painted with `pen`: the pen
+    /// shows nothing else on a blank, and without background color erase it
+    /// has no background either.
+    #[inline]
+    fn erasable(&self, pen: Pen) -> bool {
+        pen.erases_like_blank()
+            && (pen.background_only() == Pen::DEFAULT
+                || self.optimizations.contains(Optimizations::BCE))
     }
 
     /// Move the cursor to `(x, y)` with the cheapest sequence. With

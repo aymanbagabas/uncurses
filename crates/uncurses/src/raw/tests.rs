@@ -334,6 +334,45 @@ fn a_blank_tail_is_erased_instead_of_written() {
 }
 
 #[test]
+fn a_cleared_frame_is_one_erase() {
+    let mut h = Harness::new(80, 24);
+    for y in 0..24 {
+        h.canvas
+            .put_str(0, y, "content that fills part of every row", Pen::DEFAULT);
+    }
+    h.render();
+    h.canvas.clear();
+    assert_eq!(h.render(), b"\x1b[H\x1b[J");
+    h.assert_shown("cleared");
+}
+
+#[test]
+fn rows_that_went_blank_at_the_bottom_are_one_erase() {
+    let mut h = Harness::new(40, 10);
+    for y in 0..10 {
+        h.canvas.put_str(0, y, "some text", Pen::DEFAULT);
+    }
+    h.render();
+    for y in 4..10 {
+        h.canvas.fill(0, y, 40, Glyph::SPACE, Pen::DEFAULT);
+    }
+    assert_eq!(h.render(), b"\x1b[5H\x1b[J");
+    h.assert_shown("bottom blank");
+}
+
+#[test]
+fn a_long_blank_run_inside_a_row_is_erased_in_place() {
+    let mut h = Harness::new(60, 2);
+    let row: String = ('a'..='z').cycle().take(60).collect();
+    h.canvas.put_str(0, 0, &row, Pen::DEFAULT);
+    h.render();
+    h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
+    // From past the full row: a carriage return and a forward move.
+    assert_eq!(h.render(), b"\r\x1b[10C\x1b[30X");
+    h.assert_shown("interior blanks");
+}
+
+#[test]
 fn a_full_row_wraps_into_the_next_without_a_move() {
     let mut h = Harness::new(4, 2);
     h.render();
