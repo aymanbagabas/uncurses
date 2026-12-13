@@ -79,11 +79,27 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 
 Run `cargo run --example ratatui_async` to see the counter update.
 
-## Use one reader
+## Draw and read in one task
 
 The stream and `read_event`, `try_read_event`, and `poll_event` all use the
 same input source. Choose one reader for the lifetime of the loop. Do not
 read from the stream and a synchronous method at the same time.
+
+Poll the stream in the task that draws, as the example does. Do not move the
+stream to a separate task that forwards events over a channel. The backend
+also reads input for Ratatui:
+
+- Ratatui asks for the cursor position when it creates an inline terminal,
+  when an inline viewport resizes, and in `Terminal::clear`. A separate
+  reader can take that reply first. Ratatui then gets `(0, 0)` and puts the
+  viewport in the wrong place. See
+  [Ratatui asks too]({{< relref "asking-the-terminal.md#ratatui-asks-too" >}}).
+- During `pause()`, another program owns the terminal. A separate reader
+  that keeps running can take that program's input. See
+  [Pause, resume, and suspend]({{< relref "pause-and-suspend.md" >}}).
+
+When the drawing task also polls the stream, the stream is idle while
+Ratatui waits for a reply or while an editor runs.
 
 The `async` feature uses `futures-core`; it does not require Tokio. The
 example uses Tokio for its timer and `select!` macro.

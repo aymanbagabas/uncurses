@@ -73,6 +73,59 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 Keep the app code in its own function, like `run` above. Then the `?`
 operator can leave `run` early, and `main` still gets to call `restore`.
 
+## Three types work together
+
+The sample uses three types. Two of them are named `Terminal`:
+
+| Type | Job |
+| --- | --- |
+| `uncurses::terminal::Terminal` | Holds the input handle, the output handle, and the environment variables of one terminal device. |
+| `UncursesBackend` | Implements Ratatui's `Backend` trait. It writes cells, reads events, and records each terminal mode that it changes. |
+| `ratatui::Terminal` | Owns the backend. It keeps the frame buffers and the viewport, and it tells the backend what to draw. |
+
+`UncursesBackend::stdio()` builds the uncurses `Terminal` for you.
+`DefaultTerminal` is a short name for
+`ratatui::Terminal<UncursesBackend<Stdin, Stdout>>`, the Ratatui terminal
+that `stdio()` gives you.
+
+## Reach the backend through the Ratatui terminal
+
+`ratatui::Terminal::new(backend)` moves the backend into the Ratatui
+terminal. From then on, the Ratatui terminal owns it. Call
+`terminal.backend_mut()` to borrow the backend for input, modes, and
+terminal features:
+
+```rust
+use std::io;
+
+use uncurses::event::Event;
+use uncurses_ratatui::DefaultTerminal;
+
+fn wait_for_quit(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let backend = terminal.backend_mut();
+    backend.set_title("My app")?;
+    while !matches!(backend.read_event()?, Event::KeyPress(key) if key.matches("q")) {}
+
+    // The `backend` borrow ends above, so the terminal can draw again.
+    terminal.draw(|frame| frame.render_widget("Goodbye", frame.area()))?;
+    Ok(())
+}
+```
+
+`backend_mut()` returns a mutable borrow, so Rust lets you use either the
+backend or the Ratatui terminal at one time, not both. Finish with the
+backend before you call `terminal.draw`. Call `backend_mut()` again when you
+need the backend later.
+
+With crossterm, an app usually writes commands straight to standard output.
+Here, each change goes through the backend instead. Then the backend can
+record the change and undo it in `restore()`.
+
+A Ratatui terminal can also borrow the backend instead of owning it. Pass
+`&mut backend` to `ratatui::Terminal::new`. Then your code keeps the backend
+and can build a new Ratatui terminal around it later. See
+[Switch between inline and fullscreen]({{< relref "fullscreen-and-inline.md#switch-between-inline-and-fullscreen" >}}).
+
 ## What `init` does
 
 `init()` puts the terminal in *raw mode*. In raw mode, each key arrives at
@@ -111,8 +164,9 @@ important errors after `restore()` returns.
 process. This is the right choice for most apps.
 
 Use `UncursesBackend::open()` when standard input or output can be a pipe or
-a file. It opens the terminal device directly, so the user can still see and
-use your app:
+a file. It opens the controlling terminal device directly: `/dev/tty` on
+Unix, and `CONIN$` and `CONOUT$` on Windows. The user can still see and use
+your app:
 
 ```rust
 use std::io::{self, Read};
@@ -204,3 +258,7 @@ keys, so they do not need these options. See
 - [Fullscreen and inline]({{< relref "fullscreen-and-inline.md" >}}): choose
   where your app draws.
 - [Keys and events]({{< relref "events.md" >}}): build the main loop.
+- [Terminal features]({{< relref "terminal-features.md" >}}): use
+  `backend_mut()` to set titles, colors, and key protocols.
+- [Pause, resume, and suspend]({{< relref "pause-and-suspend.md" >}}): give
+  the terminal to another program and take it back.

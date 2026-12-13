@@ -4,8 +4,10 @@ weight: 8
 ---
 
 Terminals can report their colors, pixel size, current modes, and keyboard
-features. The `request_*` methods send and flush their requests. Replies
-arrive as events in the same loop as keys and mouse input.
+features. The `request_*` methods on the backend send and flush their
+requests. Replies arrive as events in the same loop as keys and mouse input.
+Call the methods through `terminal.backend_mut()`, as
+[Getting started]({{< relref "getting-started.md#reach-the-backend-through-the-ratatui-terminal" >}}) explains.
 
 ## Adapt to the terminal colors
 
@@ -49,19 +51,20 @@ If a terminal does not reply, the app still accepts input.
 
 Use the reply event that matches each request:
 
-| Request | Reply |
-| --- | --- |
-| `request_foreground_color()` | `ForegroundColor` |
-| `request_background_color()` | `BackgroundColor` |
-| `request_cursor_color()` | `CursorColor` |
-| `request_palette_color(index)` | `PaletteColor` |
-| `request_cell_pixel_size()` | `CellPixelSize` |
-| `request_window_pixel_size()` | `WindowPixelSize` |
-| `request_cursor_style()` | `SettingReport` |
-| `request_visibility()` | `Visibility` |
-| `request_color_scheme()` | `ColorScheme` |
-| `request_kitty_keyboard()` | `KittyKeyboardEnhancements` |
-| `request_modify_other_keys()` | `ModifyOtherKeys` |
+| Request | Reply | An app can use it to |
+| --- | --- | --- |
+| `request_foreground_color()` | `ForegroundColor` | Pick text colors with enough contrast. |
+| `request_background_color()` | `BackgroundColor` | Choose a light or dark theme. |
+| `request_cursor_color()` | `CursorColor` | Draw a custom cursor in the same color. |
+| `request_palette_color(index)` | `PaletteColor` | Match chart colors to the user's palette. |
+| `request_cell_pixel_size()` | `CellPixelSize` | Size an image to a number of cells. |
+| `request_window_pixel_size()` | `WindowPixelSize` | Convert pixel mouse positions to cells. |
+| `request_cursor_position()` | `CursorPosition` | Find where output starts. See [Ratatui asks too](#ratatui-asks-too). |
+| `request_cursor_style()` | `SettingReport` | Save the user's cursor shape before you change it. |
+| `request_visibility()` | `Visibility` | Stop animations while the window is hidden. |
+| `request_color_scheme()` | `ColorScheme` | Follow the system light or dark setting. |
+| `request_kitty_keyboard()` | `KittyKeyboardEnhancements` | Check which key details arrive. See [Check the key protocol](#check-the-key-protocol). |
+| `request_modify_other_keys()` | `ModifyOtherKeys` | Check the xterm key protocol. |
 
 Replies do not have request IDs. Read the reply before sending another
 request of the same kind. A timeout does not cancel a request, so a late
@@ -112,12 +115,76 @@ fn check_bracketed_paste(terminal: &mut DefaultTerminal) -> io::Result<Option<bo
 
 Use `is_available()` to check if your app can use the reported mode.
 
+## Check the key protocol
+
+`set_kitty_keyboard` asks for better key reports, but a terminal without the
+Kitty keyboard protocol ignores it. To find out what the terminal applied,
+call `request_kitty_keyboard()` after it. A terminal with the protocol
+replies with its active flags. A terminal without it does not reply.
+
+An app can show its `Ctrl+I` shortcut only when the terminal can tell it
+from `Tab`:
+
+```rust
+use uncurses::event::Event;
+use uncurses_ratatui::KittyKeyboardFlags;
+
+fn update_ctrl_i_support(event: &Event, ctrl_i_works: &mut bool) {
+    if let Event::KittyKeyboardEnhancements(flags) = event {
+        *ctrl_i_works = flags.contains(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES);
+    }
+}
+```
+
+Start with `ctrl_i_works` set to `false`, so a terminal that does not reply
+keeps the older behavior. See
+[Better keys]({{< relref "terminal-features.md#better-keys" >}}) to set the
+flags.
+
 ## Ratatui asks too
 
-Ratatui asks for cursor position when it creates an inline terminal and
-after some resizes. Read replies to your own cursor-position requests before
-the next `draw`. A cursor reply has no request ID, so an earlier unanswered
-request can be mistaken for Ratatui's reply.
+Ratatui asks the backend for the cursor position in three cases:
+
+- when you create a terminal with `Viewport::Inline`;
+- when an inline viewport changes size during `draw`;
+- in `Terminal::clear`, for every viewport.
+
+The backend sends a cursor request and reads input for up to 100 ms. It keeps
+other events in order for your app, then gives Ratatui the position. If no
+reply arrives, Ratatui gets `(0, 0)`.
+
+Cursor replies have no request ID. Most apps never request the cursor
+position, so they need no extra code. An app that sends its own
+`request_cursor_position()` must read that reply before Ratatui asks.
+Otherwise, Ratatui takes the earlier reply as its own. Ratatui's reply then
+arrives later as an ordinary event in your loop.
+
+To find the cursor position yourself, call Ratatui's
+`terminal.get_cursor_position()`. It waits for its own reply, so no reply
+stays unread:
+
+```rust
+use std::io;
+
+use ratatui::layout::Position;
+use uncurses_ratatui::DefaultTerminal;
+
+fn cursor_start(terminal: &mut DefaultTerminal) -> io::Result<Position> {
+    // Returns (0, 0) if the terminal does not reply within 100 ms.
+    terminal.get_cursor_position()
+}
+```
+
+The backend reads Ratatui's reply from the same input source as your loop.
+In an async app, poll the event stream in the task that draws. See
+[Draw and read in one task]({{< relref "async.md#draw-and-read-in-one-task" >}}).
 
 Run `cargo run --example ratatui_inline` to watch an inline app request
 the width and height of one cell in pixels.
+
+## Related pages
+
+- [Keys and events]({{< relref "events.md" >}}): build the loop that reads
+  replies.
+- [Terminal features]({{< relref "terminal-features.md" >}}): change the
+  settings that these requests report.

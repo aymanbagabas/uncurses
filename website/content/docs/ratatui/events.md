@@ -3,9 +3,11 @@ title: Keys and events
 weight: 3
 ---
 
-The backend sends keys, mouse input, paste, focus changes, and size changes
-through one `Event` type. Your app chooses when to read events and what each
-event means.
+The backend sends keys, mouse input, paste, focus changes, size changes, and
+terminal replies through one `Event` type. Your app chooses when to read
+events and what each event means. Read events with
+`terminal.backend_mut()`, as
+[Getting started]({{< relref "getting-started.md#reach-the-backend-through-the-ratatui-terminal" >}}) explains.
 
 ## Wait for a key
 
@@ -169,6 +171,12 @@ fn keep_non_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
 }
 ```
 
-See [Older key encodings]({{< relref "getting-started.md#older-key-encodings" >}})
-to set legacy key rules and [Async apps]({{< relref "async.md" >}}) to read
-events through a stream.
+## Related pages
+
+- [Mouse input]({{< relref "mouse.md" >}}): handle clicks, drags, and the wheel.
+- [Asking the terminal]({{< relref "asking-the-terminal.md" >}}): read reply
+  events in the same loop.
+- [Older key encodings]({{< relref "getting-started.md#older-key-encodings" >}})
+  and [better keys]({{< relref "terminal-features.md#better-keys" >}}): choose
+  how keys decode.
+- [Async apps]({{< relref "async.md" >}}): read events through a stream.

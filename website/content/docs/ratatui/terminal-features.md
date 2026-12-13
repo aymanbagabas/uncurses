@@ -3,41 +3,50 @@ title: Terminal features
 weight: 7
 ---
 
-The backend gives your app direct access to terminal features such as window
-titles, clipboard data, colors, and enhanced key reports. Turn on only the
+Ratatui draws widgets. The backend also controls the terminal around them:
+the window title, the clipboard, colors, and key reports. Call these methods
+through `terminal.backend_mut()`, as
+[Getting started]({{< relref "getting-started.md#reach-the-backend-through-the-ratatui-terminal" >}}) explains. Turn on only the
 features that your app uses. `restore()` resets every mode and setting the
 backend recorded.
 
+| Your app wants to | Section |
+| --- | --- |
+| Name its window, copy text, or show progress in the tab | [Titles, clipboard, and progress](#titles-clipboard-and-progress) |
+| Use a color theme across the whole terminal | [Colors](#colors) |
+| React to focus, theme, or size changes | [Window and focus reports](#window-and-focus-reports) |
+| Tell `Tab` from `Ctrl+I`, or see key releases | [Better keys](#better-keys) |
+| Remove flicker from large redraws | [Synchronized output](#synchronized-output) |
+
 ## Titles, clipboard, and progress
 
-Set a title for the terminal tab or window. An empty title resets it:
+Set a title for the terminal tab or window. A file viewer can show the
+open file. An empty title resets it:
 
 ```rust
 use std::io;
 
 use uncurses_ratatui::DefaultTerminal;
 
-fn set_titles(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let backend = terminal.backend_mut();
-    backend.set_title("Build monitor")?;
-    backend.set_window_title("Build monitor")?;
-    backend.set_icon_title("Build")?;
-    backend.set_title("")?;
-    Ok(())
+fn show_file_name(terminal: &mut DefaultTerminal, name: &str) -> io::Result<()> {
+    terminal.backend_mut().set_title(&format!("{name} - viewer"))
 }
 ```
 
-Copy bytes to the system clipboard or the primary selection:
+`set_window_title` and `set_icon_title` set only one of the two titles.
+
+Copy the user's selection to the system clipboard. Some systems, such as
+X11, also have a primary selection for middle-click paste:
 
 ```rust
 use std::io;
 
 use uncurses_ratatui::DefaultTerminal;
 
-fn copy_text(terminal: &mut DefaultTerminal) -> io::Result<()> {
+fn copy_selection(terminal: &mut DefaultTerminal, selection: &str) -> io::Result<()> {
     let backend = terminal.backend_mut();
-    backend.set_system_clipboard(b"copied text")?;
-    backend.set_primary_clipboard(b"selected text")
+    backend.set_system_clipboard(selection.as_bytes())?;
+    backend.set_primary_clipboard(selection.as_bytes())
 }
 ```
 
@@ -46,7 +55,9 @@ read clipboard data, call `request_system_clipboard()` or
 `request_primary_clipboard()`, then handle `ClipboardStart`,
 `ClipboardChunk`, and `ClipboardEnd` events.
 
-Show progress in terminal chrome when the terminal supports it:
+Show the progress of long work in the terminal tab or taskbar, when the
+terminal supports it. Ring the bell when the work is done, so a user in
+another tab knows:
 
 ```rust
 use std::io;
@@ -54,18 +65,23 @@ use std::io;
 use uncurses_ratatui::DefaultTerminal;
 use uncurses_ratatui::ProgressState;
 
-fn show_progress(terminal: &mut DefaultTerminal) -> io::Result<()> {
+fn show_progress(terminal: &mut DefaultTerminal, percent: u8) -> io::Result<()> {
     let backend = terminal.backend_mut();
-    backend.set_progress_state(ProgressState::Normal(45))?;
-    backend.beep()?;
-    backend.reset_progress_state()
+    if percent < 100 {
+        backend.set_progress_state(ProgressState::Normal(percent))
+    } else {
+        backend.reset_progress_state()?;
+        backend.beep()
+    }
 }
 ```
 
 ## Colors
 
-Use `Color::rgb` to set the default foreground, background, or cursor color.
-Use `set_palette_color` to change one indexed color:
+A theme can change the terminal's own colors, so the area outside your
+widgets and the colors of child programs match it. Use `Color::rgb` to set
+the default foreground, background, or cursor color. Use `set_palette_color`
+to change one indexed color:
 
 ```rust
 use std::io;
@@ -73,21 +89,17 @@ use std::io;
 use uncurses_ratatui::DefaultTerminal;
 use uncurses::color::Color;
 
-fn set_colors(terminal: &mut DefaultTerminal) -> io::Result<()> {
+fn apply_night_theme(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let backend = terminal.backend_mut();
     backend.set_foreground_color(Color::rgb(230, 230, 230))?;
     backend.set_background_color(Color::rgb(24, 28, 38))?;
     backend.set_cursor_color(Color::rgb(255, 190, 80))?;
-    backend.set_palette_color(4, Color::rgb(90, 150, 255))?;
-
-    backend.reset_foreground_color()?;
-    backend.reset_background_color()?;
-    backend.reset_cursor_color()?;
-    backend.reset_palette_colors()
+    backend.set_palette_color(4, Color::rgb(90, 150, 255))
 }
 ```
 
-The terminal can choose whether to apply a color change. Use
+Each setter has a matching `reset_...` method, and `restore()` resets all of
+them. The terminal can choose whether to apply a color change. Use
 [Asking the terminal]({{< relref "asking-the-terminal.md" >}}) to query
 the colors it reports.
 
@@ -150,54 +162,47 @@ fn set_modify_other_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
 ```
 
 The protocols improve key details in different ways. Choose one based on
-the terminals your app supports.
+the terminals your app supports. To check the active protocol, see
+[Check the key protocol]({{< relref "asking-the-terminal.md#check-the-key-protocol" >}}).
+[Keys and events]({{< relref "events.md#match-key-combinations" >}}) shows
+how to match the keys that arrive.
 
-## Backspace mode
+## Synchronized output
 
-Some terminals use different bytes for Backspace and Delete. Use
-`set_backspace_mode` to select the terminal's backspace behavior:
+A large redraw, such as a scrolled list, changes many cells. Some terminals
+show these changes part by part, so the user sees a flicker or a half-drawn
+frame. With synchronized output, a supported terminal shows each update
+together.
+
+Ask the terminal for support during setup. When the reply arrives in your
+event loop, turn the feature on:
 
 ```rust
 use std::io;
 
-use uncurses_ratatui::DefaultTerminal;
-
-fn set_backspace_mode(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    terminal.backend_mut().set_backspace_mode(true)
-}
-```
-
-The backend remembers the selected setting and resets it when you call
-`restore()`.
-
-## Synchronized output
-
-Request support once after setup. Pass each event from your event loop to this
-handler:
-
-```rust
-use uncurses::ansi::mode::Mode;
+use uncurses::ansi::mode::{Mode, ModeSetting};
 use uncurses::event::Event;
 use uncurses_ratatui::DefaultTerminal;
 
-fn handle_sync_report(terminal: &mut DefaultTerminal, event: Event) -> Option<Event> {
-    match event {
-        Event::ModeReport {
-            mode: Mode::SYNCHRONIZED_OUTPUT,
-            setting,
-        } => {
-            terminal.backend_mut().set_synchronized_output(setting.is_available());
-            None
+fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
+    terminal.backend_mut().request_mode(Mode::SYNCHRONIZED_OUTPUT)?;
+    loop {
+        terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
+        match terminal.backend_mut().read_event()? {
+            Event::ModeReport {
+                mode: Mode::SYNCHRONIZED_OUTPUT,
+                setting: ModeSetting::Set | ModeSetting::Reset,
+            } => terminal.backend_mut().set_synchronized_output(true),
+            Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            _ => {}
         }
-        event => Some(event),
     }
 }
 ```
 
-Send the request with `request_mode(Mode::SYNCHRONIZED_OUTPUT)`. Keep returned
-events in your app's normal event handling. Synchronized output is off by
-default. A supported terminal displays cell changes together. Otherwise, the
-backend hides and restores a visible cursor around each update.
+Terminals without support do not reply, or reply with a setting that the
+example ignores. The feature stays off, and the backend hides a visible cursor
+during each update instead. Either way, the app draws without a wait.
 
 ## Keep cleanup simple
 
