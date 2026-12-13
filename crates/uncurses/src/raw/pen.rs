@@ -295,7 +295,16 @@ pub(crate) struct Entry {
 impl PenTable {
     /// The pen for `style` and `link`, adding a table entry when it needs one.
     pub fn pen(&mut self, style: &Style, link: Option<&Arc<Link>>) -> Pen {
-        let link = link.filter(|link| !link.url.is_empty());
+        // A control character in a link would end OSC 8 early and send the
+        // rest to the terminal as its own sequence.
+        let link = link.filter(|link| {
+            !link.url.is_empty()
+                && !link
+                    .url
+                    .chars()
+                    .chain(link.params.chars())
+                    .any(char::is_control)
+        });
         if link.is_none()
             && let Some(pen) = Pen::inline(style)
         {

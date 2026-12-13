@@ -616,6 +616,21 @@ fn compacting_keeps_live_pens_and_retires_the_rest() {
     assert!(h.canvas.pen_style(other).1.is_none());
 }
 
+/// Controls never reach the terminal through a glyph or a link: a terminal
+/// would act on them.
+#[test]
+fn controls_are_refused_in_glyphs_and_links() {
+    let mut canvas = Canvas::new(10, 1);
+    assert_eq!(canvas.glyph_of_width("a\x1b]52;c;cHduZWQ=\x07", 1), None);
+    assert_eq!(canvas.glyph("e\u{9b}"), None);
+    assert_eq!(Glyph::scalar('\u{85}', 1), None);
+    let pen = canvas.linked_pen(
+        &Style::new(),
+        &link("https://x.example/\x1b\\\x1b]0;owned\x07"),
+    );
+    assert_eq!(pen, Pen::DEFAULT);
+}
+
 #[test]
 fn a_cluster_that_does_not_fit_leaves_blanks() {
     let mut canvas = Canvas::new(3, 1);

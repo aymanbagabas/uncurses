@@ -301,6 +301,10 @@ impl Canvas {
     }
 
     /// The pen that draws `style` and links to `link`.
+    ///
+    /// A link with an empty URL, or with a control character in its URL or
+    /// parameters, is left out: the control would end the OSC 8 sequence
+    /// and reach the terminal as one of its own.
     pub fn linked_pen(&mut self, style: &Style, link: &Arc<Link>) -> Pen {
         self.pens.pen(style, Some(link))
     }
@@ -312,8 +316,8 @@ impl Canvas {
 
     /// The glyph for one grapheme cluster, measured with the width policy.
     ///
-    /// Returns `None` for a cluster that takes no columns, such as a control
-    /// or a lone combining mark.
+    /// Returns `None` for a cluster that takes no columns, such as a lone
+    /// combining mark, and for one that holds a control character.
     pub fn glyph(&mut self, cluster: &str) -> Option<Glyph> {
         let width = self
             .policy
@@ -323,11 +327,14 @@ impl Canvas {
     }
 
     /// The glyph for one grapheme cluster that takes `width` columns, as
-    /// measured elsewhere, such as by a layout engine that placed it.
+    /// measured elsewhere, such as by a layout engine that placed it. A width
+    /// above [`Glyph::MAX_WIDTH`] is held as that width.
     ///
-    /// Returns `None` for a width of zero or an empty cluster.
+    /// Returns `None` for a width of zero, an empty cluster, and a cluster
+    /// that holds a control character, which a terminal would act on rather
+    /// than draw.
     pub fn glyph_of_width(&mut self, cluster: &str, width: u8) -> Option<Glyph> {
-        if width == 0 {
+        if width == 0 || cluster.chars().any(char::is_control) {
             return None;
         }
         let mut chars = cluster.chars();

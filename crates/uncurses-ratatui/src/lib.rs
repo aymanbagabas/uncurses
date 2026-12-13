@@ -857,8 +857,12 @@ fn paint_cells<'a, I: Input + Copy, O: Output>(
         // Ratatui measured the cell when it laid it out; keep its width so
         // the canvas places what follows where Ratatui did.
         let width = u8::try_from(cell.cell_width()).unwrap_or(u8::MAX);
-        let Some(glyph) = canvas.glyph_of_width(cell.symbol(), width) else {
-            continue;
+        let glyph = match canvas.glyph_of_width(cell.symbol(), width) {
+            Some(glyph) => glyph,
+            // A symbol holding a control draws as a blank, never as the
+            // control.
+            None if cell.symbol().chars().any(char::is_control) => Glyph::SPACE,
+            None => continue,
         };
         // Ratatui models the columns a wide glyph leaves behind when it is
         // overwritten as default blanks and does not send them again, where
@@ -1802,6 +1806,27 @@ mod pty_tests {
                 );
             }
         }
+    }
+
+    /// Ratatui does not sanitize symbols; the canvas draws a control as a
+    /// blank rather than sending it.
+    #[test]
+    fn a_canvas_never_sends_a_control_from_a_symbol() {
+        let Some((mut terminal, out, _)) = canvas_terminal(20, 2) else {
+            return;
+        };
+        out.take();
+        terminal
+            .draw(|f| {
+                f.buffer_mut()[(0, 0)].set_symbol("a\x1b]52;c;cHduZWQ=\x07");
+            })
+            .unwrap();
+        let bytes = out.take();
+        assert!(
+            !bytes.windows(2).any(|w| w == b"\x1b]"),
+            "{:?}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     #[test]

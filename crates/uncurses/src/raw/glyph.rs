@@ -64,8 +64,8 @@ impl Glyph {
 
     /// One scalar that takes `width` columns, 1 or 2.
     ///
-    /// Returns `None` for a width outside that range and for an ASCII
-    /// control. Measure the width with the same policy the terminal uses,
+    /// Returns `None` for a width outside that range and for a control
+    /// character. Measure the width with the same policy the terminal uses,
     /// such as [`WidthMode::grapheme_width`](crate::text::WidthMode::grapheme_width).
     #[inline]
     pub const fn scalar(c: char, width: u8) -> Option<Self> {
@@ -77,6 +77,10 @@ impl Glyph {
                 Some(g) if width == 1 => Some(g),
                 _ => None,
             };
+        }
+        // C1 controls act like their escaped forms on many terminals.
+        if matches!(c as u32, 0x80..=0x9F) {
+            return None;
         }
         let mut bytes = [0; 4];
         c.encode_utf8(&mut bytes);
@@ -222,6 +226,7 @@ mod tests {
         assert_eq!(Glyph::ascii(0x7F), None);
         assert_eq!(Glyph::ascii(0x80), None);
         assert_eq!(Glyph::scalar('\t', 1), None);
+        assert_eq!(Glyph::scalar('\u{9b}', 1), None);
         assert_eq!(Glyph::scalar('a', 2), None);
         assert_eq!(Glyph::scalar('\u{4e2d}', 0), None);
         assert_eq!(Glyph::scalar('\u{4e2d}', 3), None);
@@ -231,7 +236,7 @@ mod tests {
     fn every_scalar_round_trips_with_either_width() {
         for c in (0..=0x10FFFFu32)
             .filter_map(char::from_u32)
-            .filter(|c| !c.is_ascii())
+            .filter(|c| !c.is_ascii() && !c.is_control())
         {
             for width in [1, 2] {
                 let glyph = Glyph::scalar(c, width).unwrap();
