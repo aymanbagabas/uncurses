@@ -63,7 +63,9 @@ fn main() -> io::Result<()> {
 }
 ```
 
-Run `cargo run --example ratatui_minimal` in the repository to see a complete
+[Getting started]({{< relref "getting-started.md#three-types-work-together" >}})
+explains each type in this program. Run `cargo run --example ratatui_minimal`
+in the repository to see a complete
 program, or browse the other `ratatui_*`
 [examples](https://github.com/aymanbagabas/uncurses/tree/main/examples/examples).
 

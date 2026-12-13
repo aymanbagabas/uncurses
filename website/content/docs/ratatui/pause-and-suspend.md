@@ -21,18 +21,24 @@ use uncurses_ratatui::DefaultTerminal;
 fn edit(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.backend_mut().pause()?;
     let editor = Command::new("vi").status();
-    let resume = terminal.backend_mut().resume();
-
-    // Resume even if the editor could not start.
-    editor?;
-    resume?;
+    terminal.backend_mut().resume()?;
     terminal.clear()?;
+    // Check the editor result last, so a failed launch still resumes the app.
+    editor?;
     Ok(())
 }
 ```
 
+The `?` on `editor` comes after `resume()` and `clear()`. If `vi` cannot
+start, the app still takes the terminal back and draws its screen, then
+returns the launch error.
+
 The terminal may contain text from the editor when `resume()` returns.
 `clear()` asks Ratatui to paint a new full frame.
+
+Stop reading events before `pause()`. In an async app, poll the event stream
+in the task that draws, so nothing reads the editor's input. See
+[Draw and read in one task]({{< relref "async.md#draw-and-read-in-one-task" >}}).
 
 ## Suspend on Unix
 
@@ -63,3 +69,5 @@ forgets them. The backend also restores the terminal when it is dropped,
 unless the app has paused it.
 
 The `ratatui_modes` example shows pause, resume, and suspend in one app.
+See [Getting started]({{< relref "getting-started.md#if-something-goes-wrong" >}})
+for how the backend cleans up when the app exits early.

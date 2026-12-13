@@ -5,7 +5,8 @@ weight: 2
 
 A terminal app can take over the whole window, or it can draw a few lines
 below the shell prompt and leave the rest of the terminal alone. The backend
-supports both styles, and an app can switch between screens while it runs.
+supports both styles. An app can also
+[switch between them](#switch-between-inline-and-fullscreen) while it runs.
 
 ## Fullscreen apps
 
@@ -48,84 +49,6 @@ fn main() -> io::Result<()> {
 Ratatui fills the whole window and follows the window size when the user
 resizes it.
 
-## Switch between inline and fullscreen
-
-A picker can start below the shell prompt, then expand to fill the window.
-Press `a` in this example to switch between a three-line panel and fullscreen.
-Press `q` to quit from either view.
-
-The switch happens while the app runs. The inline view uses the main screen,
-and the fullscreen view uses the alt screen.
-
-```rust
-use std::io;
-
-use ratatui::widgets::{Block, Paragraph};
-use ratatui::{Terminal, TerminalOptions, Viewport};
-use uncurses::event::Event;
-use uncurses::terminal::{Stdin, Stdout};
-use uncurses_ratatui::UncursesBackend;
-
-fn main() -> io::Result<()> {
-    let mut backend = UncursesBackend::stdio()?;
-    backend.init()?;
-    let result = run(&mut backend);
-    backend.restore().and(result)
-}
-
-fn run(backend: &mut UncursesBackend<Stdin, Stdout>) -> io::Result<()> {
-    let mut fullscreen = false;
-    loop {
-        // A Ratatui terminal keeps its viewport, so each view gets a new one.
-        let (name, viewport) = match fullscreen {
-            true => ("Fullscreen", Viewport::Fullscreen),
-            false => ("Inline", Viewport::Inline(3)),
-        };
-        let mut terminal = Terminal::with_options(&mut *backend, TerminalOptions { viewport })?;
-        loop {
-            terminal.draw(|frame| {
-                let area = frame.area();
-                let title = format!("{name} ({}x{})", area.width, area.height);
-                let text = Paragraph::new("Press 'a' to switch views, 'q' to quit");
-                frame.render_widget(text.block(Block::bordered().title(title)), area);
-            })?;
-            let Event::KeyPress(key) = terminal.backend_mut().read_event()? else {
-                continue;
-            };
-            if key.matches("q") {
-                return Ok(());
-            }
-            if key.matches("a") && !key.repeat {
-                break;
-            }
-        }
-        if fullscreen {
-            terminal.backend_mut().leave_alt_screen()?;
-        } else {
-            // Remove the inline panel before the main screen returns later.
-            let origin = terminal.get_frame().area().as_position();
-            terminal.clear()?;
-            terminal.set_cursor_position(origin)?;
-            terminal.backend_mut().enter_alt_screen()?;
-        }
-        fullscreen = !fullscreen;
-    }
-}
-```
-
-A Ratatui `Terminal` keeps the viewport that you give it at creation, and you
-cannot change that viewport later. To switch views, the example creates a new
-`Terminal` that borrows the same backend. The backend stays active, so raw
-mode, terminal modes, and unread input continue across the switch. Keep
-application data outside the loop so it also continues.
-
-Before each expansion, the example clears the inline panel and returns the
-cursor to its start. `leave_alt_screen()` returns to that position on the
-main screen. The new inline panel starts there, with the shell history above
-it. `restore()` gives the terminal back to the shell when the app exits.
-
-Run the complete example with `cargo run -p examples --example ratatui_alt_screen`.
-
 ## Inline apps
 
 An inline app draws in a small area, called the *viewport*, below the shell
@@ -139,7 +62,8 @@ of lines to use:
 use std::io;
 use std::time::Duration;
 
-use ratatui::widgets::{Gauge, Paragraph, Widget};
+use ratatui::text::Line;
+use ratatui::widgets::{Gauge, Widget};
 use ratatui::{TerminalOptions, Viewport};
 use uncurses_ratatui::UncursesBackend;
 
@@ -157,7 +81,7 @@ fn main() -> io::Result<()> {
         for step in 1..=10u16 {
             // Print a line above the viewport. It stays in the scrollback.
             terminal.insert_before(1, |buffer| {
-                Paragraph::new(format!("downloaded part {step}")).render(buffer.area, buffer);
+                Line::from(format!("downloaded part {step}")).render(buffer.area, buffer);
             })?;
             terminal.draw(|frame| {
                 frame.render_widget(Gauge::default().percent(step * 10), frame.area());
@@ -225,3 +149,92 @@ fn main() -> io::Result<()> {
 
 To learn more about how inline drawing works, read the core
 [inline rendering guide]({{< relref "../guides/inline-rendering.md" >}}).
+
+## Switch between inline and fullscreen
+
+Most apps choose one view. Some apps change views while they run. For
+example, a picker can start below the shell prompt, then expand to fill the
+window. Press `a` in this example to switch between a three-line panel and
+fullscreen. Press `q` to quit from either view.
+
+The inline view uses the main screen, and the fullscreen view uses the alt
+screen:
+
+```rust
+use std::io;
+
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
+use uncurses::event::Event;
+use uncurses::terminal::{Stdin, Stdout};
+use uncurses_ratatui::UncursesBackend;
+
+type Backend = UncursesBackend<Stdin, Stdout>;
+
+fn main() -> io::Result<()> {
+    let mut backend = UncursesBackend::stdio()?;
+    backend.init()?;
+    let result = run(&mut backend);
+    backend.restore().and(result)
+}
+
+fn run(backend: &mut Backend) -> io::Result<()> {
+    let mut fullscreen = false;
+    loop {
+        let (name, viewport) = match fullscreen {
+            true => ("Fullscreen", Viewport::Fullscreen),
+            false => ("Inline", Viewport::Inline(3)),
+        };
+        // This Ratatui terminal borrows the backend until the view ends.
+        let mut terminal = Terminal::with_options(&mut *backend, TerminalOptions { viewport })?;
+        if !show_view(&mut terminal, name)? {
+            return Ok(());
+        }
+        if fullscreen {
+            terminal.backend_mut().leave_alt_screen()?;
+        } else {
+            // Remove the inline panel before the main screen returns later.
+            let origin = terminal.get_frame().area().as_position();
+            terminal.clear()?;
+            terminal.set_cursor_position(origin)?;
+            terminal.backend_mut().enter_alt_screen()?;
+        }
+        fullscreen = !fullscreen;
+    }
+}
+
+/// Draw one view until the user presses `a` (returns `true`) or `q`.
+fn show_view(terminal: &mut Terminal<&mut Backend>, name: &str) -> io::Result<bool> {
+    loop {
+        terminal.draw(|frame| draw(frame, name))?;
+        if let Event::KeyPress(key) = terminal.backend_mut().read_event()? {
+            if key.matches("q") {
+                return Ok(false);
+            }
+            if key.matches("a") && !key.repeat {
+                return Ok(true);
+            }
+        }
+    }
+}
+
+fn draw(frame: &mut Frame, name: &str) {
+    let area = frame.area();
+    let title = format!("{name} ({}x{})", area.width, area.height);
+    let text = Paragraph::new("Press 'a' to switch views, 'q' to quit");
+    frame.render_widget(text.block(Block::bordered().title(title)), area);
+}
+```
+
+A Ratatui `Terminal` keeps the viewport that you give it at creation, and you
+cannot change that viewport later. To switch views, `run` creates a new
+`Terminal` that borrows the same backend. The backend stays active, so raw
+mode, terminal modes, and unread input continue across the switch. Keep
+application data outside the loop so it also continues.
+
+Before each expansion, the example clears the inline panel and returns the
+cursor to its start. `leave_alt_screen()` returns to that position on the
+main screen. The new inline panel starts there, with the shell history above
+it. `restore()` gives the terminal back to the shell when the app exits.
+
+Run the complete example with `cargo run -p examples --example ratatui_alt_screen`.
