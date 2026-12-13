@@ -640,6 +640,19 @@ fn controls_are_refused_in_glyphs_and_links() {
     assert_eq!(pen, Pen::DEFAULT);
 }
 
+/// A profile change repaints what the old profile drew.
+#[test]
+fn a_profile_change_repaints_shown_cells() {
+    let mut h = Harness::new(4, 1);
+    let pen = h.canvas.pen(&Style::new().fg(Color::Rgb(250, 10, 10)));
+    h.canvas.put_str(0, 0, "abcd", pen);
+    h.render();
+    h.profile = Profile::Ansi256;
+    h.canvas.set_color_profile(h.profile);
+    assert!(String::from_utf8_lossy(h.render()).contains("38;5;"));
+    h.assert_shown("reduced");
+}
+
 /// Rows that repeat every four, moved up one: the shortest distance gets
 /// the votes, and one row is repainted.
 #[test]

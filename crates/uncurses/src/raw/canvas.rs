@@ -206,10 +206,14 @@ impl Canvas {
         self.policy = policy;
     }
 
-    /// Set the color profile colors are reduced to on output.
+    /// Set the color profile colors are reduced to on output. A change
+    /// repaints what the old profile drew.
     pub fn set_color_profile(&mut self, profile: Profile) {
-        self.profile = profile;
-        self.reduced.clear();
+        if profile != self.profile {
+            self.profile = profile;
+            self.reduced.clear();
+            self.forget_shown();
+        }
     }
 
     /// Set whether the terminal's pen carries over from one render to the
