@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use super::sgr::{KNOWN, Params, RESET, SGR_LEN};
 use super::{AttrFlags, Style, UnderlineStyle};
-use crate::ansi::emit::{self, Emit, Sink, Writer};
+use crate::ansi::emit::{self, Emit, SLACK, Sink, Writer};
+use crate::ansi::seq::SmallSeq;
 
 /// Append an OSC 8 transition from borrowed hyperlink values.
 ///
@@ -46,18 +47,26 @@ pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -
 ///
 /// Attributes that SGR clears in pairs are handled together: clearing bold
 /// with `22` also clears faint, so a faint that survives is set again, and
-/// `25` does the same for the two blinks. Transitions to a style with no SGR
-/// state write the reset `CSI m`; transitions from one write the target's
-/// opener. Equal styles write nothing.
+/// `25` does the same for the two blinks. When resetting with `0` and setting
+/// the whole target is shorter than the change, that is written instead.
+/// Transitions to a style with no SGR state write the reset `CSI m`;
+/// transitions from one write the target's opener. Equal styles write
+/// nothing.
 ///
 /// ```rust
 /// use uncurses::ansi::emit::to_vec;
 /// use uncurses::color::Color;
 /// use uncurses::style::{Style, StyleDiff};
 ///
-/// let from = Style::default().bold().faint();
+/// // Clearing bold also clears faint, which is set again.
+/// let from = Style::default().bold().faint().fg(Color::Red);
 /// let to = Style::default().faint().fg(Color::Red);
-/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[22;2;31m");
+/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[22;2m");
+///
+/// // Starting over is shorter than clearing three colors.
+/// let from = Style::default().italic().fg(Color::Red).bg(Color::Blue).underline_color(Color::Green);
+/// let to = Style::default().italic();
+/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[0;3m");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StyleDiff {
@@ -95,6 +104,7 @@ unsafe impl Emit for StyleDiff {
         let removed = from_attrs & !to_attrs;
         let mut added = to_attrs & !from_attrs;
 
+        let start = w.written();
         let mut p = Params::open(w);
         // `22` and `25` each clear a pair, so whatever half the target keeps
         // is set again right after.
@@ -129,6 +139,26 @@ unsafe impl Emit for StyleDiff {
             }
         }
         p.close();
+
+        // When most of the source goes away, resetting and setting the whole
+        // target can be shorter. A delta that clears nothing sets a subset of
+        // the target's parameters, so only a clearing delta can lose, and
+        // the shortest reset, `CSI 0 ; 1 m`, takes six bytes.
+        let clears = removed != 0
+            || (from.underline != UnderlineStyle::None && to.underline == UnderlineStyle::None)
+            || (from.fg.is_some() && to.fg.is_none())
+            || (from.bg.is_some() && to.bg.is_none())
+            || (from.underline_color.is_some() && to.underline_color.is_none());
+        let delta = w.written() - start;
+        if clears && delta > 6 {
+            let mut opener = SmallSeq::<{ SGR_LEN + SLACK }>::new();
+            opener.emit(*to);
+            if opener.len() + 2 < delta {
+                w.rewind(start);
+                w.array(*b"\x1b[0;");
+                w.bytes(&opener.as_bytes()[2..]);
+            }
+        }
     }
 }
 
@@ -270,15 +300,31 @@ mod tests {
 
     #[test]
     fn test_diff_remove_bold_keep_faint_uses_sgr22_then_2() {
+        // The color makes a reset longer, so the delta shows.
         let mut buf = Vec::new();
-        let mut from = Style::default();
-        from.attrs |= AttrFlags::BOLD;
-        from.attrs |= AttrFlags::FAINT;
-        let mut to = Style::default();
-        to.attrs |= AttrFlags::FAINT;
+        let from = Style::default().bold().faint().fg(Color::Red);
+        let to = Style::default().faint().fg(Color::Red);
         let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
         assert!(wrote);
         assert_eq!(buf, b"\x1b[22;2m");
+    }
+
+    #[test]
+    fn a_reset_replaces_a_longer_delta() {
+        // `22;2` against `0;2`: clearing both halves and setting one again
+        // is longer than starting over.
+        let from = Style::default().bold().faint();
+        let to = Style::default().faint();
+        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[0;2m");
+        // Clearing three colors to keep two attributes.
+        let from = Style::default()
+            .italic()
+            .underline()
+            .fg(Color::Red)
+            .bg(Color::Blue)
+            .underline_color(Color::Green);
+        let to = Style::default().italic().underline();
+        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[0;3;4m");
     }
 
     #[test]
@@ -288,10 +334,10 @@ mod tests {
         // bold/faint unconditionally, so the faint never reached the wire.
         let mut buf = Vec::new();
         let from = Style::default().fg(Color::BrightWhite).bg(Color::Blue);
-        let to = Style::default().faint();
+        let to = Style::default().faint().bg(Color::Blue);
         let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
         assert!(wrote);
-        assert_eq!(buf, b"\x1b[2;39;49m");
+        assert_eq!(buf, b"\x1b[2;39m");
     }
 
     #[test]
