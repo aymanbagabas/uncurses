@@ -317,6 +317,33 @@ fn pens_a_profile_draws_alike_need_no_change() {
 }
 
 #[test]
+fn clusters_are_kept_whole_around_the_single_scalar_path() {
+    let mut canvas = Canvas::new(20, 1);
+    let end = canvas.put_str(
+        0,
+        0,
+        "e\u{301}\u{e9}\u{301}\u{65e5}\u{672c}\u{1f1fa}\u{1f1f8}x",
+        Pen::DEFAULT,
+    );
+    let texts: Vec<String> = (0..end)
+        .filter_map(|x| canvas.get(x, 0))
+        .filter(|(g, _)| !g.is_continuation())
+        .map(|(g, _)| canvas.text(g).to_string())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "e\u{301}",
+            "\u{e9}\u{301}",
+            "\u{65e5}",
+            "\u{672c}",
+            "\u{1f1fa}\u{1f1f8}",
+            "x"
+        ]
+    );
+}
+
+#[test]
 fn random_frames_render_to_what_is_painted() {
     for (width, height) in [(1, 1), (2, 3), (13, 5), (40, 12), (80, 3)] {
         let mut state = 0x2545_f491_4f6c_dd1d ^ u64::from(width) << 32 ^ u64::from(height);

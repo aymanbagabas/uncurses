@@ -447,7 +447,10 @@ impl Canvas {
                 continue;
             }
             let rest = &text[i..];
-            let cluster = crate::unicode::graphemes(rest).next().unwrap_or(rest);
+            let cluster = match single_scalar(rest) {
+                Some(len) => &rest[..len],
+                None => crate::unicode::graphemes(rest).next().unwrap_or(rest),
+            };
             i += cluster.len();
             let width = self
                 .policy
@@ -555,6 +558,42 @@ fn printable_ascii_prefix(bytes: &[u8]) -> usize {
         .iter()
         .take_while(|&&b| b.wrapping_sub(0x20) < 0x5F)
         .count()
+}
+
+/// The length of the first scalar of `text` when it is a cluster on its
+/// own, which skips grapheme segmentation for most text.
+///
+/// A scalar stands alone when neither it nor the next one can join a
+/// cluster: both lie in blocks whose every character breaks clusters on
+/// both sides (Latin, Greek, Cyrillic, punctuation, symbols, box drawing,
+/// braille, kana, CJK, and Hangul syllables), or the next one is ASCII,
+/// which never extends what precedes it. Anything else is segmented.
+#[inline]
+fn single_scalar(text: &str) -> Option<usize> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    let alone = breaks_both_sides(first)
+        && chars
+            .next()
+            .is_none_or(|c| c.is_ascii() || breaks_both_sides(c));
+    alone.then(|| first.len_utf8())
+}
+
+/// Whether `c` is in a block where every character has the grapheme
+/// cluster break property Other, so no rule joins it to a neighbor except
+/// through a following extender, joiner, or selector.
+#[inline]
+fn breaks_both_sides(c: char) -> bool {
+    matches!(c as u32,
+        0x00A0..=0x00AC | 0x00AE..=0x02FF // Latin-1 (less the soft hyphen) to spacing modifiers
+        | 0x0370..=0x0482 | 0x048A..=0x052F // Greek and Cyrillic, less combining marks
+        | 0x2010..=0x2027 | 0x2030..=0x205E | 0x2070..=0x20CF // punctuation, super- and subscripts, currency
+        | 0x2100..=0x2BFF // letterlike to miscellaneous symbols, with box drawing and braille
+        | 0x3000..=0x3029 | 0x3030..=0x3098 | 0x309B..=0x31FF // CJK punctuation, kana, bopomofo
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF // CJK ideographs
+        | 0xAC00..=0xD7A3 // Hangul syllables
+        | 0xFF01..=0xFF9D // fullwidth and halfwidth forms, less the sound marks
+    )
 }
 
 /// Store printable ASCII bytes as glyphs, one zero-extended byte each.
