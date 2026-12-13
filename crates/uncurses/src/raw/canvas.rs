@@ -367,6 +367,12 @@ impl Canvas {
         self.painted = true;
     }
 
+    /// How many styled pens and clusters the canvas's tables hold, which
+    /// [`compact`](Self::compact) brings back down to what the frames use.
+    pub fn interned(&self) -> usize {
+        self.pens.len() + self.clusters.len()
+    }
+
     /// The pen that draws `style`.
     ///
     /// Styles with an underline color are kept in the canvas's pen table;
