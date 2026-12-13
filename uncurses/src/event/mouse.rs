@@ -36,6 +36,7 @@
 use super::Event;
 use super::key::KeyModifiers;
 use crate::ansi::params::Params;
+use crate::layout::Position;
 
 /// Mouse button or wheel direction associated with a [`Mouse`] event.
 ///
@@ -119,6 +120,14 @@ impl Mouse {
             button,
             modifiers,
         }
+    }
+
+    /// Return the event coordinates as a [`Position`].
+    ///
+    /// The position uses cells in ordinary mouse modes and pixels in
+    /// SGR-Pixel mode. Convert pixel events with [`mouse_pixel_to_cell`] first.
+    pub const fn position(&self) -> Position {
+        Position::new(self.x, self.y)
     }
 }
 
