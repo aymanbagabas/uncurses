@@ -39,6 +39,7 @@ mod moves;
 mod pen;
 mod render;
 mod scroll;
+mod shift;
 mod term;
 
 pub use canvas::Canvas;

@@ -5,6 +5,8 @@
 //! [`Term`](super::term::Term), which keeps the model of what the terminal
 //! shows in step with the bytes.
 
+use std::ops::Range;
+
 use super::canvas::{Canvas, Planes, Scratch, Span};
 use super::diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
 use super::term::{Ink, MIN_REPEAT, Out, Term};
@@ -242,11 +244,17 @@ impl Pass<'_> {
         while hi < w && self.straddles(row, hi) {
             hi += 1;
         }
+        // Columns known to match, which the search for changes skips.
+        let mut clean = 0..0;
+        if let Some(lined_up) = self.shift_row(y, lo, hi) {
+            // The shift moved everything right of its column.
+            (hi, clean) = (w, lined_up);
+        }
         let tail = self.blank_tail(row);
 
         let mut x = lo;
         loop {
-            x = first_difference(self.next, &self.term.shown, row + x, row + hi) - row;
+            x = self.next_change(row, x, hi, &clean);
             if x >= hi {
                 return;
             }
@@ -258,6 +266,21 @@ impl Pass<'_> {
                 return;
             }
         }
+    }
+
+    /// The first column of row `row` from `x`, short of `hi`, where the
+    /// frames differ, or `hi`, skipping the columns `clean`.
+    #[inline]
+    fn next_change(&self, row: usize, x: usize, hi: usize, clean: &Range<usize>) -> usize {
+        let shown = &self.term.shown;
+        if x < clean.start {
+            let change =
+                first_difference(self.next, shown, row + x, row + clean.start.min(hi)) - row;
+            if change < clean.start {
+                return change;
+            }
+        }
+        first_difference(self.next, shown, row + x.max(clean.end).min(hi), row + hi) - row
     }
 
     /// Draw the changed run that starts at column `x`, carrying on through
