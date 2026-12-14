@@ -74,6 +74,17 @@ impl<'a> Cells<'a> {
         self.glyphs[x] == glyph && self.pens[x] == pen
     }
 
+    /// Whether every cell is `glyph` with `pen`, eight cells to a step.
+    #[inline]
+    pub fn all_are(self, glyph: u32, pen: u64) -> bool {
+        let ((gc, gr), (pc, pr)) = (self.glyphs.as_chunks::<8>(), self.pens.as_chunks::<8>());
+        gc.iter().zip(pc).all(|(g, p)| {
+            g.iter()
+                .zip(p)
+                .fold(true, |all, (&g, &p)| all & (g == glyph) & (p == pen))
+        }) && gr.iter().zip(pr).all(|(&g, &p)| g == glyph && p == pen)
+    }
+
     /// How many cells from the start are `glyph` with `pen`.
     #[inline]
     pub fn leading(self, glyph: u32, pen: u64) -> usize {
@@ -584,6 +595,7 @@ mod tests {
                 all.leading(space, default),
                 (0..n).take_while(|&x| is(x)).count()
             );
+            assert_eq!(all.all_are(space, default), (0..n).all(is));
             let drawn = (0..n)
                 .filter(|&x| !is(x))
                 .map(|x| glyph_bytes(next.glyphs[x].0));

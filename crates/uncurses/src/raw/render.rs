@@ -195,7 +195,7 @@ impl Pass<'_> {
         let w = self.w();
         let pen = *self.next.pens.get(y * w)?;
         let row = Cells::of(self.next, y * w..(y + 1) * w);
-        (row.leading(Glyph::SPACE.0, pen.0) == w).then_some(pen)
+        row.all_are(Glyph::SPACE.0, pen.0).then_some(pen)
     }
 
     /// Erase the rows at the bottom that became blanks of one erasable look
