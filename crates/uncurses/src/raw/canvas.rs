@@ -140,6 +140,11 @@ pub struct Canvas {
     pub(crate) painted: bool,
     /// Some column was painted since the canvas was made or reset.
     pub(crate) painted_ever: bool,
+    /// Rows lent out by [`row_mut`](Self::row_mut), whose pens may not be
+    /// looks yet.
+    lent: Vec<bool>,
+    /// The last pen [`look`](Self::look) reduced, and its look.
+    last_look: (Pen, Pen),
     pub(crate) scratch: Scratch,
 }
 
@@ -166,6 +171,8 @@ impl Canvas {
             clusters: Clusters::default(),
             policy: WidthPolicy::default(),
             scalars: ScalarMemo::default(),
+            lent: vec![false; usize::from(height)],
+            last_look: (Pen::DEFAULT, Pen::DEFAULT),
             term: Term::new(width, height, caps, true),
             erase: true,
             painted: false,
@@ -192,16 +199,38 @@ impl Canvas {
         }
     }
 
-    /// Set the color profile colors are reduced to on output. A change
-    /// repaints what the old profile drew.
+    /// Set the color profile colors are reduced to.
+    ///
+    /// The frame keeps every pen as the profile draws it, its look, so
+    /// columns whose colors differ only in what the profile cannot show
+    /// compare equal and are not drawn again. A change reduces what is
+    /// painted to the new profile and repaints it; colors the old profile
+    /// dropped come back only when painted again.
     pub fn set_color_profile(&mut self, profile: Profile) {
         if profile != self.term.caps.profile {
             let caps = self.term.caps;
             self.term.caps = Caps::new(caps.optimizations, profile, caps.autowrap);
+            self.last_look = (Pen::DEFAULT, Pen::DEFAULT);
+            for pen in &mut self.next.pens {
+                *pen = pen.reduced(profile);
+            }
             // The terminal's pen was reduced by the old profile.
             self.term.pen = None;
             self.forget_shown();
         }
+    }
+
+    /// The look of `pen`: the pen as the color profile draws it. The last
+    /// pen looked at is remembered, since paints tend to repeat a pen.
+    #[inline(always)]
+    fn look(&mut self, pen: Pen) -> Pen {
+        if self.term.caps.profile == Profile::TrueColor {
+            return pen;
+        }
+        if self.last_look.0 != pen {
+            self.last_look = (pen, pen.reduced(self.term.caps.profile));
+        }
+        self.last_look.1
     }
 
     /// Set whether the canvas owns the whole screen. On by default.
@@ -260,6 +289,7 @@ impl Canvas {
         if (width, height) == (self.width, self.height) {
             return;
         }
+        self.take_lent_rows();
         let mut resized = Self::new(width, height);
         resized.policy = self.policy;
         resized.scalars = std::mem::take(&mut self.scalars);
@@ -483,9 +513,9 @@ impl Canvas {
         }
     }
 
-    /// The glyph and pen at a column of the frame being painted: `None`
-    /// outside the canvas, and for a column never painted on a canvas that
-    /// does not own the screen.
+    /// The glyph and pen at a column of the frame being painted, the pen as
+    /// the color profile draws it: `None` outside the canvas, and for a
+    /// column never painted on a canvas that does not own the screen.
     pub fn get(&self, x: u16, y: u16) -> Option<(Glyph, Pen)> {
         let i = self.index(x, y)?;
         (self.next.glyphs[i] != Glyph::UNKNOWN).then(|| (self.next.glyphs[i], self.next.pens[i]))
@@ -520,6 +550,7 @@ impl Canvas {
         let end = row + usize::from(self.width).min(usize::from(x) + usize::from(len));
         let w = usize::from(glyph.width());
         self.unhook_left(row, start);
+        let pen = self.look(pen);
         let blank = pen.on_blank();
         let pen = if glyph == Glyph::SPACE { blank } else { pen };
         let mut i = start;
@@ -549,6 +580,7 @@ impl Canvas {
             && glyph.width() == 1
             && self.next.glyphs[i].width() == 1
         {
+            let pen = self.look(pen);
             self.next.glyphs[i] = glyph;
             self.next.pens[i] = if glyph == Glyph::SPACE {
                 pen.on_blank()
@@ -592,6 +624,7 @@ impl Canvas {
         // Painting over the tail of a wide glyph blanks its head, but only
         // once something is painted.
         let owner = self.next.glyphs[start].is_continuation();
+        let pen = self.look(pen);
         paint_ascii(
             &bytes[..n],
             &mut self.next.glyphs[start..start + n],
@@ -611,6 +644,7 @@ impl Canvas {
         let end = row + usize::from(self.width);
         let start = row + usize::from(x);
         let owner = self.next.glyphs[start].is_continuation();
+        let pen = self.look(pen);
         let blank = pen.on_blank();
 
         let bytes = text.as_bytes();
@@ -693,7 +727,8 @@ impl Canvas {
     /// continuation appears. A malformed row renders without panicking but
     /// may not match what the terminal shows. A blank painted with a pen
     /// other than its [look](Pen::on_blank) renders correctly, but may be
-    /// written again when it did not change.
+    /// written again when it did not change. The row's pens are reduced to
+    /// the color profile when the canvas next renders.
     pub fn row_mut(&mut self, y: u16) -> Option<(&mut [Glyph], &mut [Pen])> {
         if y >= self.height {
             return None;
@@ -701,10 +736,24 @@ impl Canvas {
         let row = usize::from(y) * usize::from(self.width);
         let end = row + usize::from(self.width);
         self.touch(y, 0, usize::from(self.width));
+        // The next render takes the row's pens as looks.
+        self.lent[usize::from(y)] = true;
         Some((
             &mut self.next.glyphs[row..end],
             &mut self.next.pens[row..end],
         ))
+    }
+
+    /// Reduce the pens of rows lent out by `row_mut` to their looks.
+    pub(crate) fn take_lent_rows(&mut self) {
+        let (w, profile) = (usize::from(self.width), self.term.caps.profile);
+        for (y, lent) in self.lent.iter_mut().enumerate() {
+            if std::mem::take(lent) && profile != Profile::TrueColor {
+                for pen in &mut self.next.pens[y * w..(y + 1) * w] {
+                    *pen = pen.reduced(profile);
+                }
+            }
+        }
     }
 
     #[inline(always)]

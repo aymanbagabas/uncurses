@@ -1278,6 +1278,46 @@ fn tabs_move_forward_to_the_stops() {
     h.assert_shown("tabs");
 }
 
+/// The frame keeps looks: a color change the profile cannot show changes
+/// nothing on the terminal, so nothing is written.
+#[test]
+fn a_change_the_profile_cannot_show_writes_nothing() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.canvas.set_color_profile(Profile::Ansi256);
+    let a = h.canvas.pen(&Style::new().fg(Color::Rgb(250, 0, 0)));
+    let b = h.canvas.pen(&Style::new().fg(Color::Rgb(252, 0, 0)));
+    h.canvas.put_str(0, 0, "warm", a);
+    h.render();
+    h.canvas.put_str(0, 0, "warm", b);
+    assert_eq!(h.render(), b"");
+    assert_eq!(
+        h.canvas.get(0, 0).map(|(_, pen)| pen),
+        Some(a.reduced(Profile::Ansi256))
+    );
+    h.assert_shown("same look");
+}
+
+/// Pens written through `row_mut` take their looks before they are
+/// compared.
+#[test]
+fn lent_rows_are_reduced_before_rendering() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.canvas.set_color_profile(Profile::Ansi256);
+    let pen = h.canvas.pen(&Style::new().bg(Color::Rgb(0, 0, 250)));
+    h.canvas.put_str(0, 0, "abc", pen);
+    h.render();
+    let other = h.canvas.pen(&Style::new().bg(Color::Rgb(0, 0, 252)));
+    let (glyphs, pens) = h.canvas.row_mut(0).unwrap();
+    for (x, b) in "abc".bytes().enumerate() {
+        glyphs[x] = Glyph::ascii(b).unwrap();
+        pens[x] = other;
+    }
+    assert_eq!(h.render(), b"");
+    h.assert_shown("lent row");
+}
+
 // ---------------------------------------------------------------------------
 // Cases from an adversarial review.
 

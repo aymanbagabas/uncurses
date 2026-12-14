@@ -51,6 +51,7 @@ impl Canvas {
             return;
         }
         self.painted = false;
+        self.take_lent_rows();
         let erase = std::mem::take(&mut self.erase);
         let mut pass = Pass {
             next: &self.next,
@@ -465,17 +466,7 @@ impl Pass<'_> {
         };
         let (glyph, first) = (glyphs[0], pens[0]);
         if self.term.draws(glyph, first) {
-            let profile = self.term.caps.profile;
-            let wire = self.term.pen.unwrap_or_default();
-            if profile == crate::color::Profile::TrueColor {
-                return (run(wire), Ink::Wire);
-            }
-            let n = glyphs
-                .iter()
-                .zip(pens)
-                .take_while(|&(&g, &p)| g.is_ascii() && wire.draws(g, p.reduced(profile)))
-                .count();
-            return (n, Ink::Wire);
+            return (run(self.term.pen.unwrap_or_default()), Ink::Wire);
         }
         if glyph != Glyph::SPACE {
             return (run(first), Ink::Pen(first));
@@ -535,8 +526,8 @@ impl Pass<'_> {
     }
 
     /// How many cells from `i`, short of `end`, are narrow scalars other
-    /// than blanks whose pen, as the profile draws it, differs from the one
-    /// before: a stretch that needs a pen change at every cell. Only two or
+    /// than blanks whose pen differs from the one before: a stretch that
+    /// needs a pen change at every cell. Only two or
     /// more count, and only pens that fit in a word, the terminal's too.
     #[inline]
     fn styled_stretch(&self, i: usize, end: usize) -> Option<usize> {
@@ -554,16 +545,10 @@ impl Pass<'_> {
         if !fits(i) {
             return None;
         }
-        let profile = self.term.caps.profile;
-        let mut last = pens[i].reduced(profile);
         let mut n = 1;
         let end = end.min(i + MAX_STRETCH);
-        while i + n < end && fits(i + n) {
-            let pen = pens[i + n].reduced(profile);
-            if pen == last {
-                break;
-            }
-            (last, n) = (pen, n + 1);
+        while i + n < end && fits(i + n) && pens[i + n] != pens[i + n - 1] {
+            n += 1;
         }
         (n >= 2).then_some(n)
     }

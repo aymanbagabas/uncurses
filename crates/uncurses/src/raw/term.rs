@@ -129,16 +129,13 @@ impl Term {
     /// Whether every terminal erases to blanks that look like `blank`.
     #[inline(always)]
     pub fn erasable(&self, blank: Pen) -> bool {
-        blank
-            .reduced(self.caps.profile)
-            .erasable(self.caps.has(Optimizations::BCE))
+        blank.erasable(self.caps.has(Optimizations::BCE))
     }
 
     /// Whether the terminal's pen draws `glyph` painted with `pen`.
     #[inline(always)]
     pub fn draws(&self, glyph: Glyph, pen: Pen) -> bool {
-        self.pen
-            .is_some_and(|wire| wire.draws(glyph, pen.reduced(self.caps.profile)))
+        self.pen.is_some_and(|wire| wire.draws(glyph, pen))
     }
 
     /// Forget what every cell shows.
@@ -149,18 +146,12 @@ impl Term {
     // ---------------------------------------------------------------------
     // The pen.
 
-    /// Make the terminal's pen `pen`, or one the profile draws alike.
-    #[inline]
-    pub fn use_pen(&mut self, o: &mut Out<'_>, pen: Pen) {
-        self.set_pen(o, pen.reduced(self.caps.profile));
-    }
-
     /// Make the terminal's pen what `ink` asks for.
     #[inline(always)]
     pub fn use_ink(&mut self, o: &mut Out<'_>, ink: Ink) {
         match ink {
             Ink::Wire => debug_assert!(self.pen.is_some()),
-            Ink::Pen(pen) => self.use_pen(o, pen),
+            Ink::Pen(pen) => self.set_pen(o, pen),
             Ink::Blank(blank) => self.use_blank(o, blank),
         }
     }
@@ -169,7 +160,6 @@ impl Term {
     /// changing what a blank does not show as little as it can.
     #[inline]
     pub fn use_blank(&mut self, o: &mut Out<'_>, blank: Pen) {
-        let blank = blank.reduced(self.caps.profile);
         match self.pen {
             Some(wire) if wire.draws(Glyph::SPACE, blank) => {}
             Some(wire) => self.set_pen(o, wire.toward_blank(blank)),
@@ -181,7 +171,6 @@ impl Term {
     /// look like `blank`, which must be [erasable](Self::erasable).
     #[inline]
     fn use_erase(&mut self, o: &mut Out<'_>, blank: Pen) {
-        let blank = blank.reduced(self.caps.profile);
         match self.pen {
             Some(wire) if wire.erases_to(blank) => {}
             Some(wire) => self.set_pen(o, wire.toward_erase(blank)),
@@ -189,7 +178,7 @@ impl Term {
         }
     }
 
-    /// Make the terminal's pen `to`, already reduced to the profile.
+    /// Make the terminal's pen `to`.
     #[inline]
     fn set_pen(&mut self, o: &mut Out<'_>, to: Pen) {
         if self.pen == Some(to) {
@@ -362,7 +351,6 @@ impl Term {
         o.bytes.emit(Styled {
             glyphs,
             pens,
-            profile: self.caps.profile,
             wire: &wire,
         });
         self.pen = Some(wire.get());
@@ -702,7 +690,6 @@ unsafe impl Emit for Scalar {
 struct Styled<'a> {
     glyphs: &'a [Glyph],
     pens: &'a [Pen],
-    profile: Profile,
     wire: &'a std::cell::Cell<Pen>,
 }
 
@@ -717,7 +704,6 @@ unsafe impl Emit for Styled<'_> {
     fn emit(&self, w: &mut Writer<'_>) {
         let mut wire = self.wire.get();
         for (&glyph, &pen) in self.glyphs.iter().zip(self.pens) {
-            let pen = pen.reduced(self.profile);
             if !wire.draws(glyph, pen) {
                 let to = if glyph == Glyph::SPACE {
                     wire.toward_blank(pen)
