@@ -1424,6 +1424,27 @@ mod pty_tests {
     }
 
     #[test]
+    fn palette_batch_uses_one_sequence_and_restore_resets_each_entry() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend
+            .set_palette_colors(&[
+                (1, uncurses::color::Color::Rgb(1, 2, 3)),
+                (200, uncurses::color::Color::Rgb(4, 5, 6)),
+            ])
+            .unwrap();
+        assert_eq!(
+            out.take(),
+            b"\x1b]4;1;rgb:0101/0202/0303;200;rgb:0404/0505/0606\x07"
+        );
+        backend.restore().unwrap();
+        let output = String::from_utf8(out.take()).unwrap();
+        assert!(output.contains("\x1b]104;1\x07"), "{output:?}");
+        assert!(output.contains("\x1b]104;200\x07"), "{output:?}");
+    }
+
+    #[test]
     fn drop_after_pause_writes_nothing() {
         let Some((mut backend, out)) = backend() else {
             return;

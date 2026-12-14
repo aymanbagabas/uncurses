@@ -2,8 +2,9 @@
 //!
 //! Run with `cargo run --example ratatui_modes`. The backend sets a title,
 //! the Kitty keyboard flags, mouse and focus reports, a cursor style, a
-//! progress report, and a cursor color. It requests the background color and
-//! enables synchronized output when the terminal reports support.
+//! progress report, a cursor color, and two palette colors. It requests the
+//! background color and enables synchronized output when the terminal reports
+//! support.
 //!
 //! Keys:
 //! - `p` pauses the session for two seconds, then resumes it.
@@ -41,6 +42,10 @@ fn setup(terminal: &mut DefaultTerminal) -> io::Result<()> {
     backend.set_cursor_style(CursorShape::Bar, true)?;
     backend.set_progress_state(ProgressState::Indeterminate)?;
     backend.set_cursor_color(Color::Rgb(0xff, 0x5f, 0x87))?;
+    backend.set_palette_colors(&[
+        (1, Color::Rgb(0xe0, 0x6c, 0x75)),
+        (4, Color::Rgb(0x61, 0xaf, 0xef)),
+    ])?;
     backend.request_background_color()?;
     backend.request_mode(Mode::SYNCHRONIZED_OUTPUT)
 }

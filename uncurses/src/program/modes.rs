@@ -747,6 +747,26 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
+    /// Set several terminal palette colors with one `OSC 4` sequence and
+    /// flush once. A later pair for the same index wins. Each override is
+    /// tracked like [`set_palette_color`](Self::set_palette_color). An empty
+    /// slice writes nothing.
+    pub fn set_palette_colors(&mut self, colors: &[(u8, Color)]) -> io::Result<()> {
+        if colors.is_empty() {
+            return Ok(());
+        }
+        let payload: Vec<(u8, String)> = colors
+            .iter()
+            .map(|&(index, color)| {
+                let (r, g, b) = color.to_rgb();
+                (index, color::xparse_rgb(r, g, b))
+            })
+            .collect();
+        color::write_set_palette_colors(&mut self.screen, &payload)?;
+        self.state.palette.extend(colors.iter().copied());
+        self.screen.flush()
+    }
+
     /// Reset a single terminal palette color to its default
     /// (`OSC 104 ; index`) and flush.
     pub fn reset_palette_color(&mut self, index: u8) -> io::Result<()> {

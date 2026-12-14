@@ -85,7 +85,8 @@ fn show_progress(terminal: &mut DefaultTerminal, percent: u8) -> io::Result<()> 
 A theme can change the terminal's own colors, so the area outside your
 widgets and the colors of child programs match it. Use `Color::rgb` to set
 the default foreground, background, or cursor color. Use `set_palette_color`
-to change one indexed color:
+to change one indexed color. Use `set_palette_colors` to change several
+indexed colors with one request:
 
 ```rust
 use std::io;
@@ -98,7 +99,10 @@ fn apply_night_theme(terminal: &mut DefaultTerminal) -> io::Result<()> {
     backend.set_foreground_color(Color::rgb(230, 230, 230))?;
     backend.set_background_color(Color::rgb(24, 28, 38))?;
     backend.set_cursor_color(Color::rgb(255, 190, 80))?;
-    backend.set_palette_color(4, Color::rgb(90, 150, 255))
+    backend.set_palette_colors(&[
+        (1, Color::rgb(230, 90, 100)),
+        (4, Color::rgb(90, 150, 255)),
+    ])
 }
 ```
 

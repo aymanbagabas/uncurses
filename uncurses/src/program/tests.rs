@@ -686,6 +686,28 @@ fn palette_cleanup_resets_only_owned_entries() {
     assert!(!written(&buf).contains("\x1b]4;"));
 }
 
+#[test]
+fn palette_batch_uses_one_sequence_and_tracks_each_entry() {
+    use crate::color::Color;
+
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program
+        .set_palette_colors(&[(1, Color::Rgb(1, 2, 3)), (200, Color::Rgb(4, 5, 6))])
+        .unwrap();
+    assert_eq!(
+        written(&buf),
+        "\x1b]4;1;rgb:0101/0202/0303;200;rgb:0404/0505/0606\x07"
+    );
+
+    buf.borrow_mut().clear();
+    program.reset().unwrap();
+    program.screen.flush().unwrap();
+    let output = written(&buf);
+    assert!(output.contains("\x1b]104;1\x07"), "{output:?}");
+    assert!(output.contains("\x1b]104;200\x07"), "{output:?}");
+}
+
 #[cfg(all(unix, not(target_os = "l4re")))]
 #[test]
 fn palette_pause_resume_and_finish_preserve_unowned_entries() {

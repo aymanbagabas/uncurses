@@ -511,6 +511,24 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.write_frame(|buf| push_palette_color(buf, index, value))
     }
 
+    /// Set several palette colors with one `OSC 4` sequence and flush once.
+    ///
+    /// A later pair for the same index wins. An empty slice writes nothing.
+    pub fn set_palette_colors(&mut self, colors: &[(u8, Color)]) -> io::Result<()> {
+        if colors.is_empty() {
+            return Ok(());
+        }
+        self.state.palette.extend(colors.iter().copied());
+        let payload: Vec<(u8, String)> = colors
+            .iter()
+            .map(|&(index, value)| {
+                let (r, g, b) = value.to_rgb();
+                (index, color::xparse_rgb(r, g, b))
+            })
+            .collect();
+        self.write_frame(|buf| color::push_set_palette_colors(buf, &payload))
+    }
+
     /// Return one palette color to the terminal setting and flush.
     pub fn reset_palette_color(&mut self, index: u8) -> io::Result<()> {
         self.state.palette.remove(&index);
