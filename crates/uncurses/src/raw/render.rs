@@ -1,501 +1,81 @@
 //! Rendering: one pass over each changed row of the painted frame against
-//! the shown one.
+//! the terminal the canvas knows.
+//!
+//! The pass only decides; every write is an operation of the
+//! [`Term`](super::term::Term), which keeps the model of what the terminal
+//! shows in step with the bytes.
 
-use std::sync::Arc;
-
-use super::canvas::{Canvas, Cursor, Planes, Span};
-use super::pen::ColorChange;
+use super::canvas::{Canvas, Planes, Scratch, Span};
+use super::diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
+use super::term::{Ink, Out, Term};
 use super::{Glyph, Pen};
-use crate::ansi::cursor::{Cha, Cub, Cud, Cuf, Cup, Cuu};
-use crate::ansi::emit::{Emit, Sink, Writer, digits};
-use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::{Ech, Ed, El};
-use crate::color::Profile;
+use crate::ansi::screen::Ech;
 use crate::renderer::Optimizations;
-use crate::style::diff::convert_style;
-use crate::style::{Link, StyleDiff};
-
-/// Cells compared per step when skipping an unchanged stretch.
-const CHUNK: usize = 8;
-
-/// The shortest run of blanks erased with `ECH` rather than written: the
-/// erase and the move past it each take up to four bytes.
-const MIN_ERASE: usize = 9;
 
 /// The longest stretch of unchanged cells worth printing again to reach the
-/// next change, rather than moving past it. `CUF` costs at least three bytes
-/// and at most four below ten columns.
+/// next change, rather than moving past it: no move within a row costs more
+/// than four bytes below ten columns.
 const MAX_GAP: usize = 4;
+
+/// The fewest blanks a run stops for, to weigh erasing them: `EL` takes
+/// three bytes, so fewer never pay.
+const MIN_ERASE: usize = 4;
+
+/// What one render reads and drives: the painted frame, and the terminal.
+pub(crate) struct Pass<'a> {
+    pub next: &'a Planes,
+    pub term: &'a mut Term,
+    pub o: Out<'a>,
+    pub damage: &'a mut [Span],
+    pub scratch: &'a mut Scratch,
+}
 
 impl Canvas {
     /// Write the bytes that make the terminal show the painted frame.
     ///
     /// Only rows painted since the last render are compared, and only their
-    /// painted columns, widened to whole glyphs. The frame ends with the
-    /// default pen, so later output is unstyled. The cursor is left after
-    /// the last change; position it afterward if it should be elsewhere.
+    /// painted columns, widened to whole glyphs. The terminal is left with
+    /// the cursor after the last change and the pen that drew it, and the
+    /// canvas remembers both, so the next render goes on from there. Before
+    /// writing anything else to the terminal, reset the pen with
+    /// [`reset_pen`](Self::reset_pen), and position the cursor with
+    /// [`place_cursor`](Self::place_cursor) to show it somewhere.
     pub fn render(&mut self, out: &mut Vec<u8>) {
         if !self.painted && !self.erase {
             return;
         }
         self.painted = false;
-        if self.erase || self.wire_unknown {
-            // Start from a pen the terminal is known to have, closing a link
-            // the canvas left open.
-            let linked = self.pens.resolve(self.wire).1.is_some();
-            out.emit((*b"\x1b[m", linked.then_some(HYPERLINK_RESET)));
-            self.wire = Pen::DEFAULT;
-            self.wire_unknown = false;
+        let erase = std::mem::take(&mut self.erase);
+        let mut pass = Pass {
+            next: &self.next,
+            term: &mut self.term,
+            o: Out {
+                bytes: out,
+                pens: &self.pens,
+                clusters: &self.clusters,
+            },
+            damage: &mut self.damage,
+            scratch: &mut self.scratch,
+        };
+        if erase {
+            pass.term.erase_all(&mut pass.o);
+            let width = pass.term.width;
+            pass.damage.fill(Span { lo: 0, hi: width });
         }
-        if self.erase {
-            self.erase_screen(out);
-        }
-        self.find_changed_rows();
-        self.scroll_moved_rows(out);
-        self.erase_blank_bottom(out);
-        for y in 0..self.height {
-            let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
-            if self.scratch.changed[usize::from(y)] {
-                self.render_row(out, y, span);
-            }
-        }
-        if !self.keep_pen && self.wire != Pen::DEFAULT {
-            self.set_pen(out, Pen::DEFAULT);
-        }
+        pass.run();
     }
 
     /// Move the terminal's cursor to `(x, y)` with the cheapest sequence
     /// from where rendering left it, such as to show an input caret.
     pub fn place_cursor(&mut self, out: &mut Vec<u8>, x: u16, y: u16) {
         if x < self.width && y < self.height {
-            self.move_to(out, x, y, false);
-        }
-    }
-
-    /// Note that something other than this canvas moved the cursor, so the
-    /// next move is absolute.
-    pub fn forget_cursor(&mut self) {
-        self.cursor = Cursor::Unknown;
-    }
-
-    /// Note which painted rows differ from the shown ones. Writes only
-    /// change the columns they mark, so comparing those suffices.
-    fn find_changed_rows(&mut self) {
-        let w = usize::from(self.width);
-        let mut changed = std::mem::take(&mut self.scratch.changed);
-        changed.clear();
-        changed.extend(self.damage.iter().enumerate().map(|(y, span)| {
-            let (lo, hi) = (usize::from(span.lo), usize::from(span.hi).min(w));
-            lo < hi && !self.next.same(&self.shown, y * w + lo..y * w + hi)
-        }));
-        self.scratch.changed = changed;
-    }
-
-    /// Erase the rows at the bottom that became blank with one `ED`, when
-    /// more than one of them changed, rather than an `EL` per row. A frame
-    /// cleared to blank costs a move and three bytes.
-    fn erase_blank_bottom(&mut self, out: &mut Vec<u8>) {
-        let (w, h) = (usize::from(self.width), usize::from(self.height));
-        if w == 0 || self.scratch.changed.iter().filter(|&&c| c).count() < 2 {
-            return;
-        }
-        if self.scratch.blank.0.len() != w {
-            self.scratch.blank = (vec![u32::from(b' '); w], vec![0; w]);
-        }
-        let mut top = h;
-        let mut changed = 0;
-        while top > 0 {
-            let row = (top - 1) * w..top * w;
-            let blank = self.next.glyph_words(row.clone()) == &self.scratch.blank.0[..]
-                && self.next.pen_words(row.clone()) == &self.scratch.blank.1[..];
-            // The erase reaches every row below; each must be the canvas's.
-            if !blank || !self.known(row) {
-                break;
-            }
-            top -= 1;
-            changed += usize::from(self.scratch.changed[top]);
-        }
-        if changed < 2 {
-            return;
-        }
-        self.move_to(out, 0, top as u16, false);
-        if self.wire != Pen::DEFAULT {
-            self.set_pen(out, Pen::DEFAULT);
-        }
-        out.emit(Ed::Below);
-        self.shown.glyphs[top * w..].fill(Glyph::SPACE);
-        self.shown.pens[top * w..].fill(Pen::DEFAULT);
-        self.scratch.changed[top..].fill(false);
-    }
-
-    /// Whether the canvas may erase or scroll the cells `range`: it owns the
-    /// screen, or it drew every one of them.
-    #[inline]
-    pub(super) fn known(&self, range: std::ops::Range<usize>) -> bool {
-        self.owns_screen || !self.shown.glyph_words(range).contains(&Glyph::UNKNOWN.0)
-    }
-
-    fn erase_screen(&mut self, out: &mut Vec<u8>) {
-        out.emit((Cup::HOME, Ed::All));
-        self.cursor = Cursor::At { x: 0, y: 0 };
-        self.shown.glyphs.fill(Glyph::SPACE);
-        self.shown.pens.fill(Pen::DEFAULT);
-        self.damage.fill(Span {
-            lo: 0,
-            hi: self.width,
-        });
-        self.erase = false;
-    }
-
-    fn render_row(&mut self, out: &mut Vec<u8>, y: u16, span: Span) {
-        let w = usize::from(self.width);
-        let row = usize::from(y) * w;
-        let straddles = |planes: &Planes, x: usize| planes.glyphs[row + x].is_continuation();
-        // Widen the span to whole glyphs of both frames: a glyph is drawn,
-        // and overdrawn, from its first column.
-        let mut lo = usize::from(span.lo);
-        while lo > 0 && (straddles(&self.next, lo) || straddles(&self.shown, lo)) {
-            lo -= 1;
-        }
-        let mut hi = usize::from(span.hi).min(w);
-        while hi < w && (straddles(&self.next, hi) || straddles(&self.shown, hi)) {
-            hi += 1;
-        }
-        let tail = self.blank_tail(row);
-
-        let mut x = lo;
-        loop {
-            x = first_difference(&self.next, &self.shown, row + x, row + hi) - row;
-            if x >= hi {
-                return;
-            }
-            while x > lo && (straddles(&self.next, x) || straddles(&self.shown, x)) {
-                x -= 1;
-            }
-            if let Some((from, pen)) = tail
-                && x >= from
-                && w - x > El::Right.max_len()
-                && self.known(row + x..row + w)
-            {
-                // Everything from here on is blank in one erasable pen.
-                self.move_to(out, x as u16, y, false);
-                self.set_pen(out, pen);
-                out.emit(El::Right);
-                self.shown.glyphs[row + x..row + w].fill(Glyph::SPACE);
-                self.shown.pens[row + x..row + w].fill(pen);
-                return;
-            }
-            x = self.render_run(out, row, x, hi, y);
-            if x >= hi {
-                return;
-            }
-        }
-    }
-
-    /// Draw the changed run that starts at column `x`, carrying on through
-    /// short unchanged stretches when printing them costs less than moving
-    /// past them. Returns the column after the run.
-    fn render_run(
-        &mut self,
-        out: &mut Vec<u8>,
-        row: usize,
-        mut x: usize,
-        hi: usize,
-        y: u16,
-    ) -> usize {
-        let w = usize::from(self.width);
-        loop {
-            // A run can start at an unchanged glyph: the owner of a changed
-            // continuation. It is drawn on its own.
-            let i = row + x;
-            if self.next.glyphs[i] == self.shown.glyphs[i]
-                && self.next.pens[i] == self.shown.pens[i]
-            {
-                x = self.draw(out, row, x, y);
-            }
-            loop {
-                if x >= hi {
-                    return x;
-                }
-                let end = first_unchanged(&self.next, &self.shown, row + x, row + hi) - row;
-                if end == x {
-                    break;
-                }
-                x = self.draw_changed(out, row, x, end, y);
-            }
-            let limit = (x + MAX_GAP + 1).min(hi);
-            let change = first_difference(&self.next, &self.shown, row + x, row + limit) - row;
-            if change >= limit || self.reprint_cost(row + x, row + change) > cuf_len(change - x) {
-                return x;
-            }
-            // Print the unchanged stretch again: cheaper than moving.
-            while x < change.min(w) {
-                x = self.draw(out, row, x, y);
-            }
-        }
-    }
-
-    /// Draw the changed columns `x..end`, every one of which differs, and
-    /// return the column after the last glyph drawn. Runs of single-byte
-    /// glyphs in one pen go out as one narrowing copy of the glyph plane.
-    fn draw_changed(
-        &mut self,
-        out: &mut Vec<u8>,
-        row: usize,
-        mut x: usize,
-        end: usize,
-        y: u16,
-    ) -> usize {
-        while x < end {
-            let i = row + x;
-            let pen = self.next.pens[i];
-            let glyphs = &self.next.glyphs[i..row + end];
-            let pens = &self.next.pens[i..row + end];
-            if glyphs[0] == Glyph::SPACE
-                && self.optimizations.contains(Optimizations::ECH)
-                && self.erasable(pen)
-            {
-                let blanks = glyphs
-                    .iter()
-                    .zip(pens)
-                    .take_while(|&(&g, &p)| g == Glyph::SPACE && p == pen)
-                    .count();
-                if blanks >= MIN_ERASE && self.known(i..i + blanks) {
-                    // Erase in place; the next glyph moves past the blanks.
-                    if self.cursor != (Cursor::At { x: x as u16, y }) {
-                        self.move_to(out, x as u16, y, false);
-                    }
-                    if pen != self.wire {
-                        self.set_pen(out, pen);
-                    }
-                    out.emit(Ech::new(blanks as u16));
-                    self.copy_shown(i, i + blanks);
-                    x += blanks;
-                    continue;
-                }
-            }
-            let ascii = glyphs
-                .iter()
-                .zip(pens)
-                .take_while(|&(g, &p)| g.is_ascii() && p == pen)
-                .count();
-            if ascii == 0 {
-                x = self.draw(out, row, x, y);
-                continue;
-            }
-            if self.cursor != (Cursor::At { x: x as u16, y }) {
-                self.move_to(out, x as u16, y, true);
-            }
-            let change =
-                ColorChange::new(self.wire, pen).filter(|_| self.profile == Profile::TrueColor);
-            if pen != self.wire && change.is_none() {
-                self.set_pen(out, pen);
-            }
-            // A color-only change and the text it colors go out together.
-            out.emit((change, Ascii(&self.next.glyphs[i..i + ascii])));
-            self.wire = pen;
-            self.copy_shown(i, i + ascii);
-            x += ascii;
-            self.cursor = if x == usize::from(self.width) {
-                Cursor::PendingWrap { y }
-            } else {
-                Cursor::At { x: x as u16, y }
+            let mut o = Out {
+                bytes: out,
+                pens: &self.pens,
+                clusters: &self.clusters,
             };
+            self.term.move_to(&mut o, x, y, false);
         }
-        x
-    }
-
-    /// Draw the glyph at column `x` and return the column after it.
-    #[inline]
-    fn draw(&mut self, out: &mut Vec<u8>, row: usize, x: usize, y: u16) -> usize {
-        let i = row + x;
-        let glyph = self.next.glyphs[i];
-        if glyph == Glyph::UNKNOWN {
-            // Never painted: not the canvas's to draw.
-            return x + 1;
-        }
-        if glyph.is_continuation() {
-            // Its owner drew it; only a malformed row reaches one alone.
-            self.shown.glyphs[i] = glyph;
-            self.shown.pens[i] = self.next.pens[i];
-            return x + 1;
-        }
-        if self.cursor != (Cursor::At { x: x as u16, y }) {
-            self.move_to(out, x as u16, y, true);
-        }
-        let pen = self.next.pens[i];
-        if pen != self.wire {
-            self.set_pen(out, pen);
-        }
-        let width = usize::from(glyph.width());
-        let end = (x + width).min(usize::from(self.width));
-        match glyph.cluster_index() {
-            None => out.emit(Scalar(glyph)),
-            Some(index) => {
-                let text = self.clusters.get(index);
-                out.emit(text);
-                if self.clusters.uncertain(index) {
-                    // The terminal may advance by another width.
-                    self.cursor = Cursor::Unknown;
-                    self.copy_shown(i, row + end);
-                    return end;
-                }
-            }
-        }
-        self.cursor = if end == usize::from(self.width) {
-            Cursor::PendingWrap { y }
-        } else {
-            Cursor::At { x: end as u16, y }
-        };
-        self.copy_shown(i, row + end);
-        end
-    }
-
-    #[inline(always)]
-    fn copy_shown(&mut self, from: usize, to: usize) {
-        if to == from + 1 {
-            // A lone cell is two moves, not two copy calls.
-            self.shown.glyphs[from] = self.next.glyphs[from];
-            self.shown.pens[from] = self.next.pens[from];
-            return;
-        }
-        self.shown.glyphs[from..to].copy_from_slice(&self.next.glyphs[from..to]);
-        self.shown.pens[from..to].copy_from_slice(&self.next.pens[from..to]);
-    }
-
-    /// The bytes it takes to print cells `from..to` again, or `usize::MAX`
-    /// when that would need a pen change or a glyph of uncertain width.
-    fn reprint_cost(&self, from: usize, to: usize) -> usize {
-        let mut cost = 0;
-        for i in from..to {
-            let glyph = self.next.glyphs[i];
-            if self.next.pens[i] != self.wire || glyph.cluster_index().is_some() {
-                return usize::MAX;
-            }
-            cost += glyph.utf8().1;
-        }
-        cost
-    }
-
-    /// Where row `row`'s trailing run of blanks in one erasable pen starts,
-    /// with that pen. An erase writes the blanks with the background color,
-    /// so the pen must show nothing else on a blank, and without background
-    /// color erase it must have no background.
-    pub(super) fn blank_tail(&self, row: usize) -> Option<(usize, Pen)> {
-        let w = usize::from(self.width);
-        let glyphs = &self.next.glyphs[row..row + w];
-        let pens = &self.next.pens[row..row + w];
-        let pen = *pens.last()?;
-        if !self.erasable(pen) {
-            return None;
-        }
-        let blanks = glyphs
-            .iter()
-            .zip(pens)
-            .rev()
-            .take_while(|&(&g, &p)| g == Glyph::SPACE && p == pen)
-            .count();
-        (blanks > 0).then(|| (w - blanks, pen))
-    }
-
-    /// Whether an erase leaves blanks that look painted with `pen`: the pen
-    /// shows nothing else on a blank, and without background color erase it
-    /// has no background either.
-    #[inline]
-    fn erasable(&self, pen: Pen) -> bool {
-        pen.erases_like_blank()
-            && (pen.background_only() == Pen::DEFAULT
-                || self.optimizations.contains(Optimizations::BCE))
-    }
-
-    /// Move the cursor to `(x, y)` with the cheapest sequence. With
-    /// `glyph_next`, the caller writes a glyph right after, which lets a
-    /// pending wrap carry the cursor to the next row for free.
-    fn move_to(&mut self, out: &mut Vec<u8>, x: u16, y: u16, glyph_next: bool) {
-        let from = match self.cursor {
-            Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return,
-            Cursor::At { x: cx, y: cy } => Some((false, cx, cy)),
-            Cursor::PendingWrap { y: cy }
-                if self.autowrap && glyph_next && (x, y) == (0, cy + 1) =>
-            {
-                // The glyph wraps there itself.
-                self.cursor = Cursor::At { x, y };
-                return;
-            }
-            // A carriage return clears the pending wrap.
-            Cursor::PendingWrap { y: cy } => Some((true, 0, cy)),
-            Cursor::Unknown => None,
-        };
-        let cha = self.optimizations.contains(Optimizations::CHA);
-        let bs = self.optimizations.contains(Optimizations::BS);
-        // Without ONLCR, a line feed moves down and keeps the column.
-        let lf = !self.optimizations.contains(Optimizations::ONLCR);
-        let relative = from.map(|(cr, cx, cy)| {
-            if x == 0 && y > cy && y - cy <= 4 {
-                // Carriage return and line feeds: one byte a row. A line
-                // feed may also return the carriage; the target column is
-                // the first either way.
-                let feeds = usize::from(y - cy);
-                return (1 + feeds, Move::Lines(y - cy));
-            }
-            let (v_len, v) = vertical(cy, y, lf);
-            let (h_len, h) = horizontal(cx, x, cha, bs);
-            (usize::from(cr) + v_len + h_len, Move::Relative(cr, v, h))
-        });
-        match relative {
-            Some((len, step)) if len < cup_len(x, y) => out.emit(step),
-            _ => out.emit(Cup::new(y, x)),
-        }
-        self.cursor = Cursor::At { x, y };
-    }
-
-    /// Change the terminal's pen.
-    pub(super) fn set_pen(&mut self, out: &mut Vec<u8>, pen: Pen) {
-        let (from, to) = (self.reduce(self.wire), self.reduce(pen));
-        if from == to && from.table_index().is_none() {
-            // The profile draws both the same way.
-            self.wire = pen;
-            return;
-        }
-        if let Some(change) = ColorChange::new(from, to) {
-            out.emit(change);
-            self.wire = pen;
-            return;
-        }
-        let (from, from_link) = self.pens.resolve(self.wire);
-        let (to, to_link) = self.pens.resolve(pen);
-        out.emit(StyleDiff {
-            from: convert_style(from, self.profile),
-            to: convert_style(to, self.profile),
-        });
-        if from_link != to_link && self.profile != Profile::Disabled {
-            out.emit(LinkChange(to_link));
-        }
-        self.wire = pen;
-    }
-
-    /// An inline pen as the color profile draws it; a pen kept in the table
-    /// is returned as is. Reductions are remembered in a small cache, so a
-    /// frame of few pens reduces each once.
-    #[inline]
-    fn reduce(&mut self, pen: Pen) -> Pen {
-        if self.profile == Profile::TrueColor || pen.table_index().is_some() {
-            return pen;
-        }
-        const SLOTS: usize = 256;
-        if self.reduced.is_empty() {
-            // A table pen never is a key, so it marks an empty slot.
-            self.reduced.resize(SLOTS, (Pen::UNNAMED, Pen::DEFAULT));
-        }
-        let slot = (pen.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
-        let (key, reduced) = self.reduced[slot];
-        if key == pen {
-            return reduced;
-        }
-        let style = pen.style().unwrap_or_default();
-        let reduced = Pen::inline(&convert_style(style, self.profile)).unwrap_or(Pen::DEFAULT);
-        self.reduced[slot] = (pen, reduced);
-        reduced
     }
 
     /// Drop the pen-table entries and clusters that neither frame uses.
@@ -510,13 +90,14 @@ impl Canvas {
     /// columns it claims.
     pub fn compact(&mut self) {
         let old_name = self.pens.name();
+        let shown = &mut self.term.shown;
         let mut live = vec![false; self.pens.len()];
         for &pen in self
             .next
             .pens
             .iter()
-            .chain(&self.shown.pens)
-            .chain([&self.wire])
+            .chain(&shown.pens)
+            .chain(self.term.pen.as_ref())
         {
             if self.pens.owns(pen) {
                 live[pen.table_index().unwrap_or_default() as usize] = true;
@@ -532,21 +113,15 @@ impl Canvas {
             }
         };
         self.next.pens.iter_mut().for_each(renumber);
-        self.shown.pens.iter_mut().for_each(renumber);
-        renumber(&mut self.wire);
+        shown.pens.iter_mut().for_each(renumber);
+        self.term.pen.iter_mut().for_each(renumber);
 
         // Cluster glyphs by cell, with the pool slot each holds; slots are
         // read before `retain` moves the pool's indices.
-        let clusters = &self.clusters;
+        let (shown, clusters) = (&mut self.term.shown, &self.clusters);
         let mut live = vec![false; clusters.len()];
         let mut held = Vec::new();
-        for (at, glyph) in self
-            .next
-            .glyphs
-            .iter()
-            .chain(&self.shown.glyphs)
-            .enumerate()
-        {
+        for (at, glyph) in self.next.glyphs.iter().chain(&shown.glyphs).enumerate() {
             if let Some(slot) = glyph
                 .cluster_index()
                 .filter(|_| *glyph != Glyph::UNKNOWN)
@@ -562,256 +137,408 @@ impl Canvas {
             let glyph = if at < cells {
                 &mut self.next.glyphs[at]
             } else {
-                &mut self.shown.glyphs[at - cells]
+                &mut shown.glyphs[at - cells]
             };
             *glyph = Glyph::cluster(remap[slot], glyph.width());
         }
-        self.reduced.clear();
     }
 }
 
-/// The first cell in `from..to` where the frames differ, or `to`.
-///
-/// Equal stretches are skipped a chunk at a time: each plane's chunk of
-/// words compares as one block of bytes.
-#[inline]
-fn first_difference(next: &Planes, shown: &Planes, from: usize, to: usize) -> usize {
-    let (next_glyphs, _) = next.glyph_words(from..to).as_chunks::<CHUNK>();
-    let (shown_glyphs, _) = shown.glyph_words(from..to).as_chunks::<CHUNK>();
-    let (next_pens, _) = next.pen_words(from..to).as_chunks::<CHUNK>();
-    let (shown_pens, _) = shown.pen_words(from..to).as_chunks::<CHUNK>();
-    let mut i = from;
-    for k in 0..next_glyphs.len() {
-        if next_glyphs[k] != shown_glyphs[k] || next_pens[k] != shown_pens[k] {
-            break;
-        }
-        i += CHUNK;
-    }
-    while i < to && next.glyphs[i] == shown.glyphs[i] && next.pens[i] == shown.pens[i] {
-        i += 1;
-    }
-    i
-}
-
-/// The first cell in `from..to` where the frames agree, or `to`.
-#[inline]
-fn first_unchanged(next: &Planes, shown: &Planes, from: usize, to: usize) -> usize {
-    (from..to)
-        .find(|&i| next.glyphs[i] == shown.glyphs[i] && next.pens[i] == shown.pens[i])
-        .unwrap_or(to)
-}
-
-/// Single-byte glyphs, written as their low bytes.
-struct Ascii<'a>(&'a [Glyph]);
-
-// SAFETY: one byte per glyph.
-unsafe impl Emit for Ascii<'_> {
+impl Pass<'_> {
     #[inline(always)]
-    fn max_len(&self) -> usize {
-        self.0.len()
+    pub(super) fn w(&self) -> usize {
+        usize::from(self.term.width)
     }
+
     #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.map_bytes(self.0, |g| g.0 as u8);
+    pub(super) fn h(&self) -> usize {
+        usize::from(self.term.height)
     }
-}
 
-/// A scalar glyph's UTF-8 bytes, written with one store.
-struct Scalar(Glyph);
-
-// SAFETY: a scalar is at most four bytes.
-unsafe impl Emit for Scalar {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        4
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        let (word, len) = self.0.utf8();
-        w.word(u64::from(word), len);
-    }
-}
-
-/// An OSC 8 change to `link`, or the close of the current link.
-struct LinkChange<'a>(Option<&'a Arc<Link>>);
-
-// SAFETY: delegates to `Hyperlink` or writes the fixed close.
-unsafe impl Emit for LinkChange<'_> {
-    #[inline]
-    fn max_len(&self) -> usize {
-        match self.0 {
-            Some(link) => link_of(link).max_len(),
-            None => HYPERLINK_RESET.len(),
+    fn run(&mut self) {
+        self.find_changed_rows();
+        self.scroll_moved_rows();
+        self.erase_blank_bottom();
+        for y in 0..self.term.height {
+            let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
+            if self.scratch.changed[usize::from(y)] {
+                self.render_row(y, span);
+            }
         }
     }
-    #[inline]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match self.0 {
-            Some(link) => link_of(link).emit(w),
-            None => w.bytes(HYPERLINK_RESET),
+
+    /// Note which painted rows differ from the shown ones. Writes only
+    /// change the columns they mark, so comparing those suffices.
+    fn find_changed_rows(&mut self) {
+        let w = self.w();
+        let mut changed = std::mem::take(&mut self.scratch.changed);
+        changed.clear();
+        changed.extend(self.damage.iter().enumerate().map(|(y, span)| {
+            let (lo, hi) = (usize::from(span.lo), usize::from(span.hi).min(w));
+            lo < hi && !self.next.same(&self.term.shown, y * w + lo..y * w + hi)
+        }));
+        self.scratch.changed = changed;
+    }
+
+    /// The look of painted row `y` when it is blanks of one look.
+    pub(super) fn blank_row(&self, y: usize) -> Option<Pen> {
+        let w = self.w();
+        let pen = *self.next.pens.get(y * w)?;
+        let row = Cells::of(self.next, y * w..(y + 1) * w);
+        (row.leading(Glyph::SPACE.0, pen.0) == w).then_some(pen)
+    }
+
+    /// Erase the rows at the bottom that became blanks of one erasable look
+    /// with one `ED`, when more than one of them changed, rather than an
+    /// `EL` per row. A frame cleared to blank costs a move and three bytes.
+    fn erase_blank_bottom(&mut self) {
+        let (w, h) = (self.w(), self.h());
+        if w == 0 || self.scratch.changed.iter().filter(|&&c| c).count() < 2 {
+            return;
+        }
+        let Some(blank) = self.blank_row(h - 1).filter(|&b| self.term.erasable(b)) else {
+            return;
+        };
+        let (mut top, mut changed) = (h, 0);
+        // The erase reaches every row below; each must be the canvas's.
+        while top > 0
+            && self.blank_row(top - 1) == Some(blank)
+            && self.term.known((top - 1) * w..top * w)
+        {
+            top -= 1;
+            changed += usize::from(self.scratch.changed[top]);
+        }
+        if changed < 2 {
+            return;
+        }
+        self.term.erase_below(&mut self.o, top as u16, blank);
+        self.scratch.changed[top..].fill(false);
+    }
+
+    /// Whether cell `x` of a row continues a wide glyph in either frame.
+    #[inline(always)]
+    fn straddles(&self, row: usize, x: usize) -> bool {
+        self.next.glyphs[row + x].is_continuation()
+            || self.term.shown.glyphs[row + x].is_continuation()
+    }
+
+    /// Whether cell `i` is the same in both frames.
+    #[inline(always)]
+    fn same(&self, i: usize) -> bool {
+        self.next.glyphs[i] == self.term.shown.glyphs[i]
+            && self.next.pens[i] == self.term.shown.pens[i]
+    }
+
+    fn render_row(&mut self, y: u16, span: Span) {
+        let w = self.w();
+        let row = usize::from(y) * w;
+        // Widen the span to whole glyphs of both frames: a glyph is drawn,
+        // and overdrawn, from its first column.
+        let mut lo = usize::from(span.lo);
+        while lo > 0 && self.straddles(row, lo) {
+            lo -= 1;
+        }
+        let mut hi = usize::from(span.hi).min(w);
+        while hi < w && self.straddles(row, hi) {
+            hi += 1;
+        }
+        let tail = self.blank_tail(row);
+
+        let mut x = lo;
+        loop {
+            x = first_difference(self.next, &self.term.shown, row + x, row + hi) - row;
+            if x >= hi {
+                return;
+            }
+            while x > lo && self.straddles(row, x) {
+                x -= 1;
+            }
+            x = self.render_run(row, x, hi, y, tail);
+            if x >= hi {
+                return;
+            }
         }
     }
-}
 
-fn link_of(link: &Link) -> Hyperlink<'_> {
-    Hyperlink {
-        url: &link.url,
-        params: &link.params,
-    }
-}
-
-/// The length of a decimal parameter.
-#[inline(always)]
-fn decimal_len(n: u32) -> usize {
-    digits(n).1
-}
-
-/// The length of a CSI sequence whose one parameter defaults to one.
-#[inline(always)]
-fn csi_len(n: u32) -> usize {
-    if n == 1 { 3 } else { 3 + decimal_len(n) }
-}
-
-#[inline(always)]
-fn cuf_len(n: usize) -> usize {
-    csi_len(n as u32)
-}
-
-#[inline(always)]
-fn cup_len(x: u16, y: u16) -> usize {
-    let (row, col) = (u32::from(y) + 1, u32::from(x) + 1);
-    if col == 1 {
-        csi_len(row)
-    } else {
-        4 + decimal_len(row) + decimal_len(col)
-    }
-}
-
-/// The cheapest move within a row, from column `from` to column `to`.
-#[inline]
-fn horizontal(from: u16, to: u16, cha: bool, bs: bool) -> (usize, Option<Horizontal>) {
-    use Horizontal::*;
-    if from == to {
-        return (0, None);
-    }
-    let relative = if to > from {
-        (csi_len(u32::from(to - from)), Forward(to - from))
-    } else if to == 0 {
-        (1, Return)
-    } else if bs && from - to <= 2 {
-        (usize::from(from - to), Backspace(from - to))
-    } else {
-        (csi_len(u32::from(from - to)), Back(from - to))
-    };
-    let absolute = (csi_len(u32::from(to) + 1), Column(to));
-    let (len, h) = if !cha || relative.0 <= absolute.0 {
-        relative
-    } else {
-        absolute
-    };
-    (len, Some(h))
-}
-
-/// The cheapest move between rows, keeping the column. Line feeds keep it
-/// only when `lf` says so.
-#[inline]
-fn vertical(from: u16, to: u16, lf: bool) -> (usize, Option<Vertical>) {
-    if from == to {
-        (0, None)
-    } else if to > from && lf && to - from <= 2 {
-        (usize::from(to - from), Some(Vertical::LineFeed(to - from)))
-    } else if to > from {
-        (
-            csi_len(u32::from(to - from)),
-            Some(Vertical::Down(to - from)),
-        )
-    } else {
-        (csi_len(u32::from(from - to)), Some(Vertical::Up(from - to)))
-    }
-}
-
-/// A relative cursor move.
-#[derive(Clone, Copy)]
-enum Move {
-    /// An optional carriage return, then a vertical and a horizontal step.
-    Relative(bool, Option<Vertical>, Option<Horizontal>),
-    /// A carriage return and this many line feeds.
-    Lines(u16),
-}
-
-// SAFETY: a relative move is a carriage return and two sequences within
-// `CSI_LEN`; line feeds are at most four.
-unsafe impl Emit for Move {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        1 + 2 * crate::ansi::emit::CSI_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Relative(cr, v, h) => {
-                if cr {
-                    w.byte(b'\r');
+    /// Draw the changed run that starts at column `x`, carrying on through
+    /// short unchanged stretches when printing them costs less than moving
+    /// past them. Returns the column after the run.
+    fn render_run(
+        &mut self,
+        row: usize,
+        mut x: usize,
+        hi: usize,
+        y: u16,
+        tail: Option<(usize, Pen)>,
+    ) -> usize {
+        loop {
+            // A run can start at an unchanged glyph: the owner of a changed
+            // continuation. It is drawn on its own.
+            if self.same(row + x) {
+                x = self.draw_one(row, x, y);
+            }
+            loop {
+                if x >= hi {
+                    return x;
                 }
-                v.emit(w);
-                h.emit(w);
+                let end = first_unchanged(self.next, &self.term.shown, row + x, row + hi) - row;
+                if end == x {
+                    break;
+                }
+                x = self.draw_changed(row, x, end, hi, y, tail);
             }
-            Self::Lines(n) => {
-                debug_assert!(n <= 4);
-                w.word(u64::from_le_bytes(*b"\r\n\n\n\n\0\0\0"), 1 + usize::from(n));
+            let limit = (x + MAX_GAP + 1).min(hi);
+            let change = first_difference(self.next, &self.term.shown, row + x, row + limit) - row;
+            if change >= limit || !self.reprint_pays(row, x, change, y) {
+                return x;
+            }
+            // Print the unchanged stretch again: cheaper than moving.
+            while x < change {
+                x = self.draw_one(row, x, y);
             }
         }
     }
-}
 
-#[derive(Clone, Copy)]
-enum Horizontal {
-    Forward(u16),
-    Back(u16),
-    /// At most two backspaces.
-    Backspace(u16),
-    Column(u16),
-    Return,
-}
-
-#[derive(Clone, Copy)]
-enum Vertical {
-    Down(u16),
-    Up(u16),
-    /// At most two line feeds.
-    LineFeed(u16),
-}
-
-// SAFETY: each arm writes one sequence within `CSI_LEN`.
-unsafe impl Emit for Horizontal {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        crate::ansi::emit::CSI_LEN
+    /// Draw the changed columns `x..end`, every one of which differs, and
+    /// return the column after the last one drawn, which an erase may carry
+    /// past `end` up to `hi`.
+    fn draw_changed(
+        &mut self,
+        row: usize,
+        mut x: usize,
+        end: usize,
+        hi: usize,
+        y: u16,
+        tail: Option<(usize, Pen)>,
+    ) -> usize {
+        let w = self.w();
+        while x < end {
+            let i = row + x;
+            if let Some((from, blank)) = tail
+                && x >= from
+                && self.erase_rest_pays(row, x, hi)
+            {
+                // Everything from here on is blank in one erasable look.
+                self.term.erase_right(&mut self.o, x, y, blank);
+                return w;
+            }
+            let (glyph, pen) = (self.next.glyphs[i], self.next.pens[i]);
+            if glyph == Glyph::SPACE
+                && self.term.caps.has(Optimizations::ECH)
+                && self.term.erasable(pen)
+            {
+                // Blanks of this look from here, changed or not, short of
+                // splitting a wide glyph the terminal shows.
+                let mut n = Cells::of(self.next, i..row + hi).leading(Glyph::SPACE.0, pen.0);
+                while n > 0 && x + n < w && self.term.shown.glyphs[i + n].is_continuation() {
+                    n -= 1;
+                }
+                // Erasing leaves the cursor in place, so what follows needs
+                // a move past the blanks. It pays against drawing what
+                // changed among them, not all of them.
+                let follow = if x + n < hi {
+                    self.term.caps.moves.horizontal(x as u16, (x + n) as u16).0
+                } else {
+                    0
+                };
+                let erase = Ech::new(n as u16).map_or(usize::MAX, Ech::encoded_len) + follow;
+                let draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+                if erase < draw && self.term.known(i..i + n) {
+                    self.term.erase_chars(&mut self.o, x, y, n, pen);
+                    x += n;
+                    continue;
+                }
+            }
+            if glyph.is_ascii() {
+                let (n, ink) = self.ascii_run(i, row + end);
+                let n = self.blank_break(i, n);
+                let next = self.next;
+                self.term.print_ascii(
+                    &mut self.o,
+                    x,
+                    y,
+                    &next.glyphs[i..i + n],
+                    &next.pens[i..i + n],
+                    ink,
+                );
+                x += n;
+                continue;
+            }
+            x = self.draw_one(row, x, y);
+        }
+        x
     }
+
+    /// The pen to draw a cell with: the terminal's when it draws the cell,
+    /// the cell's own otherwise, or for a blank the nearest with its look.
     #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Forward(n) => Cuf::new(n).emit(w),
-            Self::Back(n) => Cub::new(n).emit(w),
-            Self::Column(x) => Cha(x).emit(w),
-            Self::Return => w.byte(b'\r'),
-            Self::Backspace(n) => w.word(0x0808, usize::from(n)),
+    fn ink(&self, glyph: Glyph, pen: Pen) -> Ink {
+        if self.term.draws(glyph, pen) {
+            Ink::Wire
+        } else if glyph == Glyph::SPACE {
+            Ink::Blank(pen)
+        } else {
+            Ink::Pen(pen)
         }
     }
-}
 
-// SAFETY: each arm writes one sequence within `CSI_LEN`.
-unsafe impl Emit for Vertical {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        crate::ansi::emit::CSI_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Down(n) => Cud::new(n).emit(w),
-            Self::Up(n) => Cuu::new(n).emit(w),
-            Self::LineFeed(n) => w.word(0x0A0A, usize::from(n)),
+    /// The length of the run of one-byte glyphs from cell `i`, short of
+    /// `end`, that one pen draws, and that pen.
+    ///
+    /// The terminal's pen is kept while it draws the cells. Otherwise the
+    /// run takes the pen of its first glyph that is not a blank, when the
+    /// blanks before it have that pen's look.
+    #[inline]
+    fn ascii_run(&self, i: usize, end: usize) -> (usize, Ink) {
+        let glyphs = &self.next.glyphs[i..end];
+        let pens = &self.next.pens[i..end];
+        let run = |pen: Pen| {
+            let blank = pen.on_blank();
+            glyphs
+                .iter()
+                .zip(pens)
+                .take_while(|&(&g, &p)| {
+                    g.is_ascii() && (p == pen || (g == Glyph::SPACE && p == blank))
+                })
+                .count()
+        };
+        let (glyph, first) = (glyphs[0], pens[0]);
+        if self.term.draws(glyph, first) {
+            let profile = self.term.caps.profile;
+            let wire = self.term.pen.unwrap_or_default();
+            if profile == crate::color::Profile::TrueColor {
+                return (run(wire), Ink::Wire);
+            }
+            let n = glyphs
+                .iter()
+                .zip(pens)
+                .take_while(|&(&g, &p)| g.is_ascii() && wire.draws(g, p.reduced(profile)))
+                .count();
+            return (n, Ink::Wire);
         }
+        if glyph != Glyph::SPACE {
+            return (run(first), Ink::Pen(first));
+        }
+        // Leading blanks take the pen of the glyph after them, if its look
+        // is theirs.
+        let blanks = glyphs
+            .iter()
+            .zip(pens)
+            .take_while(|&(&g, &p)| g == Glyph::SPACE && p == first)
+            .count();
+        match glyphs.get(blanks) {
+            Some(g) if g.is_ascii() && pens[blanks].on_blank() == first => {
+                let pen = pens[blanks];
+                (run(pen), Ink::Pen(pen))
+            }
+            _ => (blanks, Ink::Blank(first)),
+        }
+    }
+
+    /// Where, among cells `i + 1..i + n` of a run, the first stretch of at
+    /// least [`MIN_ERASE`] blanks of one erasable look begins, or `n`. The
+    /// run stops there, so the stretch is weighed for an erase rather than
+    /// printed along with the run.
+    ///
+    /// Four set bits in a row of the mask of blanks mark a stretch, found
+    /// with three shifts; masks overlap by three cells, so no stretch falls
+    /// between two.
+    #[inline]
+    fn blank_break(&self, i: usize, n: usize) -> usize {
+        let cells = Cells::of(self.next, i..i + n);
+        let mut at = 0;
+        while at < n {
+            let len = (n - at).min(64);
+            let blanks = cells.get(at..at + len).glyph_mask(Glyph::SPACE.0);
+            let stretches = blanks & blanks >> 1 & blanks >> 2 & blanks >> 3;
+            // A stretch starts after a cell that is not a blank, and never
+            // at the start of the run.
+            let before = at == 0 || self.next.glyphs[i + at - 1] == Glyph::SPACE;
+            let mut starts = stretches & !(blanks << 1 | u64::from(before));
+            while starts != 0 {
+                let k = i + at + starts.trailing_zeros() as usize;
+                let pen = self.next.pens[k];
+                if self.next.pens[k..k + MIN_ERASE].iter().all(|&p| p == pen)
+                    && self.term.erasable(pen)
+                {
+                    return k - i;
+                }
+                starts &= starts - 1;
+            }
+            if at + len == n {
+                break;
+            }
+            at += len - (MIN_ERASE - 1);
+        }
+        n
+    }
+
+    /// Draw the glyph at column `x` and return the column after it.
+    #[inline]
+    fn draw_one(&mut self, row: usize, x: usize, y: u16) -> usize {
+        let i = row + x;
+        let glyph = self.next.glyphs[i];
+        if glyph == Glyph::UNKNOWN {
+            // Never painted: not the canvas's to draw.
+            return x + 1;
+        }
+        if glyph.is_continuation() {
+            // Its owner drew it; only a malformed row reaches one alone.
+            self.term.shown.glyphs[i] = glyph;
+            self.term.shown.pens[i] = self.next.pens[i];
+            return x + 1;
+        }
+        let end = (x + usize::from(glyph.width())).min(self.w());
+        let ink = self.ink(glyph, self.next.pens[i]);
+        let next = self.next;
+        self.term.print(
+            &mut self.o,
+            x,
+            y,
+            &next.glyphs[i..row + end],
+            &next.pens[i..row + end],
+            ink,
+        )
+    }
+
+    /// Whether printing the unchanged cells `x..change` again, with the
+    /// terminal's pen, costs no more than moving past them.
+    fn reprint_pays(&self, row: usize, x: usize, change: usize, y: u16) -> bool {
+        if self.term.cursor != (super::term::Cursor::At { x: x as u16, y }) {
+            return false;
+        }
+        let mut cost = 0;
+        for i in row + x..row + change {
+            let glyph = self.next.glyphs[i];
+            if glyph == Glyph::UNKNOWN
+                || glyph.cluster_index().is_some()
+                || !(glyph.is_continuation() || self.term.draws(glyph, self.next.pens[i]))
+            {
+                return false;
+            }
+            cost += glyph.utf8().1;
+        }
+        cost <= self.term.caps.moves.horizontal(x as u16, change as u16).0
+    }
+
+    /// Whether erasing the rest of the row from column `x` costs less than
+    /// drawing what still changes in `x..hi`, a blank a byte and a move
+    /// between stretches.
+    fn erase_rest_pays(&self, row: usize, x: usize, hi: usize) -> bool {
+        self.term.known(row + x..row + self.w())
+            && change_cost(self.next, &self.term.shown, row + x..row + hi, MOVE, 3) > 3
+    }
+
+    /// Where row `row`'s trailing run of blanks in one erasable look starts,
+    /// with that look.
+    pub(super) fn blank_tail(&self, row: usize) -> Option<(usize, Pen)> {
+        let w = self.w();
+        let last = row + w.checked_sub(1)?;
+        let pen = self.next.pens[last];
+        if self.next.glyphs[last] != Glyph::SPACE || !self.term.erasable(pen) {
+            return None;
+        }
+        let blanks = Cells::of(self.next, row..row + w).trailing(Glyph::SPACE.0, pen.0);
+        Some((w - blanks, pen))
     }
 }

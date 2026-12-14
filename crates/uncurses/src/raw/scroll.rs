@@ -14,11 +14,10 @@
 //! then verified by comparing planes, so a hash collision costs a wasted
 //! comparison and never a wrong frame.
 
-use super::canvas::{Canvas, Cursor, Span};
+use super::canvas::Span;
+use super::diff::{Cells, MOVE, change_cost};
+use super::render::Pass;
 use super::{Glyph, Pen};
-use crate::ansi::emit::Emit;
-use crate::ansi::emit::{CSI_LEN, CSI2_LEN, Sink};
-use crate::ansi::screen::{El, ScrollRegion, Sd, Su};
 use crate::renderer::Optimizations;
 
 /// Rows that must change before a render looks for a scroll.
@@ -28,24 +27,16 @@ const MIN_CHANGED_ROWS: usize = 3;
 /// identical rows from costing a vote per pair.
 const MAX_VOTES_PER_ROW: usize = 8;
 
-/// The bytes a scroll costs beyond the cursor move that follows it: the
-/// region, the scroll, and the region reset.
-const SCROLL_COST: usize = CSI2_LEN + CSI_LEN + 3;
+/// Columns a row hash reads from the start of the row, and again spread
+/// across the rest.
+const HASH_SAMPLES: usize = 16;
 
-/// Columns a row hash samples.
-const HASH_SAMPLES: usize = 24;
-
-/// The bytes a typical cursor move to a changed run costs.
-const MOVE_COST: usize = 6;
-
-impl Canvas {
+impl Pass<'_> {
     /// Scroll a block of rows that moved, when that is cheaper than
     /// repainting them.
-    pub(crate) fn scroll_moved_rows(&mut self, out: &mut Vec<u8>) {
-        if !self
-            .optimizations
-            .contains(Optimizations::CSR | Optimizations::SU_SD)
-        {
+    pub(super) fn scroll_moved_rows(&mut self) {
+        let caps = self.term.caps;
+        if !caps.has(Optimizations::CSR | Optimizations::SU_SD) && !caps.has(Optimizations::IL_DL) {
             return;
         }
         let changed = self.scratch.changed.iter().filter(|&&c| c).count();
@@ -59,37 +50,40 @@ impl Canvas {
         // What repainting each row would take, worked out once per frame
         // for the rows a candidate block reaches.
         self.scratch.repaint.clear();
-        self.scratch
-            .repaint
-            .resize(usize::from(self.height), u32::MAX);
+        self.scratch.repaint.resize(self.h(), u32::MAX);
         // The best-voted distances get a verified block each, best first,
         // until one covers every changed row; the block that saves the most
         // bytes scrolls.
-        let w = usize::from(self.width);
+        let w = self.w();
         let mut best: Option<(isize, usize, usize, usize)> = None;
         for distance in candidates.into_iter().flatten() {
-            let Some((first, last, saved)) = self.verified_block(distance) else {
+            let Some(block) = self.verified_block(distance) else {
                 continue;
             };
-            let (top, bottom) = region(first, last, distance);
-            let cost = SCROLL_COST + self.exposure_cost(first, last, distance);
+            let (top, bottom) = region(block.first, block.last, distance);
+            let cost = self.term.scroll_cost(top, bottom, distance)
+                + self.exposure_cost(block.first, block.last, distance);
+            // Repainting a changed row takes at least a move and a cell,
+            // which settles most blocks without pricing their rows.
+            let mut saved = block.changed * (MOVE + 1);
+            if saved <= cost {
+                saved = (block.first..=block.last)
+                    .map(|y| self.cached_repaint_cost(y))
+                    .sum();
+            }
             if saved > cost
                 && best.is_none_or(|(_, _, _, net)| saved - cost > net)
-                && self.known(top * w..(bottom + 1) * w)
+                && self.term.known(top * w..(bottom + 1) * w)
             {
-                best = Some((distance, first, last, saved - cost));
+                best = Some((distance, block.first, block.last, saved - cost));
             }
             // The rows a scroll exposes are painted after it either way.
-            let covered = self.scratch.changed[first..=last]
-                .iter()
-                .filter(|&&c| c)
-                .count();
-            if covered + distance.unsigned_abs() >= changed {
+            if block.changed + distance.unsigned_abs() >= changed {
                 break;
             }
         }
         if let Some((distance, first, last, _)) = best {
-            self.scroll(out, first, last, distance);
+            self.scroll(first, last, distance);
         }
     }
 
@@ -100,17 +94,32 @@ impl Canvas {
     /// Each changed row votes for the shown rows nearest it that hash the
     /// same, so in repeating content the short distances collect the votes.
     fn likely_distances(&mut self) -> [Option<isize>; 3] {
-        let h = usize::from(self.height);
+        let h = self.h();
         let mut shown_rows = std::mem::take(&mut self.scratch.shown_rows);
         let mut votes = std::mem::take(&mut self.scratch.votes);
+        let mut hashes = std::mem::take(&mut self.scratch.hashes);
+        hashes.clear();
+        hashes.extend((0..h).map(|y| {
+            let painted = if self.scratch.changed[y] {
+                self.row_hash(y, true)
+            } else {
+                0
+            };
+            (self.row_hash(y, false), painted)
+        }));
         shown_rows.clear();
-        shown_rows.extend((0..h).map(|y| (self.row_hash(y, false), y as u16)));
+        shown_rows.extend(
+            hashes
+                .iter()
+                .enumerate()
+                .map(|(y, &(hash, _))| (hash, y as u16)),
+        );
         shown_rows.sort_unstable();
         // votes[h - 1 + d] counts distance d in -(h - 1)..=(h - 1).
         votes.clear();
         votes.resize(2 * h - 1, 0);
         for y in (0..h).filter(|&y| self.scratch.changed[y]) {
-            let hash = self.row_hash(y, true);
+            let hash = hashes[y].1;
             let first = shown_rows.partition_point(|&(other, _)| other < hash);
             if shown_rows
                 .get(first)
@@ -150,6 +159,7 @@ impl Canvas {
         }
         self.scratch.shown_rows = shown_rows;
         self.scratch.votes = votes;
+        self.scratch.hashes = hashes;
         // Only a distance with as many votes as the best can beat it.
         let top = best[0].map_or(0, |(count, _)| count);
         best.map(|entry| {
@@ -159,25 +169,49 @@ impl Canvas {
         })
     }
 
-    /// The longest block of rows that the painted frame holds `distance`
-    /// rows from where the shown frame has them, and about the bytes
-    /// scrolling it saves: what repainting its changed rows would take.
-    fn verified_block(&mut self, distance: isize) -> Option<(usize, usize, usize)> {
+    /// The block of rows that the painted frame holds `distance` rows from
+    /// where the shown frame has them, with the most changed rows.
+    ///
+    /// A block worth scrolling holds a changed row, and a changed row that
+    /// moved hashes as the shown row it came from does, so blocks grow from
+    /// those rows alone, a row comparison at a time, rather than from a
+    /// comparison of every row.
+    fn verified_block(&self, distance: isize) -> Option<Block> {
         let h = self.scratch.changed.len() as isize;
-        let (mut best, mut run_start, mut run_saved) = (None::<(usize, usize, usize)>, None, 0);
-        for y in 0..h {
+        let moved = |y: isize| {
+            (0..h).contains(&(y + distance)) && self.row_equal(y as usize, (y + distance) as usize)
+        };
+        let mut best = None::<Block>;
+        let mut y = 0;
+        while y < h {
             let from = y + distance;
-            let moved = (0..h).contains(&from) && self.row_equal(y as usize, from as usize);
-            if moved {
-                let start = *run_start.get_or_insert(y as usize);
-                run_saved += self.cached_repaint_cost(y as usize);
-                if best.is_none_or(|(_, _, saved)| run_saved > saved) {
-                    best = Some((start, y as usize, run_saved));
-                }
-            } else {
-                run_start = None;
-                run_saved = 0;
+            let seed = self.scratch.changed[y as usize]
+                && (0..h).contains(&from)
+                && self.scratch.hashes[y as usize].1 == self.scratch.hashes[from as usize].0
+                && moved(y);
+            if !seed {
+                y += 1;
+                continue;
             }
+            let (mut first, mut last) = (y, y);
+            while first > 0 && moved(first - 1) {
+                first -= 1;
+            }
+            while last + 1 < h && moved(last + 1) {
+                last += 1;
+            }
+            let block = Block {
+                first: first as usize,
+                last: last as usize,
+                changed: self.scratch.changed[first as usize..=last as usize]
+                    .iter()
+                    .filter(|&&c| c)
+                    .count(),
+            };
+            if best.is_none_or(|best| block.changed > best.changed) {
+                best = Some(block);
+            }
+            y = last + 1;
         }
         best
     }
@@ -193,61 +227,34 @@ impl Canvas {
         } else {
             first - n..first
         };
-        let w = usize::from(self.width);
+        let w = self.w();
         let mut cost = 0;
         for y in exposed {
-            let row = y * w..(y + 1) * w;
-            let drawn = self.next.glyphs[row.clone()]
-                .iter()
-                .zip(&self.next.pens[row])
-                .filter(|&(&g, &p)| g != Glyph::SPACE || p != Pen::DEFAULT)
-                .count();
-            cost += (drawn + MOVE_COST).saturating_sub(self.cached_repaint_cost(y));
+            let drawn = Cells::of(self.next, y * w..(y + 1) * w)
+                .drawn_bytes(Glyph::SPACE.0, Pen::DEFAULT.0);
+            cost += (drawn + MOVE).saturating_sub(self.cached_repaint_cost(y));
         }
         cost
     }
 
     /// Scroll painted rows `first..=last` into place: they are shown
     /// `distance` rows away.
-    fn scroll(&mut self, out: &mut Vec<u8>, first: usize, last: usize, distance: isize) {
+    fn scroll(&mut self, first: usize, last: usize, distance: isize) {
         let (top, bottom) = region(first, last, distance);
-        let n = distance.unsigned_abs() as u16;
-        // Scrolled-in rows take the pen's background; keep them default.
-        if self.wire != Pen::DEFAULT {
-            self.set_pen(out, Pen::DEFAULT);
-        }
-        let region = ScrollRegion {
-            top: top as u16,
-            bottom: bottom as u16,
-        };
-        if distance > 0 {
-            out.emit((region, Su::new(n), *b"\x1b[r"));
+        self.term.scroll(&mut self.o, top, bottom, distance);
+        let n = distance.unsigned_abs();
+        let exposed = if distance > 0 {
+            bottom + 1 - n..bottom + 1
         } else {
-            out.emit((region, Sd::new(n), *b"\x1b[r"));
-        }
-        // Setting the region homes the cursor.
-        self.cursor = Cursor::Unknown;
-
-        let w = usize::from(self.width);
-        let n = usize::from(n);
-        let (glyphs, pens) = (&mut self.shown.glyphs, &mut self.shown.pens);
-        let (moved, exposed) = if distance > 0 {
-            ((top + n) * w..(bottom + 1) * w, bottom + 1 - n..bottom + 1)
-        } else {
-            (top * w..(bottom + 1 - n) * w, top..top + n)
+            top..top + n
         };
-        let dest = if distance > 0 { top * w } else { (top + n) * w };
-        glyphs.copy_within(moved.clone(), dest);
-        pens.copy_within(moved, dest);
-        glyphs[exposed.start * w..exposed.end * w].fill(Glyph::SPACE);
-        pens[exposed.start * w..exposed.end * w].fill(Pen::DEFAULT);
         // The block now matches; the exposed rows are blank and are painted
         // by the row pass.
         self.scratch.changed[first..=last].fill(false);
         for y in exposed {
             self.damage[y] = Span {
                 lo: 0,
-                hi: self.width,
+                hi: self.term.width,
             };
             self.scratch.changed[y] = true;
         }
@@ -255,10 +262,11 @@ impl Canvas {
 
     /// Whether painted row `y` equals shown row `from`.
     fn row_equal(&self, y: usize, from: usize) -> bool {
-        let w = usize::from(self.width);
+        let w = self.w();
         let (next, shown) = (y * w..(y + 1) * w, from * w..(from + 1) * w);
-        self.next.glyph_words(next.clone()) == self.shown.glyph_words(shown.clone())
-            && self.next.pen_words(next) == self.shown.pen_words(shown)
+        let term = &self.term.shown;
+        self.next.glyph_words(next.clone()) == term.glyph_words(shown.clone())
+            && self.next.pen_words(next) == term.pen_words(shown)
     }
 
     /// [`repaint_cost`](Self::repaint_cost) of row `y`, remembered for the
@@ -269,12 +277,9 @@ impl Canvas {
         }
         if self.scratch.repaint[y] == u32::MAX {
             let mut cost = self.repaint_cost(y);
-            if self
-                .blank_tail(y * usize::from(self.width))
-                .is_some_and(|(from, _)| from == 0)
-            {
+            if self.blank_row(y).is_some_and(|pen| self.term.erasable(pen)) {
                 // A row that ends up blank is a move and an erase.
-                cost = cost.min(MOVE_COST + El::Right.max_len());
+                cost = cost.min(MOVE + 3);
             }
             self.scratch.repaint[y] = cost as u32;
         }
@@ -282,49 +287,56 @@ impl Canvas {
     }
 
     /// About the bytes repainting row `y` takes: a byte per changed cell
-    /// and a cursor move per run of them.
-    ///
-    /// The count is a branch-free fold over the planes, which vectorizes.
+    /// and a cursor move per stretch of them.
     fn repaint_cost(&self, y: usize) -> usize {
-        let w = usize::from(self.width);
-        let row = y * w..(y + 1) * w;
-        let (glyphs, shown_glyphs) = (
-            self.next.glyph_words(row.clone()),
-            self.shown.glyph_words(row.clone()),
-        );
-        let (pens, shown_pens) = (self.next.pen_words(row.clone()), self.shown.pen_words(row));
-        let (mut cells, mut starts, mut previous) = (0, 0, 0);
-        for x in 0..w {
-            let changed = usize::from(glyphs[x] != shown_glyphs[x] || pens[x] != shown_pens[x]);
-            cells += changed;
-            starts += changed & !previous;
-            previous = changed;
-        }
-        cells + MOVE_COST * starts
+        let w = self.w();
+        MOVE + change_cost(
+            self.next,
+            &self.term.shown,
+            y * w..(y + 1) * w,
+            MOVE,
+            usize::MAX,
+        )
     }
 
-    /// A hash of row `y` of the painted frame, or of the shown one, over a
-    /// sample of its columns.
+    /// A hash of row `y` of the painted frame, or of the shown one, over
+    /// its first [`HASH_SAMPLES`] columns and as many more spread across
+    /// the rest.
     ///
     /// Rows that hash alike only earn a vote; the vote is verified by
-    /// comparing whole rows. Sampling a fixed number of columns keeps the
-    /// cost of a vote independent of the width.
+    /// comparing whole rows. What tells rows apart is mostly near the
+    /// start, as in a list, a log, or a table, so the start is read whole;
+    /// the samples catch the rest. Each cell folds to a 32-bit word and is
+    /// mixed on its own, salted by its place, so the start of the row
+    /// hashes as one vector sum.
     fn row_hash(&self, y: usize, painted: bool) -> u64 {
-        const K: u64 = 0x9E37_79B9_7F4A_7C15;
-        let w = usize::from(self.width);
-        if w == 0 {
-            return 0;
+        const K: u32 = 0x9E37_79B9;
+        let w = self.w();
+        let planes = if painted { self.next } else { &self.term.shown };
+        let glyphs = planes.glyph_words(y * w..(y + 1) * w);
+        let pens = planes.pen_words(y * w..(y + 1) * w);
+        let mix = |x: usize| {
+            let (glyph, pen) = (glyphs[x], pens[x]);
+            let cell = glyph ^ pen as u32 ^ ((pen >> 32) as u32).rotate_left(13);
+            (cell ^ (x as u32).wrapping_mul(K)).wrapping_mul(K | 1)
+        };
+        let head = HASH_SAMPLES.min(w);
+        let mut hash = (0..head).fold(0u32, |hash, x| hash.wrapping_add(mix(x)));
+        let step = (w - head).div_ceil(HASH_SAMPLES).max(1);
+        for x in (head..w).step_by(step) {
+            hash = hash.wrapping_add(mix(x));
         }
-        let planes = if painted { &self.next } else { &self.shown };
-        let row = y * w;
-        let step = w.div_ceil(HASH_SAMPLES).max(1);
-        let mut hash = K;
-        for x in (0..w).step_by(step).chain([w - 1]) {
-            let (g, p) = (planes.glyphs[row + x].0, planes.pens[row + x].0);
-            hash = (hash ^ u64::from(g) ^ p.rotate_left(29)).wrapping_mul(K);
-        }
-        hash ^ (hash >> 32)
+        u64::from(hash.wrapping_mul(K)) | (u64::from(glyphs.first().copied().unwrap_or(0)) << 32)
     }
+}
+
+/// Rows `first..=last` of the painted frame, which a scroll would move
+/// into place, `changed` of them changed.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    first: usize,
+    last: usize,
+    changed: usize,
 }
 
 /// The scroll region for moving painted rows `first..=last` that are shown

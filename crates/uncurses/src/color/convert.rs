@@ -29,6 +29,28 @@ const GRAY_OF: [u16; 256] = {
     table
 };
 
+/// Every palette color as the 256-color profile draws it.
+pub(crate) const ANSI256_OF_INDEX: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = rgb_to_ansi256_index(XTERM_COLORS[i]);
+        i += 1;
+    }
+    table
+};
+
+/// Every palette color as the 16-color profile draws it.
+pub(crate) const ANSI16_OF_INDEX: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = rgb_to_ansi16_index(XTERM_COLORS[i]);
+        i += 1;
+    }
+    table
+};
+
 /// Convert an RGB color to the nearest xterm 256-color index.
 pub(crate) fn rgb_to_ansi256(rgb: (u8, u8, u8)) -> Color {
     Color::Indexed(rgb_to_ansi256_index(rgb))

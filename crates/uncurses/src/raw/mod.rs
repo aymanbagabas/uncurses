@@ -33,10 +33,13 @@
 mod bench;
 mod canvas;
 mod clusters;
+mod diff;
 mod glyph;
+mod moves;
 mod pen;
 mod render;
 mod scroll;
+mod term;
 
 pub use canvas::Canvas;
 pub use glyph::{Glyph, GlyphText};

@@ -206,11 +206,20 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// screen, under an inline or fixed viewport, it draws only what Ratatui
     /// sends and erases or scrolls only rows it drew in full, so the shell's
     /// history around the viewport survives. Colors are reduced to the
-    /// profile the terminal's environment reports. Turning it off drops the
-    /// canvas.
+    /// profile the terminal's environment reports.
+    ///
+    /// The terminal keeps the pen of the last cell drawn from one draw to
+    /// the next; the backend resets it before writing anything else,
+    /// including what is written through its [`Write`] implementation.
+    /// Turning canvas mode off resets it and drops the canvas.
     pub fn set_canvas(&mut self, enabled: bool) {
         if enabled == self.canvas.is_some() {
             return;
+        }
+        if !enabled {
+            // The plain path starts each draw from the default pen. A write
+            // error leaves the pen as it was; the next draw sets every cell.
+            let _ = self.write_frame(|_| {});
         }
         self.canvas = enabled.then(|| {
             let mut canvas = Canvas::new(0, 0);
@@ -340,6 +349,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.state.alt_screen = true;
         self.state.chosen.insert(Mode::ALT_SCREEN_SAVE_CURSOR);
         self.frame.clear();
+        self.push_canvas_pen_reset();
         Mode::ALT_SCREEN_SAVE_CURSOR.push_set(&mut self.frame);
         self.push_buffer_modes();
         self.write_frame_buffer()?;
@@ -360,6 +370,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             return Ok(());
         }
         self.frame.clear();
+        self.push_canvas_pen_reset();
         if self.state.kitty_keyboard.is_some() {
             // Clear the alternate buffer's flags. That buffer stays inactive.
             kitty::push_set_kitty_keyboard(
@@ -461,6 +472,8 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Returns the output result and the terminal result.
     fn release(&mut self) -> (io::Result<()>, io::Result<()>) {
         self.frame.clear();
+        // Closes a link the canvas left open; the reset below covers SGR.
+        self.push_canvas_pen_reset();
         self.state.push_teardown(&mut self.frame);
         sgr::push_sgr(&mut self.frame, &[]);
         Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
@@ -495,7 +508,15 @@ impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
 }
 
 impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
+    /// Write straight to the terminal. In canvas mode the pen the canvas
+    /// left set is reset first, as a draw without the canvas would leave
+    /// it, and the canvas forgets the pen and the cursor afterward.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.canvas.is_some() {
+            self.frame.clear();
+            self.push_canvas_pen_reset();
+            self.writer.write_all(&self.frame)?;
+        }
         self.writer.write(buf)
     }
 
@@ -519,10 +540,25 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     }
 
     /// Build sequences in the frame buffer, then write and flush them once.
+    ///
+    /// In canvas mode the canvas's pen is reset first: an erase or a scroll
+    /// would otherwise paint with its background.
     fn write_frame(&mut self, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
         self.frame.clear();
+        self.push_canvas_pen_reset();
         build(&mut self.frame);
         self.write_frame_buffer()
+    }
+
+    /// Before output outside the canvas, reset the pen the canvas left set,
+    /// and have the canvas forget the pen and the cursor, which that output
+    /// may change.
+    fn push_canvas_pen_reset(&mut self) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.reset_pen(&mut self.frame);
+            canvas.forget_pen();
+            canvas.forget_cursor();
+        }
     }
 }
 
@@ -1844,6 +1880,10 @@ mod pty_tests {
                     contents.as_str()
                 };
                 assert_eq!(text, cell.symbol(), "({x}, {y})\n{}", screen.contents());
+                // A blank shows neither its foreground nor its weight.
+                if text == " " && !cell.modifier.contains(Modifier::REVERSED) {
+                    continue;
+                }
                 let fg = match cell.fg {
                     Color::Reset => vt100::Color::Default,
                     Color::Rgb(r, g, b) => vt100::Color::Rgb(r, g, b),
@@ -1906,7 +1946,7 @@ mod pty_tests {
         backend.draw([(0u16, 0u16, &cell)].into_iter()).unwrap();
         Backend::flush(&mut backend).unwrap();
         let bytes = String::from_utf8_lossy(&out.take()).into_owned();
-        assert!(bytes.contains("\x1b[38;5;196mx"), "{bytes:?}");
+        assert!(bytes.contains("38;5;196mx"), "{bytes:?}");
     }
 
     /// Ratatui does not sanitize symbols; the canvas draws a control as a
@@ -2021,7 +2061,8 @@ mod pty_tests {
         vt.process(&bytes);
         assert_matches_buffer(&drawn, &vt);
         let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("\x1b[1;12r\x1b[S\x1b[r"), "{text:?}");
+        // One line deleted at the top moves the list up.
+        assert!(text.contains("\x1b[H\x1b[M"), "{text:?}");
         assert!(bytes.len() < 80, "{} bytes: {text:?}", bytes.len());
     }
 }

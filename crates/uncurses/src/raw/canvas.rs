@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::clusters::Clusters;
 use super::pen::PenTable;
+use super::term::{Caps, Cursor, Out, Term};
 use super::{Glyph, GlyphText, Pen};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
@@ -18,7 +19,7 @@ pub(crate) struct Planes {
 }
 
 impl Planes {
-    fn filled(cells: usize, glyph: Glyph, pen: Pen) -> Self {
+    pub fn filled(cells: usize, glyph: Glyph, pen: Pen) -> Self {
         Self {
             glyphs: vec![glyph; cells],
             pens: vec![pen; cells],
@@ -59,10 +60,10 @@ pub(crate) struct Scratch {
     pub shown_rows: Vec<(u64, u16)>,
     /// Votes per scroll distance.
     pub votes: Vec<u32>,
+    /// The hash of each row: shown, and painted for the changed rows.
+    pub hashes: Vec<(u64, u64)>,
     /// The bytes repainting each row would take, once computed this frame.
     pub repaint: Vec<u32>,
-    /// A blank row's glyph and pen words, for comparing whole rows.
-    pub blank: (Vec<u32>, Vec<u64>),
 }
 
 /// Columns of a row written since the last render, as a half-open range.
@@ -86,18 +87,6 @@ impl Span {
     }
 }
 
-/// What the renderer knows about the terminal's cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cursor {
-    /// The position is unknown; only an absolute move is safe.
-    Unknown,
-    /// At a cell.
-    At { x: u16, y: u16 },
-    /// Past the last column of row `y`: the terminal holds the cursor on the
-    /// last column and wraps before the next glyph.
-    PendingWrap { y: u16 },
-}
-
 /// A planar cell grid that renders only what changed.
 ///
 /// A canvas holds two frames of [`Glyph`] and [`Pen`] planes: the one being
@@ -119,44 +108,35 @@ pub(crate) enum Cursor {
 ///
 /// let mut out = Vec::new();
 /// canvas.render(&mut out);
-/// assert!(out.ends_with(b"\x1b[32mhello\x1b[m"));
+/// assert!(out.ends_with(b"\x1b[32mhello"));
 ///
 /// // Painting the same text again renders nothing.
 /// out.clear();
 /// canvas.put_str(0, 0, "hello", green);
 /// canvas.render(&mut out);
 /// assert!(out.is_empty());
+///
+/// // The terminal keeps the green pen until the canvas hands it back.
+/// canvas.reset_pen(&mut out);
+/// assert_eq!(out, b"\x1b[m");
 /// ```
 #[derive(Debug, Clone)]
 pub struct Canvas {
     pub(crate) width: u16,
     pub(crate) height: u16,
     pub(crate) next: Planes,
-    pub(crate) shown: Planes,
     pub(crate) damage: Vec<Span>,
     pub(crate) pens: PenTable,
     pub(crate) clusters: Clusters,
     pub(crate) policy: WidthPolicy,
-    pub(crate) profile: Profile,
-    pub(crate) optimizations: Optimizations,
-    pub(crate) autowrap: bool,
-    pub(crate) cursor: Cursor,
-    /// The pen the terminal draws with.
-    pub(crate) wire: Pen,
-    /// Someone else wrote to the terminal, so its pen may not be `wire`.
-    pub(crate) wire_unknown: bool,
+    /// The terminal as the canvas knows it.
+    pub(crate) term: Term,
     /// The next render starts by erasing the screen.
     pub(crate) erase: bool,
-    /// The canvas owns the whole screen and may erase and scroll any of it.
-    pub(crate) owns_screen: bool,
     /// Some row was painted since the last render.
     pub(crate) painted: bool,
     /// Some column was painted since the canvas was made or reset.
     pub(crate) painted_ever: bool,
-    /// The terminal's pen carries over from one render to the next.
-    pub(crate) keep_pen: bool,
-    /// Inline pens as the color profile reduces them, by hash.
-    pub(crate) reduced: Vec<(Pen, Pen)>,
     pub(crate) scratch: Scratch,
 }
 
@@ -169,27 +149,23 @@ impl Canvas {
     /// below a shell prompt, see [`set_owns_screen`](Self::set_owns_screen).
     pub fn new(width: u16, height: u16) -> Self {
         let cells = usize::from(width) * usize::from(height);
+        let caps = Caps::new(
+            Optimizations::default() | Optimizations::ONLCR,
+            Profile::TrueColor,
+            true,
+        );
         Self {
             width,
             height,
             next: Planes::filled(cells, Glyph::SPACE, Pen::DEFAULT),
-            shown: Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT),
             damage: vec![Span::CLEAN; usize::from(height)],
             pens: PenTable::default(),
             clusters: Clusters::default(),
             policy: WidthPolicy::default(),
-            profile: Profile::TrueColor,
-            optimizations: Optimizations::default() | Optimizations::ONLCR,
-            autowrap: true,
-            cursor: Cursor::Unknown,
-            wire: Pen::DEFAULT,
-            wire_unknown: false,
+            term: Term::new(width, height, caps, true),
             erase: true,
-            owns_screen: true,
             painted: false,
             painted_ever: false,
-            keep_pen: false,
-            reduced: Vec::new(),
             scratch: Scratch::default(),
         }
     }
@@ -212,22 +188,13 @@ impl Canvas {
     /// Set the color profile colors are reduced to on output. A change
     /// repaints what the old profile drew.
     pub fn set_color_profile(&mut self, profile: Profile) {
-        if profile != self.profile {
-            self.profile = profile;
-            self.reduced.clear();
+        if profile != self.term.caps.profile {
+            let caps = self.term.caps;
+            self.term.caps = Caps::new(caps.optimizations, profile, caps.autowrap);
+            // The terminal's pen was reduced by the old profile.
+            self.term.pen = None;
             self.forget_shown();
         }
-    }
-
-    /// Set whether the terminal's pen carries over from one render to the
-    /// next. Off by default: a render ends by resetting the pen, so output
-    /// written afterward is unstyled.
-    ///
-    /// Turn it on when only the canvas writes to the terminal: the pen of
-    /// the last cell drawn carries over, which saves the reset and the pen
-    /// change after it on every frame.
-    pub fn set_keep_pen(&mut self, keep: bool) {
-        self.keep_pen = keep;
     }
 
     /// Set whether the canvas owns the whole screen. On by default.
@@ -238,7 +205,7 @@ impl Canvas {
     /// only what is painted, and erases or scrolls only rows it has drawn in
     /// full, so content around it, such as a shell's history, survives.
     pub fn set_owns_screen(&mut self, owns: bool) {
-        self.owns_screen = owns;
+        self.term.owns = owns;
         self.erase &= owns;
         if !owns && !self.painted_ever {
             // Nothing is painted yet, so nothing is the canvas's to draw.
@@ -248,17 +215,21 @@ impl Canvas {
 
     /// Set the sequences the terminal supports beyond cursor addressing.
     ///
-    /// The canvas uses [`BCE`](Optimizations::BCE) to erase a colored tail
-    /// of a row, [`ECH`](Optimizations::ECH) to erase blanks inside one,
-    /// [`CHA`](Optimizations::CHA) to move within one,
-    /// [`CSR`](Optimizations::CSR) and [`SU_SD`](Optimizations::SU_SD) to
-    /// scroll, and [`BS`](Optimizations::BS) to step back. The default is
+    /// The canvas uses [`BCE`](Optimizations::BCE) to erase colored blanks,
+    /// [`ECH`](Optimizations::ECH) to erase blanks inside a row,
+    /// [`REP`](Optimizations::REP) to repeat a glyph,
+    /// [`ICH`](Optimizations::ICH) and [`DCH`](Optimizations::DCH) to shift
+    /// the rest of a row, [`CHA`](Optimizations::CHA),
+    /// [`VPA`](Optimizations::VPA), and [`BS`](Optimizations::BS) to move,
+    /// and [`CSR`](Optimizations::CSR) with [`SU_SD`](Optimizations::SU_SD),
+    /// or [`IL_DL`](Optimizations::IL_DL), to scroll. The default is
     /// [`Optimizations::default`] with [`ONLCR`](Optimizations::ONLCR), which
     /// keeps line feeds for moves to the first column; in raw mode, where a
     /// line feed keeps the column, leave `ONLCR` out so short moves down use
     /// it.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
-        self.optimizations = optimizations;
+        let caps = self.term.caps;
+        self.term.caps = Caps::new(optimizations, caps.profile, caps.autowrap);
     }
 
     /// Set whether the terminal wraps at the right margin (DECAWM), which
@@ -267,7 +238,14 @@ impl Canvas {
     /// With autowrap, a glyph written after the last column of a row lands
     /// at the start of the next with no cursor move in between.
     pub fn set_autowrap(&mut self, autowrap: bool) {
-        self.autowrap = autowrap;
+        if autowrap != self.term.caps.autowrap
+            && matches!(self.term.cursor, Cursor::PendingWrap { .. })
+        {
+            // Without autowrap the cursor stops on the last column; with it,
+            // it waits to wrap. Which one it is now is not known.
+            self.term.cursor = Cursor::Unknown;
+        }
+        self.term.caps.autowrap = autowrap;
     }
 
     /// Change the size. The next render repaints everything.
@@ -277,11 +255,8 @@ impl Canvas {
         }
         let mut resized = Self::new(width, height);
         resized.policy = self.policy;
-        resized.profile = self.profile;
-        resized.optimizations = self.optimizations;
-        resized.autowrap = self.autowrap;
-        resized.keep_pen = self.keep_pen;
-        resized.set_owns_screen(self.owns_screen);
+        resized.term.caps = self.term.caps;
+        resized.set_owns_screen(self.term.owns);
         resized.painted_ever = self.painted_ever;
         // The tables keep their entries, so pens and glyphs stay valid.
         resized.pens = std::mem::take(&mut self.pens);
@@ -300,10 +275,15 @@ impl Canvas {
                 while owner > to && resized.next.glyphs[owner].is_continuation() {
                     owner -= 1;
                 }
-                resized.next.glyphs[owner..to + n].fill(Glyph::SPACE);
+                resized.blank(owner, to + n);
             }
         }
         resized.damage.fill(Span { lo: 0, hi: width });
+        resized.painted = true;
+        // The terminal keeps its pen, and a link the canvas left open,
+        // whatever its size.
+        resized.term.pen = self.term.pen;
+        resized.term.linked = self.term.linked;
         *self = resized;
     }
 
@@ -311,9 +291,9 @@ impl Canvas {
     /// else. The next render repaints everything, erasing the screen first
     /// when the canvas owns it.
     pub fn invalidate(&mut self) {
-        self.erase = self.owns_screen;
-        self.cursor = Cursor::Unknown;
-        self.wire_unknown = true;
+        self.erase = self.term.owns;
+        self.forget_cursor();
+        self.forget_pen();
         self.forget_shown();
     }
 
@@ -324,7 +304,7 @@ impl Canvas {
     /// erases the screen on the next render. One that does not draws nothing
     /// until painted again, and leaves what the terminal shows alone.
     pub fn reset(&mut self) {
-        let glyph = if self.owns_screen {
+        let glyph = if self.term.owns {
             Glyph::SPACE
         } else {
             Glyph::UNKNOWN
@@ -337,7 +317,7 @@ impl Canvas {
 
     /// Treat every column as unknown, so the next render draws all of them.
     fn forget_shown(&mut self) {
-        self.shown.glyphs.fill(Glyph::UNKNOWN);
+        self.term.forget_shown();
         self.damage.fill(Span {
             lo: 0,
             hi: self.width,
@@ -345,9 +325,24 @@ impl Canvas {
         self.painted = true;
     }
 
+    /// Note that something other than this canvas moved the cursor, so the
+    /// next move is absolute.
+    pub fn forget_cursor(&mut self) {
+        self.term.cursor = Cursor::Unknown;
+    }
+
+    /// Note that something other than this canvas changed the terminal's
+    /// pen, so the next render sets it from a reset.
+    pub fn forget_pen(&mut self) {
+        self.term.pen = None;
+    }
+
     /// Note that the terminal's screen was erased with the default pen, as
     /// by `CSI 2 J`, so everything shown is blank. Painted columns that are
     /// not blank are drawn again by the next render.
+    ///
+    /// Whoever erased the screen may also have moved the cursor and changed
+    /// the pen, so the canvas forgets both.
     pub fn assume_blank(&mut self) {
         // Columns never painted are blank on the screen now.
         for glyph in &mut self.next.glyphs {
@@ -356,15 +351,30 @@ impl Canvas {
             }
         }
         self.erase = false;
-        self.cursor = Cursor::Unknown;
-        self.wire_unknown = true;
-        self.shown.glyphs.fill(Glyph::SPACE);
-        self.shown.pens.fill(Pen::DEFAULT);
+        self.forget_cursor();
+        self.forget_pen();
+        self.term.shown.glyphs.fill(Glyph::SPACE);
+        self.term.shown.pens.fill(Pen::DEFAULT);
         self.damage.fill(Span {
             lo: 0,
             hi: self.width,
         });
         self.painted = true;
+    }
+
+    /// Write the bytes that reset the terminal's pen, and close a link the
+    /// canvas left open, so what is written next is unstyled.
+    ///
+    /// A render leaves the terminal drawing with the pen of the last cell it
+    /// changed, and the next render goes on from there. Call this before
+    /// writing anything else to the terminal, and before handing it back.
+    pub fn reset_pen(&mut self, out: &mut Vec<u8>) {
+        let mut o = Out {
+            bytes: out,
+            pens: &self.pens,
+            clusters: &self.clusters,
+        };
+        self.term.reset_pen(&mut o);
     }
 
     /// How many styled pens and clusters the canvas's tables hold, which
@@ -477,6 +487,8 @@ impl Canvas {
         let end = row + usize::from(self.width).min(usize::from(x) + usize::from(len));
         let w = usize::from(glyph.width());
         self.unhook_left(row, start);
+        let blank = pen.on_blank();
+        let pen = if glyph == Glyph::SPACE { blank } else { pen };
         let mut i = start;
         while i + w <= end {
             self.next.glyphs[i] = glyph;
@@ -485,7 +497,7 @@ impl Canvas {
             i += w;
         }
         self.next.glyphs[i..end].fill(Glyph::SPACE);
-        self.next.pens[i..end].fill(pen);
+        self.next.pens[i..end].fill(blank);
         self.unhook_right(row, end);
         self.touch(y, start - row, end - row);
     }
@@ -493,7 +505,8 @@ impl Canvas {
     /// Paint one glyph at column `x` of row `y`.
     ///
     /// A wide glyph that would cross the right edge paints blanks instead.
-    /// Painting over part of a wide glyph blanks the rest of it.
+    /// Painting over part of a wide glyph blanks the rest of it. A blank
+    /// keeps only what its pen shows on a blank, as [`Pen::on_blank`] says.
     pub fn put(&mut self, x: u16, y: u16, glyph: Glyph, pen: Pen) {
         if glyph.is_continuation() {
             return;
@@ -504,7 +517,11 @@ impl Canvas {
             && self.next.glyphs[i].width() == 1
         {
             self.next.glyphs[i] = glyph;
-            self.next.pens[i] = pen;
+            self.next.pens[i] = if glyph == Glyph::SPACE {
+                pen.on_blank()
+            } else {
+                pen
+            };
             self.touch(y, usize::from(x), usize::from(x) + 1);
             return;
         }
@@ -525,7 +542,7 @@ impl Canvas {
     /// policy. Runs of printable ASCII skip both, a byte per column.
     /// Controls and other clusters that take no columns are dropped. A
     /// cluster that does not fit before the right edge paints blanks to the
-    /// edge.
+    /// edge. Spaces keep only what the pen shows on a blank.
     pub fn put_str(&mut self, x: u16, y: u16, text: &str, pen: Pen) -> u16 {
         if y >= self.height || x >= self.width {
             return x;
@@ -536,6 +553,7 @@ impl Canvas {
         // Painting over the tail of a wide glyph blanks its head, but only
         // once something is painted.
         let owner = self.next.glyphs[start].is_continuation();
+        let blank = pen.on_blank();
 
         let bytes = text.as_bytes();
         let (mut i, mut col) = (0, start);
@@ -548,8 +566,13 @@ impl Canvas {
                 run -= 1;
             }
             if run > 0 {
-                widen_into(&bytes[i..i + run], &mut self.next.glyphs[col..col + run]);
-                self.next.pens[col..col + run].fill(pen);
+                paint_ascii(
+                    &bytes[i..i + run],
+                    &mut self.next.glyphs[col..col + run],
+                    &mut self.next.pens[col..col + run],
+                    pen,
+                    blank,
+                );
                 i += run;
                 col += run;
                 continue;
@@ -570,7 +593,7 @@ impl Canvas {
             let w = usize::from(glyph.width());
             if col + w > end {
                 self.next.glyphs[col..end].fill(Glyph::SPACE);
-                self.next.pens[col..end].fill(pen);
+                self.next.pens[col..end].fill(blank);
                 col = end;
                 break;
             }
@@ -595,7 +618,9 @@ impl Canvas {
     /// The caller keeps the planes well formed: each glyph of width `w`
     /// is followed by `w - 1` continuations with any pen, and no other
     /// continuation appears. A malformed row renders without panicking but
-    /// may not match what the terminal shows.
+    /// may not match what the terminal shows. A blank painted with a pen
+    /// other than its [look](Pen::on_blank) renders correctly, but may be
+    /// written again when it did not change.
     pub fn row_mut(&mut self, y: u16) -> Option<(&mut [Glyph], &mut [Pen])> {
         if y >= self.height {
             return None;
@@ -633,7 +658,7 @@ impl Canvas {
             owner -= 1;
         }
         let owner = owner.saturating_sub(1).max(row);
-        self.next.glyphs[owner..at].fill(Glyph::SPACE);
+        self.blank(owner, at);
         self.touch_cells(row, owner, at);
     }
 
@@ -643,10 +668,18 @@ impl Canvas {
         let end = row + usize::from(self.width);
         let mut i = at;
         while i < end && self.next.glyphs[i].is_continuation() {
-            self.next.glyphs[i] = Glyph::SPACE;
             i += 1;
         }
+        self.blank(at, i);
         self.touch_cells(row, at, i);
+    }
+
+    /// Blank cells `from..to`, each keeping the look its pen gives a blank.
+    fn blank(&mut self, from: usize, to: usize) {
+        self.next.glyphs[from..to].fill(Glyph::SPACE);
+        for pen in &mut self.next.pens[from..to] {
+            *pen = pen.on_blank();
+        }
     }
 
     fn touch_cells(&mut self, row: usize, from: usize, to: usize) {
@@ -715,10 +748,15 @@ fn breaks_both_sides(c: char) -> bool {
     )
 }
 
-/// Store printable ASCII bytes as glyphs, one zero-extended byte each.
+/// Store printable ASCII bytes as glyphs, one zero-extended byte each, and
+/// their pens: `blank` for a space and `pen` for the rest. Both are
+/// branch-free maps, which compile to vector code.
 #[inline]
-fn widen_into(bytes: &[u8], glyphs: &mut [Glyph]) {
+fn paint_ascii(bytes: &[u8], glyphs: &mut [Glyph], pens: &mut [Pen], pen: Pen, blank: Pen) {
     for (glyph, &b) in glyphs.iter_mut().zip(bytes) {
         *glyph = Glyph(u32::from(b));
+    }
+    for (p, &b) in pens.iter_mut().zip(bytes) {
+        *p = if b == b' ' { blank } else { pen };
     }
 }

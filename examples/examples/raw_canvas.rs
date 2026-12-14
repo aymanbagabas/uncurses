@@ -26,12 +26,15 @@ use uncurses::terminal::Terminal;
 
 const FRAMES: u32 = 240;
 
-/// Leaves the alt screen and shows the cursor when dropped.
+/// Resets the pen, leaves the alt screen, and shows the cursor when
+/// dropped.
 struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let mut teardown = Vec::new();
+        // The canvas leaves the terminal with the pen of its last change;
+        // an error can end the program before it hands the pen back.
+        let mut teardown = b"\x1b[m".to_vec();
         teardown.emit((
             SetModes(&[Mode::CURSOR_VISIBLE]),
             ResetModes(&[Mode::ALT_SCREEN_SAVE_CURSOR]),
@@ -105,5 +108,9 @@ fn run(out: &mut impl Write, width: u16, height: u16) -> std::io::Result<()> {
         out.flush()?;
         sleep(Duration::from_millis(16));
     }
-    Ok(())
+    // Hand the terminal back with the default pen.
+    frame.clear();
+    canvas.reset_pen(&mut frame);
+    out.write_all(&frame)?;
+    out.flush()
 }
