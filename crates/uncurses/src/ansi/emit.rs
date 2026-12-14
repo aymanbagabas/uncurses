@@ -294,7 +294,7 @@ impl Writer<'_> {
     #[inline(always)]
     pub fn rgb_then(&mut self, r: u8, g: u8, b: u8, then: u8) {
         let part = |n: u8| {
-            let (word, len) = byte_digits(n);
+            let (word, len) = byte_digits_of(n);
             (word | ((b';' as u64) << (8 * len)), len + 1)
         };
         let ((r, r_len), (g, g_len)) = (part(r), part(g));
@@ -321,7 +321,7 @@ impl Writer<'_> {
     /// Write the decimal digits of a byte followed by `then`, in one store.
     #[inline(always)]
     pub fn decimal_u8_then(&mut self, n: u8, then: u8) {
-        let (word, len) = byte_digits(n);
+        let (word, len) = byte_digits_of(n);
         self.word(word | ((then as u64) << (8 * len)), len + 1);
     }
 
@@ -574,6 +574,27 @@ pub const fn byte_digits(n: u8) -> (u64, usize) {
     ((raw | 0x30_3030) >> (8 * skip), 3 - skip)
 }
 
+/// [`byte_digits`] of every byte, the digits in the low three bytes and
+/// their count in the top one: color parameters are mostly bytes, and one
+/// load from this kilobyte replaces the digit arithmetic.
+static BYTE_DIGITS: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut n = 0;
+    while n < 256 {
+        let (word, len) = byte_digits(n as u8);
+        table[n] = word as u32 | (len as u32) << 24;
+        n += 1;
+    }
+    table
+};
+
+/// [`byte_digits`] from [`BYTE_DIGITS`].
+#[inline(always)]
+fn byte_digits_of(n: u8) -> (u64, usize) {
+    let entry = BYTE_DIGITS[usize::from(n)];
+    (u64::from(entry & 0x00FF_FFFF), (entry >> 24) as usize)
+}
+
 // ---------------------------------------------------------------------------
 // Composite values.
 
@@ -747,6 +768,7 @@ mod tests {
         for n in 0..=u8::MAX {
             let (word, len) = byte_digits(n);
             assert_eq!(&word.to_le_bytes()[..len], n.to_string().as_bytes());
+            assert_eq!(byte_digits_of(n), (word, len));
         }
     }
 
