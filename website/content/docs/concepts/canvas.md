@@ -47,25 +47,43 @@ fn main() {
 }
 ```
 
+A blank keeps only what it shows: its background, an underline, and a
+strikethrough. A space painted bold red on blue is stored as a blank on blue,
+so it compares equal to any other blank on blue, and the canvas can draw it
+with whatever foreground the terminal has at the time. In the same way, a pen
+is stored as the color profile draws it: on a 256-color terminal, two shades
+of red that map to the same palette entry are the same pen, and changing one
+into the other writes nothing.
+
 ## Two frames
 
-A canvas keeps the frame you paint and the frame the terminal shows. Painting
-notes which columns of each row it touched. `render` compares only those
-columns with what is shown, and for each change writes the cheapest cursor
-move, the pen change, and the glyphs, in one pass. Painting the same frame
+A canvas keeps the frame you paint and a model of the terminal: what every
+column shows, where the cursor is, including a cursor waiting to wrap at the
+end of a row, and which pen the terminal draws with. Painting notes which
+columns of each row it touched. `render` compares only those columns with what
+is shown, and every byte it writes goes through an operation of the model, so
+the model always matches the terminal.
+
+Each change is priced by the bytes it takes, from the lengths of the
+sequences themselves, and the cheapest form wins:
+
+- The cursor moves by whichever is shortest: an absolute move, a carriage
+  return and line feeds, a relative move, a backspace, a reverse index, a
+  column or row address, or, when the terminal keeps its default tab stops,
+  tabs.
+- Rows that moved together, as when a log gains a line, are moved with line
+  inserts and deletes or a scroll region instead of being repainted.
+- A row whose text shifted sideways, as when you type into the middle of a
+  line, is shifted with character inserts or deletes, and only what still
+  differs is drawn.
+- A repeated character is written once and repeated; blank stretches are
+  erased; rows that went blank at the bottom are cleared with one erase.
+- The pen changes by the shortest set of attribute and color changes, or by a
+  reset when that is shorter.
+
+The pen and the cursor carry over from one render to the next, so a frame
+that changes one styled cell writes just that cell. Painting the same frame
 again writes nothing.
-
-The canvas also knows the terminal: where its cursor is, including a cursor
-waiting to wrap at the end of a row, and which pen it draws with. Every byte a
-render writes goes through an operation of that model, each priced by the
-bytes it takes, and the pen and cursor carry over from one render to the next,
-so a frame that changes one styled cell writes just that cell.
-
-Before that pass, the canvas looks for rows that moved together, as when a log
-gains a line, and moves them with line inserts and deletes or a scroll region
-instead of repainting them.
-Blank stretches are erased rather than written, and rows that went blank at
-the bottom are cleared with one erase.
 
 ## Handing the terminal back
 
