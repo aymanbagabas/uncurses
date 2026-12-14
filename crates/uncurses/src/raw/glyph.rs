@@ -265,3 +265,47 @@ mod tests {
         assert_eq!(Glyph::UNKNOWN.cluster_index(), None);
     }
 }
+
+/// The glyphs of scalars measured lately, direct-mapped by a hash of the
+/// scalar. A terminal UI paints a few scalars beyond ASCII, such as box
+/// drawing, braille, and block elements, over and over, and measuring one
+/// is a walk through several Unicode property tables; a hit is a load and
+/// a compare.
+///
+/// Only scalars from U+0080 up are kept or looked up, so the empty entry,
+/// keyed by NUL, never matches.
+#[derive(Debug, Clone)]
+pub(crate) struct ScalarMemo(Box<[(char, Glyph); 256]>);
+
+impl Default for ScalarMemo {
+    fn default() -> Self {
+        Self(Box::new([('\0', Glyph::UNKNOWN); 256]))
+    }
+}
+
+impl ScalarMemo {
+    #[inline(always)]
+    fn slot(c: char) -> usize {
+        ((c as u32).wrapping_mul(0x9E37_79B9) >> 24) as usize
+    }
+
+    /// The glyph kept for `c`.
+    #[inline(always)]
+    pub fn get(&self, c: char) -> Option<Glyph> {
+        debug_assert!(!c.is_ascii());
+        let (key, glyph) = self.0[Self::slot(c)];
+        (key == c).then_some(glyph)
+    }
+
+    /// Keep `glyph` for `c`, in place of whatever shared its slot.
+    #[inline(always)]
+    pub fn put(&mut self, c: char, glyph: Glyph) {
+        debug_assert!(!c.is_ascii());
+        self.0[Self::slot(c)] = (c, glyph);
+    }
+
+    /// Forget every glyph, as when the width policy changes.
+    pub fn clear(&mut self) {
+        self.0.fill(('\0', Glyph::UNKNOWN));
+    }
+}

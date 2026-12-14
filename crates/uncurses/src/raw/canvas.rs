@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::clusters::Clusters;
+use super::glyph::ScalarMemo;
 use super::pen::PenTable;
 use super::term::{Caps, Cursor, Out, Term};
 use super::{Glyph, GlyphText, Pen};
@@ -129,6 +130,8 @@ pub struct Canvas {
     pub(crate) pens: PenTable,
     pub(crate) clusters: Clusters,
     pub(crate) policy: WidthPolicy,
+    /// Glyphs of scalars measured with the policy.
+    scalars: ScalarMemo,
     /// The terminal as the canvas knows it.
     pub(crate) term: Term,
     /// The next render starts by erasing the screen.
@@ -162,6 +165,7 @@ impl Canvas {
             pens: PenTable::default(),
             clusters: Clusters::default(),
             policy: WidthPolicy::default(),
+            scalars: ScalarMemo::default(),
             term: Term::new(width, height, caps, true),
             erase: true,
             painted: false,
@@ -182,7 +186,10 @@ impl Canvas {
 
     /// Set how text is measured. Use the policy the terminal measures with.
     pub fn set_width_policy(&mut self, policy: WidthPolicy) {
-        self.policy = policy;
+        if policy != self.policy {
+            self.policy = policy;
+            self.scalars.clear();
+        }
     }
 
     /// Set the color profile colors are reduced to on output. A change
@@ -255,6 +262,7 @@ impl Canvas {
         }
         let mut resized = Self::new(width, height);
         resized.policy = self.policy;
+        resized.scalars = std::mem::take(&mut self.scalars);
         resized.term.caps = self.term.caps;
         resized.set_owns_screen(self.term.owns);
         resized.painted_ever = self.painted_ever;
@@ -387,8 +395,12 @@ impl Canvas {
     ///
     /// Styles with an underline color are kept in the canvas's pen table;
     /// the rest fit in the pen itself, as [`Pen::inline`] makes them.
+    #[inline]
     pub fn pen(&mut self, style: &Style) -> Pen {
-        self.pens.pen(style, None)
+        match Pen::inline(style) {
+            Some(pen) => pen,
+            None => self.pens.pen(style, None),
+        }
     }
 
     /// The pen that draws `style` and links to `link`.
@@ -410,11 +422,32 @@ impl Canvas {
     /// Returns `None` for a cluster that takes no columns, such as a lone
     /// combining mark, and for one that holds a control character.
     pub fn glyph(&mut self, cluster: &str) -> Option<Glyph> {
+        let mut chars = cluster.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && !c.is_ascii()
+        {
+            return self.scalar_glyph(c);
+        }
         let width = self
             .policy
             .mode
             .grapheme_width(cluster, self.policy.eaw_wide);
         self.glyph_of_width(cluster, width)
+    }
+
+    /// The glyph for a scalar beyond ASCII that is a cluster of its own,
+    /// measured with the width policy, from the memo when it is there.
+    #[inline]
+    fn scalar_glyph(&mut self, c: char) -> Option<Glyph> {
+        if let Some(glyph) = self.scalars.get(c) {
+            return Some(glyph);
+        }
+        let mut utf8 = [0; 4];
+        let text = c.encode_utf8(&mut utf8);
+        let width = self.policy.mode.grapheme_width(text, self.policy.eaw_wide);
+        let glyph = self.glyph_of_width(text, width)?;
+        self.scalars.put(c, glyph);
+        Some(glyph)
     }
 
     /// The glyph for one grapheme cluster that takes `width` columns, as
@@ -543,15 +576,40 @@ impl Canvas {
     /// Controls and other clusters that take no columns are dropped. A
     /// cluster that does not fit before the right edge paints blanks to the
     /// edge. Spaces keep only what the pen shows on a blank.
+    #[inline]
     pub fn put_str(&mut self, x: u16, y: u16, text: &str, pen: Pen) -> u16 {
         if y >= self.height || x >= self.width {
             return x;
         }
+        let bytes = text.as_bytes();
+        if printable_ascii_prefix(bytes) < bytes.len() {
+            return self.put_clusters(x, y, text, pen);
+        }
+        // Printable ASCII to the end: a byte per column, nothing to measure.
+        let row = usize::from(y) * usize::from(self.width);
+        let start = row + usize::from(x);
+        let n = bytes.len().min(usize::from(self.width - x));
+        // Painting over the tail of a wide glyph blanks its head, but only
+        // once something is painted.
+        let owner = self.next.glyphs[start].is_continuation();
+        paint_ascii(
+            &bytes[..n],
+            &mut self.next.glyphs[start..start + n],
+            &mut self.next.pens[start..start + n],
+            pen,
+            pen.on_blank(),
+        );
+        self.painted_over(y, owner, start, start + n);
+        x + n as u16
+    }
+
+    /// [`put_str`](Self::put_str) of text that is not all printable ASCII,
+    /// a cluster at a time, at a column inside the canvas.
+    #[inline(never)]
+    fn put_clusters(&mut self, x: u16, y: u16, text: &str, pen: Pen) -> u16 {
         let row = usize::from(y) * usize::from(self.width);
         let end = row + usize::from(self.width);
         let start = row + usize::from(x);
-        // Painting over the tail of a wide glyph blanks its head, but only
-        // once something is painted.
         let owner = self.next.glyphs[start].is_continuation();
         let blank = pen.on_blank();
 
@@ -578,16 +636,22 @@ impl Canvas {
                 continue;
             }
             let rest = &text[i..];
-            let cluster = match single_scalar(rest) {
-                Some(len) => &rest[..len],
-                None => crate::unicode::graphemes(rest).next().unwrap_or(rest),
+            let glyph = match single_scalar(rest) {
+                Some(c) => {
+                    i += c.len_utf8();
+                    self.scalar_glyph(c)
+                }
+                None => {
+                    let cluster = crate::unicode::graphemes(rest).next().unwrap_or(rest);
+                    i += cluster.len();
+                    let width = self
+                        .policy
+                        .mode
+                        .grapheme_width(cluster, self.policy.eaw_wide);
+                    self.glyph_of_width(cluster, width)
+                }
             };
-            i += cluster.len();
-            let width = self
-                .policy
-                .mode
-                .grapheme_width(cluster, self.policy.eaw_wide);
-            let Some(glyph) = self.glyph_of_width(cluster, width) else {
+            let Some(glyph) = glyph else {
                 continue;
             };
             let w = usize::from(glyph.width());
@@ -602,14 +666,23 @@ impl Canvas {
             self.next.pens[col..col + w].fill(pen);
             col += w;
         }
+        self.painted_over(y, owner, start, col);
+        (col - row) as u16
+    }
+
+    /// After painting cells `start..col` of row `y`, blank what is left of
+    /// wide glyphs they cut, `owner` when `start` continued one, and note
+    /// the cells changed.
+    #[inline(always)]
+    fn painted_over(&mut self, y: u16, owner: bool, start: usize, col: usize) {
         if col > start {
+            let row = usize::from(y) * usize::from(self.width);
             if owner {
                 self.blank_owner(row, start);
             }
             self.unhook_right(row, col);
             self.touch(y, start - row, col - row);
         }
-        (col - row) as u16
     }
 
     /// Borrow row `y`'s planes to paint them directly, and mark the row
@@ -664,8 +737,16 @@ impl Canvas {
 
     /// After painting up to cell `at`, blank the continuations at `at` whose
     /// owner was painted over.
+    #[inline(always)]
     fn unhook_right(&mut self, row: usize, at: usize) {
         let end = row + usize::from(self.width);
+        if at < end && self.next.glyphs[at].is_continuation() {
+            self.blank_continuations(row, at, end);
+        }
+    }
+
+    #[cold]
+    fn blank_continuations(&mut self, row: usize, at: usize, end: usize) {
         let mut i = at;
         while i < end && self.next.glyphs[i].is_continuation() {
             i += 1;
@@ -694,7 +775,7 @@ impl Canvas {
 ///
 /// Sixteen bytes at a time fold into one flag without branching, so the
 /// common case of a whole run of text compiles to vector compares.
-#[inline]
+#[inline(always)]
 fn printable_ascii_prefix(bytes: &[u8]) -> usize {
     let mut n = 0;
     for chunk in bytes.as_chunks::<16>().0 {
@@ -712,7 +793,7 @@ fn printable_ascii_prefix(bytes: &[u8]) -> usize {
         .count()
 }
 
-/// The length of the first scalar of `text` when it is a cluster on its
+/// The first scalar of `text` when it is a cluster on its
 /// own, which skips grapheme segmentation for most text.
 ///
 /// A scalar stands alone when neither it nor the next one can join a
@@ -721,14 +802,14 @@ fn printable_ascii_prefix(bytes: &[u8]) -> usize {
 /// braille, kana, CJK, and Hangul syllables), or the next one is ASCII,
 /// which never extends what precedes it. Anything else is segmented.
 #[inline]
-fn single_scalar(text: &str) -> Option<usize> {
+fn single_scalar(text: &str) -> Option<char> {
     let mut chars = text.chars();
     let first = chars.next()?;
     let alone = breaks_both_sides(first)
         && chars
             .next()
             .is_none_or(|c| c.is_ascii() || breaks_both_sides(c));
-    alone.then(|| first.len_utf8())
+    alone.then_some(first)
 }
 
 /// Whether `c` is in a block where every character has the grapheme
