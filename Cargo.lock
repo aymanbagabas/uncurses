@@ -2170,6 +2170,7 @@ dependencies = [
 name = "uncurses-images"
 version = "0.0.9"
 dependencies = [
+ "base64 0.23.1",
  "bitflags 2.13.2",
  "font8x8",
  "image",
