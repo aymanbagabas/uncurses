@@ -23,6 +23,7 @@ use crate::ansi::screen::{Dch, Dl, Ech, Ed, El, Ich, Il, Rep, ScrollRegion, Sd, 
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
+use crate::style::sgr::SGR_LEN;
 use crate::style::{Link, StyleDiff};
 
 /// Where the terminal's cursor is, as far as the canvas knows.
@@ -333,6 +334,36 @@ impl Term {
         } else {
             o.bytes.emit(Ascii(glyphs));
         }
+        self.copy_shown(x, y, glyphs, pens);
+        self.advance(x + glyphs.len(), y);
+    }
+
+    /// Write the narrow scalar glyphs `glyphs`, painted with `pens`, from
+    /// column `x` of row `y`, each with the pen it needs: the terminal's
+    /// when that draws it, its own otherwise, or for a blank the nearest
+    /// with its look. Every pen change and glyph goes out in one write, and
+    /// the model takes the stretch at once, so a row whose pen changes at
+    /// every cell costs a pen change and a glyph per cell and nothing more.
+    ///
+    /// The terminal's pen and every pen of `pens` must fit in a word.
+    pub fn print_styled(
+        &mut self,
+        o: &mut Out<'_>,
+        x: usize,
+        y: u16,
+        glyphs: &[Glyph],
+        pens: &[Pen],
+    ) {
+        debug_assert!(self.pen.is_some_and(|pen| !pen.in_table()));
+        self.move_to(o, x as u16, y, true);
+        let wire = std::cell::Cell::new(self.pen.unwrap_or_default());
+        o.bytes.emit(Styled {
+            glyphs,
+            pens,
+            profile: self.caps.profile,
+            wire: &wire,
+        });
+        self.pen = Some(wire.get());
         self.copy_shown(x, y, glyphs, pens);
         self.advance(x + glyphs.len(), y);
     }
@@ -661,6 +692,46 @@ unsafe impl Emit for Scalar {
     fn emit(&self, w: &mut Writer<'_>) {
         let (word, len) = self.0.utf8();
         w.word(u64::from(word), len);
+    }
+}
+
+/// Narrow scalar glyphs, each after the change to the pen it needs, from
+/// the terminal's pen in `wire`, which is left holding the last one.
+struct Styled<'a> {
+    glyphs: &'a [Glyph],
+    pens: &'a [Pen],
+    profile: Profile,
+    wire: &'a std::cell::Cell<Pen>,
+}
+
+// SAFETY: at most a pen change and a scalar per glyph.
+unsafe impl Emit for Styled<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        self.glyphs.len() * (SGR_LEN + 4)
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let mut wire = self.wire.get();
+        for (&glyph, &pen) in self.glyphs.iter().zip(self.pens) {
+            let pen = pen.reduced(self.profile);
+            if !wire.draws(glyph, pen) {
+                let to = if glyph == Glyph::SPACE {
+                    wire.toward_blank(pen)
+                } else {
+                    pen
+                };
+                PenSgr {
+                    from: Some(wire),
+                    to,
+                }
+                .emit(w);
+                wire = to;
+            }
+            Scalar(glyph).emit(w);
+        }
+        self.wire.set(wire);
     }
 }
 

@@ -23,6 +23,10 @@ const MAX_GAP: usize = 4;
 /// three bytes, so fewer never pay.
 const MIN_ERASE: usize = 4;
 
+/// The most cells a stretch of per-cell pens writes at once, which bounds
+/// the space one write reserves for its pen changes.
+const MAX_STRETCH: usize = 256;
+
 /// What one render reads and drives: the painted frame, and the terminal.
 pub(crate) struct Pass<'a> {
     pub next: &'a Planes,
@@ -376,6 +380,18 @@ impl Pass<'_> {
                     continue;
                 }
             }
+            if let Some(n) = self.styled_stretch(i, row + end) {
+                let next = self.next;
+                self.term.print_styled(
+                    &mut self.o,
+                    x,
+                    y,
+                    &next.glyphs[i..i + n],
+                    &next.pens[i..i + n],
+                );
+                x += n;
+                continue;
+            }
             if glyph.is_ascii() {
                 let (n, ink) = self.ascii_run(i, row + end);
                 let n = self.blank_break(i, n);
@@ -512,6 +528,40 @@ impl Pass<'_> {
             at += len - (MIN_ERASE - 1);
         }
         n
+    }
+
+    /// How many cells from `i`, short of `end`, are narrow scalars other
+    /// than blanks whose pen, as the profile draws it, differs from the one
+    /// before: a stretch that needs a pen change at every cell. Only two or
+    /// more count, and only pens that fit in a word, the terminal's too.
+    #[inline]
+    fn styled_stretch(&self, i: usize, end: usize) -> Option<usize> {
+        let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
+        if i + 1 >= end || pens[i + 1] == pens[i] || !self.term.pen.is_some_and(|p| !p.in_table()) {
+            return None;
+        }
+        let fits = |x: usize| {
+            let glyph = glyphs[x];
+            glyph.width() == 1
+                && glyph.cluster_index().is_none()
+                && glyph != Glyph::SPACE
+                && !pens[x].in_table()
+        };
+        if !fits(i) {
+            return None;
+        }
+        let profile = self.term.caps.profile;
+        let mut last = pens[i].reduced(profile);
+        let mut n = 1;
+        let end = end.min(i + MAX_STRETCH);
+        while i + n < end && fits(i + n) {
+            let pen = pens[i + n].reduced(profile);
+            if pen == last {
+                break;
+            }
+            (last, n) = (pen, n + 1);
+        }
+        (n >= 2).then_some(n)
     }
 
     /// How many cells from `i`, short of `end` and of the last column of
