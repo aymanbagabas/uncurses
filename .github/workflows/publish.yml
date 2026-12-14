@@ -2,7 +2,10 @@ name: Publish
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "uncurses/v*"
+      - "uncurses-ratatui/v*"
+      - "uncurses-glyph/v*"
 
 permissions:
   contents: write
@@ -12,7 +15,7 @@ env:
 
 jobs:
   publish:
-    name: publish crates and release
+    name: publish crate and release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,47 +24,67 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # --workspace verifies every crate before uploading any of them and
-      # orders the uploads by the dependency graph. Publishing one at a time
-      # can upload uncurses and then fail verifying uncurses-ratatui, and a
-      # crates.io release cannot be taken back.
-      - name: Publish crates
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --workspace --locked
+      - name: Resolve release crate
+        id: crate
+        shell: bash
+        run: |
+          case "$GITHUB_REF_NAME" in
+            uncurses/v*) package=uncurses ;;
+            uncurses-ratatui/v*) package=uncurses-ratatui ;;
+            uncurses-glyph/v*) package=uncurses-glyph ;;
+            *) echo "::error::Unrecognized release tag: $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -er --arg name "$package" '.packages[] | select(.name == $name) | .version')
+          expected_tag="$package/v$version"
+          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            echo "::error::Release tag must be $expected_tag"
+            exit 1
+          fi
+
+          previous=$(git tag --merged HEAD --list "$package/v*" --sort=-version:refname \
+            | awk -v tag="$GITHUB_REF_NAME" '$0 != tag && !found { print; found = 1 }')
+          # The last shared release is the baseline for each crate's first tag.
+          base=$(git rev-parse --verify "refs/tags/${previous:-v0.0.10}^{commit}")
+          if ! git merge-base --is-ancestor "$base" HEAD; then
+            echo "::error::The previous release is not an ancestor of this tag"
+            exit 1
+          fi
+
+          {
+            echo "package=$package"
+            echo "version=$version"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate release notes
         id: cliff
         uses: orhun/git-cliff-action@v4
         with:
-          # The v0.0.7 tag has a separate history. This commit has the same tree.
           args: >-
             --strip header
-            ${{ github.ref_name == 'v0.0.8'
-                && 'd9478372aa2a0990f5cbc577477fcfa2a1844fec..HEAD'
-                || '--latest' }}
+            --tag-pattern '^${{ steps.crate.outputs.package }}/v'
+            --include-path 'crates/${{ steps.crate.outputs.package }}/**'
+            --include-path '${{ steps.crate.outputs.package }}/**'
+            ${{ steps.crate.outputs.base }}..HEAD
 
-      # Intro first, then the generated changelog folded away — the full list is
-      # long enough to bury the description of what the thing actually is.
       - name: Assemble release notes
         env:
-          CHANGELOG: ${{ steps.cliff.outputs.changelog }}
+          CHANGELOG_PATH: ${{ steps.cliff.outputs.changelog }}
+          PACKAGE: ${{ steps.crate.outputs.package }}
+          VERSION: ${{ steps.crate.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           {
             cat <<EOF
-          **uncurses** is a Rust library for building terminal user interfaces. It gives you a direct, framework-free way to draw to the terminal and read input — you own every cell and your own event loop, whether you run inline, take over the full screen, or mix the two.
-
-          A diffing renderer that redraws only what changed, Unicode-aware width, truecolor styling with automatic downsampling, hyperlinks, and typed keyboard, mouse, and paste input. It asks the terminal what it supports instead of looking it up in a terminfo database, so the same code runs on Linux, macOS, and Windows.
+          **[$PACKAGE $VERSION](https://crates.io/crates/$PACKAGE/$VERSION)** is part of [uncurses](https://uncurses.org/).
 
           \`\`\`toml
           [dependencies]
-          uncurses = "$version"
+          $PACKAGE = "$VERSION"
           \`\`\`
 
-          Using [ratatui](https://ratatui.rs)? \`uncurses-ratatui\` provides a backend.
-
-          Guides, concepts, and API reference: **[uncurses.org](https://uncurses.org)**
+          [API reference](https://docs.rs/$PACKAGE/$VERSION)
 
           EOF
             notes=".github/releases/${GITHUB_REF_NAME}.md"
@@ -74,11 +97,28 @@ jobs:
           <summary><b>Changelog</b></summary>
 
           EOF
-            cat "$CHANGELOG"
+            cat "$CHANGELOG_PATH"
             printf '\n\n</details>\n'
           } > release-notes.md
+
+      - name: Publish crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PACKAGE: ${{ steps.crate.outputs.package }}
+        run: cargo publish --package "$PACKAGE" --locked
 
       - name: Create GitHub release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+          PACKAGE: ${{ steps.crate.outputs.package }}
+          VERSION: ${{ steps.crate.outputs.version }}
+        shell: bash
+        run: |
+          options=(--latest=false)
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            options+=(--prerelease)
+          elif [[ "$PACKAGE" == uncurses ]]; then
+            options=(--latest)
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file release-notes.md "${options[@]}"

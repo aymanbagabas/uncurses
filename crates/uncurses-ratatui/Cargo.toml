@@ -1,13 +1,13 @@
 [package]
-name = "uncurses-glyph"
-description = "Glyph Protocol registration map for the uncurses terminal rendering library"
-version.workspace = true
+name = "uncurses-ratatui"
+description = "Integration adapter for the uncurses terminal rendering library"
+version = "0.0.10"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["terminal", "glyph", "icons", "tui", "ansi"]
+keywords = ["ratatui", "terminal", "tui", "backend", "ansi"]
 categories = ["command-line-interface", "rendering"]
 
 [package.metadata.docs.rs]
@@ -18,10 +18,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["unicode-rs"]
 unicode-rs = ["uncurses/unicode-rs"]
 icu = ["uncurses/icu"]
-svg = ["dep:usvg", "dep:svgtypes"]
+# Asynchronous event streaming through the backend's `event_stream()` method.
+async = ["uncurses/async"]
 
 [dependencies]
 # Version must track workspace.package.version for crates.io publish
 uncurses = { path = "../uncurses", version = "0.0.10", default-features = false }
-usvg = { version = "0.49", default-features = false, optional = true }
-svgtypes = { version = "0.16", optional = true }
+ratatui = { version = "0.30.2", default-features = false, features = ["underline-color", "scrolling-regions"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(uncurses_bench)'] }

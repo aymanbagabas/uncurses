@@ -8,13 +8,16 @@ default width backend or pick another one, and you are ready to draw.
 
 ## Add the dependency
 
-Install v0.0.10 of [uncurses](https://crates.io/crates/uncurses) and
-[uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) from crates.io.
-Use the matching API reference:
-[uncurses v0.0.10](https://docs.rs/uncurses/0.0.10) or
-[uncurses-ratatui v0.0.10](https://docs.rs/uncurses-ratatui/0.0.10).
+Each crate has its own release version. Use the API reference that matches
+the version you install.
 
-The dependency examples on this page target v0.0.10:
+| Crate | API reference |
+| --- | --- |
+| [uncurses](https://crates.io/crates/uncurses) | [v0.0.10](https://docs.rs/uncurses/0.0.10) |
+| [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.10](https://docs.rs/uncurses-ratatui/0.0.10) |
+| [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.10](https://docs.rs/uncurses-glyph/0.0.10) |
+
+Add the core crate:
 
 ```toml
 [dependencies]
@@ -30,8 +33,6 @@ uncurses = "0.0.10"
 uncurses-ratatui = "0.0.10"
 ratatui = "0.30"
 ```
-
-For terminal glyphs, see the [uncurses-glyph v0.0.10 API reference](https://docs.rs/uncurses-glyph/0.0.10).
 
 The rest of this website follows the current repository source.
 For unreleased APIs, use matching git dependencies from

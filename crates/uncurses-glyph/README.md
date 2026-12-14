@@ -108,5 +108,5 @@ After replacement or codepoint reuse, wait for the successful registration reply
 then call `Screen::invalidate()` before rendering.
 Register every glyph again after a resume or a terminal reset.
 Clear the application's acceptance record at the same time. Run the
-[`glyph_map` example](../examples/examples/glyph_map.rs) with
+[`glyph_map` example](../../examples/examples/glyph_map.rs) with
 `cargo run -p examples --example glyph_map`.

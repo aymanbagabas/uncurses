@@ -10,8 +10,9 @@ mod glyph;
 use std::io;
 
 fn main() -> io::Result<()> {
-    let icon =
-        uncurses_glyph::svg::from_str(include_str!("../../uncurses-glyph/tests/fixtures/icon.svg"))
-            .map_err(io::Error::other)?;
+    let icon = uncurses_glyph::svg::from_str(include_str!(
+        "../../crates/uncurses-glyph/tests/fixtures/icon.svg"
+    ))
+    .map_err(io::Error::other)?;
     glyph::show(&[("SVG icon", '*')], &[icon])
 }
