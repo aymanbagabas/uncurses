@@ -255,15 +255,20 @@ impl Pass<'_> {
         while hi < w && self.straddles(row, hi) {
             hi += 1;
         }
+        // The first change, where a shift would act and drawing starts.
+        let first = first_difference(self.next, &self.term.shown, row + lo, row + hi) - row;
+        if first >= hi {
+            return;
+        }
         // Columns known to match, which the search for changes skips.
         let mut clean = 0..0;
-        if let Some(lined_up) = self.shift_row(y, lo, hi) {
+        if let Some(lined_up) = self.shift_row(y, first, hi) {
             // The shift moved everything right of its column.
             (hi, clean) = (w, lined_up);
         }
         let tail = self.blank_tail(row);
 
-        let mut x = lo;
+        let mut x = first;
         loop {
             x = self.next_change(row, x, hi, &clean);
             if x >= hi {

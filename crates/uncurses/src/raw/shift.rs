@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use super::diff::{Cells, Drawn, MOVE, Price, cost_between, first_difference, last_difference};
+use super::diff::{Cells, Drawn, MOVE, Price, cost_between, last_difference};
 use super::render::Pass;
 use super::{Glyph, Pen};
 use crate::ansi::screen::{Dch, Ich};
@@ -27,8 +27,8 @@ const MIN_SHIFT: usize = 3;
 const MAX_CANDIDATES: usize = 4;
 
 impl Pass<'_> {
-    /// Shift the rest of row `y`, whose changes lie in `lo..hi`, when that
-    /// leaves less to draw. Returns, when it shifted, the columns the shift
+    /// Shift the rest of row `y`, whose changes lie in `a..hi` from the
+    /// first at `a`, when that leaves less to draw. Returns, when it shifted, the columns the shift
     /// lined up, which need no look.
     ///
     /// An insert of `k` at the first change `a` puts the cell shown at `a`
@@ -36,16 +36,22 @@ impl Pass<'_> {
     /// the shifts worth pricing are where those cells match: two masks of
     /// a word each. Each is priced against drawing the row as it is, in a
     /// race that stops every price once a cheaper one is done.
-    pub(super) fn shift_row(&mut self, y: u16, lo: usize, hi: usize) -> Option<Range<usize>> {
+    pub(super) fn shift_row(&mut self, y: u16, a: usize, hi: usize) -> Option<Range<usize>> {
         let caps = self.term.caps;
         let (ich, dch) = (caps.has(Optimizations::ICH), caps.has(Optimizations::DCH));
         let w = self.w();
-        if !(ich || dch) || hi - lo < 4 {
-            return None;
-        }
         let row = usize::from(y) * w;
         let shown = &self.term.shown;
-        let a = first_difference(self.next, shown, row + lo, row + hi) - row;
+        // A shift moves what follows the first change: when that is a
+        // single cell before an unchanged one, which the shift would move
+        // out of place, drawing the cell is cheaper.
+        let same = |x: usize| {
+            self.next.glyphs[row + x] == shown.glyphs[row + x]
+                && self.next.pens[row + x] == shown.pens[row + x]
+        };
+        if !(ich || dch) || hi - a < 4 || same(a + 1) {
+            return None;
+        }
         let end = last_difference(self.next, shown, row + a, row + hi) - row;
         if end <= a + 2 || shown.glyphs[row + a].is_continuation() {
             return None;
