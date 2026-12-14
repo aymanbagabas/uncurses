@@ -893,14 +893,36 @@ fn breaks_both_sides(c: char) -> bool {
 }
 
 /// Store printable ASCII bytes as glyphs, one zero-extended byte each, and
-/// their pens: `blank` for a space and `pen` for the rest. Both are
-/// branch-free maps, which compile to vector code.
+/// their pens: `blank` for a space and `pen` for the rest.
+///
+/// The glyphs are a widening copy and, when a blank looks like the pen, the
+/// pens a fill, both vector code. Otherwise every 64 bytes are a fill with
+/// the spaces then patched from a mask, as text is mostly not spaces, and
+/// the bytes after the last 64 a select each.
 #[inline]
 fn paint_ascii(bytes: &[u8], glyphs: &mut [Glyph], pens: &mut [Pen], pen: Pen, blank: Pen) {
     for (glyph, &b) in glyphs.iter_mut().zip(bytes) {
         *glyph = Glyph(u32::from(b));
     }
-    for (p, &b) in pens.iter_mut().zip(bytes) {
+    let pens = &mut pens[..bytes.len()];
+    if blank == pen {
+        pens.fill(pen);
+        return;
+    }
+    let (chunks, rest) = bytes.as_chunks::<64>();
+    let (head, tail) = pens.split_at_mut(64 * chunks.len());
+    for (chunk, pens) in chunks.iter().zip(head.as_chunks_mut::<64>().0) {
+        pens.fill(pen);
+        let mut spaces = 0u64;
+        for (j, &b) in chunk.iter().enumerate() {
+            spaces |= u64::from(b == b' ') << j;
+        }
+        while spaces != 0 {
+            pens[spaces.trailing_zeros() as usize] = blank;
+            spaces &= spaces - 1;
+        }
+    }
+    for (p, &b) in tail.iter_mut().zip(rest) {
         *p = if b == b' ' { blank } else { pen };
     }
 }
