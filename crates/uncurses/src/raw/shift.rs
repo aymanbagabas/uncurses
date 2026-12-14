@@ -81,16 +81,30 @@ impl Pass<'_> {
             0
         };
         let starts_glyph = |x: usize| x >= w || !Glyph(shown.glyph(x)).is_continuation();
+        // A shift saves at most what it lines up, and one cell never pays
+        // for the sequence: the cells after the first must line up too.
+        // Content that lines up later is another shift's.
+        let aligned = |from: Cells, x: usize, to: Cells, y: usize| {
+            x < w && y < w && from.holds(x, to.glyph(y), to.pen(y))
+        };
         let mut shifts = [0isize; MAX_CANDIDATES];
         let mut found = 0;
         while found < MAX_CANDIDATES && (inserts | deletes) != 0 {
             let bit = (inserts | deletes).trailing_zeros();
             let k = bit as isize + 1;
             // A shift must not split a wide glyph at either edge.
-            if inserts >> bit & 1 == 1 && starts_glyph(w - k as usize) {
+            let k1 = k as usize + 1;
+            if inserts >> bit & 1 == 1
+                && starts_glyph(w - k as usize)
+                && aligned(next, a + k1, shown, a + 1)
+            {
                 (shifts[found], found) = (k, found + 1);
             }
-            if found < MAX_CANDIDATES && deletes >> bit & 1 == 1 && starts_glyph(a + k as usize) {
+            if found < MAX_CANDIDATES
+                && deletes >> bit & 1 == 1
+                && starts_glyph(a + k as usize)
+                && aligned(next, a + 1, shown, a + k1)
+            {
                 (shifts[found], found) = (-k, found + 1);
             }
             inserts &= !(1 << bit);
