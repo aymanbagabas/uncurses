@@ -122,6 +122,17 @@ fn decoder_flags_delegate_without_changing_terminal_modes() {
 }
 
 #[test]
+fn synchronized_output_setting_delegates_to_screen() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+
+    for enabled in [true, false] {
+        program.set_synchronized_output(enabled);
+        assert_eq!(program.screen().synchronized_output(), enabled);
+    }
+}
+
+#[test]
 fn session_state_is_available_as_a_read_only_snapshot() {
     let buf = RefCell::new(Vec::new());
     let mut program = Program::for_test(&buf, (20, 1));
