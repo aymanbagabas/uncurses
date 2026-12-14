@@ -80,17 +80,17 @@ That's the shape of it; the full API and guides live at
 
 ## Install
 
-Install v0.0.9 from
+Install v0.0.10 from
 [crates.io](https://crates.io/crates/uncurses-ratatui):
 
 ```toml
 [dependencies]
-uncurses = "0.0.9"
-uncurses-ratatui = "0.0.9"
+uncurses = "0.0.10"
+uncurses-ratatui = "0.0.10"
 ratatui = "0.30"
 ```
 
-Use the [v0.0.9 API reference](https://docs.rs/uncurses-ratatui/0.0.9).
+Use the [v0.0.10 API reference](https://docs.rs/uncurses-ratatui/0.0.10).
 Checkout examples follow their source revision. Use matching git dependencies
 for unreleased APIs.
 
