@@ -43,7 +43,7 @@ jobs:
             exit 1
           fi
 
-          previous=$(git tag --merged HEAD --list "$package/v*" --sort=-version:refname \
+          previous=$(git -c versionsort.suffix=- tag --merged HEAD --list "$package/v*" --sort=-version:refname \
             | awk -v tag="$GITHUB_REF_NAME" '$0 != tag && !found { print; found = 1 }')
           # The last shared release is the baseline for each crate's first tag.
           base=$(git rev-parse --verify "refs/tags/${previous:-v0.0.10}^{commit}")
