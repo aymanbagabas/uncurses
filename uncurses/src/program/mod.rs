@@ -331,6 +331,23 @@ where
         &mut self.screen
     }
 
+    /// Set whether the screen wraps rendered frames in synchronized output.
+    ///
+    /// This changes rendering only. It does not check terminal support or
+    /// send a mode request. The setting takes effect on the next render.
+    ///
+    /// ```no_run
+    /// # use uncurses::program::Program;
+    /// # fn main() -> std::io::Result<()> {
+    /// # let mut program = Program::open()?;
+    /// program.set_synchronized_output(false);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn set_synchronized_output(&mut self, enabled: bool) {
+        self.screen.set_synchronized_output(enabled);
+    }
+
     // --- Event delegates -------------------------------------------------
 
     /// Return the event source's current legacy decoder flags.
