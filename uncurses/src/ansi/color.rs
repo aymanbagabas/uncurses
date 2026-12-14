@@ -81,6 +81,34 @@ pub fn push_set_palette_color(buf: &mut Vec<u8>, index: u8, color: &str) {
     buf.push(0x07);
 }
 
+/// Set several indexed palette entries with one `ESC ] 4 ; <index> ; <color> ; … BEL` sequence.
+///
+/// Each pair is written in order, so a later entry for the same index wins. An empty slice writes nothing.
+/// Each `color` is emitted verbatim; use [`xparse_rgb`] to build an `rgb:RRRR/GGGG/BBBB` payload.
+pub fn write_set_palette_colors<W: Write, S: AsRef<str>>(
+    w: &mut W,
+    colors: &[(u8, S)],
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    push_set_palette_colors(&mut buf, colors);
+    w.write_all(&buf)
+}
+
+/// Push the bytes of [`write_set_palette_colors`] onto the end of `buf`.
+pub fn push_set_palette_colors<S: AsRef<str>>(buf: &mut Vec<u8>, colors: &[(u8, S)]) {
+    if colors.is_empty() {
+        return;
+    }
+    buf.extend_from_slice(b"\x1b]4");
+    for (index, color) in colors {
+        buf.push(b';');
+        push_u16(buf, (*index).into());
+        buf.push(b';');
+        buf.extend_from_slice(color.as_ref().as_bytes());
+    }
+    buf.push(0x07);
+}
+
 /// Request the default foreground color: exact bytes `ESC ] 10 ; ? BEL` (`b"\x1b]10;?\x07"`).
 ///
 /// A compatible terminal replies asynchronously with an OSC 10 color report.
@@ -174,6 +202,17 @@ mod tests {
         let mut buf = Vec::new();
         write_set_palette_color(&mut buf, 1, "rgb:ffff/0000/8080").unwrap();
         assert_eq!(buf, b"\x1b]4;1;rgb:ffff/0000/8080\x07");
+    }
+
+    #[test]
+    fn test_set_palette_colors_uses_one_sequence() {
+        let mut buf = Vec::new();
+        write_set_palette_colors(&mut buf, &[(1, "#102030"), (255, "rgb:ff/00/80")]).unwrap();
+        assert_eq!(buf, b"\x1b]4;1;#102030;255;rgb:ff/00/80\x07");
+
+        buf.clear();
+        write_set_palette_colors::<_, &str>(&mut buf, &[]).unwrap();
+        assert!(buf.is_empty());
     }
 
     #[test]
