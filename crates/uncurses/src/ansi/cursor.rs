@@ -58,6 +58,17 @@ impl Cup {
     pub const fn new(row: u16, col: u16) -> Self {
         Self { row, col }
     }
+
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        let row = self.row as u32 + 1;
+        if self.col == 0 {
+            emit::csi_len(row)
+        } else {
+            4 + emit::decimal_len(row) + emit::decimal_len(self.col as u32 + 1)
+        }
+    }
 }
 
 // SAFETY: `Writer::csi2` writes at most `CSI2_LEN` bytes.

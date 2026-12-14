@@ -114,6 +114,14 @@ pub struct ScrollRegion {
     pub bottom: u16,
 }
 
+impl ScrollRegion {
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        4 + emit::decimal_len(self.top as u32 + 1) + emit::decimal_len(self.bottom as u32 + 1)
+    }
+}
+
 // SAFETY: `Writer::csi_pair` writes at most `CSI2_LEN` bytes.
 unsafe impl Emit for ScrollRegion {
     #[inline(always)]

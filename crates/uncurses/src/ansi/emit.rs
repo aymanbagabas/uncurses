@@ -402,6 +402,19 @@ unsafe impl Emit for CsiSelective {
 /// `ESC [` as the low bytes of a little-endian word.
 const CSI: u64 = 0x5B1B;
 
+/// The number of decimal digits of `n`, which must be below 100 000.
+#[inline(always)]
+pub const fn decimal_len(n: u32) -> usize {
+    1 + (n >= 10) as usize + (n >= 100) as usize + (n >= 1_000) as usize + (n >= 10_000) as usize
+}
+
+/// The length of `CSI [n] final` as [`Writer::csi`] writes it, which leaves
+/// out a parameter of one.
+#[inline(always)]
+pub const fn csi_len(n: u32) -> usize {
+    if n == 1 { 3 } else { 3 + decimal_len(n) }
+}
+
 /// The most bytes [`Writer::csi`] and [`Writer::csi_selective`] write.
 pub const CSI_LEN: usize = 2 + MAX_DIGITS + 1;
 
@@ -441,6 +454,12 @@ macro_rules! count_csi {
             pub const fn get(self) -> u16 {
                 self.0.get()
             }
+
+            /// The number of bytes the sequence takes.
+            #[inline(always)]
+            pub const fn encoded_len(self) -> usize {
+                $crate::ansi::emit::csi_len(self.0.get() as u32)
+            }
         }
 
         impl From<::core::num::NonZeroU16> for $name {
@@ -474,6 +493,14 @@ macro_rules! coordinate_csi {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name(pub u16);
+
+        impl $name {
+            /// The number of bytes the sequence takes.
+            #[inline(always)]
+            pub const fn encoded_len(self) -> usize {
+                $crate::ansi::emit::csi_len(self.0 as u32 + 1)
+            }
+        }
 
         // SAFETY: `Writer::csi` writes at most `CSI_LEN` bytes.
         unsafe impl $crate::ansi::emit::Emit for $name {
@@ -692,6 +719,26 @@ mod tests {
             let (word, len) = digits(n);
             let bytes = word.to_le_bytes();
             assert_eq!(&bytes[..len], n.to_string().as_bytes(), "{n}");
+            assert_eq!(decimal_len(n), len, "{n}");
+        }
+    }
+
+    #[test]
+    fn encoded_lengths_match_what_is_written() {
+        use crate::ansi::cursor::{Cha, Cub, Cup};
+        use crate::ansi::screen::{Rep, ScrollRegion};
+        for n in [1u16, 2, 9, 10, 99, 100, 999, 1000, 9999, 10000, 65534] {
+            for m in [0u16, 1, 9, 10, 99, 100, 65534] {
+                let cup = Cup::new(n, m);
+                assert_eq!(cup.encoded_len(), to_vec(&cup).len(), "{n} {m}");
+                let region = ScrollRegion { top: n, bottom: m };
+                assert_eq!(region.encoded_len(), to_vec(&region).len());
+            }
+            let rep = Rep::new(n).unwrap();
+            assert_eq!(rep.encoded_len(), to_vec(&rep).len(), "{n}");
+            let cub = Cub::new(n).unwrap();
+            assert_eq!(cub.encoded_len(), to_vec(&cub).len(), "{n}");
+            assert_eq!(Cha(n).encoded_len(), to_vec(&Cha(n)).len(), "{n}");
         }
     }
 
