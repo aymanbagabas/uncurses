@@ -7,7 +7,7 @@
 use std::io;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
-use uncurses::color::Color;
+use uncurses::color::{Color, Profile};
 use uncurses::event::Event;
 use uncurses::program::Program;
 use uncurses::style::Style;
@@ -27,6 +27,8 @@ fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
     let result = (|| {
         program.init()?;
+        // Keep the swatches on the palette indices that the theme changes.
+        program.screen_mut().set_color_profile(Profile::TrueColor);
         let width = program.screen().width();
         program.screen_mut().resize((width, 4));
 
