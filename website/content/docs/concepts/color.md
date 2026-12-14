@@ -71,14 +71,16 @@ The initial environment estimate uses these conventions:
 
 - Output that is not a TTY is `Disabled`, unless `TTY_FORCE` makes it follow TTY
   rules or `CLICOLOR_FORCE` or `FORCE_COLOR` forces color.
-- On a TTY, `NO_COLOR` clamps to `Ascii`: no color, but decoration may remain.
+- For output that follows TTY rules, a nonempty `NO_COLOR` caps the profile
+  at `Ascii`: color is off, but decoration may remain.
   `FORCE_COLOR` takes precedence over `NO_COLOR` and `CLICOLOR_FORCE`.
 - `COLORTERM=truecolor`, `24bit`, `yes`, or `true` upgrades to `TrueColor`,
   except inside `screen`.
 - `TERM=dumb` is `Disabled`; `*-256color`, `tmux*`, and `screen*` are `Ansi256`;
   `*-direct` and known true-color terminal names are `TrueColor`.
 - `CLICOLOR` raises a non-dumb TTY to at least `Ansi`. `CLICOLOR_FORCE` raises
-  any output to at least `Ansi` unless `NO_COLOR` is set.
+  the profile to at least `Ansi`, even for piped output. A nonempty
+  `NO_COLOR` overrides `CLICOLOR_FORCE` only when output follows TTY rules.
 
 `FORCE_COLOR` overrides non-TTY detection and sets a minimum profile:
 
