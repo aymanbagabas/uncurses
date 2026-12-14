@@ -234,7 +234,7 @@ mod tests {
         let copied = r.back_buf.cell((0, 0).into()).unwrap();
         assert_eq!(copied.content(), text);
         assert_eq!(copied.fg, Some(crate::color::Color::Green));
-        assert_eq!(copied.link.as_deref().unwrap().params, "id=owned");
+        assert_eq!(copied.link().unwrap().params, "id=owned");
     }
 
     #[test]

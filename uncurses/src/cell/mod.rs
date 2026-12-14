@@ -70,12 +70,37 @@
 //! and draws a space, regardless of style. A continuation claims zero
 //! columns, so it returns `false`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use compact_str::CompactString;
 
 use crate::color::Color;
 use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
+
+/// Optional metadata stored behind one pointer in `Cell`.
+#[derive(Debug, PartialEq, Eq)]
+struct Extra {
+    link: Arc<Link>,
+}
+
+fn link_extra(link: Arc<Link>) -> Arc<Extra> {
+    // Cells in a text run reuse metadata for the same hyperlink handle.
+    thread_local! {
+        static LAST: std::cell::RefCell<Weak<Extra>> =
+            const { std::cell::RefCell::new(Weak::new()) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some(extra) = last
+            .upgrade()
+            .filter(|extra| Arc::ptr_eq(&extra.link, &link))
+        {
+            return extra;
+        }
+        let extra = Arc::new(Extra { link });
+        *last = Arc::downgrade(&extra);
+        extra
+    })
+}
 
 /// A single terminal-grid cell.
 ///
@@ -96,7 +121,7 @@ pub struct Cell {
     pub(crate) underline_color: Option<Color>,
     pub(crate) attrs: AttrFlags,
     pub(crate) underline: UnderlineStyle,
-    pub(crate) link: Option<Arc<Link>>,
+    extra: Option<Arc<Extra>>,
     /// Column footprint. `0` marks a continuation placeholder; `1` or more
     /// marks a primary owning that many columns.
     pub(crate) width: u8,
@@ -119,7 +144,7 @@ impl Clone for Cell {
             underline_color: self.underline_color,
             attrs: self.attrs,
             underline: self.underline,
-            link: self.link.clone(),
+            extra: self.extra.clone(),
             width: self.width,
         }
     }
@@ -166,7 +191,7 @@ impl Cell {
         underline_color: None,
         attrs: AttrFlags::empty(),
         underline: UnderlineStyle::None,
-        link: None,
+        extra: None,
         width: 1,
     };
 
@@ -201,7 +226,7 @@ impl Cell {
         underline_color: None,
         attrs: AttrFlags::empty(),
         underline: UnderlineStyle::None,
-        link: None,
+        extra: None,
         width: 0,
     };
 
@@ -432,7 +457,7 @@ impl Cell {
 
     /// Borrow the shared OSC 8 hyperlink handle.
     pub fn link(&self) -> Option<&Arc<Link>> {
-        self.link.as_ref()
+        self.extra.as_ref().map(|extra| &extra.link)
     }
 
     /// Set the OSC 8 hyperlink by moving its shared handle.
@@ -441,7 +466,10 @@ impl Cell {
     /// The cell keeps its visual style, content, and width.
     #[inline]
     pub fn set_link(&mut self, link: Option<Arc<Link>>) {
-        self.link = link.filter(|link| !link.url.is_empty());
+        let link = link.filter(|link| !link.url.is_empty());
+        if self.link().map(Arc::as_ptr) != link.as_ref().map(Arc::as_ptr) {
+            self.extra = link.map(link_extra);
+        }
     }
 
     #[inline]
@@ -451,7 +479,7 @@ impl Cell {
         self.underline_color = source.underline_color;
         self.attrs = source.attrs;
         self.underline = source.underline;
-        self.link.clone_from(&source.link);
+        self.extra.clone_from(&source.extra);
     }
 
     #[inline]
@@ -461,7 +489,7 @@ impl Cell {
             && self.underline_color == other.underline_color
             && self.attrs == other.attrs
             && self.underline == other.underline
-            && self.link == other.link
+            && self.extra == other.extra
     }
 
     #[inline]
@@ -471,7 +499,7 @@ impl Cell {
             && self.underline_color == style.underline_color
             && self.attrs == style.attrs
             && self.underline == style.underline
-            && self.link.as_ref() == link
+            && self.link() == link
     }
 }
 
@@ -696,10 +724,7 @@ mod tests {
         assert_eq!(continuation.style(), source.style());
         assert!(continuation.is_continuation());
         assert_eq!(continuation.content(), "");
-        assert!(std::ptr::eq(
-            continuation.link.as_deref().unwrap(),
-            shared.as_ref()
-        ));
+        assert!(Arc::ptr_eq(continuation.link().unwrap(), shared));
         continuation.copy_style_from(&Cell::BLANK);
         assert_eq!(continuation.style(), Style::EMPTY);
         assert_eq!((continuation.content(), continuation.width()), ("", 0));
@@ -715,14 +740,31 @@ mod tests {
         let extracted = copy.style();
         assert_eq!(extracted, style);
         assert!(Arc::ptr_eq(copy.link().unwrap(), shared));
-        assert!(std::ptr::eq(copy.link.as_deref().unwrap(), shared.as_ref()));
         for x in 0..2 {
             let cell = buffer.cell((x, 0).into()).unwrap();
             assert_eq!(cell.style(), copy.style());
-            assert!(std::ptr::eq(cell.link.as_deref().unwrap(), shared.as_ref()));
+            assert!(Arc::ptr_eq(cell.link().unwrap(), shared));
             assert_eq!(cell.is_continuation(), x == 1);
         }
         assert_eq!(buffer.cell((0, 0).into()).unwrap().content(), text);
+    }
+
+    #[test]
+    fn cells_share_link_metadata_without_the_cache_owning_the_link() {
+        let link = Arc::new(Link {
+            url: "https://example.test".into(),
+            params: String::new(),
+        });
+        let weak_link = Arc::downgrade(&link);
+        let first = Cell::new("A", 1).with_link(link.clone());
+        let second = Cell::new("B", 1).with_link(link);
+        assert!(Arc::ptr_eq(
+            first.extra.as_ref().unwrap(),
+            second.extra.as_ref().unwrap()
+        ));
+        drop(first);
+        drop(second);
+        assert!(weak_link.upgrade().is_none());
     }
 
     #[test]
@@ -735,10 +777,7 @@ mod tests {
                 params: "id=same".into(),
             })));
         }
-        assert!(!std::ptr::eq(
-            a.link.as_deref().unwrap(),
-            b.link.as_deref().unwrap()
-        ));
+        assert!(!Arc::ptr_eq(a.link().unwrap(), b.link().unwrap()));
         assert_eq!(a.style(), b.style());
         assert!(a.same_style(&b));
         assert!(a.matches_style(&b.style(), b.link()));

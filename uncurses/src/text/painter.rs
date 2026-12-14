@@ -646,9 +646,7 @@ mod tests {
     }
 
     fn link_of(cell: &Cell) -> Option<(&str, &str)> {
-        cell.link
-            .as_deref()
-            .map(|l| (l.url.as_str(), l.params.as_str()))
+        cell.link().map(|l| (l.url.as_str(), l.params.as_str()))
     }
 
     #[test]
@@ -751,7 +749,7 @@ mod tests {
                         Some(("https://x/\u{2705}", ""))
                     );
                     assert_eq!(cell_at(&b, 0, 0).content(), "a");
-                    assert!(cell_at(&b, 1, 0).link.as_deref().is_none());
+                    assert!(cell_at(&b, 1, 0).link().is_none());
                     assert_eq!(cell_at(&b, 1, 0).content(), "b");
                 }
             }
@@ -1166,7 +1164,7 @@ mod tests {
         assert!(cell_at(&b, 0, 0).attrs.contains(AttrFlags::BOLD));
         assert_eq!(link_of(&cell_at(&b, 0, 0)), Some(("https://x", "")));
         assert!(!cell_at(&b, 1, 0).attrs.contains(AttrFlags::BOLD));
-        assert!(cell_at(&b, 1, 0).link.as_deref().is_none());
+        assert!(cell_at(&b, 1, 0).link().is_none());
     }
 
     #[test]
