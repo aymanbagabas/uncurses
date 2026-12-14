@@ -57,7 +57,7 @@
 
 pub(crate) mod diff;
 mod parse;
-mod sgr;
+pub(crate) mod sgr;
 
 pub use diff::StyleDiff;
 pub(crate) use parse::{read_style, read_style_groups};

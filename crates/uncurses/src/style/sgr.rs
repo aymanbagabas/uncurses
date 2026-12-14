@@ -38,7 +38,7 @@ const SET_CODES: [u8; 8] = [1, 2, 3, 5, 6, 7, 8, 9];
 const CLEAR_CODES: [u8; 8] = [22, 22, 23, 25, 25, 27, 28, 29];
 
 /// The attributes `SET_CODES` and `CLEAR_CODES` cover.
-pub(super) const KNOWN: u16 = 0xFF;
+pub(crate) const KNOWN: u16 = 0xFF;
 
 /// The underline parameter of each [`UnderlineStyle`], with its `;`, as a
 /// little-endian word and its length. `None` is never written this way.
@@ -57,14 +57,14 @@ const UNDERLINE: [(u32, usize); 6] = [
 /// test for whether a separator is due. [`close`](Self::close) turns the last
 /// `;` into the final `m`, or removes the introducer when no parameter
 /// followed it.
-pub(super) struct Params<'w, 'a> {
+pub(crate) struct Params<'w, 'a> {
     w: &'w mut Writer<'a>,
     start: usize,
 }
 
 impl<'w, 'a> Params<'w, 'a> {
     #[inline(always)]
-    pub(super) fn open(w: &'w mut Writer<'a>) -> Self {
+    pub(crate) fn open(w: &'w mut Writer<'a>) -> Self {
         let start = w.written();
         w.array(*b"\x1b[");
         Self { w, start }
@@ -72,26 +72,26 @@ impl<'w, 'a> Params<'w, 'a> {
 
     /// One numeric parameter.
     #[inline(always)]
-    pub(super) fn code(&mut self, n: u8) {
+    pub(crate) fn code(&mut self, n: u8) {
         self.w.decimal_u8_then(n, b';');
     }
 
     /// The parameters that set every attribute in `attrs`, in bit order.
     #[inline(always)]
-    pub(super) fn set_attrs(&mut self, attrs: u16) {
+    pub(crate) fn set_attrs(&mut self, attrs: u16) {
         for_each_bit(attrs, |bit| self.code(SET_CODES[bit]));
     }
 
     /// The parameters that clear every attribute in `attrs`, in bit order.
     /// Shared codes must be filtered out by the caller.
     #[inline(always)]
-    pub(super) fn clear_attrs(&mut self, attrs: u16) {
+    pub(crate) fn clear_attrs(&mut self, attrs: u16) {
         for_each_bit(attrs, |bit| self.code(CLEAR_CODES[bit]));
     }
 
     /// The parameter that sets an underline shape; nothing for `None`.
     #[inline(always)]
-    pub(super) fn underline(&mut self, ul: UnderlineStyle) {
+    pub(crate) fn underline(&mut self, ul: UnderlineStyle) {
         let (word, len) = UNDERLINE[ul as usize];
         self.w.word(u64::from(word), len);
     }
@@ -99,7 +99,7 @@ impl<'w, 'a> Params<'w, 'a> {
     /// The parameters of a foreground (`base` 30) or background (`base` 40)
     /// color.
     #[inline(always)]
-    pub(super) fn color(&mut self, color: Color, base: u8) {
+    pub(crate) fn color(&mut self, color: Color, base: u8) {
         if let Some(i) = color.named_index() {
             // 30..=37 and 90..=97, or 40..=47 and 100..=107.
             self.code(if i < 8 { base + i } else { base + 52 + i });
@@ -125,7 +125,7 @@ impl<'w, 'a> Params<'w, 'a> {
     /// semicolon form would let them read `5` or `2` as attributes of their
     /// own (slow blink, faint).
     #[inline(always)]
-    pub(super) fn underline_color(&mut self, color: Color) {
+    pub(crate) fn underline_color(&mut self, color: Color) {
         match color {
             Color::Rgb(r, g, b) => {
                 self.w.array(*b"58:2::");
@@ -146,7 +146,7 @@ impl<'w, 'a> Params<'w, 'a> {
 
     /// Finish the sequence.
     #[inline(always)]
-    pub(super) fn close(self) {
+    pub(crate) fn close(self) {
         let end = self.w.written();
         if end == self.start + 2 {
             self.w.rewind(self.start);
