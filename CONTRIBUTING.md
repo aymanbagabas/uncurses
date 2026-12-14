@@ -38,12 +38,12 @@ Use this map to find implementation details and nearby tests:
 
 | Change | Implementation and contracts | Verification and examples |
 | --- | --- | --- |
-| Input sequence | [ANSI helpers](uncurses/src/ansi/), [decoder](uncurses/src/event/decode/mod.rs), [event types](uncurses/src/event/mod.rs) | [Split-input tests](uncurses/src/event/decode_safety_tests.rs), `keylog`, `paste` |
-| Terminal mode or query | [Program](uncurses/src/program/mod.rs), [mode state](uncurses/src/program/state.rs), [capability probe and record](uncurses/src/probe/mod.rs), [terminal handle](uncurses/src/terminal/handle.rs) | [Program tests](uncurses/src/program/tests.rs), [probe tests](uncurses/src/probe/tests.rs), `query`, `terminal` |
-| Input wait or timeout | [Event source](uncurses/src/event/source.rs), [poller contract](uncurses/src/event/poll/mod.rs), [async stream](uncurses/src/event/stream.rs) | Event source tests, `legacy_keys`, `async_input` |
-| Width or cell behavior | [Surface contract](uncurses/src/buffer/surface.rs), [Unicode](uncurses/src/unicode/), [text](uncurses/src/text/) | Buffer and text tests, `styles`, `offscreen` |
-| Renderer behavior | [Pipeline](uncurses/src/renderer/mod.rs), [frames](uncurses/src/renderer/frame/mod.rs), [screen output](uncurses/src/screen/mod.rs) | [Golden tests](uncurses/src/renderer/tests/), `tour`, `gradient` |
-| Ratatui integration | [Backend and ANSI output](uncurses-ratatui/src/lib.rs) | Adapter tests, `ratatui_hello_world`, `ratatui_popup` |
+| Input sequence | [ANSI helpers](crates/uncurses/src/ansi/), [decoder](crates/uncurses/src/event/decode/mod.rs), [event types](crates/uncurses/src/event/mod.rs) | [Split-input tests](crates/uncurses/src/event/decode_safety_tests.rs), `keylog`, `paste` |
+| Terminal mode or query | [Program](crates/uncurses/src/program/mod.rs), [mode state](crates/uncurses/src/program/state.rs), [capability probe and record](crates/uncurses/src/probe/mod.rs), [terminal handle](crates/uncurses/src/terminal/handle.rs) | [Program tests](crates/uncurses/src/program/tests.rs), [probe tests](crates/uncurses/src/probe/tests.rs), `query`, `terminal` |
+| Input wait or timeout | [Event source](crates/uncurses/src/event/source.rs), [poller contract](crates/uncurses/src/event/poll/mod.rs), [async stream](crates/uncurses/src/event/stream.rs) | Event source tests, `legacy_keys`, `async_input` |
+| Width or cell behavior | [Surface contract](crates/uncurses/src/buffer/surface.rs), [Unicode](crates/uncurses/src/unicode/), [text](crates/uncurses/src/text/) | Buffer and text tests, `styles`, `offscreen` |
+| Renderer behavior | [Pipeline](crates/uncurses/src/renderer/mod.rs), [frames](crates/uncurses/src/renderer/frame/mod.rs), [screen output](crates/uncurses/src/screen/mod.rs) | [Golden tests](crates/uncurses/src/renderer/tests/), `tour`, `gradient` |
+| Ratatui integration | [Backend and ANSI output](crates/uncurses-ratatui/src/lib.rs) | Adapter tests, `ratatui_hello_world`, `ratatui_popup` |
 | Website content | [Website rules](website/AGENTS.md), [content](website/content/docs/) | Hugo build and manual compilation of changed samples |
 
 Read source-local contracts before editing these paths. They explain details
@@ -133,7 +133,7 @@ cargo check -p examples --examples --locked --no-default-features --features icu
 Cargo skips the three async examples when `async` is disabled.
 The Linux feature-isolation job covers both library and example configurations.
 
-Use the [manifests](uncurses/Cargo.toml) for exact dependency and feature choices.
+Use the [crate manifests](crates/) for exact dependency and feature choices.
 The [installation guide](website/content/docs/getting-started/installation.md)
 explains those choices for application authors.
 
@@ -143,7 +143,7 @@ An in-memory test, a PTY test, and a native terminal check prove different thing
 State which environment and behavior you verify in the pull request.
 
 Some Unix tests skip their body when a PTY is unavailable. See the shared
-[test helper](uncurses/src/testutil.rs). A passing total alone does not establish
+[test helper](crates/uncurses/src/testutil.rs). A passing total alone does not establish
 that these paths ran.
 
 The scripts under [examples/tests](examples/tests/) use Kitty's Python
@@ -168,7 +168,7 @@ does not prove actual desktop gestures or behavior on a remote host.
 
 CI covers native and virtualized platforms. A local macOS result establishes
 only the local configuration. Preserve the platform exceptions documented in
-the [poller module](uncurses/src/event/poll/mod.rs).
+the [poller module](crates/uncurses/src/event/poll/mod.rs).
 
 ### Benchmarks
 
@@ -288,14 +288,23 @@ For dependent pull requests, describe each layer's changes and its base.
 ## Prepare a release
 
 Release preparation requires maintainer authorization.
-The [publish workflow](.github/workflows/publish.yml) runs for `v*` tags.
-It publishes workspace crates in dependency order and creates the GitHub release.
+Each library in `crates/` has its own version and release tag.
+The [publish workflow](.github/workflows/publish.yml) publishes the crate selected
+by the tag and creates its GitHub release. The latest stable `uncurses` release
+is the latest release on GitHub.
 
-Before a release, check the workspace version, internal dependency versions,
-installation text, and examples against the intended artifact.
-The release tag must equal `v` followed by `[workspace.package].version` in the
-root `Cargo.toml` at the tagged commit.
-Check this match before you push the tag.
-Optional release-specific notes belong in `.github/releases/<tag>.md`.
-The workflow combines them with the introduction and git-cliff output.
-Only push a release tag when the release is explicitly authorized.
+1. Update `[package].version` in `crates/<crate>/Cargo.toml`.
+2. Update the requirements for local dependencies if their versions change.
+   For an `uncurses` release, update the core requirement in the companion
+   manifests as needed and keep their package versions.
+   Before a companion release, publish the `uncurses` version it needs.
+3. Refresh `Cargo.lock` with `cargo update --workspace`.
+4. Check the installation examples and API links for the selected crate.
+5. Run `cargo publish --package <crate> --locked --dry-run`.
+6. Put optional release notes in `.github/releases/<tag>.md`.
+   The workflow adds a changelog for the crate since its previous tag.
+   It uses `v0.0.10` as the base for the first release of each crate.
+7. Tag the release commit as `<crate>/v<version>`, for example
+   `uncurses-ratatui/v0.0.11`. The tag must match the crate name and version
+   in the selected manifest.
+   Push the tag only when the release is explicitly authorized.

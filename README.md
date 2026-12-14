@@ -115,9 +115,9 @@ assert!(!screen.writer().is_empty());
 
 Per-crate guides and more examples:
 
-- [`uncurses`](uncurses/): program, screen, rendering, input, and the event loop.
-- [`uncurses-ratatui`](uncurses-ratatui/): drive ratatui widgets through uncurses.
-- [`uncurses-glyph`](uncurses-glyph/): keep Glyph Protocol registrations by codepoint.
+- [`uncurses`](crates/uncurses/): program, screen, rendering, input, and the event loop.
+- [`uncurses-ratatui`](crates/uncurses-ratatui/): drive ratatui widgets through uncurses.
+- [`uncurses-glyph`](crates/uncurses-glyph/): keep Glyph Protocol registrations by codepoint.
 
 ### Examples
 
@@ -183,9 +183,9 @@ For more, browse the [`examples/`](examples/examples) directory.
 
 ## Crates
 
-- [`uncurses`](uncurses/): the core library: screen, renderer, input, ANSI, terminal.
-- [`uncurses-ratatui`](uncurses-ratatui/): a [ratatui](https://ratatui.rs) `Backend` with direct ANSI output and uncurses input.
-- [`uncurses-glyph`](uncurses-glyph/): a codepoint map for Glyph Protocol registrations.
+- [`uncurses`](crates/uncurses/): the core library: screen, renderer, input, ANSI, terminal.
+- [`uncurses-ratatui`](crates/uncurses-ratatui/): a [ratatui](https://ratatui.rs) `Backend` with direct ANSI output and uncurses input.
+- [`uncurses-glyph`](crates/uncurses-glyph/): a codepoint map for Glyph Protocol registrations.
 
 ## Install
 

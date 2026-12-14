@@ -1,7 +1,7 @@
 # uncurses-ratatui
 
 [![CI](https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml/badge.svg)](https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![Website](https://img.shields.io/badge/website-uncurses.org-blue.svg)](https://uncurses.org)
 
@@ -106,4 +106,4 @@ turn tips its hat to [ncurses](https://invisible-island.net/ncurses/),
 
 ## License
 
-MIT. See [LICENSE](../LICENSE).
+MIT. See [LICENSE](../../LICENSE).
