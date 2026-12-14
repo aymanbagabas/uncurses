@@ -1240,18 +1240,24 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
 }
 
 /// Changed blanks inside a row are erased when that beats printing them,
-/// even with the move past them that an erase needs.
+/// and printed as a blank and a repeat when that beats the erase and the
+/// move past it.
 #[test]
 fn blanks_inside_a_row_take_the_cheapest_form() {
-    let mut h = Harness::new(80, 2);
-    h.canvas
-        .set_optimizations(Optimizations::xterm() | Optimizations::ONLCR);
-    h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
-    h.render();
-    h.canvas
-        .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
-    assert_eq!(h.render(), b"\rab\x1b[20X\x1b[20Ccd");
-    h.assert_shown("inner blanks");
+    for (optimizations, expected) in [
+        (Optimizations::xterm(), &b"\rab\x1b[20X\x1b[20Ccd"[..]),
+        (Optimizations::modern(), &b"\rab \x1b[19bcd"[..]),
+    ] {
+        let mut h = Harness::new(80, 2);
+        h.canvas
+            .set_optimizations(optimizations | Optimizations::ONLCR);
+        h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
+        h.render();
+        h.canvas
+            .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
+        assert_eq!(h.render(), expected, "{optimizations:?}");
+        h.assert_shown("inner blanks");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1588,4 +1594,19 @@ fn a_shared_canvas_repaints_after_a_resize() {
         "nothing repainted: {:?}",
         String::from_utf8_lossy(&out)
     );
+}
+
+/// A run of one glyph is written once and repeated, short of the last
+/// column, where one terminal would wrap at once.
+#[test]
+fn a_run_of_one_glyph_is_repeated() {
+    let mut h = Harness::new(40, 2);
+    h.canvas
+        .set_optimizations(Optimizations::modern() | Optimizations::ONLCR);
+    h.canvas.put_str(0, 0, &"=".repeat(30), Pen::DEFAULT);
+    assert!(h.render().ends_with(b"=\x1b[29b"));
+    h.assert_shown("ascii");
+    h.canvas.put_str(0, 1, &"─".repeat(40), Pen::DEFAULT);
+    assert!(h.render().ends_with("─\x1b[38b─".as_bytes()));
+    h.assert_shown("box drawing");
 }

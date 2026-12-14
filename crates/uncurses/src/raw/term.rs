@@ -19,7 +19,7 @@ use super::{Glyph, Pen};
 use crate::ansi::cursor::Cup;
 use crate::ansi::emit::{Emit, Sink, Writer};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::{Dl, Ech, Ed, El, Il, ScrollRegion, Sd, Su};
+use crate::ansi::screen::{Dl, Ech, Ed, El, Il, Rep, ScrollRegion, Sd, Su};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
@@ -311,6 +311,9 @@ impl Term {
 
     /// Write the one-byte glyphs `glyphs`, painted with `pens`, from column
     /// `x` of row `y` with `ink`, which draws every one of them.
+    ///
+    /// A stretch of one repeated byte goes out as the byte and a `REP`
+    /// when the terminal has it and that is shorter.
     pub fn print_ascii(
         &mut self,
         o: &mut Out<'_>,
@@ -322,7 +325,14 @@ impl Term {
     ) {
         self.move_to(o, x as u16, y, true);
         self.use_ink(o, ink);
-        o.bytes.emit(Ascii(glyphs));
+        // A repeat never writes the last column: one terminal wraps at
+        // once there instead of waiting for the next glyph.
+        let repeatable = (self.w() - 1).saturating_sub(x).min(glyphs.len());
+        if self.caps.has(Optimizations::REP) && repeatable >= MIN_REPEAT {
+            print_repeating(o.bytes, glyphs, repeatable);
+        } else {
+            o.bytes.emit(Ascii(glyphs));
+        }
         self.copy_shown(x, y, glyphs, pens);
         self.advance(x + glyphs.len(), y);
     }
@@ -357,6 +367,29 @@ impl Term {
         }
         self.advance(end, y);
         end
+    }
+
+    /// Write `glyphs`, one narrow scalar repeated, from column `x` of row
+    /// `y` with `ink`: the glyph and a `REP` for the rest. The run must end
+    /// before the last column.
+    pub fn repeat(
+        &mut self,
+        o: &mut Out<'_>,
+        x: usize,
+        y: u16,
+        glyphs: &[Glyph],
+        pens: &[Pen],
+        ink: Ink,
+    ) {
+        debug_assert!(glyphs.len() >= 2 && glyphs[0].width() == 1);
+        debug_assert!(glyphs[0].cluster_index().is_none());
+        debug_assert!(x + glyphs.len() < self.w());
+        self.move_to(o, x as u16, y, true);
+        self.use_ink(o, ink);
+        o.bytes
+            .emit((Scalar(glyphs[0]), Rep::new(glyphs.len() as u16 - 1)));
+        self.copy_shown(x, y, glyphs, pens);
+        self.advance(x + glyphs.len(), y);
     }
 
     #[inline(always)]
@@ -539,6 +572,33 @@ enum ScrollForm {
 struct LineEdit {
     row: usize,
     insert: bool,
+}
+
+/// The shortest run of one repeated byte worth a `REP`: the byte and
+/// `CSI 5 b` take five bytes, so six copies are the first saving.
+pub(super) const MIN_REPEAT: usize = 6;
+
+/// Write one-byte glyphs, each stretch of one repeated byte among the
+/// first `repeatable` long enough as the byte and a `REP`, which follows it
+/// directly: several terminals forget the byte after any other sequence.
+#[inline]
+fn print_repeating(bytes: &mut Vec<u8>, glyphs: &[Glyph], repeatable: usize) {
+    let mut literal = 0;
+    let mut i = 0;
+    while i < repeatable {
+        let g = glyphs[i];
+        let n = 1 + glyphs[i + 1..repeatable]
+            .iter()
+            .take_while(|&&h| h == g)
+            .count();
+        let rep = Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len);
+        if n >= MIN_REPEAT && 1 + rep < n {
+            bytes.emit((Ascii(&glyphs[literal..=i]), Rep::new(n as u16 - 1)));
+            literal = i + n;
+        }
+        i += n;
+    }
+    bytes.emit(Ascii(&glyphs[literal..]));
 }
 
 /// Single-byte glyphs, written as their low bytes.

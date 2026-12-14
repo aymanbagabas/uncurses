@@ -7,9 +7,9 @@
 
 use super::canvas::{Canvas, Planes, Scratch, Span};
 use super::diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
-use super::term::{Ink, Out, Term};
+use super::term::{Ink, MIN_REPEAT, Out, Term};
 use super::{Glyph, Pen};
-use crate::ansi::screen::Ech;
+use crate::ansi::screen::{Ech, Rep};
 use crate::renderer::Optimizations;
 
 /// The longest stretch of unchanged cells worth printing again to reach the
@@ -342,7 +342,11 @@ impl Pass<'_> {
                     0
                 };
                 let erase = Ech::new(n as u16).map_or(usize::MAX, Ech::encoded_len) + follow;
-                let draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+                let mut draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+                if self.term.caps.has(Optimizations::REP) && n >= MIN_REPEAT && x + n < w {
+                    // A blank and a repeat of it, as printing writes them.
+                    draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
+                }
                 if erase < draw && self.term.known(i..i + n) {
                     self.term.erase_chars(&mut self.o, x, y, n, pen);
                     x += n;
@@ -354,6 +358,20 @@ impl Pass<'_> {
                 let n = self.blank_break(i, n);
                 let next = self.next;
                 self.term.print_ascii(
+                    &mut self.o,
+                    x,
+                    y,
+                    &next.glyphs[i..i + n],
+                    &next.pens[i..i + n],
+                    ink,
+                );
+                x += n;
+                continue;
+            }
+            if let Some(n) = self.repeats(row, i, row + end) {
+                let ink = self.ink(glyph, pen);
+                let next = self.next;
+                self.term.repeat(
                     &mut self.o,
                     x,
                     y,
@@ -471,6 +489,35 @@ impl Pass<'_> {
             at += len - (MIN_ERASE - 1);
         }
         n
+    }
+
+    /// How many cells from `i`, short of `end` and of the last column of
+    /// the row `row`, repeat a narrow scalar that is not ASCII in one pen,
+    /// when a `REP` writes them in fewer bytes.
+    ///
+    /// The scalar must be in the Basic Multilingual Plane: one terminal
+    /// keeps a single UTF-16 unit to repeat.
+    #[inline]
+    fn repeats(&self, row: usize, i: usize, end: usize) -> Option<usize> {
+        let glyph = self.next.glyphs[i];
+        let bytes = glyph.utf8().1;
+        if !self.term.caps.has(Optimizations::REP)
+            || glyph.width() != 1
+            || glyph.cluster_index().is_some()
+            || glyph == Glyph::UNKNOWN
+            || bytes > 3
+        {
+            return None;
+        }
+        let end = end.min(row + self.w() - 1);
+        let pen = self.next.pens[i];
+        let n = 1 + self.next.glyphs[(i + 1).min(end)..end]
+            .iter()
+            .zip(&self.next.pens[(i + 1).min(end)..end])
+            .take_while(|&(&g, &p)| g == glyph && p == pen)
+            .count();
+        (n >= 2 && bytes + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len) < n * bytes)
+            .then_some(n)
     }
 
     /// Draw the glyph at column `x` and return the column after it.
