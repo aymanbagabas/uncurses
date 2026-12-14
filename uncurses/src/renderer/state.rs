@@ -125,8 +125,8 @@ impl Cursor {
     pub(super) fn current_blank(&mut self) -> &Cell {
         if self.blank_dirty {
             self.blank.set_style(self.style);
-            if self.blank.link != self.link {
-                self.blank.link.clone_from(&self.link);
+            if self.blank.link() != self.link.as_ref() {
+                self.blank.set_link(self.link.clone());
             }
             self.blank_dirty = false;
         }

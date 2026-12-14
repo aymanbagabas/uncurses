@@ -4,9 +4,7 @@ use crate::style::Style;
 use crate::text::{Painter, TextSurface, WrapMode};
 
 fn link_of(cell: &Cell) -> Option<(&str, &str)> {
-    cell.link
-        .as_deref()
-        .map(|l| (l.url.as_str(), l.params.as_str()))
+    cell.link().map(|l| (l.url.as_str(), l.params.as_str()))
 }
 
 #[test]
