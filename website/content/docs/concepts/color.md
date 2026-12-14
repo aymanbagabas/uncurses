@@ -70,14 +70,27 @@ See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}})
 The initial environment estimate uses these conventions:
 
 - Output that is not a TTY is `Disabled`, unless `TTY_FORCE` makes it follow TTY
-  rules or `CLICOLOR_FORCE` forces color.
-- On a TTY, `NO_COLOR` clamps to `Ascii`: no color, but decoration may remain.
+  rules or `CLICOLOR_FORCE` or `FORCE_COLOR` forces color.
+- For output that follows TTY rules, a nonempty `NO_COLOR` caps the profile
+  at `Ascii`: color is off, but decoration may remain.
+  `FORCE_COLOR` takes precedence over `NO_COLOR` and `CLICOLOR_FORCE`.
 - `COLORTERM=truecolor`, `24bit`, `yes`, or `true` upgrades to `TrueColor`,
   except inside `screen`.
 - `TERM=dumb` is `Disabled`; `*-256color`, `tmux*`, and `screen*` are `Ansi256`;
   `*-direct` and known true-color terminal names are `TrueColor`.
-- `CLICOLOR` raises a non-dumb TTY to at least `Ansi`; `CLICOLOR_FORCE` raises any
-  output to at least `Ansi`.
+- `CLICOLOR` raises a non-dumb TTY to at least `Ansi`. `CLICOLOR_FORCE` raises
+  the profile to at least `Ansi`, even for piped output. A nonempty
+  `NO_COLOR` overrides `CLICOLOR_FORCE` only when output follows TTY rules.
+
+`FORCE_COLOR` overrides non-TTY detection and sets a minimum profile:
+
+| Value | Profile |
+| --- | --- |
+| `0` or `false` | `Disabled` |
+| Empty string, `1`, or `true` | At least `Ansi` |
+| `2` | At least `Ansi256` |
+| `3` | `TrueColor` |
+| Any other non-empty value | At least `Ansi` |
 
 The profile is a render property, so it lives on the screen: read it with
 `program.screen().color_profile()` and override it with

@@ -6,9 +6,13 @@
 //! heuristics:
 //!
 //! * Non-TTY output is [`Profile::Disabled`] unless `TTY_FORCE` or
-//!   `CLICOLOR_FORCE` is set.
-//! * `NO_COLOR` clamps a TTY to [`Profile::Ascii`]: colors are disabled, but
-//!   text decoration may still be emitted.
+//!   `CLICOLOR_FORCE` or `FORCE_COLOR` is set.
+//! * `FORCE_COLOR` takes precedence over `NO_COLOR` and `CLICOLOR_FORCE`.
+//!   `0` and `false` disable color; `2` forces at least [`Profile::Ansi256`];
+//!   `3` selects [`Profile::TrueColor`]; all other values force at least
+//!   [`Profile::Ansi`].
+//! * Without `FORCE_COLOR`, `NO_COLOR` clamps a TTY to [`Profile::Ascii`]:
+//!   colors are disabled, but text decoration may still be emitted.
 //! * `CLICOLOR_FORCE` forces at least [`Profile::Ansi`] and can still be
 //!   upgraded by other environment evidence.
 //! * `CLICOLOR` bumps a non-dumb TTY to at least [`Profile::Ansi`].
@@ -107,9 +111,13 @@ impl Profile {
     ///
     /// `is_tty` should be `true` if the output stream is a terminal. A false
     /// value clamps to [`Profile::Disabled`] unless `TTY_FORCE` makes the
-    /// stream act like a TTY or `CLICOLOR_FORCE` forces color. `TERM=dumb` and,
-    /// on non-Windows platforms, an empty `TERM` start as disabled before other
-    /// forcing/upgrading rules are applied.
+    /// stream act like a TTY or `CLICOLOR_FORCE` or `FORCE_COLOR` forces color.
+    /// A present `FORCE_COLOR` takes precedence over `NO_COLOR` and
+    /// `CLICOLOR_FORCE`. Values `0` and `false` disable color; `2` sets a
+    /// minimum of [`Profile::Ansi256`], and `3` selects
+    /// [`Profile::TrueColor`]. Any other present value sets a minimum of
+    /// [`Profile::Ansi`]. `TERM=dumb` and, on non-Windows platforms, an empty
+    /// `TERM` start as disabled before other forcing/upgrading rules are applied.
     pub fn detect_from(env: &dyn Env, is_tty: bool) -> Self {
         let is_tty = is_tty || is_truthy(env, "TTY_FORCE");
         let term = env.get("TERM").unwrap_or_default();
@@ -121,6 +129,14 @@ impl Profile {
         // because Windows shells routinely leave TERM unset. The only
         // unconditional clamp here is non-TTY output.
         let envp = env_color_profile(env, &term);
+        if let Some(forced) = force_color_profile(env) {
+            return if forced == Profile::Disabled {
+                Profile::Disabled
+            } else {
+                envp.max(forced)
+            };
+        }
+
         let mut p = if !is_tty { Profile::Disabled } else { envp };
 
         // NO_COLOR: clamp to Ascii (decoration still allowed). The spec is
@@ -155,6 +171,16 @@ impl Profile {
 }
 
 const DUMB_TERM: &str = "dumb";
+
+/// Return the profile requested by `FORCE_COLOR`, if the variable is present.
+fn force_color_profile(env: &dyn Env) -> Option<Profile> {
+    env.get("FORCE_COLOR").map(|value| match value.as_str() {
+        "0" | "false" => Profile::Disabled,
+        "2" => Profile::Ansi256,
+        "3" => Profile::TrueColor,
+        _ => Profile::Ansi,
+    })
+}
 
 /// Return whether an environment variable reads as a truthy boolean.
 ///
@@ -315,6 +341,59 @@ mod tests {
     fn no_tty_clamps_to_notty() {
         let e = env(&[("TERM", "xterm-256color")]);
         assert_eq!(Profile::detect_from(&e, false), Profile::Disabled);
+    }
+
+    #[test]
+    fn force_color_values_select_profiles_off_tty() {
+        for (value, expected) in [
+            ("0", Profile::Disabled),
+            ("false", Profile::Disabled),
+            ("", Profile::Ansi),
+            ("1", Profile::Ansi),
+            ("true", Profile::Ansi),
+            ("2", Profile::Ansi256),
+            ("3", Profile::TrueColor),
+            ("4", Profile::Ansi),
+            ("unexpected", Profile::Ansi),
+        ] {
+            let e = env(&[("TERM", "dumb"), ("FORCE_COLOR", value)]);
+            assert_eq!(
+                Profile::detect_from(&e, false),
+                expected,
+                "FORCE_COLOR={value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn force_color_is_a_floor_for_detected_profiles() {
+        let e = env(&[("TERM", "xterm-256color"), ("FORCE_COLOR", "1")]);
+        assert_eq!(Profile::detect_from(&e, true), Profile::Ansi256);
+
+        let e = env(&[
+            ("TERM", "xterm"),
+            ("COLORTERM", "truecolor"),
+            ("FORCE_COLOR", "2"),
+        ]);
+        assert_eq!(Profile::detect_from(&e, true), Profile::TrueColor);
+    }
+
+    #[test]
+    fn force_color_takes_precedence_over_no_color_and_clicolor_force() {
+        let e = env(&[
+            ("TERM", "xterm-256color"),
+            ("NO_COLOR", "1"),
+            ("FORCE_COLOR", "2"),
+        ]);
+        assert_eq!(Profile::detect_from(&e, true), Profile::Ansi256);
+
+        let e = env(&[
+            ("TERM", "xterm-256color"),
+            ("NO_COLOR", "1"),
+            ("CLICOLOR_FORCE", "1"),
+            ("FORCE_COLOR", "0"),
+        ]);
+        assert_eq!(Profile::detect_from(&e, true), Profile::Disabled);
     }
 
     #[test]
