@@ -528,7 +528,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         (
             Optimizations::default(),
             &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
-            &b"\x1b[m\x1b[A\r\x1b[M\x1b[H\x1b[L"[..],
+            &b"\x1b[m\x1bM\r\x1b[M\x1b[H\x1b[L"[..],
         ),
         (
             Optimizations::default().difference(Optimizations::IL_DL),

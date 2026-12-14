@@ -163,6 +163,12 @@ impl Moves {
         } else {
             (csi_len(u32::from(from - to)), Up(from - to))
         };
+        // A reverse index moves up a row in two bytes, and scrolls only at
+        // the top margin; the canvas leaves the margins at the screen's
+        // edges, so from below the first row it only moves.
+        if from == to + 1 && from > 0 && 2 < best.0 {
+            best = (2, ReverseIndex);
+        }
         // Without ONLCR a line feed moves down and keeps the column.
         if to > from && !self.onlcr && to - from <= MAX_CONTROLS && usize::from(to - from) < best.0
         {
@@ -208,6 +214,8 @@ pub(crate) enum Vertical {
     Up(u16),
     LineFeed(u16),
     Row(u16),
+    /// `ESC M`, up one row.
+    ReverseIndex,
 }
 
 /// `n` copies of a control byte, up to [`MAX_CONTROLS`], as one store.
@@ -292,6 +300,7 @@ unsafe impl Emit for Vertical {
             Self::Up(n) => Cuu::new(n).emit(w),
             Self::LineFeed(n) => controls(w, b'\n', n),
             Self::Row(y) => Vpa(y).emit(w),
+            Self::ReverseIndex => w.array(*b"\x1bM"),
         }
     }
 }
@@ -399,6 +408,7 @@ mod tests {
         );
         // The last stop is the last column.
         assert_eq!(to_vec(&tabs.step(false, (72, 0), (78, 0), 80).1), b"\t\x08");
+        assert_eq!(to_vec(&moves.step(false, (4, 7), (0, 6), 80).1), b"\x1bM\r");
         let vpa = Moves::new(Optimizations::modern());
         assert_eq!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), b"\x1b[6d");
     }
