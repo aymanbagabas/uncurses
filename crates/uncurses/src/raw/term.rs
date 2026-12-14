@@ -291,7 +291,9 @@ impl Term {
             Cursor::Unknown => None,
         };
         match from {
-            Some((cr, from)) => o.bytes.emit(self.caps.moves.step(cr, from, (x, y)).1),
+            Some((cr, from)) => o
+                .bytes
+                .emit(self.caps.moves.step(cr, from, (x, y), self.width).1),
             None => o.bytes.emit(Cup::new(y, x)),
         }
         self.cursor = Cursor::At { x, y };

@@ -364,7 +364,11 @@ impl Pass<'_> {
                 // a move past the blanks. It pays against drawing what
                 // changed among them, not all of them.
                 let follow = if x + n < hi {
-                    self.term.caps.moves.horizontal(x as u16, (x + n) as u16).0
+                    self.term
+                        .caps
+                        .moves
+                        .horizontal(x as u16, (x + n) as u16, self.term.width)
+                        .0
                 } else {
                     0
                 };
@@ -638,7 +642,12 @@ impl Pass<'_> {
             }
             cost += glyph.utf8().1;
         }
-        cost <= self.term.caps.moves.horizontal(x as u16, change as u16).0
+        cost <= self
+            .term
+            .caps
+            .moves
+            .horizontal(x as u16, change as u16, self.term.width)
+            .0
     }
 
     /// Whether erasing the rest of the row from column `x` costs less than

@@ -1113,6 +1113,7 @@ fn fuzz_random_frames_with_resizes() {
             Optimizations::ICH,
             Optimizations::DCH,
             Optimizations::REP,
+            Optimizations::TABS,
         ] {
             optimizations.set(flag, next(&mut state).is_multiple_of(2));
         }
@@ -1258,6 +1259,23 @@ fn blanks_inside_a_row_take_the_cheapest_form() {
         assert_eq!(h.render(), expected, "{optimizations:?}");
         h.assert_shown("inner blanks");
     }
+}
+
+/// With default tab stops, a move forward takes tabs, and one tab past the
+/// column and a backspace when that is shorter.
+#[test]
+fn tabs_move_forward_to_the_stops() {
+    let mut h = Harness::new(160, 2);
+    h.canvas.set_optimizations(
+        Optimizations::xterm() | Optimizations::TABS | Optimizations::BS | Optimizations::ONLCR,
+    );
+    h.canvas.put_str(0, 0, &"x".repeat(160), Pen::DEFAULT);
+    h.render();
+    for x in [7, 32, 39, 55, 158] {
+        h.canvas.put_str(x, 0, "y", Pen::DEFAULT);
+    }
+    assert_eq!(h.render(), b"\r\t\x08y\t\t\ty\t\x08y\t\t\x08y\x1b[102Cy");
+    h.assert_shown("tabs");
 }
 
 // ---------------------------------------------------------------------------
