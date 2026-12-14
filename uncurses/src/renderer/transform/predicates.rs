@@ -18,7 +18,7 @@ use crate::style::{AttrFlags, UnderlineStyle};
 /// The cell must always be a plain space, with no link, no underline,
 /// and only "invisible-on-blank" attributes (bold/faint/italic/blink).
 pub(super) fn can_clear_with(cell: &Cell, bce: bool) -> bool {
-    if cell.width != 1 || cell.content != " " || cell.link.is_some() {
+    if cell.width != 1 || cell.content != " " || cell.extra.is_some() {
         return false;
     }
     let allowed_attrs = AttrFlags::BOLD

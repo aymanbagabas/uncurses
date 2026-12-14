@@ -891,7 +891,7 @@ impl InlineDisplay {
                         match command {
                             b'A' => self.y = self.y.saturating_sub(n),
                             b'B' => self.y += n,
-                            b'C' => self.x += n,
+                            b'C' => self.x = (self.x + n).min(self.rows[0].len() - 1),
                             b'D' => self.x = self.x.saturating_sub(n),
                             b'J' => {
                                 assert!(params.is_empty() || params == "0");
@@ -938,6 +938,85 @@ fn three_inline_rows() -> Screen<Vec<u8>> {
     screen.render().unwrap();
     screen.writer_mut().clear();
     screen
+}
+
+#[test]
+fn region_draw_keeps_the_inline_row_anchor() {
+    #[derive(Debug)]
+    struct Advance;
+
+    impl crate::region::Region for Advance {
+        fn id(&self) -> u64 {
+            1
+        }
+
+        fn size(&self) -> Size {
+            Size::new(1, 1)
+        }
+
+        fn draw(&self, out: &mut dyn Write, _ctx: &crate::region::DrawContext) -> io::Result<()> {
+            out.write_all(b"\x1b[C")
+        }
+
+        fn clear(
+            &self,
+            _out: &mut dyn Write,
+            _ctx: &crate::region::ClearContext,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for (column, resting, expected) in [(2, None, (0, 6)), (9, Some((8, 1)), (8, 5))] {
+        let mut screen = Screen::new(Vec::new(), (10, 3));
+        screen.place(Position::new(column, 1), std::sync::Arc::new(Advance));
+        if let Some(position) = resting {
+            screen.set_cursor_position(position);
+        }
+        screen.render().unwrap();
+
+        let mut terminal = InlineDisplay::new();
+        terminal.replay(screen.writer());
+        assert_eq!((terminal.x, terminal.y), expected, "origin column {column}");
+    }
+}
+
+#[test]
+fn insert_above_clears_and_redraws_regions_on_the_next_render() {
+    #[derive(Debug, Default)]
+    struct Log(std::sync::Mutex<Vec<&'static str>>);
+
+    impl crate::region::Region for Log {
+        fn id(&self) -> u64 {
+            1
+        }
+
+        fn size(&self) -> Size {
+            Size::new(2, 1)
+        }
+
+        fn draw(&self, out: &mut dyn Write, _ctx: &crate::region::DrawContext) -> io::Result<()> {
+            self.0.lock().unwrap().push("draw");
+            out.write_all(b"\x1b[C")
+        }
+
+        fn clear(
+            &self,
+            _out: &mut dyn Write,
+            _ctx: &crate::region::ClearContext,
+        ) -> io::Result<()> {
+            self.0.lock().unwrap().push("clear");
+            Ok(())
+        }
+    }
+
+    let region = std::sync::Arc::new(Log::default());
+    let mut screen = Screen::new(Vec::new(), (10, 3));
+    screen.place(Position::new(2, 1), region.clone());
+    screen.render().unwrap();
+    screen.insert_above("log").unwrap();
+    screen.render().unwrap();
+    assert_eq!(*region.0.lock().unwrap(), ["draw", "clear", "draw"]);
 }
 
 #[test]

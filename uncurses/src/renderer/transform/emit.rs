@@ -28,7 +28,7 @@ fn same_cell(left: &Cell, right: &Cell) -> bool {
 /// on a whole one: the cursor is placed at a run's first column, and a
 /// continuation writes no bytes and moves no cursor, which would leave every
 /// glyph after it a column to the left of where it belongs.
-pub(super) fn cluster_start(line: &[Cell], at: usize) -> usize {
+pub(in crate::renderer) fn cluster_start(line: &[Cell], at: usize) -> usize {
     let here = at.min(line.len().saturating_sub(1));
     let mut start = here;
     while start > 0 && line[start].is_continuation() {
@@ -104,7 +104,7 @@ impl Renderer {
     /// so the ECH run picks a forward move by its own length instead.
     /// Writing is already relative, and so is the REP run, which emits
     /// one glyph and repeats it.
-    pub(super) fn emit_range(
+    pub(in crate::renderer) fn emit_range(
         &mut self,
         out: &mut Vec<u8>,
         new_buf: &RenderBuffer,
@@ -329,7 +329,11 @@ impl Renderer {
         // Used both as the outer "is the span worth scanning?" guard
         // and as the per-iteration "is this matching run worth a
         // cursor jump?" threshold.
-        let inline = {
+        let inline = if self.regions.drawing {
+            // A region frame jumps over every equal run, so it never writes
+            // an equal placement cell over a payload that it keeps.
+            0
+        } else {
             let s = start as u16;
             let mut c = cost::cup_cost(y, s).min(cost::cuf_cost(s));
             if self.opts.contains(Optimizations::HPA) {

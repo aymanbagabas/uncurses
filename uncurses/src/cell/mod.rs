@@ -75,7 +75,46 @@ use std::sync::Arc;
 use compact_str::CompactString;
 
 use crate::color::Color;
+use crate::region::Placement;
 use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
+
+/// Optional cell data that most cells do not carry.
+///
+/// Keeping it behind one shared pointer keeps [`Cell`] small, and lets a
+/// cell without a hyperlink or a placement compare with one pointer check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Extra {
+    pub(crate) link: Option<Arc<Link>>,
+    pub(crate) placement: Option<Placement>,
+}
+
+/// Return the extra data of a cell that holds only `link`.
+///
+/// A painter sets one link handle on each cell of a run. The cells share
+/// the last allocation for that handle, so the run allocates once.
+fn link_extra(link: Arc<Link>) -> Arc<Extra> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Arc<Extra>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some(extra) = last.as_ref().filter(|extra| {
+            extra.placement.is_none()
+                && extra
+                    .link
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(last, &link))
+        }) {
+            return extra.clone();
+        }
+        let extra = Arc::new(Extra {
+            link: Some(link),
+            placement: None,
+        });
+        *last = Some(extra.clone());
+        extra
+    })
+}
 
 /// A single terminal-grid cell.
 ///
@@ -96,7 +135,8 @@ pub struct Cell {
     pub(crate) underline_color: Option<Color>,
     pub(crate) attrs: AttrFlags,
     pub(crate) underline: UnderlineStyle,
-    pub(crate) link: Option<Arc<Link>>,
+    /// The hyperlink and the region placement, when the cell has either.
+    pub(crate) extra: Option<Arc<Extra>>,
     /// Column footprint. `0` marks a continuation placeholder; `1` or more
     /// marks a primary owning that many columns.
     pub(crate) width: u8,
@@ -119,7 +159,7 @@ impl Clone for Cell {
             underline_color: self.underline_color,
             attrs: self.attrs,
             underline: self.underline,
-            link: self.link.clone(),
+            extra: self.extra.clone(),
             width: self.width,
         }
     }
@@ -166,7 +206,7 @@ impl Cell {
         underline_color: None,
         attrs: AttrFlags::empty(),
         underline: UnderlineStyle::None,
-        link: None,
+        extra: None,
         width: 1,
     };
 
@@ -201,7 +241,7 @@ impl Cell {
         underline_color: None,
         attrs: AttrFlags::empty(),
         underline: UnderlineStyle::None,
-        link: None,
+        extra: None,
         width: 0,
     };
 
@@ -432,7 +472,7 @@ impl Cell {
 
     /// Borrow the shared OSC 8 hyperlink handle.
     pub fn link(&self) -> Option<&Arc<Link>> {
-        self.link.as_ref()
+        self.extra.as_ref().and_then(|extra| extra.link.as_ref())
     }
 
     /// Set the OSC 8 hyperlink by moving its shared handle.
@@ -441,7 +481,46 @@ impl Cell {
     /// The cell keeps its visual style, content, and width.
     #[inline]
     pub fn set_link(&mut self, link: Option<Arc<Link>>) {
-        self.link = link.filter(|link| !link.url.is_empty());
+        let link = link.filter(|link| !link.url.is_empty());
+        if self.link().map(Arc::as_ptr) == link.as_ref().map(Arc::as_ptr) {
+            return;
+        }
+        if self.has_placement() {
+            self.update_extra(|extra| extra.link = link);
+        } else {
+            self.extra = link.map(link_extra);
+        }
+    }
+
+    /// Borrow the region placement that covers this cell.
+    ///
+    /// Use [`SurfaceMut::place`](crate::buffer::SurfaceMut::place) to cover
+    /// cells with a region.
+    pub fn placement(&self) -> Option<&Placement> {
+        self.extra
+            .as_ref()
+            .and_then(|extra| extra.placement.as_ref())
+    }
+
+    #[inline]
+    pub(crate) fn has_placement(&self) -> bool {
+        self.extra
+            .as_ref()
+            .is_some_and(|extra| extra.placement.is_some())
+    }
+
+    pub(crate) fn set_placement(&mut self, placement: Placement) {
+        self.update_extra(|extra| extra.placement = Some(placement));
+    }
+
+    fn update_extra(&mut self, update: impl FnOnce(&mut Extra)) {
+        let mut extra = self
+            .extra
+            .take()
+            .map(Arc::unwrap_or_clone)
+            .unwrap_or_default();
+        update(&mut extra);
+        self.extra = (extra != Extra::default()).then(|| Arc::new(extra));
     }
 
     #[inline]
@@ -451,7 +530,7 @@ impl Cell {
         self.underline_color = source.underline_color;
         self.attrs = source.attrs;
         self.underline = source.underline;
-        self.link.clone_from(&source.link);
+        self.extra.clone_from(&source.extra);
     }
 
     #[inline]
@@ -461,7 +540,7 @@ impl Cell {
             && self.underline_color == other.underline_color
             && self.attrs == other.attrs
             && self.underline == other.underline
-            && self.link == other.link
+            && self.extra == other.extra
     }
 
     #[inline]
@@ -471,7 +550,10 @@ impl Cell {
             && self.underline_color == style.underline_color
             && self.attrs == style.attrs
             && self.underline == style.underline
-            && self.link.as_ref() == link
+            && match &self.extra {
+                None => link.is_none(),
+                Some(extra) => extra.placement.is_none() && extra.link.as_ref() == link,
+            }
     }
 }
 
@@ -697,7 +779,7 @@ mod tests {
         assert!(continuation.is_continuation());
         assert_eq!(continuation.content(), "");
         assert!(std::ptr::eq(
-            continuation.link.as_deref().unwrap(),
+            continuation.link().map(|l| &**l).unwrap(),
             shared.as_ref()
         ));
         continuation.copy_style_from(&Cell::BLANK);
@@ -715,11 +797,17 @@ mod tests {
         let extracted = copy.style();
         assert_eq!(extracted, style);
         assert!(Arc::ptr_eq(copy.link().unwrap(), shared));
-        assert!(std::ptr::eq(copy.link.as_deref().unwrap(), shared.as_ref()));
+        assert!(std::ptr::eq(
+            copy.link().map(|l| &**l).unwrap(),
+            shared.as_ref()
+        ));
         for x in 0..2 {
             let cell = buffer.cell((x, 0).into()).unwrap();
             assert_eq!(cell.style(), copy.style());
-            assert!(std::ptr::eq(cell.link.as_deref().unwrap(), shared.as_ref()));
+            assert!(std::ptr::eq(
+                cell.link().map(|l| &**l).unwrap(),
+                shared.as_ref()
+            ));
             assert_eq!(cell.is_continuation(), x == 1);
         }
         assert_eq!(buffer.cell((0, 0).into()).unwrap().content(), text);
@@ -736,8 +824,8 @@ mod tests {
             })));
         }
         assert!(!std::ptr::eq(
-            a.link.as_deref().unwrap(),
-            b.link.as_deref().unwrap()
+            a.link().map(|l| &**l).unwrap(),
+            b.link().map(|l| &**l).unwrap()
         ));
         assert_eq!(a.style(), b.style());
         assert!(a.same_style(&b));

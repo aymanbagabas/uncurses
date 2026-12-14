@@ -34,6 +34,13 @@ impl Renderer {
         }
         self.old_hashes.clear();
         self.new_hashes.clear();
+        // A split region's top row moved into scrollback with the
+        // committed rows. Touch the rows it still covers so that the next
+        // render clears it.
+        let cut = self.regions.commit_rows(count);
+        for y in 0..cut {
+            self.back_buf.touch_line(y, 0, width.saturating_sub(1));
+        }
     }
 }
 

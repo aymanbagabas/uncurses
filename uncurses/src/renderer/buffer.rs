@@ -36,6 +36,9 @@ pub struct RenderBuffer {
     /// Backing cell buffer.
     pub buffer: Buffer,
     touched: Vec<Option<TouchedSpan>>,
+    /// Set when a write stores a placement cell. Cleared by the renderer
+    /// once a scan finds no placement cell.
+    placements: bool,
 }
 
 impl RenderBuffer {
@@ -53,6 +56,7 @@ impl RenderBuffer {
         Self {
             buffer: Buffer::new(width, height),
             touched: vec![None; height as usize],
+            placements: false,
         }
     }
 
@@ -237,6 +241,7 @@ impl RenderBuffer {
         let existing = self.buffer.cell(pos);
         if cell.width() == 1 && existing.is_some_and(|old| old.width() == 1) {
             if existing != Some(cell) {
+                self.placements |= cell.has_placement();
                 self.buffer.cell_mut(pos).unwrap().clone_from(cell);
                 self.touch_line(pos.y, pos.x, pos.x);
             }
@@ -247,6 +252,7 @@ impl RenderBuffer {
             existing.is_none_or(|e| e != cell) || u16::from(cell.width()) > self.width() - pos.x;
 
         if changed {
+            self.placements |= cell.has_placement();
             let new_width = cell.width().max(1) as u16;
             let prev_width = existing.map(|e| e.width()).unwrap_or(0).max(1) as u16;
             let width = new_width.max(prev_width);
@@ -263,6 +269,16 @@ impl RenderBuffer {
             self.buffer.set(pos, cell);
             self.touch_line(pos.y, first_col, last_col);
         }
+    }
+
+    /// Return whether the buffer may hold placement cells.
+    #[inline]
+    pub(crate) fn may_have_placements(&self) -> bool {
+        self.placements
+    }
+
+    pub(crate) fn set_may_have_placements(&mut self, placements: bool) {
+        self.placements = placements;
     }
 
     /// Get the touched span for one row.
@@ -300,7 +316,8 @@ impl RenderBuffer {
         let is_default_blank = |cell: &Cell| {
             cell.width() == 1
                 && cell.content == Cell::BLANK.content
-                && cell.matches_style(&crate::style::Style::EMPTY, None)
+                && cell.extra.is_none()
+                && cell.style().is_empty()
         };
         for y in 0..self.height() {
             let line = self.buffer.line_mut(y).unwrap();
@@ -427,6 +444,7 @@ impl RenderBuffer {
     /// `[y, bounds_bottom)` are marked touched across the full width so
     /// the renderer redraws the affected region on the next frame.
     pub fn insert_lines(&mut self, y: u16, n: u16, bounds_bottom: u16, fill: &Cell) {
+        self.placements |= fill.has_placement();
         self.buffer.insert_lines(y, n, bounds_bottom, fill);
         let bottom = bounds_bottom.min(self.height());
         if y >= bottom || self.width() == 0 {
@@ -444,6 +462,7 @@ impl RenderBuffer {
     /// `[y, bounds_bottom)` are marked touched across the full width so
     /// the renderer redraws the affected region on the next frame.
     pub fn delete_lines(&mut self, y: u16, n: u16, bounds_bottom: u16, fill: &Cell) {
+        self.placements |= fill.has_placement();
         self.buffer.delete_lines(y, n, bounds_bottom, fill);
         let bottom = bounds_bottom.min(self.height());
         if y >= bottom || self.width() == 0 {
@@ -471,6 +490,7 @@ impl RenderBuffer {
     ) {
         let pos = pos.into();
         let (first_col, last_col) = self.shift_span(pos, bounds_right);
+        self.placements |= fill.has_placement();
         self.buffer.insert_cells(pos, n, bounds_right, fill);
         self.touch_line(pos.y, first_col, last_col);
     }
@@ -491,6 +511,7 @@ impl RenderBuffer {
     ) {
         let pos = pos.into();
         let (first_col, last_col) = self.shift_span(pos, bounds_right);
+        self.placements |= fill.has_placement();
         self.buffer.delete_cells(pos, n, bounds_right, fill);
         self.touch_line(pos.y, first_col, last_col);
     }
@@ -541,6 +562,7 @@ impl SurfaceMut for RenderBuffer {
             let last = self.owned_through(Position::new(last_col, y));
             self.touch_line(y, first, last);
         }
+        self.placements |= cell.has_placement();
         self.buffer.fill_rect(rect, cell);
     }
 
