@@ -63,8 +63,20 @@ pub(crate) struct Scratch {
     pub votes: Vec<u32>,
     /// The hash of each row: shown, and painted for the changed rows.
     pub hashes: Vec<(u64, u64)>,
+    /// Which rows' shown hashes still hold: a row keeps its hash from one
+    /// frame to the next until something writes to it.
+    pub hashed: Vec<bool>,
     /// The bytes repainting each row would take, once computed this frame.
     pub repaint: Vec<u32>,
+}
+
+impl Scratch {
+    /// Forget the shown hashes of rows `rows`, which were written to.
+    #[inline]
+    pub fn forget_hashes(&mut self, rows: std::ops::Range<usize>) {
+        let end = rows.end.min(self.hashed.len());
+        self.hashed[rows.start.min(end)..end].fill(false);
+    }
 }
 
 /// Columns of a row written since the last render, as a half-open range.
@@ -355,6 +367,7 @@ impl Canvas {
 
     /// Treat every column as unknown, so the next render draws all of them.
     fn forget_shown(&mut self) {
+        self.scratch.hashed.clear();
         self.term.forget_shown();
         self.damage.fill(Span {
             lo: 0,
@@ -382,6 +395,7 @@ impl Canvas {
     /// Whoever erased the screen may also have moved the cursor and changed
     /// the pen, so the canvas forgets both.
     pub fn assume_blank(&mut self) {
+        self.scratch.hashed.clear();
         // Columns never painted are blank on the screen now.
         for glyph in &mut self.next.glyphs {
             if *glyph == Glyph::UNKNOWN {

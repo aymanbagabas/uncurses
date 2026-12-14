@@ -98,15 +98,24 @@ impl Pass<'_> {
         let mut shown_rows = std::mem::take(&mut self.scratch.shown_rows);
         let mut votes = std::mem::take(&mut self.scratch.votes);
         let mut hashes = std::mem::take(&mut self.scratch.hashes);
-        hashes.clear();
-        hashes.extend((0..h).map(|y| {
-            let painted = if self.scratch.changed[y] {
+        let mut hashed = std::mem::take(&mut self.scratch.hashed);
+        if hashed.len() != h {
+            hashed.clear();
+            hashed.resize(h, false);
+            hashes.resize(h, (0, 0));
+        }
+        // A shown row hashes as it did last frame unless it was written to
+        // since.
+        for y in 0..h {
+            if !hashed[y] {
+                (hashes[y].0, hashed[y]) = (self.row_hash(y, false), true);
+            }
+            hashes[y].1 = if self.scratch.changed[y] {
                 self.row_hash(y, true)
             } else {
                 0
             };
-            (self.row_hash(y, false), painted)
-        }));
+        }
         shown_rows.clear();
         shown_rows.extend(
             hashes
@@ -160,6 +169,7 @@ impl Pass<'_> {
         self.scratch.shown_rows = shown_rows;
         self.scratch.votes = votes;
         self.scratch.hashes = hashes;
+        self.scratch.hashed = hashed;
         // Only a distance with as many votes as the best can beat it.
         let top = best[0].map_or(0, |(count, _)| count);
         best.map(|entry| {
@@ -242,6 +252,7 @@ impl Pass<'_> {
     fn scroll(&mut self, first: usize, last: usize, distance: isize) {
         let (top, bottom) = region(first, last, distance);
         self.term.scroll(&mut self.o, top, bottom, distance);
+        self.scratch.forget_hashes(top..bottom + 1);
         let n = distance.unsigned_abs();
         let exposed = if distance > 0 {
             bottom + 1 - n..bottom + 1

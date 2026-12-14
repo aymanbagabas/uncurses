@@ -66,6 +66,7 @@ impl Canvas {
         };
         if erase {
             pass.term.erase_all(&mut pass.o);
+            pass.scratch.hashed.clear();
             let width = pass.term.width;
             pass.damage.fill(Span { lo: 0, hi: width });
         }
@@ -96,6 +97,8 @@ impl Canvas {
     /// and an invalid cluster glyph draws a replacement character in the
     /// columns it claims.
     pub fn compact(&mut self) {
+        // Pens may be renumbered, which changes what shown rows hash to.
+        self.scratch.hashed.clear();
         let old_name = self.pens.name();
         let shown = &mut self.term.shown;
         let mut live = vec![false; self.pens.len()];
@@ -219,6 +222,7 @@ impl Pass<'_> {
             return;
         }
         self.term.erase_below(&mut self.o, top as u16, blank);
+        self.scratch.forget_hashes(top..h);
         self.scratch.changed[top..].fill(false);
     }
 
@@ -237,6 +241,8 @@ impl Pass<'_> {
     }
 
     fn render_row(&mut self, y: u16, span: Span) {
+        self.scratch
+            .forget_hashes(usize::from(y)..usize::from(y) + 1);
         let w = self.w();
         let row = usize::from(y) * w;
         // Widen the span to whole glyphs of both frames: a glyph is drawn,
