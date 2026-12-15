@@ -847,12 +847,8 @@ where
             return;
         }
         if self.parser.escape_before_sequence() {
-            let count = self.parser.take_escape_prefixes();
-            if !count.is_multiple_of(2) {
-                self.emit(Event::KeyPress(self.parser.lone_escape()));
-            }
-            for _ in 0..count / 2 {
-                self.emit(Event::KeyPress(self.parser.alt_escape()));
+            while let Some(event) = self.parser.expire_escape_prefix() {
+                self.emit(event);
             }
             self.drain_parser();
             return;

@@ -118,16 +118,7 @@ impl Decoder {
             ParseResult::Event(Event::KeyPress(k), n)
                 if !k.repeat && !k.modifiers.contains(KeyModifiers::ALT) =>
             {
-                let key = Key {
-                    code: k.code,
-                    location: k.location,
-                    modifiers: k.modifiers | KeyModifiers::ALT,
-                    repeat: k.repeat,
-                    text: None,
-                    shifted_key: k.shifted_key,
-                    base_key: k.base_key,
-                };
-                ParseResult::Event(Event::KeyPress(key.normalized()), n + 1)
+                ParseResult::Event(Event::KeyPress(with_alt(k)), n + 1)
             }
             ParseResult::Win32(input, consumed) => match input.with_alt_prefix() {
                 Some(input) => ParseResult::Win32(input, consumed + 1),
@@ -144,4 +135,27 @@ impl Decoder {
             ParseResult::IncompletePrefixed => ParseResult::IncompletePrefixed,
         }
     }
+
+    pub(crate) fn expire_escape_prefix(&mut self) -> Option<Event> {
+        let count = self.escape_prefixes;
+        if count == 0 {
+            return None;
+        }
+        let key = self.lone_escape();
+        let key = if count.is_multiple_of(2) {
+            self.escape_prefixes -= 2;
+            with_alt(key)
+        } else {
+            self.escape_prefixes -= 1;
+            key
+        };
+        self.separated_sequence = true;
+        Some(Event::KeyPress(key))
+    }
+}
+
+fn with_alt(mut key: Key) -> Key {
+    key.modifiers |= KeyModifiers::ALT;
+    key.text = None;
+    key.normalized()
 }

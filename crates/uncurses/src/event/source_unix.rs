@@ -1151,6 +1151,32 @@ mod tests {
     }
 
     #[test]
+    fn expired_prefixes_match_bare_escape_decoding() {
+        for flags in [DecoderFlags::empty(), DecoderFlags::CTRL_OPEN_BRACKET] {
+            for count in 1..=6 {
+                let mut decoder = Decoder::new(flags);
+                assert!(decoder.parse(&vec![0x1b; count]).is_empty());
+                let expected = decoder.drain();
+
+                let (rx, tx) = make_pipe();
+                let mut src = new_reader(rx)
+                    .with_esc_timeout(Duration::ZERO)
+                    .with_decoder_flags(flags);
+                let mut input = vec![0x1b; count + 1];
+                input.extend_from_slice(b"[20");
+                write_bytes(&tx, &input);
+                assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+                assert!(src.poll(Some(Duration::ZERO)).unwrap());
+                assert_eq!(
+                    std::iter::from_fn(|| src.try_read()).collect::<Vec<_>>(),
+                    expected,
+                    "flags={flags:?}, count={count}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn nested_bare_escapes_resolve_together() {
         use crate::event::{Key, KeyModifiers};
 

@@ -75,8 +75,7 @@ use win32::Win32State;
 enum EscapeState {
     None,
     Lone,
-    BareRun,
-    Sequence,
+    Pending,
     Prefix,
 }
 
@@ -310,7 +309,7 @@ impl Decoder {
             }
             ParseResult::Incomplete => {
                 if data[0] == 0x1b || is_c1_introducer(data[0]) {
-                    self.escape_state = EscapeState::Sequence;
+                    self.escape_state = EscapeState::Pending;
                 }
                 (0, None)
             }
@@ -318,7 +317,7 @@ impl Decoder {
                 self.escape_state = if data.len() == 1 && self.escape_prefixes == 0 {
                     EscapeState::Lone
                 } else {
-                    EscapeState::BareRun
+                    EscapeState::Pending
                 };
                 (0, None)
             }
@@ -376,12 +375,6 @@ impl Decoder {
             self.separated_sequence = false;
         }
         consumed
-    }
-
-    pub(crate) fn take_escape_prefixes(&mut self) -> usize {
-        let count = std::mem::take(&mut self.escape_prefixes);
-        self.separated_sequence = count > 0;
-        count
     }
 
     pub(crate) fn separated_sequence_pending(&self) -> bool {
@@ -461,13 +454,6 @@ impl Decoder {
         } else {
             Key::new(KeyCode::Escape, KeyModifiers::empty()).normalized()
         }
-    }
-
-    pub(super) fn alt_escape(&self) -> Key {
-        let mut key = self.lone_escape();
-        key.modifiers |= KeyModifiers::ALT;
-        key.text = None;
-        key.normalized()
     }
 
     /// Feed bytes into the decoder-owned buffer and return all complete events.
