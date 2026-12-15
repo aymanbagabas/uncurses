@@ -189,14 +189,14 @@ For more, browse the [`examples/`](examples/examples) directory.
 
 ## Install
 
-Install v0.0.10 from [crates.io](https://crates.io/crates/uncurses):
+Install v0.0.11 from [crates.io](https://crates.io/crates/uncurses):
 
 ```toml
 [dependencies]
-uncurses = "0.0.10"
+uncurses = "0.0.11"
 ```
 
-Use the [v0.0.10 API reference](https://docs.rs/uncurses/0.0.10).
+Use the [v0.0.11 API reference](https://docs.rs/uncurses/0.0.11).
 Checkout examples follow their source revision. Use a matching git dependency
 for unreleased APIs.
 See [installation](https://uncurses.org/docs/getting-started/installation/)
