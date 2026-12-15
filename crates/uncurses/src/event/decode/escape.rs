@@ -17,16 +17,16 @@
 //! The C0 leg asks the bare mapping what the byte is and adds Alt, rather
 //! than naming a key again. One mapping means `ESC CR` and a bare `CR`
 //! cannot disagree about which key they are, and that every byte the bare
-//! mapping names has an Alt spelling for free. `ESC` is itself a C0 byte, so
-//! a run of them takes the same leg. `ESC CR` is the legacy spelling of
-//! `alt+enter`.
+//! mapping names has an Alt spelling for free. `ESC CR` is the legacy
+//! spelling of `alt+enter`.
 //!
 //! ## Gotchas
 //!
-//! Runs of multiple `ESC` bytes apply the C0 prefix rule from the inside out.
-//! If the inner sequence resolves to a non-Alt key, the outer `ESC` promotes it
-//! to Alt; otherwise the outer `ESC` is emitted as a standalone Escape key and
-//! the rest of the buffer is retried.
+//! Runs of multiple `ESC` bytes apply the C0 prefix rule from the inside out,
+//! in a loop rather than one recursion per byte. If the inner sequence
+//! resolves to a non-Alt key, the outer `ESC` promotes it to Alt; otherwise
+//! the outer `ESC` is emitted as a standalone Escape key and the rest of the
+//! buffer is retried.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::sequence_fallback;
@@ -52,19 +52,21 @@ impl Decoder {
             return sequence_fallback(buf, 2);
         }
 
-        if buf[1] == 0x1b {
-            let count = buf.iter().take_while(|&&byte| byte == 0x1b).count();
-            let mut result = self.try_parse(&buf[count - 1..]);
-            for _ in 1..count {
-                result = self.prefix_escape(result);
-            }
-            return result;
-        }
-
-        // `ESC` followed by a non-`ESC` byte: route to the appropriate
-        // per-class decoder, fall back to `Alt+<printable>` for plain
-        // ASCII, or treat the `ESC` as a standalone keypress.
+        // Route to the appropriate per-class decoder, fall back to
+        // `Alt+<printable>` for plain ASCII, or treat the `ESC` as a
+        // standalone keypress.
         match buf[1] {
+            // A run of Escapes: parse the innermost once, then apply the
+            // outer prefixes in a loop. The C0 arm below would recurse once
+            // per byte.
+            0x1b => {
+                let count = buf.iter().take_while(|&&byte| byte == 0x1b).count();
+                let mut result = self.try_parse(&buf[count - 1..]);
+                for _ in 1..count {
+                    result = self.prefix_escape(result);
+                }
+                result
+            }
             b'[' => self.parse_csi(buf),
             b'O' => self.parse_ss3(buf),
             b']' => self.parse_osc(buf),
@@ -94,9 +96,9 @@ impl Decoder {
             // and `0x0d` into `ctrl+i` and `ctrl+m`, and `0x7f` into
             // `delete`.
             //
-            // An inner key already carrying Alt has nothing to
-            // gain from the outer `ESC`, so that one stands alone instead,
-            // which is what makes `ESC ESC a` an Escape and then `alt+a`.
+            // An inner key already carrying Alt has nothing to gain from the
+            // outer `ESC`, so that one stands alone instead. The `0x1b` arm
+            // shares this rule through `prefix_escape`.
             //
             // Among these is `ESC CR`, the legacy spelling of `alt+enter`,
             // which is what a terminal with no Kitty keyboard support sends
