@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "uncurses-glyph"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "svgtypes",
  "uncurses",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "uncurses-ratatui"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "ratatui",
  "uncurses",
