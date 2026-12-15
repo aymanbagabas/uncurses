@@ -123,6 +123,8 @@ pub(super) const READY_WINCH: usize = 2;
 /// a physical Escape key is distinguished from an Alt-prefixed key or CSI-style
 /// control sequence.
 /// Fresh input resets the deadline while a sequence remains incomplete.
+/// When the deadline resolves an Escape before an incomplete sequence, the
+/// remaining sequence gets its own timeout.
 /// Once bytes follow an OSC, DCS, APC, SOS, or PM introducer, the string waits
 /// for its terminator or an interrupting Escape sequence.
 /// Recognized clipboard headers switch to the separate clipboard idle timeout.
@@ -834,8 +836,18 @@ where
     /// elapsed.
     pub(super) fn expire_partial(&mut self) {
         self.esc_deadline = None;
-        if self.pending.first().is_none() {
-            return;
+        match self.pending.slice() {
+            [] => return,
+            [0x1b, 0x1b, tail @ ..] if tail.iter().any(|&byte| byte != 0x1b) => {
+                // The normal parse already stopped at this incomplete sequence.
+                // Expire only its leading Escape. Runs of bare Escapes still
+                // use the decoder's Alt+Escape fallback.
+                self.pending.consume(1);
+                self.emit(Event::KeyPress(self.parser.lone_escape()));
+                self.drain_parser();
+                return;
+            }
+            _ => {}
         }
         // Flip the decoder into expired mode so its recursive ESC
         // handler can commit buffered partial sequences (e.g. resolving

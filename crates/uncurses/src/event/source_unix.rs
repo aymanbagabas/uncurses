@@ -918,6 +918,106 @@ mod tests {
     }
 
     #[test]
+    fn escape_timeout_preserves_incomplete_sequence() {
+        use crate::event::{Key, KeyModifiers};
+
+        for (prefix, suffix, expected) in [
+            (
+                b"\x1b\x1b[20".as_slice(),
+                b"0~first split\nsecond split\x1b[201~".as_slice(),
+                vec![
+                    Event::PasteStart,
+                    Event::PasteChunk(b"first split\nsecond split".to_vec()),
+                    Event::PasteEnd { complete: true },
+                ],
+            ),
+            (
+                b"\x1b\x1bO",
+                b"A",
+                vec![Event::KeyPress(Key::new(
+                    KeyCode::Up,
+                    KeyModifiers::empty(),
+                ))],
+            ),
+        ] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
+            write_bytes(&tx, prefix);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::KeyPress(Key::new(
+                    KeyCode::Escape,
+                    KeyModifiers::empty(),
+                ))),
+                "{prefix:?}",
+            );
+            assert_eq!(src.try_read(), None, "{prefix:?}");
+
+            write_bytes(&tx, suffix);
+            let mut events = Vec::new();
+            while src.poll(Some(Duration::ZERO)).unwrap() {
+                events.push(src.try_read().unwrap());
+            }
+            assert_eq!(events, expected, "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn deferred_sequence_uses_its_own_escape_timeout() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1bO");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        let expired = Instant::now() - Duration::from_secs(1);
+        *src.esc_deadline.as_mut().unwrap() = expired;
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Escape,
+                KeyModifiers::empty(),
+            ))),
+        );
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        *src.esc_deadline.as_mut().unwrap() = expired;
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(
+                Key::new(KeyCode::Char('O'), KeyModifiers::ALT,).normalized()
+            )),
+        );
+        assert_eq!(src.try_read(), None);
+    }
+
+    #[test]
+    fn escape_only_prefixes_resolve_on_one_timeout() {
+        use crate::event::{Key, KeyModifiers};
+
+        let alt_escape = Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::ALT));
+        let escape = Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty()));
+        for (input, expected) in [
+            (b"\x1b\x1b".as_slice(), vec![alt_escape.clone()]),
+            (b"\x1b\x1b\x1b", vec![escape, alt_escape]),
+        ] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
+            write_bytes(&tx, input);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                std::iter::from_fn(|| src.try_read()).collect::<Vec<_>>(),
+                expected,
+                "{input:?}",
+            );
+        }
+    }
+
+    #[test]
     fn ready_continuations_refresh_sequence_deadlines() {
         use crate::event::{Key, KeyModifiers};
 
