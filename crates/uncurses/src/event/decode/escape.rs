@@ -4,7 +4,7 @@
 //!
 //! `ESC` can be a standalone Escape key, an Alt-prefix for a key, or the 7-bit
 //! introduction to CSI, SS3, OSC, DCS, APC, SOS, or PM. This module routes the
-//! second case byte to the right parser and implements the local Alt-key
+//! byte after `ESC` to the right parser and implements the local Alt-key
 //! fallback for printable and control bytes.
 //!
 //! ```text
