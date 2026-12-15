@@ -52,21 +52,21 @@ impl Decoder {
             return sequence_fallback(buf, 2);
         }
 
+        // A run of Escapes needs iterative handling: the C0 arm below would
+        // recurse once per byte.
+        if buf[1] == 0x1b {
+            let count = buf.iter().take_while(|&&byte| byte == 0x1b).count();
+            let mut result = self.try_parse(&buf[count - 1..]);
+            for _ in 1..count {
+                result = self.prefix_escape(result);
+            }
+            return result;
+        }
+
         // Route to the appropriate per-class decoder, fall back to
         // `Alt+<printable>` for plain ASCII, or treat the `ESC` as a
         // standalone keypress.
         match buf[1] {
-            // A run of Escapes: parse the innermost once, then apply the
-            // outer prefixes in a loop. The C0 arm below would recurse once
-            // per byte.
-            0x1b => {
-                let count = buf.iter().take_while(|&&byte| byte == 0x1b).count();
-                let mut result = self.try_parse(&buf[count - 1..]);
-                for _ in 1..count {
-                    result = self.prefix_escape(result);
-                }
-                result
-            }
             b'[' => self.parse_csi(buf),
             b'O' => self.parse_ss3(buf),
             b']' => self.parse_osc(buf),
@@ -97,8 +97,8 @@ impl Decoder {
             // `delete`.
             //
             // An inner key already carrying Alt has nothing to gain from the
-            // outer `ESC`, so that one stands alone instead. The `0x1b` arm
-            // shares this rule through `prefix_escape`.
+            // outer `ESC`, so that one stands alone instead. Escape runs
+            // share this rule through `prefix_escape`.
             //
             // Among these is `ESC CR`, the legacy spelling of `alt+enter`,
             // which is what a terminal with no Kitty keyboard support sends
