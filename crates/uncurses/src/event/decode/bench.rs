@@ -142,6 +142,12 @@ fn string_scan_ascii_8k(b: &mut Bencher) {
 }
 
 #[bench]
+fn string_scan_malformed_utf8_8k(b: &mut Bencher) {
+    let data = [vec![0xff; 8192], b"\x1b\\".to_vec()].concat();
+    bench_string_scan(b, &data, false);
+}
+
+#[bench]
 fn string_scan_osc_1k(b: &mut Bencher) {
     let data = [vec![b'a'; 1024], b"\x07".to_vec()].concat();
     bench_string_scan(b, &data, true);

@@ -178,29 +178,16 @@ pub(super) enum StringEnd {
 
 /// Return the safe payload prefix and the boundary that follows it.
 pub(super) fn scan_string(data: &[u8], allow_bel: bool) -> (usize, StringEnd) {
-    let mut i = 0;
+    let control = if allow_bel {
+        memchr::memchr2(0x1b, 0x07, data)
+    } else {
+        memchr::memchr(0x1b, data)
+    };
+    let end = control.unwrap_or(data.len());
+    // Standalone C1 ST stops UTF-8 validation. After the first invalid byte,
+    // use the scalar scan so malformed input cannot repeat the control search.
+    let mut i = std::str::from_utf8(&data[..end]).map_or_else(|err| err.valid_up_to(), |_| end);
     while i < data.len() {
-        let remaining = &data[i..];
-        let control = if allow_bel {
-            memchr::memchr2(0x1b, 0x07, remaining)
-        } else {
-            memchr::memchr(0x1b, remaining)
-        };
-        let end = i + control.unwrap_or(remaining.len());
-        match std::str::from_utf8(&data[i..end]) {
-            Ok(_) => i = end,
-            Err(err) if err.valid_up_to() > 0 => {
-                i += err.valid_up_to();
-                continue;
-            }
-            Err(err) if err.error_len().is_none() && end == data.len() => {
-                return (i + err.valid_up_to(), StringEnd::Incomplete);
-            }
-            Err(_) => {}
-        }
-        if i == data.len() {
-            return (i, StringEnd::Incomplete);
-        }
         let b = data[i];
         if b == 0x9c || (allow_bel && b == 0x07) {
             return (i, StringEnd::Terminator(1));
@@ -448,6 +435,7 @@ mod string_scan_tests {
             b"broken \xc2\x1b\\".to_vec(),
             b"broken \xe2\x9c".to_vec(),
             vec![b'a'; 8192],
+            [vec![0xff; 4096].as_slice(), b"\xc2\x9c\x9c\x1b\\"].concat(),
         ]);
         for data in cases {
             for allow_bel in [false, true] {
