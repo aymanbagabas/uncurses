@@ -203,7 +203,7 @@ where
         }
         while available > 0 {
             let read = self.read_records(available)?;
-            if read == 0 || self.pending.slice() != b"\x1b" || self.esc_deadline.is_none() {
+            if read == 0 || !self.parser.lone_escape_pending() || self.esc_deadline.is_none() {
                 break;
             }
             available -= read;

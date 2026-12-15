@@ -886,6 +886,29 @@ mod tests {
         assert!(matches!(esc, Event::KeyPress(k) if k.code == KeyCode::Escape));
     }
 
+    #[test]
+    fn escape_before_split_paste_resolves_through_the_stream() {
+        let (rx, tx) = make_pipe();
+        let mut stream = EventSource::new(rx).unwrap().into_stream();
+        write_bytes(&tx, b"\x1b\x1b[20");
+        let esc = next_blocking(&mut stream).unwrap().unwrap();
+        assert!(matches!(esc, Event::KeyPress(k) if k.code == KeyCode::Escape));
+
+        write_bytes(&tx, b"0~hello\x1b[201~");
+        assert_eq!(
+            next_blocking(&mut stream).unwrap().unwrap(),
+            Event::PasteStart
+        );
+        assert_eq!(
+            next_blocking(&mut stream).unwrap().unwrap(),
+            Event::PasteChunk(b"hello".to_vec())
+        );
+        assert_eq!(
+            next_blocking(&mut stream).unwrap().unwrap(),
+            Event::PasteEnd { complete: true }
+        );
+    }
+
     fn _assert_send_sync<T: Send + Sync>() {}
     #[test]
     fn stream_is_send_sync() {

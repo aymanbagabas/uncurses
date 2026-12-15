@@ -4,7 +4,7 @@
 //!
 //! `ESC` can be a standalone Escape key, an Alt-prefix for a key, or the 7-bit
 //! introduction to CSI, SS3, OSC, DCS, APC, SOS, or PM. This module routes the
-//! second case byte to the right parser and implements the local Alt-key
+//! byte after `ESC` to the right parser and implements the local Alt-key
 //! fallback for printable and control bytes.
 //!
 //! ```text
@@ -17,16 +17,16 @@
 //! The C0 leg asks the bare mapping what the byte is and adds Alt, rather
 //! than naming a key again. One mapping means `ESC CR` and a bare `CR`
 //! cannot disagree about which key they are, and that every byte the bare
-//! mapping names has an Alt spelling for free. `ESC` is itself a C0 byte, so
-//! a run of them takes the same leg. `ESC CR` is the legacy spelling of
-//! `alt+enter`.
+//! mapping names has an Alt spelling for free. `ESC CR` is the legacy
+//! spelling of `alt+enter`.
 //!
 //! ## Gotchas
 //!
-//! Runs of multiple `ESC` bytes recurse through the C0 leg. If the inner
-//! sequence resolves to a
-//! non-Alt key, the outer `ESC` promotes it to Alt; otherwise the outer `ESC` is
-//! emitted as a standalone Escape key and the rest of the buffer is retried.
+//! Runs of multiple `ESC` bytes apply the C0 prefix rule from the inside out,
+//! in a loop rather than one recursion per byte. If the inner sequence
+//! resolves to a non-Alt key, the outer `ESC` promotes it to Alt; otherwise
+//! the outer `ESC` is emitted as a standalone Escape key and the rest of the
+//! buffer is retried.
 use super::Decoder;
 use super::result::ParseResult;
 use super::util::sequence_fallback;
@@ -41,7 +41,7 @@ impl Decoder {
             return if self.expired {
                 ParseResult::Event(Event::KeyPress(self.lone_escape()), 1)
             } else {
-                ParseResult::Incomplete
+                ParseResult::IncompleteEscape
             };
         }
 
@@ -52,9 +52,20 @@ impl Decoder {
             return sequence_fallback(buf, 2);
         }
 
-        // `ESC` followed by a non-`ESC` byte: route to the appropriate
-        // per-class decoder, fall back to `Alt+<printable>` for plain
-        // ASCII, or treat the `ESC` as a standalone keypress.
+        // A run of Escapes needs iterative handling: the C0 arm below would
+        // recurse once per byte.
+        if buf[1] == 0x1b {
+            let count = buf.iter().take_while(|&&byte| byte == 0x1b).count();
+            let mut result = self.try_parse(&buf[count - 1..]);
+            for _ in 1..count {
+                result = self.prefix_escape(result);
+            }
+            return result;
+        }
+
+        // Route to the appropriate per-class decoder, fall back to
+        // `Alt+<printable>` for plain ASCII, or treat the `ESC` as a
+        // standalone keypress.
         match buf[1] {
             b'[' => self.parse_csi(buf),
             b'O' => self.parse_ss3(buf),
@@ -85,11 +96,9 @@ impl Decoder {
             // and `0x0d` into `ctrl+i` and `ctrl+m`, and `0x7f` into
             // `delete`.
             //
-            // `ESC` is a C0 byte itself, so a run of them takes this leg as
-            // well: the tail parses as its own sequence and comes back to be
-            // promoted. An inner key already carrying Alt has nothing to
-            // gain from the outer `ESC`, so that one stands alone instead,
-            // which is what makes `ESC ESC a` an Escape and then `alt+a`.
+            // An inner key already carrying Alt has nothing to gain from the
+            // outer `ESC`, so that one stands alone instead. Escape runs
+            // share this rule through `prefix_escape`.
             //
             // Among these is `ESC CR`, the legacy spelling of `alt+enter`,
             // which is what a terminal with no Kitty keyboard support sends
@@ -100,34 +109,55 @@ impl Decoder {
             // the source emits it before reading again, so the two meet here
             // only while the deadline is still running. That is the trade
             // `ESC` followed by any printable byte already makes.
-            b if b < 0x20 || b == 0x7f => match self.try_parse(&buf[1..]) {
-                ParseResult::Event(Event::KeyPress(k), n)
-                    if !k.repeat && !k.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    let key = Key {
-                        code: k.code,
-                        location: k.location,
-                        modifiers: k.modifiers | KeyModifiers::ALT,
-                        repeat: k.repeat,
-                        text: None,
-                        shifted_key: k.shifted_key,
-                        base_key: k.base_key,
-                    };
-                    ParseResult::Event(Event::KeyPress(key.normalized()), n + 1)
-                }
-                ParseResult::Win32(input, consumed) => match input.with_alt_prefix() {
-                    Some(input) => ParseResult::Win32(input, consumed + 1),
-                    None => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
-                },
-                ParseResult::Event(..)
-                | ParseResult::Pair(..)
-                | ParseResult::None(_)
-                | ParseResult::IncompleteString => {
-                    ParseResult::Event(Event::KeyPress(self.lone_escape()), 1)
-                }
-                ParseResult::Incomplete => ParseResult::Incomplete,
-            },
+            b if b < 0x20 || b == 0x7f => self.prefix_escape(self.try_parse(&buf[1..])),
             _ => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
         }
     }
+
+    /// Apply one Escape to an inner parse result without accepting that result.
+    pub(super) fn prefix_escape(&self, inner: ParseResult) -> ParseResult {
+        match inner {
+            ParseResult::Event(Event::KeyPress(k), n)
+                if !k.repeat && !k.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                ParseResult::Event(Event::KeyPress(with_alt(k)), n + 1)
+            }
+            ParseResult::Win32(input, consumed) => match input.with_alt_prefix() {
+                Some(input) => ParseResult::Win32(input, consumed + 1),
+                None => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
+            },
+            ParseResult::Event(..)
+            | ParseResult::Pair(..)
+            | ParseResult::None(_)
+            | ParseResult::IncompleteString => {
+                ParseResult::Event(Event::KeyPress(self.lone_escape()), 1)
+            }
+            ParseResult::Incomplete => ParseResult::IncompletePrefixed,
+            ParseResult::IncompleteEscape => ParseResult::IncompleteEscape,
+            ParseResult::IncompletePrefixed => ParseResult::IncompletePrefixed,
+        }
+    }
+
+    pub(crate) fn expire_escape_prefix(&mut self) -> Option<Event> {
+        let count = self.escape_prefixes;
+        if count == 0 {
+            return None;
+        }
+        let key = self.lone_escape();
+        let key = if count.is_multiple_of(2) {
+            self.escape_prefixes -= 2;
+            with_alt(key)
+        } else {
+            self.escape_prefixes -= 1;
+            key
+        };
+        self.separated_sequence = true;
+        Some(Event::KeyPress(key))
+    }
+}
+
+fn with_alt(mut key: Key) -> Key {
+    key.modifiers |= KeyModifiers::ALT;
+    key.text = None;
+    key.normalized()
 }

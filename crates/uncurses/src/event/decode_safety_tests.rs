@@ -90,6 +90,46 @@ fn repeat_flags(events: &[Event]) -> Vec<bool> {
         .collect()
 }
 
+#[test]
+fn external_buffer_preserves_escape_prefixes_across_every_split() {
+    for data in [
+        b"\x1b\x1b[20~".as_slice(),
+        b"\x1b\x1b\x1b[A",
+        b"\x1b\x1b[200~hello\x1b[201~",
+        b"\x1b\x1b[I",
+        b"\x1b\x1b]q\x1b\\",
+        b"\x1b\x1b[65;30;97;1;0;3_",
+    ] {
+        let expected = normalize(parse_whole(data));
+        for split in 0..=data.len() {
+            let mut decoder = Decoder::new(DecoderFlags::empty());
+            let mut pending = Vec::new();
+            let mut events = Vec::new();
+            for chunk in [&data[..split], &data[split..]] {
+                pending.extend_from_slice(chunk);
+                loop {
+                    let (consumed, event) = decoder.parse_one(&pending);
+                    if consumed == 0 && event.is_none() {
+                        break;
+                    }
+                    pending.drain(..consumed);
+                    if let Some(event) = event {
+                        events.push(event);
+                    }
+                }
+            }
+            assert!(pending.is_empty(), "{data:?}, split {split}: {pending:?}");
+            let actual = normalize(events);
+            assert_eq!(actual, expected, "{data:?}, split {split}");
+            assert_eq!(
+                repeat_flags(&actual),
+                repeat_flags(&expected),
+                "{data:?}, split {split}"
+            );
+        }
+    }
+}
+
 /// Representative terminal input cases. Each entry is
 /// fed through `assert_split_invariant`.
 fn corpus() -> Vec<(&'static str, &'static [u8])> {

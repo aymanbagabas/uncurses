@@ -70,6 +70,15 @@ use result::ParseResult;
 pub(crate) use util::{STRING_BUFFER_LEN, is_c1_introducer};
 use win32::Win32State;
 
+/// Escape ambiguity at the head of the source's pending bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EscapeState {
+    None,
+    Lone,
+    Pending,
+    Prefix,
+}
+
 /// Stateful byte parser that produces [`Event`] values.
 ///
 /// `Decoder` can either own its pending bytes through [`Decoder::parse`] or be
@@ -100,6 +109,12 @@ pub struct Decoder {
     /// timed-out partial sequence and resolves it to best-effort events
     /// (typically a bare Escape key followed by the remaining bytes).
     expired: bool,
+    escape_state: EscapeState,
+    /// Escape prefixes removed from the source buffer while their inner
+    /// sequence remains incomplete.
+    escape_prefixes: usize,
+    /// An expired prefix was emitted while its inner sequence remained pending.
+    separated_sequence: bool,
     /// Compact runs drained before consuming new input bytes.
     pub(super) pending: EventQueue,
     /// Windows modifier and surrogate state, updated only for accepted input.
@@ -130,6 +145,9 @@ impl Decoder {
             waiting_for_terminator: false,
             utf8_mouse: false,
             expired: false,
+            escape_state: EscapeState::None,
+            escape_prefixes: 0,
+            separated_sequence: false,
             pending: EventQueue::default(),
             win32: Win32State::default(),
         }
@@ -244,6 +262,7 @@ impl Decoder {
     /// Transfer a compact run to the source without expanding its repeats.
     pub(super) fn parse_one_run(&mut self, data: &[u8]) -> (usize, Option<EventRun>) {
         self.waiting_for_terminator = false;
+        self.escape_state = EscapeState::None;
         if let Some(run) = self.pending.pop_run() {
             return (0, Some(run));
         }
@@ -260,8 +279,19 @@ impl Decoder {
             return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
 
-        match self.try_parse(data) {
+        let mut result = self.try_parse(data);
+        if matches!(result, ParseResult::IncompletePrefixed) {
+            let prefixes = data.iter().take_while(|&&byte| byte == 0x1b).count() - 1;
+            self.escape_prefixes += prefixes;
+            return (prefixes, None);
+        }
+        for _ in 0..self.escape_prefixes {
+            result = self.prefix_escape(result);
+        }
+
+        match result {
             ParseResult::Event(event, consumed) => {
+                let consumed = self.consume_escape_prefixes(consumed);
                 if matches!(event, Event::PasteStart) {
                     self.in_paste = true;
                 }
@@ -269,16 +299,38 @@ impl Decoder {
                 (consumed, Some(EventRun::new(event, 1)))
             }
             ParseResult::Pair(first, second, consumed) => {
+                let consumed = self.consume_escape_prefixes(consumed);
                 self.pending.push_back(second);
                 (consumed, Some(EventRun::new(first, 1)))
             }
-            ParseResult::Win32(input, consumed) => (consumed, self.accept_win32(input)),
-            ParseResult::Incomplete => (0, None),
+            ParseResult::Win32(input, consumed) => {
+                let consumed = self.consume_escape_prefixes(consumed);
+                (consumed, self.accept_win32(input))
+            }
+            ParseResult::Incomplete => {
+                if data[0] == 0x1b || is_c1_introducer(data[0]) {
+                    self.escape_state = EscapeState::Pending;
+                }
+                (0, None)
+            }
+            ParseResult::IncompleteEscape => {
+                self.escape_state = if data.len() == 1 && self.escape_prefixes == 0 {
+                    EscapeState::Lone
+                } else {
+                    EscapeState::Pending
+                };
+                (0, None)
+            }
+            ParseResult::IncompletePrefixed => {
+                self.escape_state = EscapeState::Prefix;
+                (0, None)
+            }
             ParseResult::IncompleteString => {
                 self.waiting_for_terminator = true;
                 (0, None)
             }
             ParseResult::None(consumed) => {
+                let consumed = self.consume_escape_prefixes(consumed);
                 if consumed > 0 {
                     (consumed, None)
                 } else {
@@ -301,6 +353,39 @@ impl Decoder {
 
     pub(crate) fn waiting_for_terminator(&self) -> bool {
         self.waiting_for_terminator || self.stream.is_some()
+    }
+
+    pub(crate) fn escape_timeout_pending(&self) -> bool {
+        self.escape_state != EscapeState::None
+    }
+
+    pub(crate) fn lone_escape_pending(&self) -> bool {
+        self.escape_state == EscapeState::Lone
+    }
+
+    pub(crate) fn escape_before_sequence(&self) -> bool {
+        self.escape_state == EscapeState::Prefix
+    }
+
+    fn consume_escape_prefixes(&mut self, consumed: usize) -> usize {
+        let prefixes = consumed.min(self.escape_prefixes);
+        self.escape_prefixes -= prefixes;
+        let consumed = consumed - prefixes;
+        if consumed > 0 {
+            self.separated_sequence = false;
+        }
+        consumed
+    }
+
+    pub(crate) fn separated_sequence_pending(&self) -> bool {
+        self.separated_sequence && self.escape_timeout_pending()
+    }
+
+    pub(crate) fn clear_escape_state(&mut self) {
+        self.escape_state = EscapeState::None;
+        self.escape_prefixes = 0;
+        self.separated_sequence = false;
+        self.waiting_for_terminator = false;
     }
 
     /// Force-exit bracketed paste mode. If the decoder was inside a
@@ -418,7 +503,10 @@ impl Decoder {
                             terminated = true;
                             break;
                         }
-                        ParseResult::Incomplete | ParseResult::IncompleteString => {
+                        ParseResult::Incomplete
+                        | ParseResult::IncompleteEscape
+                        | ParseResult::IncompletePrefixed
+                        | ParseResult::IncompleteString => {
                             hold_from = Some(scan);
                             break;
                         }
@@ -475,7 +563,9 @@ impl Decoder {
                     }
                     self.buf.drain(..consumed);
                 }
-                ParseResult::Incomplete => {
+                ParseResult::Incomplete
+                | ParseResult::IncompleteEscape
+                | ParseResult::IncompletePrefixed => {
                     if self.expired {
                         // Timeout reached: resolve the leading byte the way
                         // the source resolves one, so a partial sequence that
