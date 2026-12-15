@@ -1087,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn separated_string_is_delivered_before_later_eof() {
+    fn separated_short_string_does_not_emit_an_event_at_eof() {
         use crate::event::{Key, KeyModifiers};
 
         for intro in *b"]P_X^" {
@@ -1108,15 +1108,42 @@ mod tests {
             assert!(!src.poll(Some(Duration::ZERO)).unwrap());
             drop(tx);
             assert_eq!(
-                src.read().unwrap(),
-                Event::Unknown {
-                    kind: SequenceKind::Raw,
-                    bytes: vec![0x1b, intro, b'x'],
-                },
+                src.read().unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof,
                 "{intro:?}"
             );
-            assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            assert!(src.try_read().is_none());
         }
+    }
+
+    #[test]
+    fn escape_prefix_leaves_room_for_a_full_size_sequence() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        let mut input = b"\x1b\x1b[".to_vec();
+        input.resize(DEFAULT_BUFFER_CAPACITY, b'0');
+        for chunk in input.chunks(1024) {
+            write_bytes(&tx, chunk);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        }
+
+        write_bytes(&tx, b"z");
+        assert_eq!(
+            src.read().unwrap(),
+            Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty()))
+        );
+        let mut body = input.split_off(3);
+        body.push(b'z');
+        assert_eq!(
+            src.try_read(),
+            Some(Event::Unknown {
+                kind: SequenceKind::Csi,
+                bytes: body,
+            })
+        );
+        assert!(src.try_read().is_none());
     }
 
     #[test]

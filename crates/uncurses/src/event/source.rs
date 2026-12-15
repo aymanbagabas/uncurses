@@ -702,14 +702,6 @@ where
             self.expire_elapsed();
             if self.parser.separated_sequence_pending() {
                 self.expire_partial();
-            } else if self.parser.separated_string_pending() {
-                let bytes = self.pending.slice().to_vec();
-                self.pending.clear();
-                self.parser.clear_escape_state();
-                self.emit(Event::Unknown {
-                    kind: SequenceKind::Raw,
-                    bytes,
-                });
             }
             self.expire_paste();
             self.expire_clipboard();

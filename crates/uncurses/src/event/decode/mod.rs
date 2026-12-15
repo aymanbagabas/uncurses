@@ -381,10 +381,6 @@ impl Decoder {
         self.separated_sequence && self.escape_timeout_pending()
     }
 
-    pub(crate) fn separated_string_pending(&self) -> bool {
-        self.separated_sequence && self.waiting_for_terminator
-    }
-
     pub(crate) fn clear_escape_state(&mut self) {
         self.escape_state = EscapeState::None;
         self.escape_prefixes = 0;
