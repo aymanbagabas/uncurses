@@ -45,8 +45,10 @@ impl Decoder {
         let mut scan = 0;
         while scan < data.len() {
             if data[scan] != 0x1B {
-                scan += 1;
-                continue;
+                let Some(offset) = memchr::memchr(0x1B, &data[scan..]) else {
+                    break;
+                };
+                scan += offset;
             }
             match self.try_parse(&data[scan..]) {
                 ParseResult::Event(Event::PasteEnd { complete: true }, consumed) => {
@@ -84,5 +86,49 @@ impl Decoder {
             return (0, None);
         }
         (data.len(), Some(Event::PasteChunk(data.to_vec())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Decoder, DecoderFlags};
+    use crate::event::Event;
+
+    #[test]
+    fn paste_scan_preserves_literal_escapes_across_input_splits() {
+        let mut payload = b"before".to_vec();
+        for _ in 0..64 {
+            payload.extend_from_slice(b"\x1b[A");
+        }
+        payload.extend_from_slice("ћ✅".as_bytes());
+        payload.extend_from_slice(&[0xff, 0xc2, 0x9c, b'a']);
+        payload.extend_from_slice(b"after");
+        let wire = [b"\x1b[200~".as_slice(), &payload, b"\x1b[201~"].concat();
+
+        for split in 0..=wire.len() {
+            let mut decoder = Decoder::new(DecoderFlags::empty());
+            let mut events = decoder.parse(&wire[..split]);
+            events.extend(decoder.parse(&wire[split..]));
+
+            assert_eq!(events.first(), Some(&Event::PasteStart), "split {split}");
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, Event::PasteEnd { complete: true }))
+                    .count(),
+                1,
+                "split {split}"
+            );
+            let actual: Vec<u8> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::PasteChunk(bytes) => Some(bytes.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .copied()
+                .collect();
+            assert_eq!(actual, payload, "split {split}");
+        }
     }
 }

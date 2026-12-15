@@ -15,6 +15,7 @@ extern crate test;
 
 use test::{Bencher, black_box};
 
+use super::util::scan_string;
 use super::{Decoder, DecoderFlags};
 
 fn decoder() -> Decoder {
@@ -117,4 +118,70 @@ fn plain_text(b: &mut Bencher) {
     // The baseline: no escape sequences at all, so anything the parser
     // costs shows up as the difference from this.
     bench_parse(b, b"the quick brown fox jumps over the lazy dog");
+}
+
+fn bench_string_scan(b: &mut Bencher, data: &[u8], allow_bel: bool) {
+    b.iter(|| black_box(scan_string(black_box(data), allow_bel)));
+}
+
+#[bench]
+fn string_scan_short_ascii(b: &mut Bencher) {
+    bench_string_scan(b, b"short string with no controls", true);
+}
+
+#[bench]
+fn string_scan_ascii_1k(b: &mut Bencher) {
+    let data = [vec![b'a'; 1024], b"\x1b\\".to_vec()].concat();
+    bench_string_scan(b, &data, false);
+}
+
+#[bench]
+fn string_scan_ascii_8k(b: &mut Bencher) {
+    let data = [vec![b'a'; 8192], b"\x1b\\".to_vec()].concat();
+    bench_string_scan(b, &data, false);
+}
+
+#[bench]
+fn string_scan_osc_1k(b: &mut Bencher) {
+    let data = [vec![b'a'; 1024], b"\x07".to_vec()].concat();
+    bench_string_scan(b, &data, true);
+}
+
+#[bench]
+fn string_scan_utf8_1k(b: &mut Bencher) {
+    let data = ["✅".as_bytes().repeat(256), b"\x1b\\".to_vec()].concat();
+    bench_string_scan(b, &data, false);
+}
+
+fn bench_paste(b: &mut Bencher, payload: &[u8]) {
+    let input = [payload, b"\x1b[201~"].concat();
+    let mut decoder = decoder();
+    b.iter(|| {
+        let (start_consumed, start) = decoder.parse_one_run(b"\x1b[200~");
+        black_box((start_consumed, start));
+        let (body_consumed, body) = decoder.parse_one_run(black_box(&input));
+        black_box((body_consumed, body));
+        let (end_consumed, end) = decoder.parse_one_run(&[]);
+        black_box((end_consumed, end));
+    });
+}
+
+#[bench]
+fn paste_scan_short(b: &mut Bencher) {
+    bench_paste(b, b"short paste payload");
+}
+
+#[bench]
+fn paste_scan_ascii_1k(b: &mut Bencher) {
+    bench_paste(b, &vec![b'a'; 1024]);
+}
+
+#[bench]
+fn paste_scan_ascii_8k(b: &mut Bencher) {
+    bench_paste(b, &vec![b'a'; 8192]);
+}
+
+#[bench]
+fn paste_scan_escapes_1k(b: &mut Bencher) {
+    bench_paste(b, &b"\x1b[A".repeat(342));
 }

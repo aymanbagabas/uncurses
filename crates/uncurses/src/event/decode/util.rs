@@ -169,6 +169,7 @@ pub(super) fn parse_string(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum StringEnd {
     Terminator(usize),
     Escape,
@@ -179,6 +180,27 @@ pub(super) enum StringEnd {
 pub(super) fn scan_string(data: &[u8], allow_bel: bool) -> (usize, StringEnd) {
     let mut i = 0;
     while i < data.len() {
+        let remaining = &data[i..];
+        let control = if allow_bel {
+            memchr::memchr2(0x1b, 0x07, remaining)
+        } else {
+            memchr::memchr(0x1b, remaining)
+        };
+        let end = i + control.unwrap_or(remaining.len());
+        match std::str::from_utf8(&data[i..end]) {
+            Ok(_) => i = end,
+            Err(err) if err.valid_up_to() > 0 => {
+                i += err.valid_up_to();
+                continue;
+            }
+            Err(err) if err.error_len().is_none() && end == data.len() => {
+                return (i + err.valid_up_to(), StringEnd::Incomplete);
+            }
+            Err(_) => {}
+        }
+        if i == data.len() {
+            return (i, StringEnd::Incomplete);
+        }
         let b = data[i];
         if b == 0x9c || (allow_bel && b == 0x07) {
             return (i, StringEnd::Terminator(1));
@@ -361,4 +383,80 @@ pub(super) fn key_modifiers(parameter: u32) -> KeyModifiers {
 
 pub(super) fn key_with_mods(code: KeyCode, mods: KeyModifiers) -> Key {
     Key::new(code, mods).normalized()
+}
+
+#[cfg(test)]
+mod string_scan_tests {
+    use super::{StringEnd, scan_string};
+
+    fn scan_string_scalar(data: &[u8], allow_bel: bool) -> (usize, StringEnd) {
+        let mut i = 0;
+        while i < data.len() {
+            let b = data[i];
+            if b == 0x9c || (allow_bel && b == 0x07) {
+                return (i, StringEnd::Terminator(1));
+            }
+            if b == 0x1b {
+                return match data.get(i + 1) {
+                    Some(b'\\') => (i, StringEnd::Terminator(2)),
+                    Some(_) => (i, StringEnd::Escape),
+                    None => (i, StringEnd::Incomplete),
+                };
+            }
+            let width = match b {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf4 => 4,
+                _ => 1,
+            };
+            if width > 1 {
+                let end = (i + width).min(data.len());
+                match std::str::from_utf8(&data[i..end]) {
+                    Ok(_) => {
+                        i = end;
+                        continue;
+                    }
+                    Err(err) if err.error_len().is_none() => {
+                        return (i, StringEnd::Incomplete);
+                    }
+                    Err(_) => {}
+                }
+            }
+            i += 1;
+        }
+        (i, StringEnd::Incomplete)
+    }
+
+    #[test]
+    fn simd_scan_matches_scalar_for_control_and_utf8_edges() {
+        let alphabet = [b'a', 0x07, 0x1b, 0x5c, 0x80, 0x9c, 0xc2, 0xe2, 0xf0];
+        let mut cases = vec![Vec::new()];
+        for len in 1..=4 {
+            let count = alphabet.len().pow(len as u32);
+            for mut value in 0..count {
+                let mut bytes = vec![0; len];
+                for byte in &mut bytes {
+                    *byte = alphabet[value % alphabet.len()];
+                    value /= alphabet.len();
+                }
+                cases.push(bytes);
+            }
+        }
+        cases.extend([
+            "✅".as_bytes().to_vec(),
+            [b"valid ".as_slice(), "✅".as_bytes(), b"\x1b\\"].concat(),
+            b"broken \xc2\x1b\\".to_vec(),
+            b"broken \xe2\x9c".to_vec(),
+            vec![b'a'; 8192],
+        ]);
+        for data in cases {
+            for allow_bel in [false, true] {
+                assert_eq!(
+                    scan_string(&data, allow_bel),
+                    scan_string_scalar(&data, allow_bel),
+                    "data={data:?}, allow_bel={allow_bel}"
+                );
+            }
+        }
+    }
 }
