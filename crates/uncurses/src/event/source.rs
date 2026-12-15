@@ -49,7 +49,7 @@ use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
 
-use super::decode::{Decoder, DecoderFlags, is_c1_introducer};
+use super::decode::{Decoder, DecoderFlags};
 use super::pending::Pending;
 #[cfg(any(unix, windows))]
 use super::poll::Poller;
@@ -123,6 +123,8 @@ pub(super) const READY_WINCH: usize = 2;
 /// a physical Escape key is distinguished from an Alt-prefixed key or CSI-style
 /// control sequence.
 /// Fresh input resets the deadline while a sequence remains incomplete.
+/// When an Escape precedes an incomplete sequence, the timeout resolves the
+/// Escape first. The remaining sequence then gets its own timeout.
 /// Once bytes follow an OSC, DCS, APC, SOS, or PM introducer, the string waits
 /// for its terminator or an interrupting Escape sequence.
 /// Recognized clipboard headers switch to the separate clipboard idle timeout.
@@ -665,7 +667,7 @@ where
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
         // Idle transfers end before new input can join their payload.
-        if self.pending.slice() == b"\x1b"
+        if self.parser.lone_escape_pending()
             || self.parser.in_paste()
             || self.parser.in_clipboard()
             || self.parser.in_string()
@@ -698,6 +700,17 @@ where
         {
             // A failed read supplies no continuation bytes.
             self.expire_elapsed();
+            if self.parser.separated_sequence_pending() {
+                self.expire_partial();
+            } else if self.parser.separated_string_pending() {
+                let bytes = self.pending.slice().to_vec();
+                self.pending.clear();
+                self.parser.clear_escape_state();
+                self.emit(Event::Unknown {
+                    kind: SequenceKind::Raw,
+                    bytes,
+                });
+            }
             self.expire_paste();
             self.expire_clipboard();
             self.expire_string();
@@ -765,6 +778,7 @@ where
         while !bytes.is_empty() {
             if self.pending.is_full() {
                 self.pending.clear();
+                self.parser.clear_escape_state();
                 self.esc_deadline = None;
             }
             let count = self.pending.append(bytes);
@@ -818,12 +832,7 @@ where
             self.esc_deadline = None;
             return;
         }
-        let Some(b0) = self.pending.first() else {
-            self.esc_deadline = None;
-            return;
-        };
-        let armable = b0 == 0x1b || is_c1_introducer(b0);
-        if armable {
+        if self.parser.escape_timeout_pending() {
             self.esc_deadline = Some(Instant::now() + self.esc_timeout);
         } else {
             self.esc_deadline = None;
@@ -837,8 +846,19 @@ where
         if self.pending.first().is_none() {
             return;
         }
-        // Flip the decoder into expired mode so its recursive ESC
-        // handler can commit buffered partial sequences (e.g. resolving
+        if self.parser.escape_before_sequence() {
+            let count = self.parser.take_escape_prefixes();
+            if !count.is_multiple_of(2) {
+                self.emit(Event::KeyPress(self.parser.lone_escape()));
+            }
+            for _ in 0..count / 2 {
+                self.emit(Event::KeyPress(self.parser.alt_escape()));
+            }
+            self.drain_parser();
+            return;
+        }
+        // Flip the decoder into expired mode so its ESC handler can
+        // commit buffered partial sequences (e.g. resolving
         // `\x1b\x1b` to `Alt+Esc`). Anything the decoder still can't
         // consume falls back to the single-byte fallback below.
         self.parser.set_expired(true);

@@ -194,7 +194,7 @@ where
     /// the hard cap on one undecoded sequence.
     pub(super) fn drain_input(&mut self) -> io::Result<()> {
         self.read_bytes(self.pending.capacity())?;
-        if self.pending.slice() == b"\x1b" && self.esc_deadline.is_some() {
+        if self.parser.lone_escape_pending() && self.esc_deadline.is_some() {
             let mut ready = [false; READY_SLOTS];
             self.poller
                 .poll(&mut ready, Some(std::time::Duration::ZERO))?;
@@ -213,6 +213,7 @@ where
         // on any single sequence — drop the buffer silently and resume.
         if self.pending.is_full() {
             self.pending.clear();
+            self.parser.clear_escape_state();
             self.esc_deadline = None;
         }
         let spare = self.pending.spare_mut();
@@ -914,6 +915,261 @@ mod tests {
                 assert_eq!(src.read().unwrap(), Event::KeyPress(key.normalized()));
                 assert!(src.try_read().is_none());
             }
+        }
+    }
+
+    #[test]
+    fn escape_before_incomplete_sequences_has_separate_timeout() {
+        use crate::event::{Key, KeyModifiers};
+
+        for (prefix, suffix, expected) in [
+            (
+                b"\x1b\x1b[20".as_slice(),
+                b"0~first split\nsecond split\x1b[201~".as_slice(),
+                vec![
+                    Event::PasteStart,
+                    Event::PasteChunk(b"first split\nsecond split".to_vec()),
+                    Event::PasteEnd { complete: true },
+                ],
+            ),
+            (
+                b"\x1b\x1bO",
+                b"A",
+                vec![Event::KeyPress(Key::new(
+                    KeyCode::Up,
+                    KeyModifiers::empty(),
+                ))],
+            ),
+        ] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+            write_bytes(&tx, prefix);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::KeyPress(Key::new(
+                    KeyCode::Escape,
+                    KeyModifiers::empty()
+                ))),
+                "{prefix:?}"
+            );
+            assert_eq!(src.try_read(), None, "{prefix:?}");
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap(), "{prefix:?}");
+            write_bytes(&tx, suffix);
+            let mut events = Vec::new();
+            while src.poll(Some(Duration::ZERO)).unwrap() {
+                events.push(src.try_read().unwrap());
+            }
+            assert_eq!(events, expected, "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn escape_prefix_preserves_alt_keys_before_timeout() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1b[20");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        write_bytes(&tx, b"~");
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(KeyCode::F(9), KeyModifiers::ALT))),
+        );
+        assert_eq!(src.try_read(), None);
+    }
+
+    #[test]
+    fn escape_before_sequence_respects_ctrl_open_bracket() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx)
+            .with_esc_timeout(Duration::ZERO)
+            .with_decoder_flags(DecoderFlags::CTRL_OPEN_BRACKET);
+        write_bytes(&tx, b"\x1b\x1bO");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(
+                Key::new(KeyCode::Char('['), KeyModifiers::CTRL).normalized()
+            ))
+        );
+        write_bytes(&tx, b"A");
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Up,
+                KeyModifiers::empty()
+            )))
+        );
+    }
+
+    #[test]
+    fn separate_sequence_expires_only_after_its_own_timeout() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1bO");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Escape,
+                KeyModifiers::empty()
+            ))),
+        );
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(
+                Key::new(KeyCode::Char('O'), KeyModifiers::ALT).normalized()
+            )),
+        );
+        assert_eq!(src.try_read(), None);
+    }
+
+    #[test]
+    fn expired_escape_prefix_and_sequence_are_delivered_before_eof() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1b[");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        drop(tx);
+        assert_eq!(
+            src.read().unwrap(),
+            Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty()))
+        );
+        assert_eq!(
+            src.read().unwrap(),
+            Event::KeyPress(Key::new(KeyCode::Char('['), KeyModifiers::ALT).normalized())
+        );
+        assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn separated_sequence_is_delivered_before_later_eof() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1b[");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Escape,
+                KeyModifiers::empty()
+            )))
+        );
+        drop(tx);
+        assert_eq!(
+            src.read().unwrap(),
+            Event::KeyPress(Key::new(KeyCode::Char('['), KeyModifiers::ALT).normalized())
+        );
+        assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn separated_string_is_delivered_before_later_eof() {
+        use crate::event::{Key, KeyModifiers};
+
+        for intro in *b"]P_X^" {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+            write_bytes(&tx, &[0x1b, 0x1b, intro]);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::KeyPress(Key::new(
+                    KeyCode::Escape,
+                    KeyModifiers::empty()
+                )))
+            );
+            write_bytes(&tx, b"x");
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            drop(tx);
+            assert_eq!(
+                src.read().unwrap(),
+                Event::Unknown {
+                    kind: SequenceKind::Raw,
+                    bytes: vec![0x1b, intro, b'x'],
+                },
+                "{intro:?}"
+            );
+            assert_eq!(src.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    #[test]
+    fn nested_escape_prefixes_share_the_expired_deadline() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1b\x1b\x1b[20");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Escape,
+                KeyModifiers::empty()
+            )))
+        );
+        assert_eq!(
+            src.try_read(),
+            Some(Event::KeyPress(Key::new(
+                KeyCode::Escape,
+                KeyModifiers::ALT
+            )))
+        );
+        assert_eq!(src.try_read(), None);
+        write_bytes(&tx, b"0~x\x1b[201~");
+        assert_eq!(src.read().unwrap(), Event::PasteStart);
+        assert_eq!(src.read().unwrap(), Event::PasteChunk(b"x".to_vec()));
+        assert_eq!(src.read().unwrap(), Event::PasteEnd { complete: true });
+    }
+
+    #[test]
+    fn nested_bare_escapes_resolve_together() {
+        use crate::event::{Key, KeyModifiers};
+
+        let alt_escape = Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::ALT));
+        let escape = Event::KeyPress(Key::new(KeyCode::Escape, KeyModifiers::empty()));
+        for (input, expected) in [
+            (b"\x1b\x1b".as_slice(), vec![alt_escape.clone()]),
+            (b"\x1b\x1b\x1b", vec![escape, alt_escape]),
+        ] {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
+            write_bytes(&tx, input);
+            assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                std::iter::from_fn(|| src.try_read()).collect::<Vec<_>>(),
+                expected,
+                "{input:?}"
+            );
         }
     }
 

@@ -31,6 +31,10 @@ pub(super) enum ParseResult {
     /// sequence hasn't arrived yet. The driver should hand more bytes
     /// to the decoder before retrying.
     Incomplete,
+    /// One or more Escape bytes await a continuation or timeout.
+    IncompleteEscape,
+    /// An Escape precedes an incomplete sequence.
+    IncompletePrefixed,
     /// A string body has started. Keep its bytes until the string terminator
     /// arrives, even if an Escape-key timeout elapses.
     IncompleteString,

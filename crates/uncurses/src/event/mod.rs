@@ -526,7 +526,8 @@ pub enum Event {
     /// [`SequenceKind::Raw`] holds the exact input bytes, including any
     /// introducer. The decoder uses it for a stray byte, and for a CSI
     /// sequence or a short control string that another Escape sequence
-    /// interrupts.
+    /// interrupts. It also holds a separated control string if an input
+    /// error occurs before its terminator arrives.
     Unknown {
         /// The sequence family.
         kind: SequenceKind,
