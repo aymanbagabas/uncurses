@@ -306,6 +306,65 @@ fn parse_one_chunks<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Vec<Event
 }
 
 #[test]
+fn printable_runs_match_general_dispatch_across_splits() {
+    let every_printable: Vec<u8> = (0x20..=0x7e).collect();
+    let inputs: [&[u8]; 9] = [
+        &every_printable,
+        b"abc\x1b",
+        b"abc\x1bdef\x1b[Aghi",
+        b"run\x7f\x7fAB C\x08",
+        b"caf\xc3",
+        b"caf\xc3\xa9 ok\xe2\x9c",
+        b"pre\x1b[200~in paste\x1b[201~post",
+        b"\x1b\x1b[Aab",
+        b"ab\x9b1;5Ccd\x9dx",
+    ];
+    let state = |d: &Decoder| {
+        (
+            d.escape_timeout_pending(),
+            d.lone_escape_pending(),
+            d.escape_before_sequence(),
+            d.waiting_for_terminator(),
+            d.in_paste(),
+        )
+    };
+    let render = |events: Vec<Event>| format!("{:?}", normalize(events));
+    for flags in [DecoderFlags::empty(), DecoderFlags::all()] {
+        for data in inputs {
+            // `parse` decodes every byte through `try_parse`.
+            let expected = render(Decoder::new(flags).parse(data));
+            for split in 0..=data.len() {
+                let chunks = [&data[..split], &data[split..]];
+                let mut runs = (Decoder::new(flags), Vec::new(), Vec::new());
+                let mut bytes = (Decoder::new(flags), Vec::new(), Vec::new());
+                for chunk in chunks {
+                    for (decoder, pending, events, step) in [
+                        (&mut runs.0, &mut runs.1, &mut runs.2, chunk.len().max(1)),
+                        (&mut bytes.0, &mut bytes.1, &mut bytes.2, 1),
+                    ] {
+                        for part in chunk.chunks(step) {
+                            pending.extend_from_slice(part);
+                            loop {
+                                let (consumed, event) = decoder.parse_one(pending);
+                                if consumed == 0 && event.is_none() {
+                                    break;
+                                }
+                                pending.drain(..consumed);
+                                events.extend(event);
+                            }
+                        }
+                    }
+                    assert_eq!(runs.1, bytes.1, "{data:?}, split {split}");
+                    assert_eq!(state(&runs.0), state(&bytes.0), "{data:?}, split {split}");
+                }
+                assert_eq!(render(runs.2), expected, "{data:?}, split {split}");
+                assert_eq!(render(bytes.2), expected, "{data:?}, split {split}");
+            }
+        }
+    }
+}
+
+#[test]
 fn paste_scan_preserves_literal_escapes_across_input_splits() {
     let payload = [
         &[b'a'; 128][..],
