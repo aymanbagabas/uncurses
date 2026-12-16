@@ -401,7 +401,12 @@ impl Pass<'_> {
                     }
                 }
             }
-            if let Some(n) = self.styled_stretch(i, row + end) {
+            // A stretch stops where erasing the rest of the row may start.
+            let stop = match tail {
+                Some((from, _)) if x < from => end.min(from),
+                _ => end,
+            };
+            if let Some(n) = self.styled_stretch(i, row + stop) {
                 let next = self.next;
                 self.term.print_styled(
                     &mut self.o,
@@ -541,10 +546,14 @@ impl Pass<'_> {
         n
     }
 
-    /// How many cells from `i`, short of `end`, are narrow scalars other
-    /// than blanks whose pen differs from the one before: a stretch that
-    /// needs a pen change at every cell. Only two or
-    /// more count, and only pens that fit in a word, the terminal's too.
+    /// How many cells from `i`, short of `end`, are narrow scalars whose
+    /// pen differs from the one before: a stretch that needs a pen change at
+    /// every cell. Only two or more count, and only pens that fit in a word,
+    /// the terminal's too.
+    ///
+    /// A blank joins only when the cell after it neither continues its run,
+    /// which an erase or a repeat may take whole, nor is a glyph whose pen
+    /// has its look, which draws the two with one pen change.
     #[inline]
     fn styled_stretch(&self, i: usize, end: usize) -> Option<usize> {
         let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
@@ -555,15 +564,18 @@ impl Pass<'_> {
             let glyph = glyphs[x];
             glyph.width() == 1
                 && glyph.cluster_index().is_none()
-                && glyph != Glyph::SPACE
                 && !pens[x].in_table()
+                && (glyph != Glyph::SPACE
+                    || x + 1 >= end
+                    || (pens[x + 1] != pens[x]
+                        && (glyphs[x + 1] == Glyph::SPACE || pens[x + 1].on_blank() != pens[x])))
         };
         if !fits(i) {
             return None;
         }
         let mut n = 1;
-        let end = end.min(i + MAX_STRETCH);
-        while i + n < end && fits(i + n) && pens[i + n] != pens[i + n - 1] {
+        let stop = end.min(i + MAX_STRETCH);
+        while i + n < stop && fits(i + n) && pens[i + n] != pens[i + n - 1] {
             n += 1;
         }
         (n >= 2).then_some(n)
