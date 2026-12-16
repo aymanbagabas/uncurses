@@ -126,9 +126,24 @@ impl Clone for Cell {
 
     #[inline]
     fn clone_from(&mut self, source: &Self) {
-        self.content.clone_from(&source.content);
-        self.copy_style_from(source);
-        self.width = source.width;
+        // Grids copy cells in bulk, and nearly every cell is plain. When
+        // both sides are plain, the old value has nothing to free, so a
+        // whole-value assignment compiles to a straight field copy instead
+        // of branching per field on heap content, links, and drop glue.
+        if self.is_plain() && source.is_plain() {
+            *self = Self {
+                content: source.content.clone(),
+                fg: source.fg,
+                bg: source.bg,
+                underline_color: source.underline_color,
+                attrs: source.attrs,
+                underline: source.underline,
+                link: None,
+                width: source.width,
+            };
+            return;
+        }
+        self.clone_from_shared(source);
     }
 }
 
@@ -454,6 +469,22 @@ impl Cell {
         self.link.clone_from(&source.link);
     }
 
+    /// Field-wise `clone_from` for a cell with heap content or a link. It
+    /// stays out of line so the plain path inlines into slice copies.
+    #[inline(never)]
+    fn clone_from_shared(&mut self, source: &Self) {
+        self.content.clone_from(&source.content);
+        self.copy_style_from(source);
+        self.width = source.width;
+    }
+
+    /// Whether the cell owns no heap content and no hyperlink, so it can be
+    /// copied and dropped without touching shared or allocated state.
+    #[inline]
+    fn is_plain(&self) -> bool {
+        self.link.is_none() && !self.content.is_heap_allocated()
+    }
+
     #[inline]
     pub(crate) fn same_style(&self, other: &Self) -> bool {
         self.fg == other.fg
@@ -723,6 +754,40 @@ mod tests {
             assert_eq!(cell.is_continuation(), x == 1);
         }
         assert_eq!(buffer.cell((0, 0).into()).unwrap().content(), text);
+    }
+
+    #[test]
+    fn clone_from_matches_clone_for_every_content_and_link_pairing() {
+        let link = Arc::new(Link {
+            url: "https://example.test/".into(),
+            params: String::new(),
+        });
+        let heap = "x".repeat(64);
+        let styled = Style::new().fg(Color::Red).bg(Color::Blue).bold();
+        let kinds = [
+            Cell::BLANK,
+            Cell::new("a", 1).with_style(styled),
+            Cell::CONTINUATION.with_style(styled),
+            Cell::new(heap.as_str(), 1).with_style(styled),
+            Cell::new("中", 2).with_link(link.clone()),
+            Cell::new(heap.as_str(), 1).with_link(link.clone()),
+        ];
+        assert!(!kinds[1].content.is_heap_allocated());
+        assert!(kinds[3].content.is_heap_allocated());
+        for source in &kinds {
+            for dest in &kinds {
+                let mut copy = dest.clone();
+                copy.clone_from(source);
+                assert_eq!(copy, *source);
+                assert_eq!(copy.content(), source.content());
+                assert_eq!(
+                    copy.link.as_ref().map(Arc::as_ptr),
+                    source.link.as_ref().map(Arc::as_ptr)
+                );
+            }
+        }
+        drop(kinds);
+        assert_eq!(Arc::strong_count(&link), 1);
     }
 
     #[test]

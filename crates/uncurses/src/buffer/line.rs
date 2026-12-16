@@ -42,12 +42,21 @@ pub(crate) fn fill_line_into(slot: &mut [Cell], fill: &Cell) {
 /// fills (`fill.width() > 1`) lay down primary + continuation pairs; any
 /// trailing slot too narrow to fit another pair is a plain blank.
 pub fn fill_line(width: u16, fill: &Cell) -> Line {
-    let mut line = vec![Cell::BLANK; width as usize];
+    let mut line = blank_cells(width as usize);
     fill_line_into(&mut line, fill);
     line
 }
 
 /// Create a new blank line of the given width.
 pub fn blank_line(width: u16) -> Line {
-    vec![Cell::BLANK; width as usize]
+    blank_cells(width as usize)
+}
+
+/// Allocate `len` copies of [`Cell::BLANK`].
+///
+/// `vec![Cell::BLANK; len]` clones the value once per cell and checks it for
+/// heap content and a link each time. Building each cell from the constant
+/// lets the compiler store the same 48 bytes in a plain loop.
+pub(crate) fn blank_cells(len: usize) -> Vec<Cell> {
+    std::iter::repeat_with(|| Cell::BLANK).take(len).collect()
 }

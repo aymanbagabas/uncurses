@@ -136,3 +136,21 @@ fn force_clear_frame(b: &mut Bencher) {
         |renderer| renderer.request_clear(),
     );
 }
+
+/// Resize alternates between two shapes that change both dimensions, so each
+/// iteration keeps a corner of cells and blanks the rest.
+#[bench]
+fn buffer_resize_alternating(b: &mut Bencher) {
+    let mut buf = filled_buffer(0);
+    let mut grow = true;
+    b.iter(|| {
+        let (width, height) = if grow {
+            (WIDTH + 40, HEIGHT + 8)
+        } else {
+            (WIDTH, HEIGHT)
+        };
+        buf.resize(width, height);
+        grow = !grow;
+        black_box(&buf);
+    });
+}

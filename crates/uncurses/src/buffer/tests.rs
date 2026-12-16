@@ -302,10 +302,10 @@ fn resize_grow_width_grow_height_preserves_topleft_blanks_rest() {
         }
     }
     for x in 4..7 {
-        assert!(buf.cell(Position::new(x, 0)).unwrap().is_blank());
+        assert_eq!(buf.cell(Position::new(x, 0)).unwrap(), &Cell::BLANK);
     }
     for x in 0..7 {
-        assert!(buf.cell(Position::new(x, 4)).unwrap().is_blank());
+        assert_eq!(buf.cell(Position::new(x, 4)).unwrap(), &Cell::BLANK);
     }
 }
 
