@@ -159,6 +159,8 @@ where
             string_idle_timeout: Some(DEFAULT_STRING_IDLE_TIMEOUT),
             string_deadline: None,
             #[cfg(feature = "async")]
+            input_generation: None,
+            #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
             queue: EventQueue::with_capacity(16),
             pending_error: None,
@@ -964,6 +966,27 @@ mod tests {
             }
             assert_eq!(events, expected, "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn ready_csi_continuation_does_not_inherit_an_expired_escape_prefix() {
+        use crate::event::{Key, KeyModifiers};
+
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_bytes(&tx, b"\x1b\x1b[");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+
+        src.esc_deadline = Some(Instant::now() - Duration::from_secs(1));
+        write_bytes(&tx, b"A");
+        for code in [KeyCode::Escape, KeyCode::Up] {
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::KeyPress(Key::new(code, KeyModifiers::empty())))
+            );
+        }
+        assert!(src.try_read().is_none());
     }
 
     #[test]

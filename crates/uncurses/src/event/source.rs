@@ -42,6 +42,8 @@
 use std::io;
 use std::io::Read;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -277,6 +279,9 @@ where
     pub(super) clipboard_deadline: Option<Instant>,
     pub(super) string_idle_timeout: Option<Duration>,
     pub(super) string_deadline: Option<Instant>,
+    /// Allocated by the first async waiter. Odd while the source drains input.
+    #[cfg(feature = "async")]
+    pub(super) input_generation: Option<Arc<AtomicUsize>>,
     #[cfg(feature = "async")]
     pub(super) deadline_wakers: Vec<std::sync::Weak<super::stream::DeadlineWake>>,
     pub(super) queue: EventQueue,
@@ -568,6 +573,13 @@ where
         });
     }
 
+    #[cfg(feature = "async")]
+    fn advance_input_generation(&self) {
+        if let Some(generation) = &self.input_generation {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Return a cloneable [`Waker`] bound to this source.
     ///
     /// Use the returned handle from another thread to interrupt a blocking
@@ -660,10 +672,18 @@ where
     /// One read-decode cycle: resolve overdue lone Escape or transfer deadlines,
     /// wait up to `timeout` for readiness, then service it. Winch surfaces a
     /// [`Event::Resize`]; a [`Waker`] surfaces `Err(Interrupted)` if no event
-    /// or input error is available; ready input is drained and decoded; a wait
-    /// that returns with no input ready resolves the decode deadline it was
-    /// tightened to. Fills [`Self::queue`].
+    /// or input error is available. Resolve an expired outer Escape prefix
+    /// before decoding ready input. A wait with no input ready resolves the
+    /// decode deadline it was tightened to. Fills [`Self::queue`].
     pub(super) fn fill(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.fill_with_input_ready_at(timeout, None)
+    }
+
+    pub(super) fn fill_with_input_ready_at(
+        &mut self,
+        timeout: Option<Duration>,
+        input_ready_at: Option<Instant>,
+    ) -> io::Result<()> {
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
         // Idle transfers end before new input can join their payload.
@@ -684,31 +704,40 @@ where
         let effective = self.effective_timeout(timeout);
         let mut ready = [false; READY_SLOTS];
         self.poller.poll(&mut ready, effective)?;
+        let prefix_expired = ready[READY_INPUT]
+            && self.parser.escape_before_sequence()
+            && self
+                .esc_deadline
+                .is_some_and(|deadline| deadline <= input_ready_at.unwrap_or_else(Instant::now));
 
         #[cfg(unix)]
         if ready[READY_WINCH] {
             self.handle_winch()?;
         }
 
-        if ready[READY_INPUT]
-            && (self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string())
-        {
-            self.expire_elapsed();
-        }
-        if ready[READY_INPUT]
-            && let Err(error) = self.drain_input()
-        {
-            // A failed read supplies no continuation bytes.
-            self.expire_elapsed();
-            if self.parser.separated_sequence_pending() {
+        if ready[READY_INPUT] {
+            if self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string() {
+                self.expire_elapsed();
+            } else if prefix_expired {
                 self.expire_partial();
             }
-            self.expire_paste();
-            self.expire_clipboard();
-            self.expire_string();
-            self.pending_error = Some(error);
-        }
-        if !ready[READY_INPUT] {
+            #[cfg(feature = "async")]
+            self.advance_input_generation();
+            let result = self.drain_input();
+            #[cfg(feature = "async")]
+            self.advance_input_generation();
+            if let Err(error) = result {
+                // A failed read supplies no continuation bytes.
+                self.expire_elapsed();
+                if self.parser.separated_sequence_pending() {
+                    self.expire_partial();
+                }
+                self.expire_paste();
+                self.expire_clipboard();
+                self.expire_string();
+                self.pending_error = Some(error);
+            }
+        } else {
             // The wait was tightened to a decode deadline that has elapsed.
             self.expire_elapsed();
         }

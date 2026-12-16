@@ -31,36 +31,85 @@
 //! ## Coexistence caveats
 //!
 //! Sharing one source between a live stream and synchronous readers is
-//! supported but best-effort. The helper waits **lock-free** on its own poller
-//! (it locks the source only briefly to read the decode deadline, then releases
-//! it), so a synchronous reader, [`Screen::render`], or teardown can take the
-//! source lock while the stream is parked. Events go to whichever consumer
-//! drains first and are not broadcast. Read errors surface once as
-//! `Some(Err(_))`; after that the stream fuses to `None`.
+//! supported but best-effort. The helper waits **lock-free** on its own poller,
+//! so a synchronous reader, [`Screen::render`], or teardown can take the source
+//! lock while the stream is parked. The helper locks the source to read the
+//! decode deadline or confirm readiness after another reader drains input.
+//! Events go to whichever consumer drains first and are not broadcast. Read
+//! errors surface once as `Some(Err(_))`; after that the stream fuses to `None`.
 //!
 //! [`Screen::render`]: crate::screen::Screen::render
 //!
 //! [`futures_core::Stream`]: https://docs.rs/futures-core/latest/futures_core/stream/trait.Stream.html
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::task::{Context, Poll, Waker as TaskWaker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Event;
 use super::poll::Poller;
-use super::source::{EventSource, Input, READY_SLOTS, Waker};
+use super::source::{EventSource, Input, READY_INPUT, READY_SLOTS, Waker};
 
 /// A private wake handle watched only by this stream's helper.
 pub(super) struct DeadlineWake {
     waker: Waker,
     task_waker: Mutex<Option<TaskWaker>>,
     error: Mutex<Option<io::Error>>,
+    input_generation: Arc<AtomicUsize>,
+    input_ready_at: Mutex<Option<(usize, Instant)>>,
 }
 
 impl DeadlineWake {
+    fn record_input_ready<I: Input>(
+        &self,
+        source: &Mutex<EventSource<I>>,
+        poller: &dyn Poller,
+        waited_generation: usize,
+        #[cfg(test)] observed: Option<&SyncSender<usize>>,
+    ) -> io::Result<()> {
+        let at = Instant::now();
+        let generation = self.input_generation.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if let Some(observed) = observed {
+            let _ = observed.try_send(generation);
+        }
+        let (generation, at) = if generation == waited_generation {
+            (generation, at)
+        } else {
+            // Wait for any drain to finish, then confirm readiness without
+            // crediting input in this batch with the previous batch's time.
+            let Ok(_source) = source.lock() else {
+                return Ok(());
+            };
+            let mut ready = [false; READY_SLOTS + 1];
+            poller.poll(&mut ready, Some(Duration::ZERO))?;
+            let at = Instant::now();
+            if !ready[READY_INPUT] {
+                return Ok(());
+            }
+            (self.input_generation.load(Ordering::SeqCst), at)
+        };
+        let mut input_ready_at = self.input_ready_at.lock().unwrap();
+        if !input_ready_at.is_some_and(|(previous, _)| previous == generation) {
+            *input_ready_at = Some((generation, at));
+        }
+        Ok(())
+    }
+
+    fn take_input_ready_at(&self) -> Option<Instant> {
+        // A shared reader may have drained the input since the wake.
+        let generation = self.input_generation.load(Ordering::SeqCst);
+        self.input_ready_at
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(observed_generation, _)| *observed_generation == generation)
+            .map(|(_, at)| at)
+    }
+
     pub(super) fn notify(&self) {
         if let Err(error) = self.waker.wake() {
             self.fail(error);
@@ -94,6 +143,8 @@ struct Wait {
     started: Option<SyncSender<Option<Duration>>>,
     #[cfg(test)]
     before_wait: Option<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    input_observed: Option<SyncSender<usize>>,
 }
 
 /// A thread-backed [`futures_core::Stream`] of `io::Result<Event>` over a
@@ -127,6 +178,8 @@ pub struct EventStream<I: Input> {
     wait_started: Option<SyncSender<Option<Duration>>>,
     #[cfg(test)]
     before_wait: Option<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    input_observed: Option<SyncSender<usize>>,
 }
 
 impl<I> EventSource<I>
@@ -153,19 +206,23 @@ where
     /// synchronously while the stream is live (see the coexistence caveats
     /// on this module).
     pub fn from_shared(source: Arc<Mutex<EventSource<I>>>) -> Self {
-        let notification = Arc::new(DeadlineWake {
-            waker: Waker::new().expect("create event waiter notification"),
-            task_waker: Mutex::new(None),
-            error: Mutex::new(None),
-        });
-        let poller = {
+        let (notification, poller) = {
             let mut src = source.lock().unwrap();
+            let notification = Arc::new(DeadlineWake {
+                waker: Waker::new().expect("create event waiter notification"),
+                task_waker: Mutex::new(None),
+                error: Mutex::new(None),
+                input_generation: Arc::clone(
+                    src.input_generation.get_or_insert_with(Default::default),
+                ),
+                input_ready_at: Mutex::new(None),
+            });
             let poller = src
                 .waiter_poller(&notification.waker)
                 .expect("create event waiter poller");
             src.deadline_wakers.retain(|weak| weak.strong_count() > 0);
             src.deadline_wakers.push(Arc::downgrade(&notification));
-            poller
+            (notification, poller)
         };
         let (waits, rx) = mpsc::sync_channel::<Wait>(1);
         let wait_source = Arc::clone(&source);
@@ -185,6 +242,8 @@ where
             wait_started: None,
             #[cfg(test)]
             before_wait: None,
+            #[cfg(test)]
+            input_observed: None,
         }
     }
 }
@@ -214,6 +273,8 @@ where
                 started: self.wait_started.clone(),
                 #[cfg(test)]
                 before_wait: self.before_wait.clone(),
+                #[cfg(test)]
+                input_observed: self.input_observed.clone(),
             });
         }
     }
@@ -259,8 +320,9 @@ impl<I: Input> futures_core::Stream for EventStream<I> {
                 // waiter wakes on it and the next poll (with `dispatched`
                 // cleared) drains and re-arms with the new deadline.
                 if !this.dispatched.load(Ordering::SeqCst) {
-                    match src.poll(Some(Duration::ZERO)) {
-                        Ok(_) => {
+                    let input_ready_at = this.notification.take_input_ready_at();
+                    match src.fill_with_input_ready_at(Some(Duration::ZERO), input_ready_at) {
+                        Ok(()) => {
                             if let Some(ev) = src.try_read() {
                                 return Poll::Ready(Some(Ok(ev)));
                             }
@@ -308,7 +370,12 @@ fn waiter_loop<I: Input>(
             // further input would never wake the task and a lone Esc would
             // hang. On a poisoned lock, skip the wait and let the task surface
             // the poison on its next poll.
-            if let Ok(timeout) = source.lock().map(|src| src.effective_timeout(None)) {
+            if let Ok((timeout, generation)) = source.lock().map(|src| {
+                (
+                    src.effective_timeout(None),
+                    notification.input_generation.load(Ordering::SeqCst),
+                )
+            }) {
                 #[cfg(test)]
                 if let Some(started) = &wait.started {
                     let _ = started.try_send(timeout);
@@ -322,13 +389,25 @@ fn waiter_loop<I: Input>(
                 // hands back to the task, which drains and decodes under its
                 // own `try_lock`; stray wakes are harmless.
                 match poller.poll(&mut ready, timeout) {
-                    Ok(_) if ready[READY_SLOTS] => {
-                        if let Err(error) = notification.waker.clear() {
+                    Ok(_) => {
+                        if ready[READY_INPUT]
+                            && let Err(error) = notification.record_input_ready(
+                                &source,
+                                &*poller,
+                                generation,
+                                #[cfg(test)]
+                                wait.input_observed.as_ref(),
+                            )
+                        {
+                            notification.fail(error);
+                        }
+                        if ready[READY_SLOTS]
+                            && let Err(error) = notification.waker.clear()
+                        {
                             notification.fail(error);
                         }
                     }
                     Err(error) => notification.fail(error),
-                    Ok(_) => {}
                 }
             }
         }
@@ -346,7 +425,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use futures_core::Stream;
 
@@ -884,6 +963,186 @@ mod tests {
         write_bytes(&tx, b"\x1b");
         let esc = next_blocking(&mut stream).unwrap().unwrap();
         assert!(matches!(esc, Event::KeyPress(k) if k.code == KeyCode::Escape));
+    }
+
+    #[test]
+    fn escape_prefix_uses_readiness_before_a_delayed_task_poll() {
+        use crate::event::{Key, KeyModifiers};
+
+        const CHILD: &str = "UNCURSES_ASYNC_ESCAPE_READY_CHILD";
+        const NAME: &str =
+            "event::stream::tests::escape_prefix_uses_readiness_before_a_delayed_task_poll";
+        // Isolate the input wake from SIGWINCH raised by other tests.
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("re-exec readiness test");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "isolated readiness test failed or did not run:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Case {
+            DelayedPoll,
+            ReadBeforeWake,
+            ReadDuringWake,
+            ReadAfterWake,
+            ContendedRetry,
+        }
+
+        struct PausedRead {
+            file: File,
+            pause: Option<(SyncSender<()>, Receiver<()>)>,
+        }
+
+        impl std::os::fd::AsFd for PausedRead {
+            fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+                self.file.as_fd()
+            }
+        }
+
+        impl io::Read for PausedRead {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let count = self.file.read(buf)?;
+                if let Some((captured, resume)) = self.pause.take() {
+                    captured.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                Ok(count)
+            }
+        }
+
+        let alt_up = Event::KeyPress(Key::new(KeyCode::Up, KeyModifiers::ALT));
+        let mut on_time_events = Vec::new();
+        for case in [
+            Case::DelayedPoll,
+            Case::ReadBeforeWake,
+            Case::ReadDuringWake,
+            Case::ReadAfterWake,
+            Case::ContendedRetry,
+        ] {
+            let (rx, tx) = make_pipe();
+            let (captured_tx, captured_rx) = mpsc::sync_channel(1);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+            let mut source = EventSource::new(PausedRead {
+                file: rx,
+                pause: (case == Case::ReadDuringWake).then_some((captured_tx, resume_rx)),
+            })
+            .unwrap()
+            .with_esc_timeout(Duration::from_secs(1));
+            let shared_buffers_prefix = matches!(case, Case::ReadBeforeWake | Case::ReadDuringWake);
+            if !shared_buffers_prefix {
+                write_bytes(&tx, b"\x1b\x1b[");
+                assert!(!source.poll(Some(Duration::ZERO)).unwrap());
+            }
+            let shared = Arc::new(Mutex::new(source));
+            let mut stream = EventStream::from_shared(Arc::clone(&shared));
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            stream.wait_started = Some(started_tx);
+            let before_wait = shared_buffers_prefix.then(|| Arc::new(std::sync::Barrier::new(2)));
+            stream.before_wait = before_wait.clone();
+            let (observed_tx, observed_rx) = mpsc::sync_channel(1);
+            if case == Case::ReadDuringWake {
+                stream.input_observed = Some(observed_tx);
+            }
+            let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+            let waker = Waker::from(Arc::new(Notify(wake_tx)));
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
+            assert_eq!(
+                started_rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .is_none(),
+                before_wait.is_some(),
+            );
+
+            let reader = if case == Case::ReadDuringWake {
+                write_bytes(&tx, b"\x1b\x1b[");
+                let shared = Arc::clone(&shared);
+                let reader =
+                    std::thread::spawn(move || shared.lock().unwrap().poll(Some(Duration::ZERO)));
+                captured_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                Some(reader)
+            } else {
+                if shared_buffers_prefix {
+                    write_bytes(&tx, b"\x1b\x1b[");
+                    assert!(!shared.lock().unwrap().poll(Some(Duration::ZERO)).unwrap());
+                }
+                None
+            };
+            write_bytes(&tx, b"A");
+            if let Some(barrier) = before_wait {
+                stream.before_wait = None;
+                barrier.wait();
+            }
+            if let Some(reader) = reader {
+                let observed_generation = observed_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                assert_eq!(observed_generation & 1, 1, "read must still be in progress");
+                resume_tx.send(()).unwrap();
+                assert!(!reader.join().unwrap().unwrap());
+            }
+            wake_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            let deadline = shared.lock().unwrap().esc_deadline.unwrap();
+            assert!(Instant::now() < deadline, "input must wake before expiry");
+
+            if case == Case::ReadAfterWake {
+                let mut source = shared.lock().unwrap();
+                assert!(source.poll(Some(Duration::ZERO)).unwrap());
+                assert_eq!(source.try_read(), Some(alt_up.clone()));
+                write_bytes(&tx, b"\x1b\x1b[");
+                assert!(!source.poll(Some(Duration::ZERO)).unwrap());
+                source.esc_deadline = Some(Instant::now());
+                write_bytes(&tx, b"A");
+                drop(source);
+                for code in [KeyCode::Escape, KeyCode::Up] {
+                    let expected = Event::KeyPress(Key::new(code, KeyModifiers::empty()));
+                    assert!(matches!(
+                        Pin::new(&mut stream).poll_next(&mut cx),
+                        Poll::Ready(Some(Ok(event))) if event == expected
+                    ));
+                }
+                continue;
+            }
+
+            match case {
+                Case::DelayedPoll => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Case::ReadBeforeWake | Case::ReadDuringWake => {
+                    shared.lock().unwrap().esc_deadline = Some(Instant::now());
+                }
+                Case::ContendedRetry => {
+                    let mut source = shared.lock().unwrap();
+                    source.esc_deadline = Some(Instant::now());
+                    assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
+                    drop(source);
+                    wake_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                }
+                Case::ReadAfterWake => unreachable!(),
+            }
+            match Pin::new(&mut stream).poll_next(&mut cx) {
+                Poll::Ready(Some(Ok(event))) => on_time_events.push((case, event)),
+                result => panic!("{case:?}: expected Alt+Up, got {result:?}"),
+            }
+        }
+        assert_eq!(
+            on_time_events,
+            [
+                Case::DelayedPoll,
+                Case::ReadBeforeWake,
+                Case::ReadDuringWake,
+                Case::ContendedRetry
+            ]
+            .map(|case| (case, alt_up.clone())),
+        );
     }
 
     #[test]
