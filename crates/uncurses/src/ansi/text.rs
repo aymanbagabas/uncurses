@@ -51,7 +51,7 @@
 pub use crate::text::WidthMode;
 use crate::unicode::graphemes;
 
-use super::ascii::is_printable;
+use super::ascii::printable_prefix;
 
 /// The category of a token produced by [`tokenize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub struct Token<'a> {
 ///
 /// Non-UTF-8 bytes contribute no width.
 pub fn string_width(bytes: &[u8], mode: WidthMode, eaw_wide: bool) -> usize {
-    if bytes.len() >= 32 && is_printable(bytes) {
+    if bytes.len() >= 32 && printable_prefix(bytes) == bytes.len() {
         return bytes.len();
     }
     tokenize(bytes, mode, eaw_wide)
