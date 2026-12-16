@@ -35,6 +35,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(feature = "async")]
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::decode::{Decoder, DecoderFlags};
 use super::pending::Pending;
@@ -194,8 +195,8 @@ where
     /// A zero-length read is surfaced as [`io::ErrorKind::UnexpectedEof`]. If the
     /// pending buffer is already full, it is cleared because its capacity is
     /// the hard cap on one undecoded sequence.
-    pub(super) fn drain_input(&mut self) -> io::Result<()> {
-        self.read_bytes(self.pending.capacity())?;
+    pub(super) fn drain_input(&mut self, ready_at: Instant) -> io::Result<()> {
+        self.read_bytes(self.pending.capacity(), ready_at)?;
         if self.parser.lone_escape_pending() && self.esc_deadline.is_some() {
             let mut ready = [false; READY_SLOTS];
             self.poller
@@ -203,13 +204,13 @@ where
             if ready[READY_INPUT] {
                 // One byte resolves Escape or makes it a partial sequence, which
                 // gets a readiness check before expiry. Do not drain a new burst.
-                self.read_bytes(1)?;
+                self.read_bytes(1, Instant::now())?;
             }
         }
         Ok(())
     }
 
-    fn read_bytes(&mut self, limit: usize) -> io::Result<()> {
+    fn read_bytes(&mut self, limit: usize, ready_at: Instant) -> io::Result<()> {
         // If the buffer is full and the parser still couldn't extract
         // an event, the contract says the buffer size is the hard cap
         // on any single sequence — drop the buffer silently and resume.
@@ -241,7 +242,7 @@ where
             let s = self.pending.slice();
             crate::trace::tee_input(&s[s.len() - n..]);
         }
-        self.drain_parser();
+        self.drain_parser(ready_at);
         Ok(())
     }
 
@@ -1281,6 +1282,66 @@ mod tests {
                 assert!(src.try_read().is_none());
             }
         }
+    }
+
+    #[test]
+    fn delayed_read_does_not_extend_escape_prefix_deadline() {
+        use crate::event::{Key, KeyModifiers};
+
+        const TIMEOUT: Duration = Duration::from_millis(100);
+
+        struct DelaySecondRead {
+            input: File,
+            reads: usize,
+            second_read_at: Option<Instant>,
+        }
+
+        impl std::os::fd::AsFd for DelaySecondRead {
+            fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+                self.input.as_fd()
+            }
+        }
+
+        impl std::io::Read for DelaySecondRead {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.input.read(buf)?;
+                self.reads += 1;
+                if self.reads == 2 {
+                    self.second_read_at = Some(Instant::now());
+                    thread::sleep(TIMEOUT);
+                }
+                Ok(n)
+            }
+        }
+
+        let (rx, tx) = make_pipe();
+        let mut src = EventSource::new(DelaySecondRead {
+            input: rx,
+            reads: 0,
+            second_read_at: None,
+        })
+        .unwrap()
+        .with_esc_timeout(TIMEOUT);
+        write_bytes(&tx, b"\x1b\x1b[");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+
+        src.esc_deadline = Some(Instant::now() + Duration::from_secs(60));
+        write_bytes(&tx, b"20");
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        assert!(
+            src.esc_deadline.unwrap() <= src.input.second_read_at.unwrap() + TIMEOUT,
+            "the deadline must start before the read delay"
+        );
+
+        write_bytes(&tx, b"~");
+        for code in [KeyCode::Escape, KeyCode::F(9)] {
+            assert!(src.poll(Some(Duration::ZERO)).unwrap());
+            assert_eq!(
+                src.try_read(),
+                Some(Event::KeyPress(Key::new(code, KeyModifiers::empty())))
+            );
+        }
+        assert!(src.try_read().is_none());
     }
 
     #[test]
