@@ -335,6 +335,7 @@ where
     ///
     /// This changes rendering only. It does not check terminal support or
     /// send a mode request. The setting takes effect on the next render.
+    /// [`Self::apply_defaults`] preserves this choice.
     ///
     /// ```no_run
     /// # use uncurses::program::Program;
@@ -346,6 +347,9 @@ where
     /// ```
     pub fn set_synchronized_output(&mut self, enabled: bool) {
         self.screen.set_synchronized_output(enabled);
+        self.state
+            .chosen
+            .insert(crate::ansi::mode::Mode::SYNCHRONIZED_OUTPUT);
     }
 
     // --- Event delegates -------------------------------------------------
