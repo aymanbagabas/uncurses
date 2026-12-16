@@ -763,7 +763,12 @@ mod tests {
             params: String::new(),
         });
         let heap = "x".repeat(64);
-        let styled = Style::new().fg(Color::Red).bg(Color::Blue).bold();
+        let styled = Style::new()
+            .fg(Color::Red)
+            .bg(Color::Blue)
+            .bold()
+            .underline_color(Color::Green)
+            .underline_style(UnderlineStyle::Curly);
         let kinds = [
             Cell::BLANK,
             Cell::new("a", 1).with_style(styled),

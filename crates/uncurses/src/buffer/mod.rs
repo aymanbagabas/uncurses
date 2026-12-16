@@ -463,10 +463,11 @@ impl Buffer {
         let copy_h = height.min(self.height) as usize;
         let old_w = self.width as usize;
         let new_w = width as usize;
+        // Allocate first so a capacity panic leaves the buffer intact.
+        let mut new_cells = Vec::with_capacity(new_total);
         // Move the kept cells rather than clone them over a blank grid, so
         // each new cell is written once.
         let mut old = std::mem::take(&mut self.cells).into_iter();
-        let mut new_cells = Vec::with_capacity(new_total);
         for _ in 0..copy_h {
             new_cells.extend(old.by_ref().take(copy_w));
             old.by_ref().take(old_w - copy_w).for_each(drop);
