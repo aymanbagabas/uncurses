@@ -76,7 +76,7 @@ mod pen;
 mod surface;
 mod width;
 
-#[cfg(uncurses_bench)]
+#[cfg(all(test, uncurses_bench))]
 mod bench;
 
 pub use display::{Encode, SurfaceDisplay};
