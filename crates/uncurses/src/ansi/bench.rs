@@ -174,3 +174,27 @@ fn width_styled_250k(b: &mut Bencher) {
     let s: String = std::iter::repeat_n(UNIT, BIG / UNIT.len()).collect();
     b.iter(|| black_box(string_width(black_box(s.as_bytes()), WidthMode::Wc, false)));
 }
+
+#[bench]
+fn width_unicode_then_ascii(b: &mut Bencher) {
+    let line = format!("界{}", ascii(4096));
+    b.iter(|| {
+        black_box(string_width(
+            black_box(line.as_bytes()),
+            WidthMode::Wc,
+            false,
+        ))
+    });
+}
+
+#[bench]
+fn width_c1_dense(b: &mut Bencher) {
+    let line = "界\u{009b}0m".repeat(512);
+    b.iter(|| {
+        black_box(string_width(
+            black_box(line.as_bytes()),
+            WidthMode::Wc,
+            false,
+        ))
+    });
+}

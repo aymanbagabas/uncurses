@@ -76,9 +76,13 @@ mod pen;
 mod surface;
 mod width;
 
+#[cfg(all(test, uncurses_bench))]
+mod bench;
+
 pub use display::{Encode, SurfaceDisplay};
 pub use mode::{WidthMode, WidthPolicy, WrapMode, grapheme_cells};
 pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;
+pub(crate) use surface::literal_width;
 pub use width::{char_width, grapheme_width};

@@ -25,6 +25,7 @@
 //! ```
 
 use super::{Pen, WidthMode, WidthPolicy, WrapMode, grapheme_cells};
+use crate::ansi::ascii::is_printable;
 use crate::buffer::SurfaceMut;
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, overruns};
@@ -389,6 +390,13 @@ pub trait TextSurface: SurfaceMut {
     }
 }
 
+pub(crate) fn literal_width(s: &str, mode: WidthMode, eaw_wide: bool) -> u16 {
+    if is_printable(s.as_bytes()) {
+        return s.len().min(usize::from(u16::MAX)) as u16;
+    }
+    grapheme_cells(s, mode, eaw_wide).fold(0u16, |acc, (_, w)| acc.saturating_add(u16::from(w)))
+}
+
 /// A literal truncation tail: indicator text, its starting style, and its
 /// measured cell width.
 struct LiteralTail<'a> {
@@ -450,8 +458,7 @@ fn paint_literal_truncate<S: SurfaceMut + ?Sized>(
     if clip.is_empty() {
         return start;
     }
-    let tail_w = grapheme_cells(tail_text, mode, eaw_wide)
-        .fold(0u16, |acc, (_, w)| acc.saturating_add(u16::from(w)));
+    let tail_w = literal_width(tail_text, mode, eaw_wide);
     let tail = if tail_w == 0 || tail_w > clip.width {
         None
     } else {
@@ -486,11 +493,43 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
     pen: &Pen,
     tail: Option<LiteralTail<'_>>,
 ) -> Position {
-    if clip.is_empty() {
-        return start;
+    let available = usize::from(clip.right().saturating_sub(start.x));
+    if (s.len() <= available || wrap == WrapMode::Truncate)
+        && clip.contains(start)
+        && is_printable(s.as_bytes())
+    {
+        let len = s.len().min(available);
+        let mut cell = Cell::new("", 1).with_style(pen.style);
+        cell.set_link(pen.link.clone());
+        let mut x = start.x;
+        for i in 0..len {
+            cell.content = s[i..i + 1].into();
+            target.set_cell(Position::new(x, start.y), &cell);
+            x += 1;
+        }
+        if s.len() > len
+            && let Some(tail) = &tail
+        {
+            stamp_literal_tail(target, tail, clip, start.y, mode, eaw_wide);
+        }
+        return Position::new(x, start.y);
     }
-    // `y` only ever advances, so a start below the clip can never paint.
-    if start.y >= clip.bottom() {
+    paint_literal_clusters(target, start, clip, s, wrap, mode, eaw_wide, pen, tail)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_literal_clusters<S: SurfaceMut + ?Sized>(
+    target: &mut S,
+    start: Position,
+    clip: Rect,
+    s: &str,
+    wrap: WrapMode,
+    mode: WidthMode,
+    eaw_wide: bool,
+    pen: &Pen,
+    tail: Option<LiteralTail<'_>>,
+) -> Position {
+    if clip.is_empty() || start.y >= clip.bottom() {
         return start;
     }
     let mut x = start.x;
@@ -664,7 +703,9 @@ mod tests {
 
     #[test]
     fn literal_shortcuts_preserve_general_positions_and_cells() {
-        let style = Style::new().fg(Color::Green);
+        let pen = Pen::new()
+            .with_style(Style::new().fg(Color::Green))
+            .with_link(crate::style::test_link("https://example.test/paint", ""));
         let mut initial = Buffer::new(8, 3);
         initial.set((2, 1), &Cell::new("界", 2));
         for mode in [WidthMode::Wc, WidthMode::Grapheme] {
@@ -690,6 +731,8 @@ mod tests {
                                 "A\u{301}",
                                 "👩\u{200d}💻",
                                 "AB",
+                                "ABCDEF",
+                                "ABCDEFGH",
                             ] {
                                 let mut fast = initial.clone();
                                 let mut general = initial.clone();
@@ -701,9 +744,9 @@ mod tests {
                                     wrap,
                                     mode,
                                     eaw,
-                                    &Pen::from(style),
+                                    &pen,
                                 );
-                                let general_end = paint_literal_inner(
+                                let general_end = paint_literal_clusters(
                                     &mut general,
                                     start.into(),
                                     clip,
@@ -711,7 +754,7 @@ mod tests {
                                     wrap,
                                     mode,
                                     eaw,
-                                    &Pen::from(style),
+                                    &pen,
                                     None,
                                 );
                                 assert_eq!(fast_end, general_end, "{text:?}, {start:?}, {mode:?}");
@@ -727,6 +770,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn printable_ascii_truncates_to_the_clip_and_stamps_the_tail() {
+        let mut buffer = TextBuffer::new(8, 1);
+        let body = Pen::new().with_style(Style::new().fg(Color::Green));
+        let tail = Pen::new().with_style(Style::new().fg(Color::Red));
+        let end = buffer.set_str_rect_truncate(
+            Rect::new(2, 0, 4, 1),
+            "abcdefghijklmnopqrstuvwxyz",
+            body.style,
+            "..",
+            tail.style,
+        );
+        assert_eq!(end, Position::new(6, 0));
+        for (x, cell) in [
+            (1, Cell::BLANK),
+            (2, Cell::new("a", 1).with_style(body.style)),
+            (3, Cell::new("b", 1).with_style(body.style)),
+            (4, Cell::new(".", 1).with_style(tail.style)),
+            (5, Cell::new(".", 1).with_style(tail.style)),
+            (6, Cell::BLANK),
+        ] {
+            assert_eq!(buffer.cell((x, 0).into()), Some(&cell));
         }
     }
 

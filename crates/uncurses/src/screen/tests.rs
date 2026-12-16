@@ -286,6 +286,7 @@ fn str_width_follows_mode_and_eaw_and_counts_escapes_literally() {
     use crate::text::Painter;
     let mut screen = Screen::for_test(Vec::new(), (20, 1));
     // Plain CJK: two columns regardless of mode.
+    assert_eq!(screen.str_width("abc"), 3);
     assert_eq!(screen.str_width("中"), 2);
     // The literal default does not interpret SGR: the escape bytes count as
     // their visible width.
