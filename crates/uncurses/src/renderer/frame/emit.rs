@@ -329,7 +329,14 @@ impl Renderer {
         }
 
         out.extend_from_slice(content);
-        let new_x = self.cur.pos().x.saturating_add(cell_width);
+        self.advance_after_write(cell_width, surface_width);
+        Ok(())
+    }
+
+    /// Advance the tracked cursor past `columns` just written, parking at
+    /// the right-margin phantom when the write reaches the last column.
+    pub(crate) fn advance_after_write(&mut self, columns: u16, surface_width: u16) {
+        let new_x = self.cur.pos().x.saturating_add(columns);
         if new_x >= surface_width {
             // Park at the right-margin phantom; clamp tracked column so it
             // doesn't drift past `surface_width` over successive writes.
@@ -338,6 +345,5 @@ impl Renderer {
         } else {
             self.cur.x = Some(new_x);
         }
-        Ok(())
     }
 }
