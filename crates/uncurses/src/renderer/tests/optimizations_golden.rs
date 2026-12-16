@@ -592,3 +592,56 @@ fn preset_vt100_sparse_glyphs() {
         b"\r\x1b[8CA\x1b[7CB\x1b[7CC\x1b[7CD\r",
     );
 }
+
+// --- Plain cell runs ---------------------------------------------------------
+
+/// Plain runs beside every case that splits them: a pen change, a link,
+/// a wide cell, an equal run priced against ECH and REP, the right
+/// margin, and the fullscreen lower-right corner.
+fn scenario_mixed_plain_runs(r: &mut Renderer) -> Vec<u8> {
+    r.set_fullscreen(true);
+    let link = crate::style::test_link("https://x", "");
+    let bold = Style::new().bold();
+    let red = Style::new().fg(Color::Red);
+    let mut buf = RenderBuffer::new(12, 3);
+    set_text(&mut buf, 0, "abcdefxxxxxx");
+    for (x, ch) in [(2, "c"), (3, "d")] {
+        buf.set_cell((x, 0), &Cell::new(ch, 1).with_style(bold));
+    }
+    set_text(&mut buf, 1, "a b  cd      ");
+    buf.set_cell((1, 1), &Cell::new("\u{4e16}", 2));
+    for x in 4..6 {
+        let mut cell = Cell::new("l", 1).with_style(red);
+        cell.set_link(Some(link.clone()));
+        buf.set_cell((x, 1), &cell);
+    }
+    buf.set_cell((11, 1), &Cell::new("z", 1));
+    set_text(&mut buf, 2, "hello   world!");
+    let mut out = render_to_vec(r, &mut buf);
+
+    set_text(&mut buf, 0, "ABcd");
+    set_text(&mut buf, 2, "help        !");
+    buf.set_cell((11, 2), &Cell::new("?", 1));
+    out.extend(render_to_vec(r, &mut buf));
+    out
+}
+
+#[test]
+fn plain_runs_without_ech_or_rep() {
+    assert_both(
+        Optimizations::none(),
+        scenario_mixed_plain_runs,
+        b"ab\x1b[1mcd\x1b[mefxxxxxx\r\na\xe4\xb8\x96 \x1b[31m\x1b]8;;https://x\x1b\\ll\x1b[m\x1b]8;;\x1b\\d\x1b[4Cz\r\nhello   wor\x1b[?7ll\x1b[?7h\r\x1b[2AABcd\n\n\x08p       \x1b[?7l?\x1b[?7h",
+        b"ab\x1b[1mcd\x1b[mefxxxxxx\r\na\xe4\xb8\x96 \x1b[31m\x1b]8;;https://x\x1b\\ll\x1b[m\x1b]8;;\x1b\\d\x1b[4Cz\r\nhello   wor\x1b[?7ll\x1b[?7h\r\x1b[2AABcd\n\n\x1b[Dp       \x1b[?7l?\x1b[?7h",
+    );
+}
+
+#[test]
+fn plain_runs_with_ech_and_rep() {
+    assert_both(
+        Optimizations::none().with_ech(true).with_rep(true).with_bce(true),
+        scenario_mixed_plain_runs,
+        b"ab\x1b[1mcd\x1b[mefx\x1b[4bx\r\na\xe4\xb8\x96 \x1b[31m\x1b]8;;https://x\x1b\\ll\x1b[m\x1b]8;;\x1b\\d\x1b[4Cz\r\nhello   wor\x1b[?7ll\x1b[?7h\r\x1b[2AABcd\n\n\x08p \x1b[6b\x1b[?7l?\x1b[?7h",
+        b"ab\x1b[1mcd\x1b[mefx\x1b[4bx\r\na\xe4\xb8\x96 \x1b[31m\x1b]8;;https://x\x1b\\ll\x1b[m\x1b]8;;\x1b\\d\x1b[4Cz\r\nhello   wor\x1b[?7ll\x1b[?7h\r\x1b[2AABcd\n\n\x1b[Dp \x1b[6b\x1b[?7l?\x1b[?7h",
+    );
+}

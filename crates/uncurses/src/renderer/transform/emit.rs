@@ -21,6 +21,13 @@ fn same_cell(left: &Cell, right: &Cell) -> bool {
     left == right
 }
 
+/// Whether the cell at `x` and the next one can share one write: both are
+/// one column wide.
+#[inline]
+fn starts_plain_run(line: &[Cell], x: usize, last: usize) -> bool {
+    x < last && line[x].width() == 1 && line[x + 1].width() == 1
+}
+
 /// The first column at or before `at` that owns the cell it holds.
 ///
 /// A diff finds its boundaries by comparing columns, so one can land inside
@@ -137,6 +144,10 @@ impl Renderer {
                     x += 1;
                     continue;
                 }
+                if starts_plain_run(line, x, last) {
+                    x = self.emit_plain_run(out, line, x, last, false)?;
+                    continue;
+                }
                 self.emit_cell(out, cell, surface_width, surface_height)?;
                 x += cell.width().max(1) as usize;
             }
@@ -162,10 +173,16 @@ impl Renderer {
                 return Ok(false);
             }
 
-            // Singleton: the cell differs from its successor.
-            if !same_cell(&line[x], &line[next_idx]) {
-                self.emit_cell(out, &line[x], surface_width, surface_height)?;
-                x = next_idx;
+            // Singleton: the cell differs from its successor. The widths
+            // and the successor are already loaded for `same_cell`.
+            let next = &line[next_idx];
+            if !same_cell(&line[x], next) {
+                if stride == 1 && next.width() == 1 {
+                    x = self.emit_plain_run(out, line, x, last, true)?;
+                } else {
+                    self.emit_cell(out, &line[x], surface_width, surface_height)?;
+                    x = next_idx;
+                }
                 continue;
             }
 
@@ -277,6 +294,83 @@ impl Renderer {
 
         Ok(false)
     }
+
+    /// Emit adjacent narrow singleton cells in one cursor update. Apply pen
+    /// changes before each glyph to preserve output order.
+    ///
+    /// The caller checks that the next cell is one column wide. Each cell's
+    /// pen is applied before its glyph bytes, so style and link changes keep
+    /// their per-cell order. The run stays off the right-margin phantom,
+    /// ends at or before the last column, and stops short of the fullscreen
+    /// lower-right corner.
+    /// With `split_equal_runs`, the batch also stops before a cell equal to
+    /// its successor, because that cell starts the equal run that
+    /// [`Renderer::emit_range`] prices against ECH and REP. The bytes and
+    /// the tracked cursor match a per-cell emission exactly.
+    #[inline(never)]
+    fn emit_plain_run(
+        &mut self,
+        out: &mut Vec<u8>,
+        line: &[Cell],
+        x: usize,
+        last: usize,
+        split_equal_runs: bool,
+    ) -> io::Result<usize> {
+        let surface_width = self.last_width;
+        let surface_height = self.last_height;
+        let first = &line[x];
+        let pos = self.cur.pos();
+        let mut room = surface_width.saturating_sub(pos.x);
+        if self.fullscreen && pos.y.saturating_add(1) == surface_height {
+            room = room.saturating_sub(1);
+        }
+        if self.cur.at_phantom || room < 2 {
+            self.emit_cell(out, first, surface_width, surface_height)?;
+            return Ok(x + 1);
+        }
+
+        self.update_pen(out, Some(first));
+        out.extend_from_slice(first.draw_bytes());
+        let end = (x + usize::from(room)).min(last + 1);
+        let mut next = x + 1;
+        while next < end {
+            let cell = &line[next];
+            if cell.width() != 1
+                || (split_equal_runs && next < last && same_cell(cell, &line[next + 1]))
+            {
+                break;
+            }
+            if cell.same_style(first) {
+                out.extend_from_slice(cell.draw_bytes());
+                next += 1;
+                continue;
+            }
+
+            self.update_pen_after_mismatch(out, Some(cell));
+            out.extend_from_slice(cell.draw_bytes());
+            next += 1;
+
+            let mut previous = cell;
+            while next < end {
+                let cell = &line[next];
+                if cell.width() != 1
+                    || (split_equal_runs && next < last && same_cell(cell, &line[next + 1]))
+                {
+                    break;
+                }
+                if !cell.same_style(previous) {
+                    self.update_pen_after_mismatch(out, Some(cell));
+                    previous = cell;
+                }
+                out.extend_from_slice(cell.draw_bytes());
+                next += 1;
+            }
+            break;
+        }
+        self.advance_after_write((next - x) as u16, surface_width);
+        Ok(next)
+    }
+
     /// Emit one cell to the output, substituting a literal space for
     /// blank cells with no glyph content so the cursor still advances.
     pub(super) fn emit_cell(
