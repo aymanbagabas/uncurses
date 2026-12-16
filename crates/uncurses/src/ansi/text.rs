@@ -90,8 +90,19 @@ pub struct Token<'a> {
 ///
 /// Non-UTF-8 bytes contribute no width.
 pub fn string_width(bytes: &[u8], mode: WidthMode, eaw_wide: bool) -> usize {
-    if bytes.len() >= 32 && printable_prefix(bytes) == bytes.len() {
-        return bytes.len();
+    if bytes.len() >= 32 {
+        let printable = printable_prefix(bytes);
+        if printable == bytes.len() {
+            return bytes.len();
+        }
+        if printable > 0 {
+            // The final ASCII byte can join a combining mark in the suffix.
+            let prefix = printable - 1;
+            return prefix
+                + tokenize(&bytes[prefix..], mode, eaw_wide)
+                    .map(|t| usize::from(t.width))
+                    .sum::<usize>();
+        }
     }
     tokenize(bytes, mode, eaw_wide)
         .map(|t| usize::from(t.width))
@@ -629,6 +640,21 @@ mod tests {
             string_width("中文".as_bytes(), WidthMode::Grapheme, false),
             4
         );
+    }
+
+    #[test]
+    fn string_width_reuses_ascii_prefix_without_splitting_graphemes() {
+        for mode in [WidthMode::Wc, WidthMode::Grapheme] {
+            let prefix = "a".repeat(64);
+            assert_eq!(
+                string_width(format!("{prefix}e\u{301}中").as_bytes(), mode, false),
+                prefix.len() + 3
+            );
+            assert_eq!(
+                string_width(format!("{prefix}\x1b[31mtext").as_bytes(), mode, false),
+                prefix.len() + 4
+            );
+        }
     }
 
     #[test]

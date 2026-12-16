@@ -55,6 +55,24 @@ fn width_mixed_250k(b: &mut Bencher) {
 }
 
 #[bench]
+fn width_long_ascii_prefix_unicode_tail(b: &mut Bencher) {
+    let s = format!("{}中tail", "x".repeat(32_000));
+    b.iter(|| black_box(string_width(black_box(s.as_bytes()), WidthMode::Wc, false)));
+}
+
+#[bench]
+fn width_long_ascii_prefix_unicode_tail_full_scan(b: &mut Bencher) {
+    let s = format!("{}中tail", "x".repeat(32_000));
+    b.iter(|| {
+        black_box(
+            tokenize(black_box(s.as_bytes()), WidthMode::Wc, false)
+                .map(|t| usize::from(t.width))
+                .sum::<usize>(),
+        )
+    });
+}
+
+#[bench]
 fn width_grapheme_mixed_250k(b: &mut Bencher) {
     let s = mixed(BIG);
     b.iter(|| {
