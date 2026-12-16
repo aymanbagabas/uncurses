@@ -278,6 +278,8 @@ where
     pub(super) string_idle_timeout: Option<Duration>,
     pub(super) string_deadline: Option<Instant>,
     #[cfg(feature = "async")]
+    pub(super) input_generation: u64,
+    #[cfg(feature = "async")]
     pub(super) deadline_wakers: Vec<std::sync::Weak<super::stream::DeadlineWake>>,
     pub(super) queue: EventQueue,
     pub(super) pending_error: Option<io::Error>,
@@ -664,6 +666,14 @@ where
     /// before decoding ready input. A wait with no input ready resolves the
     /// decode deadline it was tightened to. Fills [`Self::queue`].
     pub(super) fn fill(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.fill_with_input_ready_at(timeout, None)
+    }
+
+    pub(super) fn fill_with_input_ready_at(
+        &mut self,
+        timeout: Option<Duration>,
+        input_ready_at: Option<Instant>,
+    ) -> io::Result<()> {
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
         // Idle transfers end before new input can join their payload.
@@ -686,35 +696,37 @@ where
         self.poller.poll(&mut ready, effective)?;
         let prefix_expired = ready[READY_INPUT]
             && self.parser.escape_before_sequence()
-            && self.esc_deadline.is_some_and(|d| d <= Instant::now());
+            && self
+                .esc_deadline
+                .is_some_and(|deadline| deadline <= input_ready_at.unwrap_or_else(Instant::now));
 
         #[cfg(unix)]
         if ready[READY_WINCH] {
             self.handle_winch()?;
         }
 
-        if ready[READY_INPUT]
-            && (self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string())
-        {
-            self.expire_elapsed();
-        }
-        if prefix_expired {
-            self.expire_partial();
-        }
-        if ready[READY_INPUT]
-            && let Err(error) = self.drain_input()
-        {
-            // A failed read supplies no continuation bytes.
-            self.expire_elapsed();
-            if self.parser.separated_sequence_pending() {
+        if ready[READY_INPUT] {
+            #[cfg(feature = "async")]
+            {
+                self.input_generation = self.input_generation.wrapping_add(1);
+            }
+            if self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string() {
+                self.expire_elapsed();
+            } else if prefix_expired {
                 self.expire_partial();
             }
-            self.expire_paste();
-            self.expire_clipboard();
-            self.expire_string();
-            self.pending_error = Some(error);
-        }
-        if !ready[READY_INPUT] {
+            if let Err(error) = self.drain_input() {
+                // A failed read supplies no continuation bytes.
+                self.expire_elapsed();
+                if self.parser.separated_sequence_pending() {
+                    self.expire_partial();
+                }
+                self.expire_paste();
+                self.expire_clipboard();
+                self.expire_string();
+                self.pending_error = Some(error);
+            }
+        } else {
             // The wait was tightened to a decode deadline that has elapsed.
             self.expire_elapsed();
         }

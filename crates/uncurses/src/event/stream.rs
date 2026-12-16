@@ -47,20 +47,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::task::{Context, Poll, Waker as TaskWaker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Event;
 use super::poll::Poller;
-use super::source::{EventSource, Input, READY_SLOTS, Waker};
+use super::source::{EventSource, Input, READY_INPUT, READY_SLOTS, Waker};
 
 /// A private wake handle watched only by this stream's helper.
 pub(super) struct DeadlineWake {
     waker: Waker,
     task_waker: Mutex<Option<TaskWaker>>,
     error: Mutex<Option<io::Error>>,
+    input_ready_at: Mutex<Option<(u64, Instant)>>,
 }
 
 impl DeadlineWake {
+    fn take_input_ready_at(&self, generation: u64) -> Option<Instant> {
+        // A shared reader may have drained the input since the wake.
+        self.input_ready_at
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(observed_generation, _)| *observed_generation == generation)
+            .map(|(_, at)| at)
+    }
+
     pub(super) fn notify(&self) {
         if let Err(error) = self.waker.wake() {
             self.fail(error);
@@ -157,6 +168,7 @@ where
             waker: Waker::new().expect("create event waiter notification"),
             task_waker: Mutex::new(None),
             error: Mutex::new(None),
+            input_ready_at: Mutex::new(None),
         });
         let poller = {
             let mut src = source.lock().unwrap();
@@ -259,8 +271,10 @@ impl<I: Input> futures_core::Stream for EventStream<I> {
                 // waiter wakes on it and the next poll (with `dispatched`
                 // cleared) drains and re-arms with the new deadline.
                 if !this.dispatched.load(Ordering::SeqCst) {
-                    match src.poll(Some(Duration::ZERO)) {
-                        Ok(_) => {
+                    let input_ready_at =
+                        this.notification.take_input_ready_at(src.input_generation);
+                    match src.fill_with_input_ready_at(Some(Duration::ZERO), input_ready_at) {
+                        Ok(()) => {
                             if let Some(ev) = src.try_read() {
                                 return Poll::Ready(Some(Ok(ev)));
                             }
@@ -308,7 +322,10 @@ fn waiter_loop<I: Input>(
             // further input would never wake the task and a lone Esc would
             // hang. On a poisoned lock, skip the wait and let the task surface
             // the poison on its next poll.
-            if let Ok(timeout) = source.lock().map(|src| src.effective_timeout(None)) {
+            if let Ok((timeout, generation)) = source
+                .lock()
+                .map(|src| (src.effective_timeout(None), src.input_generation))
+            {
                 #[cfg(test)]
                 if let Some(started) = &wait.started {
                     let _ = started.try_send(timeout);
@@ -322,13 +339,18 @@ fn waiter_loop<I: Input>(
                 // hands back to the task, which drains and decodes under its
                 // own `try_lock`; stray wakes are harmless.
                 match poller.poll(&mut ready, timeout) {
-                    Ok(_) if ready[READY_SLOTS] => {
-                        if let Err(error) = notification.waker.clear() {
+                    Ok(_) => {
+                        if ready[READY_INPUT] {
+                            let at = Instant::now();
+                            *notification.input_ready_at.lock().unwrap() = Some((generation, at));
+                        }
+                        if ready[READY_SLOTS]
+                            && let Err(error) = notification.waker.clear()
+                        {
                             notification.fail(error);
                         }
                     }
                     Err(error) => notification.fail(error),
-                    Ok(_) => {}
                 }
             }
         }
@@ -346,7 +368,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use futures_core::Stream;
 
@@ -884,6 +906,83 @@ mod tests {
         write_bytes(&tx, b"\x1b");
         let esc = next_blocking(&mut stream).unwrap().unwrap();
         assert!(matches!(esc, Event::KeyPress(k) if k.code == KeyCode::Escape));
+    }
+
+    #[test]
+    fn escape_prefix_uses_readiness_before_a_delayed_task_poll() {
+        use crate::event::{Key, KeyModifiers};
+
+        const CHILD: &str = "UNCURSES_ASYNC_ESCAPE_READY_CHILD";
+        const NAME: &str =
+            "event::stream::tests::escape_prefix_uses_readiness_before_a_delayed_task_poll";
+        // Isolate the input wake from SIGWINCH raised by other tests.
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("re-exec readiness test");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "isolated readiness test failed or did not run:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let alt_up = Event::KeyPress(Key::new(KeyCode::Up, KeyModifiers::ALT));
+        for shared_read in [false, true] {
+            let (rx, tx) = make_pipe();
+            let mut source = EventSource::new(rx)
+                .unwrap()
+                .with_esc_timeout(Duration::from_secs(1));
+            write_bytes(&tx, b"\x1b\x1b[");
+            assert!(!source.poll(Some(Duration::ZERO)).unwrap());
+            let shared = Arc::new(Mutex::new(source));
+            let mut stream = EventStream::from_shared(Arc::clone(&shared));
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            stream.wait_started = Some(started_tx);
+            let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+            let waker = Waker::from(Arc::new(Notify(wake_tx)));
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut stream).poll_next(&mut cx).is_pending());
+            assert!(
+                started_rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .is_some()
+            );
+
+            write_bytes(&tx, b"A");
+            wake_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            let deadline = shared.lock().unwrap().esc_deadline.unwrap();
+            assert!(Instant::now() < deadline, "input must wake before expiry");
+
+            if shared_read {
+                let mut source = shared.lock().unwrap();
+                assert!(source.poll(Some(Duration::ZERO)).unwrap());
+                assert_eq!(source.try_read(), Some(alt_up.clone()));
+                write_bytes(&tx, b"\x1b\x1b[");
+                assert!(!source.poll(Some(Duration::ZERO)).unwrap());
+                source.esc_deadline = Some(Instant::now());
+                write_bytes(&tx, b"A");
+                drop(source);
+                for code in [KeyCode::Escape, KeyCode::Up] {
+                    let expected = Event::KeyPress(Key::new(code, KeyModifiers::empty()));
+                    assert!(matches!(
+                        Pin::new(&mut stream).poll_next(&mut cx),
+                        Poll::Ready(Some(Ok(event))) if event == expected
+                    ));
+                }
+            } else {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                match Pin::new(&mut stream).poll_next(&mut cx) {
+                    Poll::Ready(Some(Ok(event))) => assert_eq!(event, alt_up),
+                    result => panic!("expected Alt+Up, got {result:?}"),
+                }
+            }
+        }
     }
 
     #[test]
