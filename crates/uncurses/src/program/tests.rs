@@ -122,13 +122,26 @@ fn decoder_flags_delegate_without_changing_terminal_modes() {
 }
 
 #[test]
-fn synchronized_output_setting_delegates_to_screen() {
-    let buf = RefCell::new(Vec::new());
-    let mut program = Program::for_test(&buf, (20, 1));
+fn synchronized_output_setting_survives_capability_adoption() {
+    use crate::ansi::mode::{Mode, ModeSetting};
 
-    for enabled in [true, false] {
+    let mut caps = Capabilities::default();
+    caps.record(&Event::ModeReport {
+        mode: Mode::SYNCHRONIZED_OUTPUT,
+        setting: ModeSetting::Reset,
+    });
+
+    for enabled in [false, true] {
+        let buf = RefCell::new(Vec::new());
+        let mut program = Program::for_test(&buf, (20, 1));
+        program.options.prefer_synchronized_output = !enabled;
         program.set_synchronized_output(enabled);
         assert_eq!(program.screen().synchronized_output(), enabled);
+        program.apply_defaults(&caps).unwrap();
+        assert_eq!(program.screen().synchronized_output(), enabled);
+        assert_eq!(program.options.prefer_synchronized_output, !enabled);
+        program.screen_mut().flush().unwrap();
+        assert!(buf.borrow().is_empty());
     }
 }
 
