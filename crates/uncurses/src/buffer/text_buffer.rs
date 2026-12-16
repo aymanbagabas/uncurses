@@ -184,6 +184,9 @@ mod tests {
             tb.str_width(&"A".repeat(usize::from(u16::MAX) + 1)),
             u16::MAX
         );
+        let mut mixed = "A".repeat(usize::from(u16::MAX) + 2);
+        mixed.push('界');
+        assert_eq!(tb.str_width(&mixed), u16::MAX);
     }
 
     #[test]
