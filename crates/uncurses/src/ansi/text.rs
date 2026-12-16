@@ -51,6 +51,8 @@
 pub use crate::text::WidthMode;
 use crate::unicode::graphemes;
 
+use super::ascii::printable_prefix;
+
 /// The category of a token produced by [`tokenize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -88,6 +90,20 @@ pub struct Token<'a> {
 ///
 /// Non-UTF-8 bytes contribute no width.
 pub fn string_width(bytes: &[u8], mode: WidthMode, eaw_wide: bool) -> usize {
+    if bytes.len() >= 32 {
+        let printable = printable_prefix(bytes);
+        if printable == bytes.len() {
+            return bytes.len();
+        }
+        if printable > 0 {
+            // The final ASCII byte can join a combining mark in the suffix.
+            let prefix = printable - 1;
+            return prefix
+                + tokenize(&bytes[prefix..], mode, eaw_wide)
+                    .map(|t| usize::from(t.width))
+                    .sum::<usize>();
+        }
+    }
     tokenize(bytes, mode, eaw_wide)
         .map(|t| usize::from(t.width))
         .sum()
@@ -521,6 +537,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bulk_width_matches_token_widths() {
+        for n in [31, 32, 33, 63, 64, 65] {
+            let ascii = "a".repeat(n);
+            for input in [
+                ascii.clone().into_bytes(),
+                format!("界{ascii}").into_bytes(),
+                format!("e\u{301}{ascii}\u{301}界").into_bytes(),
+                format!("界{ascii}\r\n\u{009b}0mZ").into_bytes(),
+                format!("\x1b]0;{ascii}\x07Z").into_bytes(),
+                format!("\x1b]0;{ascii}").into_bytes(),
+                [b"\xff\x9b0m", ascii.as_bytes(), b"\xc2"].concat(),
+            ] {
+                for mode in [WidthMode::Wc, WidthMode::Grapheme] {
+                    let expected: usize = tokenize(&input, mode, true)
+                        .map(|token| usize::from(token.width))
+                        .sum();
+                    assert_eq!(string_width(&input, mode, true), expected, "{input:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn token_fields_preserve_bytes_widths_and_control_codes() {
         let input = b"A\x1b[31m\t\x85\xc2\x85\xff\xe4\xb8\xad";
         let expected = [
@@ -601,6 +640,21 @@ mod tests {
             string_width("中文".as_bytes(), WidthMode::Grapheme, false),
             4
         );
+    }
+
+    #[test]
+    fn string_width_reuses_ascii_prefix_without_splitting_graphemes() {
+        for mode in [WidthMode::Wc, WidthMode::Grapheme] {
+            let prefix = "a".repeat(64);
+            assert_eq!(
+                string_width(format!("{prefix}e\u{301}中").as_bytes(), mode, false),
+                prefix.len() + 3
+            );
+            assert_eq!(
+                string_width(format!("{prefix}\x1b[31mtext").as_bytes(), mode, false),
+                prefix.len() + 4
+            );
+        }
     }
 
     #[test]
