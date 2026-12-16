@@ -25,7 +25,7 @@
 //! ```
 
 use super::{Pen, WidthMode, WidthPolicy, WrapMode, grapheme_cells};
-use crate::ansi::ascii::is_printable;
+use crate::ansi::ascii::printable_prefix;
 use crate::buffer::SurfaceMut;
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, overruns};
@@ -391,10 +391,17 @@ pub trait TextSurface: SurfaceMut {
 }
 
 pub(crate) fn literal_width(s: &str, mode: WidthMode, eaw_wide: bool) -> u16 {
-    if is_printable(s.as_bytes()) {
+    let printable = printable_prefix(s.as_bytes());
+    if printable == s.len() {
         return s.len().min(usize::from(u16::MAX)) as u16;
     }
-    grapheme_cells(s, mode, eaw_wide).fold(0u16, |acc, (_, w)| acc.saturating_add(u16::from(w)))
+    // Each printable ASCII byte is a one-cell cluster, except that the last
+    // one can join the marks that follow it.
+    let ascii = printable.saturating_sub(1);
+    grapheme_cells(&s[ascii..], mode, eaw_wide)
+        .fold(ascii.min(usize::from(u16::MAX)) as u16, |acc, (_, w)| {
+            acc.saturating_add(u16::from(w))
+        })
 }
 
 /// A literal truncation tail: indicator text, its starting style, and its
@@ -496,7 +503,7 @@ fn paint_literal_inner<S: SurfaceMut + ?Sized>(
     let available = usize::from(clip.right().saturating_sub(start.x));
     if (s.len() <= available || wrap == WrapMode::Truncate)
         && clip.contains(start)
-        && is_printable(s.as_bytes())
+        && printable_prefix(s.as_bytes()) == s.len()
     {
         let len = s.len().min(available);
         let mut cell = Cell::new("", 1).with_style(pen.style);

@@ -54,3 +54,8 @@ fn width_ascii(b: &mut Bencher) {
 fn width_mixed(b: &mut Bencher) {
     width(b, &MIXED.repeat(100));
 }
+
+#[bench]
+fn width_ascii_then_mixed(b: &mut Bencher) {
+    width(b, &format!("{}{MIXED}", ASCII.repeat(100)));
+}
