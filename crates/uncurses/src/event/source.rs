@@ -660,9 +660,9 @@ where
     /// One read-decode cycle: resolve overdue lone Escape or transfer deadlines,
     /// wait up to `timeout` for readiness, then service it. Winch surfaces a
     /// [`Event::Resize`]; a [`Waker`] surfaces `Err(Interrupted)` if no event
-    /// or input error is available; ready input is drained and decoded; a wait
-    /// that returns with no input ready resolves the decode deadline it was
-    /// tightened to. Fills [`Self::queue`].
+    /// or input error is available. Resolve an expired outer Escape prefix
+    /// before decoding ready input. A wait with no input ready resolves the
+    /// decode deadline it was tightened to. Fills [`Self::queue`].
     pub(super) fn fill(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
@@ -684,6 +684,9 @@ where
         let effective = self.effective_timeout(timeout);
         let mut ready = [false; READY_SLOTS];
         self.poller.poll(&mut ready, effective)?;
+        let prefix_expired = ready[READY_INPUT]
+            && self.parser.escape_before_sequence()
+            && self.esc_deadline.is_some_and(|d| d <= Instant::now());
 
         #[cfg(unix)]
         if ready[READY_WINCH] {
@@ -694,6 +697,9 @@ where
             && (self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string())
         {
             self.expire_elapsed();
+        }
+        if prefix_expired {
+            self.expire_partial();
         }
         if ready[READY_INPUT]
             && let Err(error) = self.drain_input()
