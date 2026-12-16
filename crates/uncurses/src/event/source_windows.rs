@@ -165,7 +165,7 @@ where
             string_idle_timeout: Some(DEFAULT_STRING_IDLE_TIMEOUT),
             string_deadline: None,
             #[cfg(feature = "async")]
-            input_generation: 0,
+            input_generation: None,
             #[cfg(feature = "async")]
             deadline_wakers: Vec::new(),
             queue: EventQueue::with_capacity(16),

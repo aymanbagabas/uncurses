@@ -42,6 +42,8 @@
 use std::io;
 use std::io::Read;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -277,8 +279,9 @@ where
     pub(super) clipboard_deadline: Option<Instant>,
     pub(super) string_idle_timeout: Option<Duration>,
     pub(super) string_deadline: Option<Instant>,
+    /// Allocated by the first async waiter. Odd while the source drains input.
     #[cfg(feature = "async")]
-    pub(super) input_generation: u64,
+    pub(super) input_generation: Option<Arc<AtomicUsize>>,
     #[cfg(feature = "async")]
     pub(super) deadline_wakers: Vec<std::sync::Weak<super::stream::DeadlineWake>>,
     pub(super) queue: EventQueue,
@@ -570,6 +573,13 @@ where
         });
     }
 
+    #[cfg(feature = "async")]
+    fn advance_input_generation(&self) {
+        if let Some(generation) = &self.input_generation {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Return a cloneable [`Waker`] bound to this source.
     ///
     /// Use the returned handle from another thread to interrupt a blocking
@@ -706,16 +716,17 @@ where
         }
 
         if ready[READY_INPUT] {
-            #[cfg(feature = "async")]
-            {
-                self.input_generation = self.input_generation.wrapping_add(1);
-            }
             if self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string() {
                 self.expire_elapsed();
             } else if prefix_expired {
                 self.expire_partial();
             }
-            if let Err(error) = self.drain_input() {
+            #[cfg(feature = "async")]
+            self.advance_input_generation();
+            let result = self.drain_input();
+            #[cfg(feature = "async")]
+            self.advance_input_generation();
+            if let Err(error) = result {
                 // A failed read supplies no continuation bytes.
                 self.expire_elapsed();
                 if self.parser.separated_sequence_pending() {
