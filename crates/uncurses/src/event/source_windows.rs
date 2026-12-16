@@ -281,7 +281,9 @@ fn serialize_key_event(
     let unicode_char = unsafe { kev.uChar.UnicodeChar };
     let kd_idx: usize = if key_down { 1 } else { 0 };
 
-    if vt_input {
+    // The console does not translate native records already queued when VT input starts.
+    let native_press = key_down && kev.wVirtualKeyCode != 0 && unicode_char == 0;
+    if vt_input && !native_press {
         if (0xD800..=0xDBFF).contains(&unicode_char) {
             pending_high_surrogate[kd_idx] = Some(unicode_char);
         } else if (0xDC00..=0xDFFF).contains(&unicode_char) {
@@ -568,6 +570,27 @@ mod tests {
         serialize_key_event(&low, true, &mut pending, &mut buf);
         assert_eq!(buf, [0xF0, 0x9F, 0x98, 0x80]);
         assert_eq!(pending[1], None);
+    }
+
+    #[test]
+    fn key_event_vt_input_preserves_queued_native_edits() {
+        let records = [
+            key_record(true, 0x58, 0x2d, b'x' as u16, 0, 1),
+            key_record(true, 0x24, 0x47, 0, 0x100, 1),
+            key_record(true, 0x2e, 0x53, 0, 0x100, 1),
+            key_record(true, 0, 0, 0xD83D, 0, 1),
+            key_record(true, 0, 0, 0xDE00, 0, 1),
+        ];
+        let mut bytes = Vec::new();
+        let mut pending = [None, None];
+        for record in &records {
+            serialize_key_event(record, true, &mut pending, &mut bytes);
+        }
+
+        assert_eq!(
+            bytes,
+            b"x\x1b[36;71;0;1;256;1_\x1b[46;83;0;1;256;1_\xf0\x9f\x98\x80"
+        );
     }
 
     #[test]

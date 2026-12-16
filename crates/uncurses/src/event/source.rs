@@ -358,9 +358,11 @@ where
     /// On Windows, set `enabled` to match the console's
     /// `ENABLE_VIRTUAL_TERMINAL_INPUT` bit. With `false`, native console keys
     /// go through the win32-input decoder. With `true`, character records
-    /// supply VT input. [`EventSource::new`] reads the initial value from the
-    /// console mode, and [`has_vt_input`](crate::terminal::has_vt_input)
-    /// reads it from a saved [`State`](crate::terminal::State).
+    /// supply VT input, and native key presses without a character still
+    /// go through the win32-input decoder. [`EventSource::new`] reads the
+    /// initial value from the console mode, and
+    /// [`has_vt_input`](crate::terminal::has_vt_input) reads it from a saved
+    /// [`State`](crate::terminal::State).
     ///
     /// Update this setting after a successful console mode change and before
     /// the next read. This method changes only serialization, not console modes
