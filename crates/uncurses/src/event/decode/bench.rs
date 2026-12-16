@@ -101,6 +101,16 @@ fn dcs_xtgettcap(b: &mut Bencher) {
 }
 
 #[bench]
+fn dcs_xtgettcap_c1_batch_64(b: &mut Bencher) {
+    bench_parse(b, &b"\x901+r544E=787465726D\x9c".repeat(64));
+}
+
+#[bench]
+fn dcs_xtgettcap_c1_batch_256(b: &mut Bencher) {
+    bench_parse(b, &b"\x901+r544E=787465726D\x9c".repeat(256));
+}
+
+#[bench]
 fn mixed_stream(b: &mut Bencher) {
     // What an application actually reads in a busy moment: text with
     // styling and a mouse report threaded through it.

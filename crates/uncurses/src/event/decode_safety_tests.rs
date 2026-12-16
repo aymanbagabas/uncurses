@@ -265,6 +265,29 @@ fn parse_one_chunks<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Vec<Event
     normalize(events)
 }
 
+#[test]
+fn paste_scan_preserves_literal_escapes_across_input_splits() {
+    let payload = [
+        &[b'a'; 128][..],
+        b"\x1b[A\xff\xc2\x9c\xd1\x9b201~",
+        b"after",
+    ]
+    .concat();
+    let wire = [b"\x1b[200~".as_slice(), &payload, b"\x1b[201~"].concat();
+    let expected = [
+        Event::PasteStart,
+        Event::PasteChunk(payload),
+        Event::PasteEnd { complete: true },
+    ];
+    for split in 0..=wire.len() {
+        assert_eq!(
+            parse_one_chunks([&wire[..split], &wire[split..]]),
+            expected,
+            "split {split}"
+        );
+    }
+}
+
 fn assert_key_decoding(data: &[u8], expected: &[Event]) {
     for split in 0..=data.len() {
         for events in [

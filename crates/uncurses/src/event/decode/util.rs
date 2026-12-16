@@ -178,15 +178,36 @@ pub(super) enum StringEnd {
 
 /// Return the safe payload prefix and the boundary that follows it.
 pub(super) fn scan_string(data: &[u8], allow_bel: bool) -> (usize, StringEnd) {
-    let control = if allow_bel {
-        memchr::memchr2(0x1b, 0x07, data)
-    } else {
-        memchr::memchr(0x1b, data)
-    };
-    let end = control.unwrap_or(data.len());
-    // Standalone C1 ST stops UTF-8 validation. After the first invalid byte,
-    // use the scalar scan so malformed input cannot repeat the control search.
-    let mut i = std::str::from_utf8(&data[..end]).map_or_else(|err| err.valid_up_to(), |_| end);
+    let mut i = 0;
+    while i < data.len() {
+        // Bound the lookahead because a standalone C1 ST can end the string
+        // before any ASCII control. UTF-8 validation finds it as an error.
+        let remaining = &data[i..];
+        let window = &remaining[..remaining.len().min(256)];
+        let control = if allow_bel {
+            memchr::memchr2(0x1b, 0x07, window)
+        } else {
+            memchr::memchr(0x1b, window)
+        };
+        let end = control.unwrap_or(window.len());
+        match std::str::from_utf8(&window[..end]) {
+            Ok(_) => {
+                i += end;
+                if control.is_some() {
+                    break;
+                }
+            }
+            Err(err) => {
+                i += err.valid_up_to();
+                // Retry a character split by the window, not by the input
+                // or an ASCII control. Handle other errors one byte at a time.
+                if err.error_len().is_some() || control.is_some() || window.len() == remaining.len()
+                {
+                    break;
+                }
+            }
+        }
+    }
     while i < data.len() {
         let b = data[i];
         if b == 0x9c || (allow_bel && b == 0x07) {
@@ -443,6 +464,21 @@ mod string_scan_tests {
                     scan_string(&data, allow_bel),
                     scan_string_scalar(&data, allow_bel),
                     "data={data:?}, allow_bel={allow_bel}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scan_resumes_at_utf8_characters_that_cross_a_window() {
+        for offset in 253..=256 {
+            let mut data = vec![b'a'; offset];
+            data.extend_from_slice(b"\xf0\x9c\x80\x80\x9c\x1b\\");
+            for len in offset..=data.len() {
+                assert_eq!(
+                    scan_string(&data[..len], false),
+                    scan_string_scalar(&data[..len], false),
+                    "UTF-8 starts at {offset}, input ends at {len}"
                 );
             }
         }
