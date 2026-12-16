@@ -130,6 +130,55 @@ fn plain_text(b: &mut Bencher) {
     bench_parse(b, b"the quick brown fox jumps over the lazy dog");
 }
 
+#[bench]
+fn input_typed_ascii_4k(b: &mut Bencher) {
+    // A burst of printable ASCII that arrives in one read: fast typing,
+    // replayed input, or a paste without bracketed paste mode.
+    let input: Vec<u8> = b"The quick brown fox jumps over the lazy dog 0123456789! "
+        .iter()
+        .copied()
+        .cycle()
+        .take(4096)
+        .collect();
+    bench_parse(b, &input);
+}
+
+#[bench]
+fn input_typed_words_with_keys(b: &mut Bencher) {
+    // Short words split by Enter, Backspace, and arrow keys.
+    bench_parse(b, &b"hello\rworld\x7fd\x1b[Dfoo\x1b[Cbar baz\r".repeat(64));
+}
+
+#[bench]
+fn input_dense_controls(b: &mut Bencher) {
+    // Guard: C0 controls and 8-bit C1 controls with no printable text.
+    let input: Vec<u8> = (0x01..=0x1a)
+        .filter(|&b| b != 0x1b)
+        .chain([0x1c, 0x1f, 0x7f, 0x81, 0x85, 0x8d])
+        .cycle()
+        .take(1024)
+        .collect();
+    bench_parse(b, &input);
+}
+
+#[bench]
+fn input_escape_heavy(b: &mut Bencher) {
+    // Guard: many key and mouse sequences with a single character between.
+    bench_parse(
+        b,
+        &b"\x1b[A\x1b[1;5Cx\x1bOP\x1b[<0;10;5M\x1b[3~y\x1ba".repeat(64),
+    );
+}
+
+#[bench]
+fn input_mixed_utf8(b: &mut Bencher) {
+    // Guard: UTF-8 text with short ASCII runs.
+    bench_parse(
+        b,
+        &"héllo wörld 日本語 🎉 ascii, ok ".repeat(64).into_bytes(),
+    );
+}
+
 fn bench_string_scan(b: &mut Bencher, data: &[u8], allow_bel: bool) {
     b.iter(|| black_box(scan_string(black_box(data), allow_bel)));
 }

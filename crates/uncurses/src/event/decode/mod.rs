@@ -278,6 +278,13 @@ impl Decoder {
             let (consumed, event) = self.parse_stream_chunk(data, stream);
             return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
+        if self.escape_prefixes == 0 && (0x20..0x7f).contains(&data[0]) {
+            // Printable ASCII is one key per byte under every flag, so it
+            // skips the general dispatch.
+            self.separated_sequence = false;
+            let key = Event::KeyPress(printable_key(data[0]));
+            return (1, Some(EventRun::new(key, 1)));
+        }
 
         let mut result = self.try_parse(data);
         if matches!(result, ParseResult::IncompletePrefixed) {
@@ -682,6 +689,16 @@ impl Decoder {
         };
         ParseResult::Event(Event::KeyPress(key.normalized()), 1)
     }
+}
+
+/// The key `try_parse` decodes for a printable ASCII byte (`0x20..=0x7e`).
+fn printable_key(byte: u8) -> Key {
+    let code = if byte == b' ' {
+        KeyCode::Space
+    } else {
+        KeyCode::Char(byte as char)
+    };
+    Key::new(code, KeyModifiers::empty()).normalized()
 }
 
 #[cfg(test)]
