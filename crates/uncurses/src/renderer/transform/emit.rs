@@ -22,11 +22,10 @@ fn same_cell(left: &Cell, right: &Cell) -> bool {
 }
 
 /// Whether the cell at `x` and the next one can share one write: both are
-/// one column wide and carry the same pen. The cheap test that keeps a lone
-/// singleton on the per-cell path.
+/// one column wide.
 #[inline]
 fn starts_plain_run(line: &[Cell], x: usize, last: usize) -> bool {
-    x < last && line[x].width() == 1 && line[x + 1].width() == 1 && line[x + 1].same_style(&line[x])
+    x < last && line[x].width() == 1 && line[x + 1].width() == 1
 }
 
 /// The first column at or before `at` that owns the cell it holds.
@@ -175,11 +174,10 @@ impl Renderer {
             }
 
             // Singleton: the cell differs from its successor. The widths
-            // and the successor are already loaded for `same_cell`, so
-            // the batch test adds nothing for a cell that cannot batch.
+            // and the successor are already loaded for `same_cell`.
             let next = &line[next_idx];
             if !same_cell(&line[x], next) {
-                if stride == 1 && next.width() == 1 && next.same_style(&line[x]) {
+                if stride == 1 && next.width() == 1 {
                     x = self.emit_plain_run(out, line, x, last, true)?;
                 } else {
                     self.emit_cell(out, &line[x], surface_width, surface_height)?;
@@ -297,15 +295,14 @@ impl Renderer {
         Ok(false)
     }
 
-    /// Emit the singleton at `x` and the singletons after it that it can
-    /// share one write with. Returns the column after the last cell emitted.
+    /// Emit adjacent narrow singleton cells in one cursor update. Apply pen
+    /// changes before each glyph to preserve output order.
     ///
-    /// The caller first checks that the next cell is one column wide with
-    /// the same pen, so a cell that cannot batch takes the per-cell path.
-    /// A batched cell is one column wide, shares the first cell's pen, and
-    /// is a write [`Renderer::put_glyph_bytes`] makes with no special case:
-    /// the batch starts off the right-margin phantom, ends at or before the
-    /// last column, and stops short of the fullscreen lower-right corner.
+    /// The caller checks that the next cell is one column wide. Each cell's
+    /// pen is applied before its glyph bytes, so style and link changes keep
+    /// their per-cell order. The run stays off the right-margin phantom,
+    /// ends at or before the last column, and stops short of the fullscreen
+    /// lower-right corner.
     /// With `split_equal_runs`, the batch also stops before a cell equal to
     /// its successor, because that cell starts the equal run that
     /// [`Renderer::emit_range`] prices against ECH and REP. The bytes and
@@ -335,16 +332,20 @@ impl Renderer {
         self.update_pen(out, Some(first));
         out.extend_from_slice(first.draw_bytes());
         let end = (x + usize::from(room)).min(last + 1);
+        let mut previous = first;
         let mut next = x + 1;
         while next < end {
             let cell = &line[next];
             if cell.width() != 1
-                || !cell.same_style(first)
                 || (split_equal_runs && next < last && same_cell(cell, &line[next + 1]))
             {
                 break;
             }
+            if !cell.same_style(previous) {
+                self.update_pen_after_mismatch(out, Some(cell));
+            }
             out.extend_from_slice(cell.draw_bytes());
+            previous = cell;
             next += 1;
         }
         self.advance_after_write((next - x) as u16, surface_width);

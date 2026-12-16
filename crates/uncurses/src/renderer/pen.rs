@@ -16,6 +16,10 @@ impl Renderer {
             return;
         }
 
+        self.update_pen_after_mismatch(out, cell);
+    }
+
+    pub(crate) fn update_pen_after_mismatch(&mut self, out: &mut Vec<u8>, cell: Option<&Cell>) {
         let target_style = cell.map_or_else(Style::default, Cell::style);
         let target_link = cell.and_then(Cell::link);
         let to = self.color_profile.convert_style(&target_style);
@@ -34,7 +38,7 @@ impl Renderer {
 
     /// Reset visual state and close any active hyperlink.
     pub(crate) fn reset_pen(&mut self, out: &mut Vec<u8>) {
-        self.update_pen(out, None)
+        self.update_pen(out, None);
     }
 }
 
