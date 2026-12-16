@@ -278,12 +278,15 @@ impl Decoder {
             let (consumed, event) = self.parse_stream_chunk(data, stream);
             return (consumed, event.map(|event| EventRun::new(event, 1)));
         }
-        if self.escape_prefixes == 0 && (0x20..0x7f).contains(&data[0]) {
-            // Printable ASCII is one key per byte under every flag, so it
-            // skips the general dispatch.
-            self.separated_sequence = false;
-            let key = Event::KeyPress(printable_key(data[0]));
-            return (1, Some(EventRun::new(key, 1)));
+        match data[0] {
+            b @ 0x20..=0x7e if self.escape_prefixes == 0 => {
+                // Printable ASCII is one key per byte under every flag, so
+                // it skips the general dispatch.
+                self.separated_sequence = false;
+                let key = Event::KeyPress(printable_key(b));
+                return (1, Some(EventRun::new(key, 1)));
+            }
+            _ => {}
         }
 
         let mut result = self.try_parse(data);
