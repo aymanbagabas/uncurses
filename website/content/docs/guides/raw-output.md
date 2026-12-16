@@ -93,9 +93,10 @@ followed by one `Glyph::CONTINUATION`.
 ## Rendering to the terminal
 
 `render` appends to a buffer you own, so one write delivers the frame. The
-first render erases the screen. A render ends with the default pen, so output
-written afterward is unstyled; call `set_keep_pen(true)` when only the canvas
-writes to the terminal.
+first render erases the screen. A render leaves the terminal with the pen
+that drew its last change, and the next render goes on from there. Before
+anything else writes to the terminal, call `reset_pen`, which writes the
+default pen only when the terminal does not have it already.
 
 A canvas owns the screen by default. To draw below a shell prompt or in part
 of the window, call `set_owns_screen(false)`: the canvas then draws only what
@@ -113,7 +114,8 @@ Tell the canvas what the terminal can do:
 
 To show a caret after rendering, call `place_cursor`, which moves from where
 rendering left the cursor with the shortest sequence. If something else writes
-to the terminal, call `forget_cursor`, or `invalidate` to repaint everything.
+to the terminal, call `forget_pen` and `forget_cursor`, or `invalidate` to
+repaint everything.
 
 Pens and glyphs stay valid for the life of the canvas. A long session that
 makes many links, underline colors, or clusters can call `compact` to free the

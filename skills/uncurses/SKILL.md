@@ -30,7 +30,9 @@ An installed copy of this skill can be separate from the uncurses checkout.
 - `uncurses::raw::Canvas` is a separate, faster renderer over planes of
   `Glyph` and `Pen` values. It renders into a `Vec<u8>` and touches no mode.
   It owns the screen unless `set_owns_screen(false)`; in raw mode, drop
-  `Optimizations::ONLCR` from `set_optimizations` for shorter moves.
+  `Optimizations::ONLCR` from `set_optimizations` for shorter moves. The pen
+  and cursor carry over between renders: call `reset_pen` before anything
+  else writes to the terminal, and `forget_pen` and `forget_cursor` after.
 - `program.init()` enters raw mode and applies default session settings.
   Select queries on `uncurses::probe::Probe::new(program.env())`.
   `probe.query_capabilities(program.screen_mut(), true)?` writes requests and

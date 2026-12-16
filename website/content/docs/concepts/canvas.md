@@ -38,7 +38,12 @@ fn main() {
 
     let mut out = Vec::new();
     canvas.render(&mut out);
-    assert!(out.ends_with(b"\x1b[32mhello\x1b[m"));
+    assert!(out.ends_with(b"\x1b[32mhello"));
+
+    // Hand the terminal back with the default pen.
+    out.clear();
+    canvas.reset_pen(&mut out);
+    assert_eq!(out, b"\x1b[m");
 }
 ```
 
@@ -50,10 +55,25 @@ columns with what is shown, and for each change writes the cheapest cursor
 move, the pen change, and the glyphs, in one pass. Painting the same frame
 again writes nothing.
 
+The canvas also knows the terminal: where its cursor is, including a cursor
+waiting to wrap at the end of a row, and which pen it draws with. Every byte a
+render writes goes through an operation of that model, each priced by the
+bytes it takes, and the pen and cursor carry over from one render to the next,
+so a frame that changes one styled cell writes just that cell.
+
 Before that pass, the canvas looks for rows that moved together, as when a log
-gains a line, and moves them with a scroll region instead of repainting them.
+gains a line, and moves them with line inserts and deletes or a scroll region
+instead of repainting them.
 Blank stretches are erased rather than written, and rows that went blank at
 the bottom are cleared with one erase.
+
+## Handing the terminal back
+
+Since the terminal keeps the pen the last render used, write
+`reset_pen` before anything else writes to the terminal, such as when your
+program exits or prints below the canvas. If something else did write to the
+terminal, call `forget_pen` and `forget_cursor`, so the next render sets both
+again rather than trusting what it last wrote.
 
 ## Where it fits
 
