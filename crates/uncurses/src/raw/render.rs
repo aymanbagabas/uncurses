@@ -320,9 +320,15 @@ impl Pass<'_> {
                 if x >= hi {
                     return x;
                 }
-                let end = first_unchanged(self.next, &self.term.shown, row + x, row + hi) - row;
+                let mut end = first_unchanged(self.next, &self.term.shown, row + x, row + hi) - row;
                 if end == x {
                     break;
+                }
+                // A continuation goes with the glyph before it, so changed
+                // wide glyphs whose continuations did not change are one run.
+                while end < hi && self.next.glyphs[row + end].is_continuation() {
+                    end =
+                        first_unchanged(self.next, &self.term.shown, row + end + 1, row + hi) - row;
                 }
                 x = self.draw_changed(row, x, end, hi, y, tail);
             }
@@ -338,9 +344,9 @@ impl Pass<'_> {
         }
     }
 
-    /// Draw the changed columns `x..end`, every one of which differs, and
-    /// return the column after the last one drawn, which an erase may carry
-    /// past `end` up to `hi`.
+    /// Draw the changed columns `x..end`, every one of which differs but
+    /// for continuations of changed glyphs, and return the column after the
+    /// last one drawn, which an erase may carry past `end` up to `hi`.
     fn draw_changed(
         &mut self,
         row: usize,
@@ -401,6 +407,11 @@ impl Pass<'_> {
                     }
                 }
             }
+            if glyph.cluster_index().is_some() {
+                // A cluster joins no run.
+                x = self.draw_one(row, x, y);
+                continue;
+            }
             // A stretch stops where erasing the rest of the row may start.
             let stop = match tail {
                 Some((from, _)) if x < from => end.min(from),
@@ -447,9 +458,52 @@ impl Pass<'_> {
                 x += n;
                 continue;
             }
+            if let Some(n) = self.scalar_run(i, row + end) {
+                let ink = self.ink(glyph, pen);
+                let next = self.next;
+                self.term.print_scalars(
+                    &mut self.o,
+                    x,
+                    y,
+                    &next.glyphs[i..i + n],
+                    &next.pens[i..i + n],
+                    ink,
+                );
+                x += n;
+                continue;
+            }
             x = self.draw_one(row, x, y);
         }
         x
+    }
+
+    /// How many cells from `i`, short of `end`, hold two or more scalar
+    /// glyphs other than blanks, with their continuations, in the pen of the
+    /// first: a run one move and one pen change draw.
+    #[inline]
+    fn scalar_run(&self, i: usize, end: usize) -> Option<usize> {
+        let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
+        let pen = pens[i];
+        let (mut n, mut count) = (0, 0);
+        while i + n < end {
+            let glyph = glyphs[i + n];
+            let width = usize::from(glyph.width());
+            if width == 0
+                || glyph == Glyph::SPACE
+                || glyph == Glyph::UNKNOWN
+                || glyph.cluster_index().is_some()
+                || pens[i + n] != pen
+                || i + n + width > end
+                || !glyphs[i + n + 1..i + n + width]
+                    .iter()
+                    .all(|g| g.is_continuation())
+            {
+                break;
+            }
+            n += width;
+            count += 1;
+        }
+        (count >= 2).then_some(n)
     }
 
     /// The pen to draw a cell with: the terminal's when it draws the cell,

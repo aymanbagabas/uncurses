@@ -358,6 +358,24 @@ impl Term {
         self.advance(x + glyphs.len(), y);
     }
 
+    /// Write the scalar glyphs `glyphs`, with their continuations, from
+    /// column `x` of row `y` with `ink`, which draws every one of them.
+    pub fn print_scalars(
+        &mut self,
+        o: &mut Out<'_>,
+        x: usize,
+        y: u16,
+        glyphs: &[Glyph],
+        pens: &[Pen],
+        ink: Ink,
+    ) {
+        self.move_to(o, x as u16, y, true);
+        self.use_ink(o, ink);
+        o.bytes.emit(Scalars(glyphs));
+        self.copy_shown(x, y, glyphs, pens);
+        self.advance(x + glyphs.len(), y);
+    }
+
     /// Write one glyph, the first of `glyphs`, at column `x` of row `y` with
     /// `ink`; the rest of `glyphs` are its continuations. Returns the column
     /// after it.
@@ -682,6 +700,24 @@ unsafe impl Emit for Scalar {
     fn emit(&self, w: &mut Writer<'_>) {
         let (word, len) = self.0.utf8();
         w.word(u64::from(word), len);
+    }
+}
+
+/// Scalar glyphs and their continuations, which write nothing.
+pub(crate) struct Scalars<'a>(pub &'a [Glyph]);
+
+// SAFETY: at most four bytes per glyph.
+unsafe impl Emit for Scalars<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        self.0.len() * 4
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        for &glyph in self.0 {
+            let (word, len) = glyph.utf8();
+            w.word(u64::from(word), len);
+        }
     }
 }
 
