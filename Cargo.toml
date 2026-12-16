@@ -23,6 +23,7 @@ icu_properties = { version = "2", default-features = false, features = ["compile
 # `Debug`, so anything older fails to compile.
 libc = "0.2.176"
 futures-core = "0.3"
+memchr = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

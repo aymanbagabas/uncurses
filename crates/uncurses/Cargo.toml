@@ -36,6 +36,7 @@ compact_str.workspace = true
 rustc-hash.workspace = true
 sha2.workspace = true
 futures-core = { workspace = true, optional = true }
+memchr.workspace = true
 unicode-segmentation = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
 icu_segmenter = { workspace = true, optional = true }

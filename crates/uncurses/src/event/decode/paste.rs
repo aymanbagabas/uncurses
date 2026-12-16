@@ -45,8 +45,10 @@ impl Decoder {
         let mut scan = 0;
         while scan < data.len() {
             if data[scan] != 0x1B {
-                scan += 1;
-                continue;
+                let Some(offset) = memchr::memchr(0x1B, &data[scan..]) else {
+                    break;
+                };
+                scan += offset;
             }
             match self.try_parse(&data[scan..]) {
                 ParseResult::Event(Event::PasteEnd { complete: true }, consumed) => {
