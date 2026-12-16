@@ -31,7 +31,7 @@
 use crate::buffer::{Bounded, Buffer, Surface, SurfaceMut};
 use crate::cell::Cell;
 use crate::layout::{Position, Rect};
-use crate::text::{TextSurface, WidthMode, WidthPolicy};
+use crate::text::{TextSurface, WidthMode, WidthPolicy, literal_width};
 
 /// A [`Buffer`] paired with a text-width policy.
 ///
@@ -152,6 +152,10 @@ impl TextSurface for TextBuffer {
     fn eaw_wide(&self) -> bool {
         self.eaw_wide
     }
+
+    fn str_width(&self, s: &str) -> u16 {
+        literal_width(s, self.width_mode(), self.eaw_wide())
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +170,19 @@ mod tests {
         let end = tb.set_str((0, 0), "hi", Style::new());
         assert_eq!(end, Position::new(2, 0));
         assert_eq!(tb.display().to_string(), "hi");
+    }
+
+    #[test]
+    fn literal_width_preserves_controls_and_saturates() {
+        let tb = TextBuffer::new(1, 1).with_width_mode(WidthMode::Grapheme);
+        assert_eq!(tb.str_width(""), 0);
+        assert_eq!(tb.str_width("Printable ASCII"), 15);
+        let prefix = "A".repeat(32);
+        assert_eq!(tb.str_width(&format!("{prefix}\r\n\x7fB界")), 35);
+        assert_eq!(
+            tb.str_width(&"A".repeat(usize::from(u16::MAX) + 1)),
+            u16::MAX
+        );
     }
 
     #[test]

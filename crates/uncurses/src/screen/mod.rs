@@ -95,7 +95,7 @@ use crate::buffer::{Bounded, Surface, SurfaceMut};
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, Size};
 use crate::renderer::{RenderBuffer, Renderer};
-use crate::text::{TextSurface, WidthMode};
+use crate::text::{TextSurface, WidthMode, literal_width};
 
 /// A cell-diff renderer over a writer. See the [module documentation](self).
 ///
@@ -1092,5 +1092,9 @@ impl<W: Write> TextSurface for Screen<W> {
 
     fn eaw_wide(&self) -> bool {
         self.eaw_wide
+    }
+
+    fn str_width(&self, s: &str) -> u16 {
+        literal_width(s, self.width_mode(), self.eaw_wide())
     }
 }
