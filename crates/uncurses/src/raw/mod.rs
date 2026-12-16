@@ -36,3 +36,6 @@ mod render;
 pub use canvas::Canvas;
 pub use glyph::{Glyph, GlyphText};
 pub use pen::Pen;
+
+#[cfg(test)]
+mod tests;
