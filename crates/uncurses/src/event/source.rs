@@ -314,6 +314,10 @@ where
     // --- Windows-only state ---
     #[cfg(windows)]
     pub(super) vt_input: bool,
+    /// Console records queued before VT input was enabled. These records keep
+    /// their native key meaning when the source serializes them.
+    #[cfg(windows)]
+    pub(super) native_records_remaining: u32,
     /// Shared readiness poller watching `[input_handle, wake_event]` (in
     /// that index order). Held behind `Arc` so an [`super::EventStream`]
     /// reader thread can wait on it lock-free while the source's decode
@@ -358,15 +362,17 @@ where
     /// On Windows, set `enabled` to match the console's
     /// `ENABLE_VIRTUAL_TERMINAL_INPUT` bit. With `false`, native console keys
     /// go through the win32-input decoder. With `true`, character records
-    /// supply VT input, and native key presses without a character still
-    /// go through the win32-input decoder. [`EventSource::new`] reads the
-    /// initial value from the console mode, and
-    /// [`has_vt_input`](crate::terminal::has_vt_input) reads it from a saved
+    /// supply VT input, while key records that were queued before the mode
+    /// change keep their native meaning. [`EventSource::new`] reads the
+    /// initial value from the console mode. On a change to `true`, the source
+    /// counts records already queued. [`has_vt_input`](crate::terminal::has_vt_input)
+    /// reads the setting from a saved
     /// [`State`](crate::terminal::State).
     ///
     /// Update this setting after a successful console mode change and before
     /// the next read. This method changes only serialization, not console modes
-    /// or decoder flags. A change discards incomplete UTF-16 pairs.
+    /// or decoder flags. A change discards incomplete UTF-16 pairs. If Windows
+    /// cannot count queued records, the next poll or read returns that error.
     ///
     /// Unix input is always VT bytes, so this method has no effect on Unix.
     /// Portable code can call it on every platform.
@@ -375,6 +381,18 @@ where
         {
             if self.vt_input != enabled {
                 self.pending_high_surrogate = [None, None];
+                self.native_records_remaining = 0;
+                if enabled {
+                    match self.queued_console_records() {
+                        Ok(Some(count)) => self.native_records_remaining = count,
+                        Ok(None) => {}
+                        Err(error) => {
+                            if self.pending_error.is_none() {
+                                self.pending_error = Some(error);
+                            }
+                        }
+                    }
+                }
             }
             self.vt_input = enabled;
         }

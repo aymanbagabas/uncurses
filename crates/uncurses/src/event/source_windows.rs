@@ -155,6 +155,7 @@ where
         Ok(Self {
             input,
             vt_input,
+            native_records_remaining: 0,
             parser: Decoder::new(DecoderFlags::empty()),
             pending: super::pending::Pending::with_capacity(DEFAULT_BUFFER_CAPACITY),
             esc_timeout: DEFAULT_ESC_TIMEOUT,
@@ -219,6 +220,18 @@ where
         self.input.as_handle().as_raw_handle() as HANDLE
     }
 
+    pub(super) fn queued_console_records(&self) -> io::Result<Option<u32>> {
+        let mut mode = 0;
+        if unsafe { GetConsoleMode(self.input_handle(), &mut mode) } == 0 {
+            return Ok(None);
+        }
+        let mut available = 0;
+        if unsafe { GetNumberOfConsoleInputEvents(self.input_handle(), &mut available) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(available))
+    }
+
     fn read_records(&mut self, available: u32, ready_at: Instant) -> io::Result<u32> {
         let to_read = (available as usize).min(READ_BATCH);
         let mut records: [INPUT_RECORD; READ_BATCH] = unsafe { std::mem::zeroed() };
@@ -246,10 +259,20 @@ where
     }
 
     fn serialize_record(&mut self, record: &INPUT_RECORD, buf: &mut Vec<u8>) {
+        let native_backlog = self.vt_input && self.native_records_remaining > 0;
+        if native_backlog {
+            self.native_records_remaining -= 1;
+        }
         match record.EventType as u32 {
             KEY_EVENT => {
                 let kev = unsafe { record.Event.KeyEvent };
-                serialize_key_event(&kev, self.vt_input, &mut self.pending_high_surrogate, buf);
+                serialize_key_event_with_backlog(
+                    &kev,
+                    self.vt_input,
+                    native_backlog,
+                    &mut self.pending_high_surrogate,
+                    buf,
+                );
             }
             MOUSE_EVENT => {
                 let mev = unsafe { record.Event.MouseEvent };
@@ -271,38 +294,20 @@ where
     }
 }
 
-/// Whether a character-free key press belongs to VT input rather than a
-/// queued native key. The console reports modifier presses on their own, and
-/// synthesizes characters outside the input code page as Alt plus numpad
-/// digits, with the character on a later release.
-fn is_vt_passthrough_key(virtual_key: u16, control_state: u32) -> bool {
-    const VK_SHIFT: u16 = 0x10;
-    const VK_MENU: u16 = 0x12;
-    const VK_CAPITAL: u16 = 0x14;
-    const VK_LWIN: u16 = 0x5b;
-    const VK_RWIN: u16 = 0x5c;
-    const VK_NUMPAD0: u16 = 0x60;
-    const VK_NUMPAD9: u16 = 0x69;
-    const VK_NUMLOCK: u16 = 0x90;
-    const VK_SCROLL: u16 = 0x91;
-    const VK_LSHIFT: u16 = 0xa0;
-    const VK_RMENU: u16 = 0xa5;
-    let alt = control_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
-    matches!(
-        virtual_key,
-        VK_SHIFT..=VK_MENU
-            | VK_CAPITAL
-            | VK_LWIN
-            | VK_RWIN
-            | VK_NUMLOCK
-            | VK_SCROLL
-            | VK_LSHIFT..=VK_RMENU
-    ) || (alt && (VK_NUMPAD0..=VK_NUMPAD9).contains(&virtual_key))
-}
-
+#[cfg(test)]
 fn serialize_key_event(
     kev: &windows_sys::Win32::System::Console::KEY_EVENT_RECORD,
     vt_input: bool,
+    pending_high_surrogate: &mut [Option<u16>; 2],
+    buf: &mut Vec<u8>,
+) {
+    serialize_key_event_with_backlog(kev, vt_input, false, pending_high_surrogate, buf);
+}
+
+fn serialize_key_event_with_backlog(
+    kev: &windows_sys::Win32::System::Console::KEY_EVENT_RECORD,
+    vt_input: bool,
+    native_backlog: bool,
     pending_high_surrogate: &mut [Option<u16>; 2],
     buf: &mut Vec<u8>,
 ) {
@@ -310,11 +315,8 @@ fn serialize_key_event(
     let unicode_char = unsafe { kev.uChar.UnicodeChar };
     let kd_idx: usize = if key_down { 1 } else { 0 };
 
-    // The console does not translate native records already queued when VT input starts.
-    let native_press = key_down
-        && kev.wVirtualKeyCode != 0
-        && unicode_char == 0
-        && !is_vt_passthrough_key(kev.wVirtualKeyCode, kev.dwControlKeyState);
+    // Console records already queued before VT mode keep their native fields.
+    let native_press = native_backlog && key_down && kev.wVirtualKeyCode != 0 && unicode_char == 0;
     if vt_input && !native_press {
         if (0xD800..=0xDBFF).contains(&unicode_char) {
             pending_high_surrogate[kd_idx] = Some(unicode_char);
@@ -606,23 +608,33 @@ mod tests {
 
     #[test]
     fn key_event_vt_input_preserves_queued_native_edits() {
-        let records = [
+        let keys = [
             key_record(true, 0x58, 0x2d, b'x' as u16, 0, 1),
             key_record(true, 0x24, 0x47, 0, 0x100, 1),
             key_record(true, 0x2e, 0x53, 0, 0x100, 1),
             key_record(true, 0, 0, 0xD83D, 0, 1),
             key_record(true, 0, 0, 0xDE00, 0, 1),
         ];
+        let records = keys.map(|key| {
+            let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+            record.EventType = KEY_EVENT as u16;
+            record.Event.KeyEvent = key;
+            record
+        });
+        let (reader, _writer) = io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.vt_input = true;
+        source.native_records_remaining = 3;
         let mut bytes = Vec::new();
-        let mut pending = [None, None];
         for record in &records {
-            serialize_key_event(record, true, &mut pending, &mut bytes);
+            source.serialize_record(record, &mut bytes);
         }
 
         assert_eq!(
             bytes,
             b"x\x1b[36;71;0;1;256;1_\x1b[46;83;0;1;256;1_\xf0\x9f\x98\x80"
         );
+        assert_eq!(source.native_records_remaining, 0);
     }
 
     #[test]

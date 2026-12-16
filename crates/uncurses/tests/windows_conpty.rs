@@ -364,7 +364,13 @@ fn run_child(code_page: u32) {
     );
     let mut program = Program::open().unwrap();
     assert_eq!(input_mode(input) & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
+    write_records(
+        input,
+        &[native_key_record(0x24, 0x47), native_key_record(0x2e, 0x53)],
+    );
     program.init().unwrap();
+    check_key(&mut program, KeyCode::Home);
+    check_key(&mut program, KeyCode::Delete);
 
     for &marker in INPUT_MARKERS {
         assert_eq!(unsafe { GetConsoleCP() }, code_page);
@@ -706,6 +712,37 @@ fn write_records(input: TtyInput, records: &[INPUT_RECORD]) {
         io::Error::last_os_error()
     );
     assert_eq!(written as usize, records.len());
+}
+
+fn native_key_record(virtual_key: u16, scan_code: u16) -> INPUT_RECORD {
+    let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+    record.EventType = KEY_EVENT as u16;
+    record.Event.KeyEvent.bKeyDown = 1;
+    record.Event.KeyEvent.wRepeatCount = 1;
+    record.Event.KeyEvent.wVirtualKeyCode = virtual_key;
+    record.Event.KeyEvent.wVirtualScanCode = scan_code;
+    record
+}
+
+fn check_key(program: &mut Program<TtyInput, TtyOutput>, expected: KeyCode) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        assert!(
+            program
+                .poll_event(Some(deadline.saturating_duration_since(Instant::now())))
+                .unwrap(),
+            "missing key {expected:?}"
+        );
+        match program.read_event().unwrap() {
+            Event::Resize(_) => continue,
+            Event::KeyPress(key) => {
+                assert_eq!(key.code, expected);
+                assert_eq!(key.modifiers, KeyModifiers::empty());
+            }
+            event => panic!("expected key {expected:?}, got {event:?}"),
+        }
+        break;
+    }
 }
 
 fn run_wake_child(check: impl FnOnce(TtyInput, &mut EventSource<TtyInput>)) {
