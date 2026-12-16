@@ -372,28 +372,33 @@ impl Pass<'_> {
                 while n > 0 && x + n < w && self.term.shown.glyphs[i + n].is_continuation() {
                     n -= 1;
                 }
-                // Erasing leaves the cursor in place, so what follows needs
-                // a move past the blanks. It pays against drawing what
-                // changed among them, not all of them.
-                let follow = if x + n < hi {
-                    self.term
-                        .caps
-                        .moves
-                        .horizontal(x as u16, (x + n) as u16, self.term.width)
-                        .0
-                } else {
-                    0
-                };
-                let erase = Ech::new(n as u16).map_or(usize::MAX, Ech::encoded_len) + follow;
-                let mut draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
-                if self.term.caps.has(Optimizations::REP) && n >= MIN_REPEAT && x + n < w {
-                    // A blank and a repeat of it, as printing writes them.
-                    draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
-                }
-                if erase < draw && self.term.known(i..i + n) {
-                    self.term.erase_chars(&mut self.o, x, y, n, pen);
-                    x += n;
-                    continue;
+                // Drawing takes at most a byte a blank, so only blanks
+                // that outnumber the bytes of their erase are worth pricing.
+                let ech = Ech::new(n as u16).map_or(usize::MAX, Ech::encoded_len);
+                if n > ech {
+                    // Erasing leaves the cursor in place, so what follows
+                    // needs a move past the blanks. It pays against drawing
+                    // what changed among them, not all of them.
+                    let follow = if x + n < hi {
+                        self.term
+                            .caps
+                            .moves
+                            .horizontal(x as u16, (x + n) as u16, self.term.width)
+                            .0
+                    } else {
+                        0
+                    };
+                    let erase = ech + follow;
+                    let mut draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+                    if self.term.caps.has(Optimizations::REP) && n >= MIN_REPEAT && x + n < w {
+                        // A blank and a repeat of it, as printing writes them.
+                        draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
+                    }
+                    if erase < draw && self.term.known(i..i + n) {
+                        self.term.erase_chars(&mut self.o, x, y, n, pen);
+                        x += n;
+                        continue;
+                    }
                 }
             }
             if let Some(n) = self.styled_stretch(i, row + end) {
