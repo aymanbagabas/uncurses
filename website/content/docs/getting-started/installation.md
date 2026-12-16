@@ -14,8 +14,8 @@ the version you install.
 | Crate | API reference |
 | --- | --- |
 | [uncurses](https://crates.io/crates/uncurses) | [v0.0.12](https://docs.rs/uncurses/0.0.12) |
-| [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.11](https://docs.rs/uncurses-ratatui/0.0.11) |
-| [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.11](https://docs.rs/uncurses-glyph/0.0.11) |
+| [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.12](https://docs.rs/uncurses-ratatui/0.0.12) |
+| [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.12](https://docs.rs/uncurses-glyph/0.0.12) |
 
 Add the core crate:
 
@@ -24,22 +24,22 @@ Add the core crate:
 uncurses = "0.0.12"
 ```
 
-For `uncurses-ratatui` 0.0.11, use `uncurses` 0.0.11 with
+For `uncurses-ratatui` 0.0.12, use `uncurses` 0.0.12 with
 [Ratatui](https://docs.rs/ratatui):
 
 ```toml
 [dependencies]
-uncurses = "0.0.11"
-uncurses-ratatui = "0.0.11"
+uncurses = "0.0.12"
+uncurses-ratatui = "0.0.12"
 ratatui = "0.30"
 ```
 
-For `uncurses-glyph` 0.0.11, use `uncurses` 0.0.11:
+For `uncurses-glyph` 0.0.12, use `uncurses` 0.0.12:
 
 ```toml
 [dependencies]
-uncurses = "0.0.11"
-uncurses-glyph = "0.0.11"
+uncurses = "0.0.12"
+uncurses-glyph = "0.0.12"
 ```
 
 The rest of this website follows the current repository source.
