@@ -31,12 +31,12 @@
 //! ## Coexistence caveats
 //!
 //! Sharing one source between a live stream and synchronous readers is
-//! supported but best-effort. The helper waits **lock-free** on its own poller
-//! (it locks the source only briefly to read the decode deadline, then releases
-//! it), so a synchronous reader, [`Screen::render`], or teardown can take the
-//! source lock while the stream is parked. Events go to whichever consumer
-//! drains first and are not broadcast. Read errors surface once as
-//! `Some(Err(_))`; after that the stream fuses to `None`.
+//! supported but best-effort. The helper waits **lock-free** on its own poller,
+//! so a synchronous reader, [`Screen::render`], or teardown can take the source
+//! lock while the stream is parked. The helper locks the source to read the
+//! decode deadline or confirm readiness after another reader drains input.
+//! Events go to whichever consumer drains first and are not broadcast. Read
+//! errors surface once as `Some(Err(_))`; after that the stream fuses to `None`.
 //!
 //! [`Screen::render`]: crate::screen::Screen::render
 //!
@@ -63,23 +63,34 @@ pub(super) struct DeadlineWake {
 }
 
 impl DeadlineWake {
-    fn record_input_ready(&self, poller: &dyn Poller, waited_generation: usize) -> io::Result<()> {
+    fn record_input_ready<I: Input>(
+        &self,
+        source: &Mutex<EventSource<I>>,
+        poller: &dyn Poller,
+        waited_generation: usize,
+        #[cfg(test)] observed: Option<&SyncSender<usize>>,
+    ) -> io::Result<()> {
         let at = Instant::now();
         let generation = self.input_generation.load(Ordering::SeqCst);
-        if generation & 1 != 0 {
-            return Ok(());
+        #[cfg(test)]
+        if let Some(observed) = observed {
+            let _ = observed.try_send(generation);
         }
-        let at = if generation == waited_generation {
-            at
+        let (generation, at) = if generation == waited_generation {
+            (generation, at)
         } else {
-            // Confirm readiness in the current input batch without blocking.
+            // Wait for any drain to finish, then confirm readiness without
+            // crediting input in this batch with the previous batch's time.
+            let Ok(_source) = source.lock() else {
+                return Ok(());
+            };
             let mut ready = [false; READY_SLOTS + 1];
             poller.poll(&mut ready, Some(Duration::ZERO))?;
             let at = Instant::now();
-            if !ready[READY_INPUT] || self.input_generation.load(Ordering::SeqCst) != generation {
+            if !ready[READY_INPUT] {
                 return Ok(());
             }
-            at
+            (self.input_generation.load(Ordering::SeqCst), at)
         };
         let mut input_ready_at = self.input_ready_at.lock().unwrap();
         if !input_ready_at.is_some_and(|(previous, _)| previous == generation) {
@@ -132,6 +143,8 @@ struct Wait {
     started: Option<SyncSender<Option<Duration>>>,
     #[cfg(test)]
     before_wait: Option<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    input_observed: Option<SyncSender<usize>>,
 }
 
 /// A thread-backed [`futures_core::Stream`] of `io::Result<Event>` over a
@@ -165,6 +178,8 @@ pub struct EventStream<I: Input> {
     wait_started: Option<SyncSender<Option<Duration>>>,
     #[cfg(test)]
     before_wait: Option<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    input_observed: Option<SyncSender<usize>>,
 }
 
 impl<I> EventSource<I>
@@ -227,6 +242,8 @@ where
             wait_started: None,
             #[cfg(test)]
             before_wait: None,
+            #[cfg(test)]
+            input_observed: None,
         }
     }
 }
@@ -256,6 +273,8 @@ where
                 started: self.wait_started.clone(),
                 #[cfg(test)]
                 before_wait: self.before_wait.clone(),
+                #[cfg(test)]
+                input_observed: self.input_observed.clone(),
             });
         }
     }
@@ -372,8 +391,13 @@ fn waiter_loop<I: Input>(
                 match poller.poll(&mut ready, timeout) {
                     Ok(_) => {
                         if ready[READY_INPUT]
-                            && let Err(error) =
-                                notification.record_input_ready(&*poller, generation)
+                            && let Err(error) = notification.record_input_ready(
+                                &source,
+                                &*poller,
+                                generation,
+                                #[cfg(test)]
+                                wait.input_observed.as_ref(),
+                            )
                         {
                             notification.fail(error);
                         }
@@ -968,8 +992,31 @@ mod tests {
         enum Case {
             DelayedPoll,
             ReadBeforeWake,
+            ReadDuringWake,
             ReadAfterWake,
             ContendedRetry,
+        }
+
+        struct PausedRead {
+            file: File,
+            pause: Option<(SyncSender<()>, Receiver<()>)>,
+        }
+
+        impl std::os::fd::AsFd for PausedRead {
+            fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+                self.file.as_fd()
+            }
+        }
+
+        impl io::Read for PausedRead {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let count = self.file.read(buf)?;
+                if let Some((captured, resume)) = self.pause.take() {
+                    captured.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                Ok(count)
+            }
         }
 
         let alt_up = Event::KeyPress(Key::new(KeyCode::Up, KeyModifiers::ALT));
@@ -977,14 +1024,21 @@ mod tests {
         for case in [
             Case::DelayedPoll,
             Case::ReadBeforeWake,
+            Case::ReadDuringWake,
             Case::ReadAfterWake,
             Case::ContendedRetry,
         ] {
             let (rx, tx) = make_pipe();
-            let mut source = EventSource::new(rx)
-                .unwrap()
-                .with_esc_timeout(Duration::from_secs(1));
-            if case != Case::ReadBeforeWake {
+            let (captured_tx, captured_rx) = mpsc::sync_channel(1);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+            let mut source = EventSource::new(PausedRead {
+                file: rx,
+                pause: (case == Case::ReadDuringWake).then_some((captured_tx, resume_rx)),
+            })
+            .unwrap()
+            .with_esc_timeout(Duration::from_secs(1));
+            let shared_buffers_prefix = matches!(case, Case::ReadBeforeWake | Case::ReadDuringWake);
+            if !shared_buffers_prefix {
                 write_bytes(&tx, b"\x1b\x1b[");
                 assert!(!source.poll(Some(Duration::ZERO)).unwrap());
             }
@@ -992,9 +1046,12 @@ mod tests {
             let mut stream = EventStream::from_shared(Arc::clone(&shared));
             let (started_tx, started_rx) = mpsc::sync_channel(1);
             stream.wait_started = Some(started_tx);
-            let before_wait =
-                (case == Case::ReadBeforeWake).then(|| Arc::new(std::sync::Barrier::new(2)));
+            let before_wait = shared_buffers_prefix.then(|| Arc::new(std::sync::Barrier::new(2)));
             stream.before_wait = before_wait.clone();
+            let (observed_tx, observed_rx) = mpsc::sync_channel(1);
+            if case == Case::ReadDuringWake {
+                stream.input_observed = Some(observed_tx);
+            }
             let (wake_tx, wake_rx) = mpsc::sync_channel(1);
             let waker = Waker::from(Arc::new(Notify(wake_tx)));
             let mut cx = Context::from_waker(&waker);
@@ -1007,14 +1064,30 @@ mod tests {
                 before_wait.is_some(),
             );
 
-            if before_wait.is_some() {
+            let reader = if case == Case::ReadDuringWake {
                 write_bytes(&tx, b"\x1b\x1b[");
-                assert!(!shared.lock().unwrap().poll(Some(Duration::ZERO)).unwrap());
-            }
+                let shared = Arc::clone(&shared);
+                let reader =
+                    std::thread::spawn(move || shared.lock().unwrap().poll(Some(Duration::ZERO)));
+                captured_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                Some(reader)
+            } else {
+                if shared_buffers_prefix {
+                    write_bytes(&tx, b"\x1b\x1b[");
+                    assert!(!shared.lock().unwrap().poll(Some(Duration::ZERO)).unwrap());
+                }
+                None
+            };
             write_bytes(&tx, b"A");
             if let Some(barrier) = before_wait {
                 stream.before_wait = None;
                 barrier.wait();
+            }
+            if let Some(reader) = reader {
+                let observed_generation = observed_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                assert_eq!(observed_generation & 1, 1, "read must still be in progress");
+                resume_tx.send(()).unwrap();
+                assert!(!reader.join().unwrap().unwrap());
             }
             wake_rx.recv_timeout(Duration::from_secs(1)).unwrap();
             let deadline = shared.lock().unwrap().esc_deadline.unwrap();
@@ -1043,7 +1116,7 @@ mod tests {
                 Case::DelayedPoll => {
                     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 }
-                Case::ReadBeforeWake => {
+                Case::ReadBeforeWake | Case::ReadDuringWake => {
                     shared.lock().unwrap().esc_deadline = Some(Instant::now());
                 }
                 Case::ContendedRetry => {
@@ -1065,6 +1138,7 @@ mod tests {
             [
                 Case::DelayedPoll,
                 Case::ReadBeforeWake,
+                Case::ReadDuringWake,
                 Case::ContendedRetry
             ]
             .map(|case| (case, alt_up.clone())),
