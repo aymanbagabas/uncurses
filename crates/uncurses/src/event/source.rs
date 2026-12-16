@@ -704,26 +704,25 @@ where
         let effective = self.effective_timeout(timeout);
         let mut ready = [false; READY_SLOTS];
         self.poller.poll(&mut ready, effective)?;
-        let prefix_expired = ready[READY_INPUT]
-            && self.parser.escape_before_sequence()
-            && self
-                .esc_deadline
-                .is_some_and(|deadline| deadline <= input_ready_at.unwrap_or_else(Instant::now));
+        let input_ready_at =
+            ready[READY_INPUT].then(|| input_ready_at.unwrap_or_else(Instant::now));
 
         #[cfg(unix)]
         if ready[READY_WINCH] {
             self.handle_winch()?;
         }
 
-        if ready[READY_INPUT] {
+        if let Some(ready_at) = input_ready_at {
             if self.parser.in_paste() || self.parser.in_clipboard() || self.parser.in_string() {
                 self.expire_elapsed();
-            } else if prefix_expired {
+            } else if self.parser.escape_before_sequence()
+                && self.esc_deadline.is_some_and(|d| d <= ready_at)
+            {
                 self.expire_partial();
             }
             #[cfg(feature = "async")]
             self.advance_input_generation();
-            let result = self.drain_input();
+            let result = self.drain_input(ready_at);
             #[cfg(feature = "async")]
             self.advance_input_generation();
             if let Err(error) = result {
@@ -791,9 +790,14 @@ where
         self.queue.push_back(ev);
     }
 
-    /// Feed serialized console bytes in bounded batches.
+    #[cfg(all(test, unix))]
+    pub(super) fn feed_bytes(&mut self, bytes: &[u8]) {
+        self.feed_ready_bytes(bytes, Instant::now());
+    }
+
+    /// Feed serialized console bytes from one readiness batch.
     #[cfg(any(windows, test))]
-    pub(super) fn feed_bytes(&mut self, mut bytes: &[u8]) {
+    pub(super) fn feed_ready_bytes(&mut self, mut bytes: &[u8], ready_at: Instant) {
         #[cfg(debug_assertions)]
         crate::trace::tee_input(bytes);
         while !bytes.is_empty() {
@@ -804,7 +808,7 @@ where
             }
             let count = self.pending.append(bytes);
             bytes = &bytes[count..];
-            self.drain_parser();
+            self.drain_parser(ready_at);
         }
     }
 
@@ -813,8 +817,9 @@ where
     /// queue and arming the appropriate timeout deadline.
     ///
     /// Fresh input refreshes the active transfer or Escape deadline.
+    /// Escape timing starts at readiness, before any read or decode work.
     /// Other control strings wait for a terminator or an interrupting Escape.
-    pub(super) fn drain_parser(&mut self) {
+    pub(super) fn drain_parser(&mut self, escape_started_at: Instant) {
         loop {
             let (n, run) = self.parser.parse_one_run(self.pending.slice());
             if n == 0 && run.is_none() {
@@ -854,7 +859,7 @@ where
             return;
         }
         if self.parser.escape_timeout_pending() {
-            self.esc_deadline = Some(Instant::now() + self.esc_timeout);
+            self.esc_deadline = Some(escape_started_at + self.esc_timeout);
         } else {
             self.esc_deadline = None;
         }
@@ -871,7 +876,7 @@ where
             while let Some(event) = self.parser.expire_escape_prefix() {
                 self.emit(event);
             }
-            self.drain_parser();
+            self.drain_parser(Instant::now());
             return;
         }
         // Flip the decoder into expired mode so its ESC handler can
@@ -879,7 +884,7 @@ where
         // `\x1b\x1b` to `Alt+Esc`). Anything the decoder still can't
         // consume falls back to the single-byte fallback below.
         self.parser.set_expired(true);
-        self.drain_parser();
+        self.drain_parser(Instant::now());
         while !self.parser.waiting_for_terminator() {
             let Some(b0) = self.pending.first() else {
                 break;
@@ -893,7 +898,7 @@ where
                 });
             self.pending.consume(1);
             self.emit(ev);
-            self.drain_parser();
+            self.drain_parser(Instant::now());
         }
         self.parser.set_expired(false);
     }

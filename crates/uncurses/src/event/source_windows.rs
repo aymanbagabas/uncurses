@@ -36,6 +36,7 @@ use super::queue::EventQueue;
 use std::io::{self, Write};
 #[cfg(feature = "async")]
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Console::{
@@ -198,13 +199,13 @@ where
     /// continues through already queued records if the decoder retains a lone
     /// Escape. The initial record count bounds the work. OS errors from console
     /// APIs are returned to the caller.
-    pub(super) fn drain_input(&mut self) -> io::Result<()> {
+    pub(super) fn drain_input(&mut self, ready_at: Instant) -> io::Result<()> {
         let mut available: u32 = 0;
         if unsafe { GetNumberOfConsoleInputEvents(self.input_handle(), &mut available) } == 0 {
             return Err(io::Error::last_os_error());
         }
         while available > 0 {
-            let read = self.read_records(available)?;
+            let read = self.read_records(available, ready_at)?;
             if read == 0 || !self.parser.lone_escape_pending() || self.esc_deadline.is_none() {
                 break;
             }
@@ -218,7 +219,7 @@ where
         self.input.as_handle().as_raw_handle() as HANDLE
     }
 
-    fn read_records(&mut self, available: u32) -> io::Result<u32> {
+    fn read_records(&mut self, available: u32, ready_at: Instant) -> io::Result<u32> {
         let to_read = (available as usize).min(READ_BATCH);
         let mut records: [INPUT_RECORD; READ_BATCH] = unsafe { std::mem::zeroed() };
         let mut read_n: u32 = 0;
@@ -239,7 +240,7 @@ where
             self.serialize_record(record, &mut bytes);
         }
         if !bytes.is_empty() {
-            self.feed_bytes(&bytes);
+            self.feed_ready_bytes(&bytes, ready_at);
         }
         Ok(read_n)
     }
