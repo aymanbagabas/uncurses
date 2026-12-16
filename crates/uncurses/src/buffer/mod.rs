@@ -129,7 +129,7 @@ impl Buffer {
     /// rows or `None` according to the resulting bounds.
     pub fn new(width: u16, height: u16) -> Self {
         let total = (width as usize) * (height as usize);
-        let cells = vec![Cell::BLANK; total];
+        let cells = line::blank_cells(total);
         Self {
             cells,
             width,
@@ -454,21 +454,27 @@ impl Buffer {
 
         let new_total = (width as usize) * (height as usize);
         if width == self.width {
-            self.cells.resize(new_total, Cell::BLANK);
+            self.cells.resize_with(new_total, || Cell::BLANK);
             self.height = height;
             return;
         }
-        let mut new_cells = vec![Cell::BLANK; new_total];
 
         let copy_w = width.min(self.width) as usize;
         let copy_h = height.min(self.height) as usize;
         let old_w = self.width as usize;
         let new_w = width as usize;
-        for y in 0..copy_h {
-            let src = y * old_w;
-            let dst = y * new_w;
-            new_cells[dst..dst + copy_w].clone_from_slice(&self.cells[src..src + copy_w]);
+        // Allocate first so a capacity panic leaves the buffer intact.
+        let mut new_cells = Vec::with_capacity(new_total);
+        // Move the kept cells rather than clone them over a blank grid, so
+        // each new cell is written once.
+        let mut old = std::mem::take(&mut self.cells).into_iter();
+        for _ in 0..copy_h {
+            new_cells.extend(old.by_ref().take(copy_w));
+            old.by_ref().take(old_w - copy_w).for_each(drop);
+            new_cells.extend(std::iter::repeat_with(|| Cell::BLANK).take(new_w - copy_w));
         }
+        drop(old);
+        new_cells.resize_with(new_total, || Cell::BLANK);
 
         self.cells = new_cells;
         self.width = width;

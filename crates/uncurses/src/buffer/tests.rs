@@ -294,18 +294,50 @@ fn assert_marker(buf: &Buffer, x: u16, y: u16) {
 fn resize_grow_width_grow_height_preserves_topleft_blanks_rest() {
     let mut buf = Buffer::new(4, 3);
     fill_with_marker(&mut buf);
+    let pos = Position::new(3, 2);
+    let text = format!("e{}", "\u{301}".repeat(32));
+    buf.set(pos, &Cell::new(text.as_str(), 1));
+    let cell = buf.cell(pos).unwrap();
+    assert!(cell.content.is_heap_allocated());
+    let allocation = cell.content().as_ptr();
+
     buf.resize(7, 5);
     assert_eq!((buf.width(), buf.height()), (7, 5));
     for y in 0..3 {
         for x in 0..4 {
-            assert_marker(&buf, x, y);
+            let current = Position::new(x, y);
+            if current == pos {
+                let cell = buf.cell(current).unwrap();
+                assert_eq!(cell.content(), text);
+                assert_eq!(cell.content().as_ptr(), allocation);
+            } else {
+                assert_marker(&buf, x, y);
+            }
         }
     }
     for x in 4..7 {
-        assert!(buf.cell(Position::new(x, 0)).unwrap().is_blank());
+        assert_eq!(buf.cell(Position::new(x, 0)).unwrap(), &Cell::BLANK);
     }
     for x in 0..7 {
-        assert!(buf.cell(Position::new(x, 4)).unwrap().is_blank());
+        assert_eq!(buf.cell(Position::new(x, 4)).unwrap(), &Cell::BLANK);
+    }
+}
+
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn resize_capacity_overflow_preserves_buffer() {
+    let mut buf = Buffer::new(4, 3);
+    fill_with_marker(&mut buf);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        buf.resize(u16::MAX, u16::MAX);
+    }));
+
+    assert!(result.is_err());
+    assert_eq!((buf.width(), buf.height()), (4, 3));
+    for y in 0..3 {
+        for x in 0..4 {
+            assert_marker(&buf, x, y);
+        }
     }
 }
 
