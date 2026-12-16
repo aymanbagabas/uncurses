@@ -198,3 +198,20 @@ fn width_c1_dense(b: &mut Bencher) {
         ))
     });
 }
+
+#[bench]
+fn width_short_label(b: &mut Bencher) {
+    b.iter(|| black_box(string_width(black_box(b"Filter:"), WidthMode::Wc, false)));
+}
+
+#[bench]
+fn width_combining_then_ascii(b: &mut Bencher) {
+    let line = format!("e\u{301}{}Z\u{301}\x1b[0m", ascii(4096));
+    b.iter(|| {
+        black_box(string_width(
+            black_box(line.as_bytes()),
+            WidthMode::Wc,
+            false,
+        ))
+    });
+}
