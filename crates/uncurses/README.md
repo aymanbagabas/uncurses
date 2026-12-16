@@ -109,14 +109,14 @@ That's the shape of it; the full API and guides live at
 
 ## Install
 
-Install v0.0.11 from [crates.io](https://crates.io/crates/uncurses):
+Install v0.0.12 from [crates.io](https://crates.io/crates/uncurses):
 
 ```toml
 [dependencies]
-uncurses = "0.0.11"
+uncurses = "0.0.12"
 ```
 
-Use the [v0.0.11 API reference](https://docs.rs/uncurses/0.0.11).
+Use the [v0.0.12 API reference](https://docs.rs/uncurses/0.0.12).
 Checkout examples follow their source revision. Use a matching git dependency
 for unreleased APIs.
 

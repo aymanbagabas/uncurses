@@ -13,7 +13,7 @@ the version you install.
 
 | Crate | API reference |
 | --- | --- |
-| [uncurses](https://crates.io/crates/uncurses) | [v0.0.11](https://docs.rs/uncurses/0.0.11) |
+| [uncurses](https://crates.io/crates/uncurses) | [v0.0.12](https://docs.rs/uncurses/0.0.12) |
 | [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.11](https://docs.rs/uncurses-ratatui/0.0.11) |
 | [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.11](https://docs.rs/uncurses-glyph/0.0.11) |
 
@@ -21,7 +21,7 @@ Add the core crate:
 
 ```toml
 [dependencies]
-uncurses = "0.0.11"
+uncurses = "0.0.12"
 ```
 
 For `uncurses-ratatui` 0.0.11, use `uncurses` 0.0.11 with
@@ -63,14 +63,14 @@ for correctness, switch to `icu`:
 
 ```toml
 [dependencies]
-uncurses = { version = "0.0.11", default-features = false, features = ["icu"] }
+uncurses = { version = "0.0.12", default-features = false, features = ["icu"] }
 ```
 
 To await events instead of blocking a thread, add `async`:
 
 ```toml
 [dependencies]
-uncurses = { version = "0.0.11", features = ["async"] }
+uncurses = { version = "0.0.12", features = ["async"] }
 ```
 
 ## Supported platforms
