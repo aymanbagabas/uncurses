@@ -23,13 +23,20 @@ pub const SP: u8 = 0x20;
 /// Delete control byte `0x7f`, the last 7-bit ASCII byte. It is treated as a standalone control byte by the tokenizer.
 pub const DEL: u8 = 0x7F;
 
-pub(crate) fn is_printable(bytes: &[u8]) -> bool {
-    let (blocks, tail) = bytes.as_chunks::<16>();
+/// Returns the length of the leading run of printable ASCII bytes.
+pub(crate) fn printable_prefix(bytes: &[u8]) -> usize {
+    let (blocks, _) = bytes.as_chunks::<16>();
     // Shift the printable range down to zero and reduce all lanes together.
-    blocks
+    let blocks = blocks
         .iter()
-        .all(|block| block.iter().fold(0, |max, &b| max.max(b.wrapping_sub(SP))) < DEL - SP)
-        && tail.iter().all(|b| (SP..DEL).contains(b))
+        .take_while(|block| block.iter().fold(0, |max, &b| max.max(b.wrapping_sub(SP))) < DEL - SP)
+        .count();
+    let start = blocks * 16;
+    start
+        + bytes[start..]
+            .iter()
+            .take_while(|b| (SP..DEL).contains(b))
+            .count()
 }
 
 #[cfg(test)]
@@ -37,17 +44,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn printable_scan_checks_full_blocks_and_the_tail() {
+    fn printable_prefix_stops_in_full_blocks_and_the_tail() {
         let mut bytes = [b'~'; 33];
         bytes[0] = b' ';
         for at in [0, 15, 16, 32] {
             for byte in [0x1f, 0x7f, 0x80] {
                 let mut input = bytes;
                 input[at] = byte;
-                assert!(!is_printable(&input), "byte {byte:#04x} at {at}");
-                assert!(is_printable(&input[..at]));
+                assert_eq!(printable_prefix(&input), at, "byte {byte:#04x} at {at}");
             }
         }
-        assert!(is_printable(&bytes));
+        assert_eq!(printable_prefix(&bytes), bytes.len());
     }
 }

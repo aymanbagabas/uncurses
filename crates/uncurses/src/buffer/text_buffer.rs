@@ -179,6 +179,7 @@ mod tests {
         assert_eq!(tb.str_width("Printable ASCII"), 15);
         let prefix = "A".repeat(32);
         assert_eq!(tb.str_width(&format!("{prefix}\r\n\x7fB界")), 35);
+        assert_eq!(tb.str_width(&format!("{prefix}\u{903}")), 32);
         assert_eq!(
             tb.str_width(&"A".repeat(usize::from(u16::MAX) + 1)),
             u16::MAX
