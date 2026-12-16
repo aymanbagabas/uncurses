@@ -271,6 +271,35 @@ where
     }
 }
 
+/// Whether a character-free key press belongs to VT input rather than a
+/// queued native key. The console reports modifier presses on their own, and
+/// synthesizes characters outside the input code page as Alt plus numpad
+/// digits, with the character on a later release.
+fn is_vt_passthrough_key(virtual_key: u16, control_state: u32) -> bool {
+    const VK_SHIFT: u16 = 0x10;
+    const VK_MENU: u16 = 0x12;
+    const VK_CAPITAL: u16 = 0x14;
+    const VK_LWIN: u16 = 0x5b;
+    const VK_RWIN: u16 = 0x5c;
+    const VK_NUMPAD0: u16 = 0x60;
+    const VK_NUMPAD9: u16 = 0x69;
+    const VK_NUMLOCK: u16 = 0x90;
+    const VK_SCROLL: u16 = 0x91;
+    const VK_LSHIFT: u16 = 0xa0;
+    const VK_RMENU: u16 = 0xa5;
+    let alt = control_state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0;
+    matches!(
+        virtual_key,
+        VK_SHIFT..=VK_MENU
+            | VK_CAPITAL
+            | VK_LWIN
+            | VK_RWIN
+            | VK_NUMLOCK
+            | VK_SCROLL
+            | VK_LSHIFT..=VK_RMENU
+    ) || (alt && (VK_NUMPAD0..=VK_NUMPAD9).contains(&virtual_key))
+}
+
 fn serialize_key_event(
     kev: &windows_sys::Win32::System::Console::KEY_EVENT_RECORD,
     vt_input: bool,
@@ -282,7 +311,10 @@ fn serialize_key_event(
     let kd_idx: usize = if key_down { 1 } else { 0 };
 
     // The console does not translate native records already queued when VT input starts.
-    let native_press = key_down && kev.wVirtualKeyCode != 0 && unicode_char == 0;
+    let native_press = key_down
+        && kev.wVirtualKeyCode != 0
+        && unicode_char == 0
+        && !is_vt_passthrough_key(kev.wVirtualKeyCode, kev.dwControlKeyState);
     if vt_input && !native_press {
         if (0xD800..=0xDBFF).contains(&unicode_char) {
             pending_high_surrogate[kd_idx] = Some(unicode_char);
@@ -597,9 +629,20 @@ mod tests {
     fn key_event_vt_input_pairs_alt_code_surrogates() {
         let mut buf = Vec::new();
         let mut pending = [None, None];
-        for (vk, ch) in [(0x12, 0xD83D), (0x66, 0), (0x63, 0), (0x12, 0xDE80)] {
+        // Alt press, numpad digits held under Alt, then the halves on releases.
+        for (down, vk, ch, state) in [
+            (true, 0x12, 0, LEFT_ALT_PRESSED),
+            (true, 0x66, 0, LEFT_ALT_PRESSED),
+            (false, 0x66, 0, LEFT_ALT_PRESSED),
+            (false, 0x12, 0xD83D, 0),
+            (true, 0x12, 0, LEFT_ALT_PRESSED),
+            (true, 0x63, 0, LEFT_ALT_PRESSED),
+            (false, 0x63, 0, LEFT_ALT_PRESSED),
+            (false, 0x12, 0xDE80, 0),
+            (true, 0x10, 0, 0x10),
+        ] {
             serialize_key_event(
-                &key_record(false, vk, 0, ch, 0, 1),
+                &key_record(down, vk, 0, ch, state, 1),
                 true,
                 &mut pending,
                 &mut buf,
