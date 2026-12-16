@@ -19,6 +19,7 @@ impl Renderer {
         self.update_pen_after_mismatch(out, cell);
     }
 
+    /// Apply pen changes after the caller detects a mismatch.
     pub(crate) fn update_pen_after_mismatch(&mut self, out: &mut Vec<u8>, cell: Option<&Cell>) {
         let target_style = cell.map_or_else(Style::default, Cell::style);
         let target_link = cell.and_then(Cell::link);

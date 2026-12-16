@@ -332,7 +332,6 @@ impl Renderer {
         self.update_pen(out, Some(first));
         out.extend_from_slice(first.draw_bytes());
         let end = (x + usize::from(room)).min(last + 1);
-        let mut previous = first;
         let mut next = x + 1;
         while next < end {
             let cell = &line[next];
@@ -341,12 +340,32 @@ impl Renderer {
             {
                 break;
             }
-            if !cell.same_style(previous) {
-                self.update_pen_after_mismatch(out, Some(cell));
+            if cell.same_style(first) {
+                out.extend_from_slice(cell.draw_bytes());
+                next += 1;
+                continue;
             }
+
+            self.update_pen_after_mismatch(out, Some(cell));
             out.extend_from_slice(cell.draw_bytes());
-            previous = cell;
             next += 1;
+
+            let mut previous = cell;
+            while next < end {
+                let cell = &line[next];
+                if cell.width() != 1
+                    || (split_equal_runs && next < last && same_cell(cell, &line[next + 1]))
+                {
+                    break;
+                }
+                if !cell.same_style(previous) {
+                    self.update_pen_after_mismatch(out, Some(cell));
+                    previous = cell;
+                }
+                out.extend_from_slice(cell.draw_bytes());
+                next += 1;
+            }
+            break;
         }
         self.advance_after_write((next - x) as u16, surface_width);
         Ok(next)
