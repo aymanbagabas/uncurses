@@ -37,7 +37,7 @@ fn run(backend: &mut UncursesBackend<Stdin, Stdout>) -> io::Result<()> {
             let Event::KeyPress(key) = terminal.backend().read_event()? else {
                 continue;
             };
-            if key.is_char('q') {
+            if key.is_char('q') || key.is_ctrl('c') {
                 return Ok(());
             }
             if key.is_char('a') && !key.repeat {

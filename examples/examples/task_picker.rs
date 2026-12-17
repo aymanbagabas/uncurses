@@ -2,7 +2,7 @@
 //!
 //! View 1: pick from a list with `j`/`k` (or arrows), confirm with `Enter`.
 //! View 2: progress bar fills, then auto-exits after a 3-second countdown.
-//! `q`, `Esc`, or `Ctrl-C` exits at any time.
+//! `q` or `Ctrl-C` exits at any time.
 //!
 //! The bar is also reported to the terminal with `OSC 9;4`
 //! ([`Program::set_progress_state`]), so terminals that support it show the
@@ -95,11 +95,7 @@ impl App {
             if self.program.poll_event(Some(timeout))? {
                 while let Some(ev) = self.program.try_read_event()? {
                     match ev {
-                        Event::KeyPress(key)
-                            if key.is_char('q')
-                                || key.code == KeyCode::Escape
-                                || key.is_ctrl('c') =>
-                        {
+                        Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => {
                             break 'running;
                         }
                         Event::KeyPress(Key { code, .. }) if !self.state.chosen => match code {

@@ -3,8 +3,8 @@
 //! Inline mode (no alternate screen). The screen renders a fixed-size
 //! surface anchored at the cursor's current position. Content flows
 //! normally; pressing `m` opens a centered modal dialog that dims the
-//! surface with a scrim and sits on top. `q`, `Esc`, or `Ctrl-C`
-//! exits.
+//! surface with a scrim and sits on top. `m` or `Esc`
+//! closes it. `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
@@ -54,16 +54,11 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(key) if key.is_char('q') => break,
+                Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
                 Event::KeyPress(key) if key.code == KeyCode::Escape && !key.repeat => {
-                    if self.modal_open {
-                        self.modal_open = false;
-                        dirty = true;
-                    } else {
-                        break;
-                    }
+                    dirty = self.modal_open;
+                    self.modal_open = false;
                 }
-                Event::KeyPress(key) if key.is_ctrl('c') => break,
                 Event::KeyPress(key) if key.is_char('m') && !key.repeat => {
                     self.modal_open = !self.modal_open;
                     dirty = true;

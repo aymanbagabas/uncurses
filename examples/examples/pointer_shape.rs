@@ -19,7 +19,7 @@ use std::io;
 
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -99,11 +99,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(key)
-                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
-            {
-                break;
-            }
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
             Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some((m.x, m.y)),
             Event::Resize(_) => program.autoresize()?,
             _ => continue,

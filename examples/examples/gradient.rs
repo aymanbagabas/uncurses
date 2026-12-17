@@ -102,11 +102,7 @@ fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io:
             program.apply_defaults(&caps)?;
         }
         match ev {
-            Event::KeyPress(key)
-                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
-            {
-                break;
-            }
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
             Event::KeyPress(key) if key.code == KeyCode::Space && !key.repeat => {
                 state.show_box = !state.show_box
             }

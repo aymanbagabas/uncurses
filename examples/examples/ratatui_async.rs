@@ -32,7 +32,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 let Some(event) = event else {
                     return Ok(());
                 };
-                if event?.as_key_press().is_some_and(|key| key.is_char('q')) {
+                if event?.as_key_press().is_some_and(|key| key.is_char('q') || key.is_ctrl('c')) {
                     return Ok(());
                 }
             }

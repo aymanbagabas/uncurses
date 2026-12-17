@@ -3,12 +3,12 @@
 //! The screen is anchored top-left and filled with paragraph text. A
 //! fixed-size modal box can be toggled on and off with `space` or `m`.
 //! When the modal is hidden, the text underneath becomes visible
-//! again. `q`, `Esc`, or `Ctrl-C` exits.
+//! again. `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode};
+use uncurses::event::Event;
 use uncurses::layout::Rect;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
@@ -43,8 +43,6 @@ const BACKGROUND: &[&str] = &[
 struct App {
     program: Program<Stdin, Stdout>,
     modal_open: bool,
-    quit_keys: [Key; 3],
-    toggle_keys: [Key; 2],
 }
 
 impl App {
@@ -54,14 +52,9 @@ impl App {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
-        // Build key bindings once. `==` compares the canonical chord
-        // identity, so plain equality is the right operator for
-        // keyboard-shortcut matching.
         Ok(Self {
             program,
             modal_open: true,
-            quit_keys: ['q'.into(), KeyCode::Escape.into(), Key::ctrl('c')],
-            toggle_keys: [KeyCode::Space.into(), 'm'.into()],
         })
     }
 
@@ -77,8 +70,8 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(ref key) if self.quit_keys.contains(key) => break,
-                Event::KeyPress(ref key) if !key.repeat && self.toggle_keys.contains(key) => {
+                Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
+                Event::KeyPress(key) if !key.repeat && (key.is_char(' ') || key.is_char('m')) => {
                     self.modal_open = !self.modal_open;
                     dirty = true;
                 }

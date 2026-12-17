@@ -43,7 +43,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(key) if key.is_char('q') => break,
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
             Event::KeyPress(key) if key.is_char('e') => {
                 status = match edit_in_editor(program, &text) {
                     Ok(edited) => {

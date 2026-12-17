@@ -1,13 +1,13 @@
 //! Stress test: pre-generates 100 frame patterns of random ANSI 16
 //! glyphs/colors/attrs and renders them as fast as possible. Reports
-//! FPS on exit. `Esc` or `Ctrl-C` quits.
+//! FPS on exit. `q` or `Ctrl-C` quits.
 
 use std::time::Instant;
 
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -128,9 +128,7 @@ impl App {
                 }
             } {
                 match ev {
-                    Event::KeyPress(key) if key.code == KeyCode::Escape || key.is_ctrl('c') => {
-                        quit = true
-                    }
+                    Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => quit = true,
                     Event::Resize(_) => {
                         self.program.autoresize()?;
                         self.w = self.program.screen().width();

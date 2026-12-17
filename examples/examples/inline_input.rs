@@ -15,7 +15,7 @@
 //! as UTF-8 on `PasteEnd`, and inserted at the cursor (embedded newlines
 //! split lines).
 //!
-//! Press `Esc` or `Ctrl-C` to exit.
+//! Press `Ctrl-C` to exit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
@@ -264,7 +264,6 @@ impl App {
                 Event::KeyPress(Key {
                     code, modifiers, ..
                 }) => match code {
-                    KeyCode::Escape => break,
                     KeyCode::Tab => self.buffer.indent(),
                     KeyCode::Enter => self.buffer.insert_newline(),
                     KeyCode::Backspace => self.buffer.backspace(),

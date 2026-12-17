@@ -10,7 +10,7 @@
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, KeyCode, MouseButton};
+use uncurses::event::{Event, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -50,11 +50,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(key)
-                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
-            {
-                break;
-            }
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
             Event::MouseMove(m) => state.pointer = Some((m.x, m.y)),
             Event::MouseClick(m) => {
                 state.pointer = Some((m.x, m.y));

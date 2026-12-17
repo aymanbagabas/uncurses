@@ -3,7 +3,7 @@
 //! Run with `cargo run -p examples --example program_resume`. Press `space`
 //! or `enter` to increment a counter. Each change reports a new resume
 //! command that carries the count, so a supporting terminal that restarts
-//! brings the program back at the same count. `q`, `Esc`, or `Ctrl-C` ends
+//! brings the program back at the same count. `q` or `Ctrl-C` ends
 //! the program and clears the record. On Unix, `Ctrl-Z` suspends the
 //! program, and it reports again when it continues.
 //!
@@ -74,9 +74,7 @@ fn run(
     report(program, exe, cwd, count)?;
     loop {
         match program.read_event()? {
-            Event::KeyPress(key)
-                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
-            {
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => {
                 // The user ended the program, so the terminal should not
                 // bring it back. Errors and lost terminals skip this.
                 return program.clear_program_resume();

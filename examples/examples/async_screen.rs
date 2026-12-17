@@ -23,7 +23,7 @@
 //! reach the shell.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
-//! `cargo run --example async_screen`. Press `q`, `Esc`, or `Ctrl-C` to quit.
+//! `cargo run --example async_screen`. Press `q` or `Ctrl-C` to quit.
 
 use std::io::Write;
 use std::time::Duration;
@@ -32,7 +32,7 @@ use tokio_stream::StreamExt;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, KeyCode};
+use uncurses::event::Event;
 use uncurses::probe::Probe;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
@@ -117,11 +117,7 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
                     terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
                 }
                 match ev {
-                    Event::KeyPress(key)
-                        if key.is_char('q')
-                            || key.code == KeyCode::Escape
-                            || key.is_ctrl('c') =>
-                    {
+                    Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => {
                         if !batch_complete {
                             let drain = async {
                                 while let Some(event) = events.next().await {
@@ -169,7 +165,7 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, t
         hud,
     );
     screen.set_str((0, 1), &format!("terminal: {terminal}"), hud);
-    screen.set_str((0, h.saturating_sub(1)), "q / Esc / Ctrl-C: quit", hud);
+    screen.set_str((0, h.saturating_sub(1)), "q / Ctrl-C: quit", hud);
 
     if w >= 1 && h >= 1 {
         let bx = ball.x.round().clamp(0.0, (w - 1) as f32) as u16;

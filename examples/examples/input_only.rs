@@ -11,7 +11,7 @@
 
 use std::io::{self, Write};
 
-use uncurses::event::{Event, EventSource};
+use uncurses::event::EventSource;
 use uncurses::terminal::{Terminal, has_vt_input};
 
 fn main() -> io::Result<()> {
@@ -52,7 +52,10 @@ fn read_loop(
         // sequence resolves on its own short timeout).
         let event = events.read()?;
 
-        if is_quit(&event) {
+        if event
+            .as_key_press()
+            .is_some_and(|key| key.is_char('q') || key.is_ctrl('c'))
+        {
             break;
         }
 
@@ -63,10 +66,4 @@ fn read_loop(
         out.flush()?;
     }
     Ok(())
-}
-
-fn is_quit(event: &Event) -> bool {
-    event
-        .as_key_press()
-        .is_some_and(|key| key.is_char('q') || key.is_ctrl('c'))
 }

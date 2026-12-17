@@ -1,11 +1,11 @@
 //! Centered click-counter button.
 //!
 //! Press `enter` or `space`, or click the button with the mouse, to increment.
-//! `q`, `Esc`, or `Ctrl-C` exits.
+//! `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, MouseButton};
+use uncurses::event::{Event, KeyCode, MouseButton};
 use uncurses::layout::Position;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
@@ -21,8 +21,6 @@ struct App {
     program: Program<Stdin, Stdout>,
     count: u32,
     button_rect: Option<(u16, u16, u16)>,
-    quit_keys: [Key; 3],
-    click_keys: [Key; 2],
 }
 
 impl App {
@@ -40,15 +38,10 @@ impl App {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
-        // Build key bindings once. `==` compares the canonical chord
-        // identity, so plain equality is the right operator for
-        // keyboard-shortcut matching.
         Ok(Self {
             program,
             count: 0,
             button_rect: None,
-            quit_keys: ['q'.into(), KeyCode::Escape.into(), Key::ctrl('c')],
-            click_keys: [KeyCode::Enter.into(), KeyCode::Space.into()],
         })
     }
 
@@ -65,8 +58,8 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(ref key) if self.quit_keys.contains(key) => break,
-                Event::KeyPress(ref key) if self.click_keys.contains(key) => {
+                Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
+                Event::KeyPress(key) if matches!(key.code, KeyCode::Enter | KeyCode::Space) => {
                     self.count = self.count.saturating_add(1);
                     dirty = true;
                 }

@@ -11,8 +11,8 @@
 //! resize, since a resize can move the surface. Each click is mapped into surface-local coordinates with
 //! [`Program::mouse_to_origin`] before hit-testing the buttons.
 //!
-//! Run with `cargo run --example calculator`. Click the buttons; press `q`,
-//! `Esc`, or `Ctrl-C` to quit.
+//! Run with `cargo run --example calculator`. Click the buttons; press `q`
+//! or `Ctrl-C` to quit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
@@ -334,11 +334,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(key)
-                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
-            {
-                break;
-            }
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
             Event::MouseClick(m) if m.button == MouseButton::Left => {
                 // Map the whole-screen click into surface-local coordinates,
                 // then hit-test the keypad.

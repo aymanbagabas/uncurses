@@ -75,9 +75,10 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         // everything decoded so far as `AppEvent::Term`.
         if program.poll_event(Some(POLL))? {
             while let Some(ev) = program.try_read_event()? {
-                if ev.as_key_press().is_some_and(|key| {
-                    key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c')
-                }) {
+                if ev
+                    .as_key_press()
+                    .is_some_and(|key| key.is_char('q') || key.is_ctrl('c'))
+                {
                     return Ok(());
                 }
                 app.on(AppEvent::Term(ev), program);
