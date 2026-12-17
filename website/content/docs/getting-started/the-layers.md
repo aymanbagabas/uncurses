@@ -156,6 +156,30 @@ for logs, diffs, and snapshot tests.
 Composing frames this way fits one-shot output, transcripts, golden tests, and
 append-style printing, anywhere a live, diffed session would get in the way.
 
+## Canvas
+
+The raw renderer. A [`Canvas`]({{< relref "../concepts/canvas.md" >}}) keeps the
+frame you paint and the frame the terminal shows as compact planes of glyphs
+and pens, and writes only the bytes that change the screen into a buffer you
+own. It shares no state with `Screen` and touches no terminal mode.
+
+```rust
+use uncurses::raw::{Canvas, Pen};
+
+fn main() {
+    let mut canvas = Canvas::new(20, 1);
+    canvas.put_str(0, 0, "drawn raw", Pen::DEFAULT);
+    let mut out = Vec::new();
+    canvas.render(&mut out);
+    assert!(out.ends_with(b"drawn raw"));
+}
+```
+
+Reach for a canvas when frames change often and output speed matters, or when
+you build a backend for another library. The
+[raw output guide]({{< relref "../guides/raw-output.md" >}}) shows the typed
+escape sequences it is built from.
+
 ## EventSource
 
 The input decoder. An `EventSource` reads raw bytes from an input handle and
