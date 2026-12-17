@@ -8,9 +8,8 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::cursor::CursorShape;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 fn main() -> io::Result<()> {
@@ -50,11 +49,7 @@ fn main() -> io::Result<()> {
     result.and(finish)
 }
 
-fn wait_for_key(
-    program: &mut Program<Stdin, Stdout>,
-    greeting: &str,
-    delay: Duration,
-) -> io::Result<bool> {
+fn wait_for_key(program: &mut StdProgram, greeting: &str, delay: Duration) -> io::Result<bool> {
     let start = Instant::now();
     while let Some(remaining) = delay.checked_sub(start.elapsed()) {
         if !program.poll_event(Some(remaining))? {

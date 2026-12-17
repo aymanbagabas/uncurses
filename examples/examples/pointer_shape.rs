@@ -21,10 +21,10 @@ use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
 use uncurses::event::Event;
 use uncurses::layout::Rect;
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const LINKS: [(&str, &str); 3] = [
@@ -70,7 +70,7 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
+fn run(program: &mut StdProgram) -> io::Result<()> {
     // Fixed layout; measure each label with the renderer's own width policy so
     // the hit region matches what's drawn.
     let links: Vec<Link> = LINKS

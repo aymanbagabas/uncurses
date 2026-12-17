@@ -8,9 +8,8 @@ use std::io;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::{Color, Profile};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 const THEME: [(u8, Color); 6] = [
@@ -47,7 +46,7 @@ fn main() -> io::Result<()> {
     result.and(finish)
 }
 
-fn draw(program: &mut Program<Stdin, Stdout>, message: &str) -> io::Result<()> {
+fn draw(program: &mut StdProgram, message: &str) -> io::Result<()> {
     let screen = program.screen_mut();
     screen.clear();
     screen.set_str((0, 0), message, Style::new());
@@ -57,7 +56,7 @@ fn draw(program: &mut Program<Stdin, Stdout>, message: &str) -> io::Result<()> {
     screen.render()
 }
 
-fn wait_for_key(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
+fn wait_for_key(program: &mut StdProgram) -> io::Result<()> {
     loop {
         if program.read_event()?.is_key_press() {
             return Ok(());

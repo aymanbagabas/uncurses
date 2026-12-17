@@ -36,10 +36,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode};
 use uncurses::layout::Position;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 /// Async tasks -> the render task.
@@ -132,7 +132,7 @@ async fn main() -> io::Result<()> {
 /// Owns `Screen`, merges terminal input, async world messages, and the frame
 /// timer in one `select!`, and renders every tick.
 async fn render_loop(
-    program: &mut Program<Stdin, Stdout>,
+    program: &mut StdProgram,
     mut ui_rx: UnboundedReceiver<UiMsg>,
 ) -> io::Result<()> {
     let mut world = World::new(
@@ -546,7 +546,7 @@ impl World {
         }
     }
 
-    fn draw(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw(&self, program: &mut StdProgram) {
         program.screen_mut().clear();
         self.draw_stars(program);
         self.draw_orbs(program);
@@ -559,7 +559,7 @@ impl World {
         self.draw_hud(program);
     }
 
-    fn draw_stars(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_stars(&self, program: &mut StdProgram) {
         for s in &self.stars {
             let (glyph, shade) = match s.phase {
                 0..=90 => (".", Color::BrightBlack),
@@ -576,7 +576,7 @@ impl World {
         }
     }
 
-    fn draw_orbs(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_orbs(&self, program: &mut StdProgram) {
         for orb in &self.orbs {
             let len = orb.trail.len();
             for (i, &(tx, ty)) in orb.trail.iter().enumerate() {
@@ -602,7 +602,7 @@ impl World {
         }
     }
 
-    fn draw_sparks(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_sparks(&self, program: &mut StdProgram) {
         for sp in &self.sparks {
             let glyph = if sp.life > 16 {
                 "✦"
@@ -621,7 +621,7 @@ impl World {
         }
     }
 
-    fn draw_banner(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_banner(&self, program: &mut StdProgram) {
         const ART: [&str; 5] = [
             r"    _    ____   ____    _    ____  _____ ",
             r"   / \  |  _ \ / ___|  / \  |  _ \| ____|",
@@ -641,7 +641,7 @@ impl World {
         }
     }
 
-    fn draw_menu(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_menu(&self, program: &mut StdProgram) {
         let top = self.menu_top();
         let box_w = 24u16;
         let cx = self.w.saturating_sub(box_w) / 2;
@@ -695,7 +695,7 @@ impl World {
         }
     }
 
-    fn draw_hud(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw_hud(&self, program: &mut StdProgram) {
         let combo = if self.combo > 1 {
             format!("  x{} combo", self.combo)
         } else {

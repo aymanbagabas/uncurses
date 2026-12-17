@@ -10,10 +10,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::Event;
 use uncurses::layout::Rect;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::{TextSurface, WrapMode};
 
 const MODAL_W: u16 = 44;
@@ -41,7 +41,7 @@ const BACKGROUND: &[&str] = &[
 /// Modal-toggle app. `start` enters raw mode and the alternate screen,
 /// and `run` drives the event loop.
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
     modal_open: bool,
 }
 
@@ -100,7 +100,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn redraw(program: &mut Program<Stdin, Stdout>, modal_open: bool) {
+fn redraw(program: &mut StdProgram, modal_open: bool) {
     program.screen_mut().clear();
     paint_background(program.screen_mut());
     paint_status(program.screen_mut(), modal_open);
@@ -152,7 +152,7 @@ fn modal_rect(screen: &Screen<Stdout>) -> Option<Rect> {
     Some(Rect::new(x, y, MODAL_W, MODAL_H))
 }
 
-fn paint_modal(program: &mut Program<Stdin, Stdout>, rect: Rect) {
+fn paint_modal(program: &mut StdProgram, rect: Rect) {
     let frame = Style::default()
         .fg(Color::BrightWhite)
         .bg(Color::Blue)

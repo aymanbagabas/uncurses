@@ -16,9 +16,8 @@ use std::io;
 use uncurses::ansi::program_resume::{ProgramResume, write_program_resume};
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, KeyCode};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 fn main() -> io::Result<()> {
@@ -65,12 +64,7 @@ fn main() -> io::Result<()> {
     result.and(finish)
 }
 
-fn run(
-    program: &mut Program<Stdin, Stdout>,
-    exe: &str,
-    cwd: &str,
-    mut count: u32,
-) -> io::Result<()> {
+fn run(program: &mut StdProgram, exe: &str, cwd: &str, mut count: u32) -> io::Result<()> {
     report(program, exe, cwd, count)?;
     loop {
         match program.read_event()? {
@@ -100,12 +94,7 @@ fn run(
     }
 }
 
-fn report(
-    program: &mut Program<Stdin, Stdout>,
-    exe: &str,
-    cwd: &str,
-    count: u32,
-) -> io::Result<()> {
+fn report(program: &mut StdProgram, exe: &str, cwd: &str, count: u32) -> io::Result<()> {
     let count_arg = count.to_string();
     let argv = [exe, "--count", &count_arg];
     let mut resume = ProgramResume::new(&argv);
@@ -114,7 +103,7 @@ fn report(
     draw(program, exe, count)
 }
 
-fn draw(program: &mut Program<Stdin, Stdout>, exe: &str, count: u32) -> io::Result<()> {
+fn draw(program: &mut StdProgram, exe: &str, count: u32) -> io::Result<()> {
     let supported = program.supports_program_resume();
     let screen = program.screen_mut();
     screen.clear();

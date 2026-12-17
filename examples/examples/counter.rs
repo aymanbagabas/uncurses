@@ -7,10 +7,10 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, KeyCode, MouseButton};
 use uncurses::layout::Rect;
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 /// Click-counter app: owns a self-managing [`Program`] plus its own UI
@@ -18,7 +18,7 @@ use uncurses::text::TextSurface;
 /// `run` drives the event loop, and teardown is handled by
 /// [`Program::finish`].
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
     count: u32,
     button_rect: Option<Rect>,
 }

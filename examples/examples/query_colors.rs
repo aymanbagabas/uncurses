@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use uncurses::color::Profile;
 use uncurses::event::Event;
 use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::{Program, ProgramOptions};
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::program::{Program, ProgramOptions, StdProgram};
+use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
     let mut program = Program::with_options(
@@ -44,7 +44,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<Capabilities> {
+fn query_colors(program: &mut StdProgram) -> io::Result<Capabilities> {
     program.request_palette_colors(&(0..16).collect::<Vec<_>>())?;
     let mut probe = Probe::new(program.env());
     probe.foreground_color = true;

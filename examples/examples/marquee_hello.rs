@@ -12,10 +12,10 @@ use std::time::Duration;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 /// The marquee text that scrolls through the window. The trailing gap keeps
@@ -37,7 +37,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdProgram) -> std::io::Result<()> {
     let glyphs: Vec<char> = TEXT.chars().collect();
     let mut offset: usize = 0;
     program.set_title("Marquee Hello")?;

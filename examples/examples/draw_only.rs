@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::program::{Program, ProgramOptions, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::Terminal;
 use uncurses::text::TextSurface;
 
 const FRAMES: u32 = 160;
@@ -48,7 +48,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn play(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn play(program: &mut StdProgram) -> std::io::Result<()> {
     let label = "uncurses";
     let label_w = label.len() as u16;
 

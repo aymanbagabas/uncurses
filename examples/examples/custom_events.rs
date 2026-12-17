@@ -24,9 +24,8 @@ use std::time::Duration;
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 /// The application's event type. It encompasses uncurses terminal events
@@ -56,7 +55,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdProgram) -> std::io::Result<()> {
     let (tx, rx): (Sender<AppEvent>, Receiver<AppEvent>) = mpsc::channel();
 
     // Producer 1: a 1 Hz clock.
@@ -121,7 +120,7 @@ impl Default for Styles {
 impl App {
     /// Fold one event into the app state. Terminal and worker events land
     /// here through the same door.
-    fn on(&mut self, ev: AppEvent, program: &mut Program<Stdin, Stdout>) {
+    fn on(&mut self, ev: AppEvent, program: &mut StdProgram) {
         match ev {
             AppEvent::Term(Event::KeyPress(Key {
                 code: KeyCode::Char(c),
@@ -144,7 +143,7 @@ impl App {
         }
     }
 
-    fn draw(&self, program: &mut Program<Stdin, Stdout>) {
+    fn draw(&self, program: &mut StdProgram) {
         program.screen_mut().clear();
         let Styles { dim, key, val } = &self.styles;
 

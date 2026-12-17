@@ -17,10 +17,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::Event;
 use uncurses::layout::Position;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::{Style, UnderlineStyle};
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 const BOX_W: u16 = 56;
@@ -109,7 +109,7 @@ fn write_link(screen: &mut Screen<Stdout>, x: u16, y: u16, s: &str, style: &Styl
     uncurses::text::Painter::new(screen).set_str((x, y), &linked, style);
 }
 
-fn footer(program: &mut Program<Stdin, Stdout>, a: Anchor, hint: &str) {
+fn footer(program: &mut StdProgram, a: Anchor, hint: &str) {
     let dim = Style::default().fg(Color::BrightBlack);
     let label_w = hint.chars().count() as i32;
     let center = a.x as i32 + BOX_W as i32 / 2;
@@ -122,9 +122,9 @@ fn footer(program: &mut Program<Stdin, Stdout>, a: Anchor, hint: &str) {
 /// Returns `Ok(true)` to keep going, `Ok(false)` when the user asked
 /// to quit. Any non-quit key advances early.
 fn run_scene(
-    program: &mut Program<Stdin, Stdout>,
+    program: &mut StdProgram,
     dur: Option<Duration>,
-    mut tick: impl FnMut(&mut Program<Stdin, Stdout>, Duration) -> std::io::Result<()>,
+    mut tick: impl FnMut(&mut StdProgram, Duration) -> std::io::Result<()>,
 ) -> std::io::Result<bool> {
     // Drop anything queued by the previous scene.
     while program.try_read_event()?.is_some() {}
@@ -174,7 +174,7 @@ fn run_scene(
     }
 }
 
-fn scene_sprinkles(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_sprinkles(program: &mut StdProgram) -> std::io::Result<bool> {
     let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     let mut frame_no = 0u32;
 
@@ -211,7 +211,7 @@ fn scene_sprinkles(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool
     })
 }
 
-fn scene_panels(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_panels(program: &mut StdProgram) -> std::io::Result<bool> {
     let mut rng = Rng::new(0x243F_6A88_85A3_08D3);
     let mut last_tick = u64::MAX;
 
@@ -313,7 +313,7 @@ const ART: &[&str] = &[
     "  ~~~~~~~~~~~~~~~~~~~~~~~~  ",
 ];
 
-fn scene_art(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_art(program: &mut StdProgram) -> std::io::Result<bool> {
     let draw_ms: u64 = 2200;
     let flash_ms: u64 = 2200;
     let total_ms = draw_ms + flash_ms;
@@ -375,7 +375,7 @@ fn scene_art(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
     )
 }
 
-fn scene_banner(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_banner(program: &mut StdProgram) -> std::io::Result<bool> {
     let mut drawn = false;
     run_scene(
         program,
@@ -561,7 +561,7 @@ const MARQUEE: &[(&str, UnderlineStyle, Color)] = &[
     ),
 ];
 
-fn scene_marquee(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_marquee(program: &mut StdProgram) -> std::io::Result<bool> {
     let mut drawn_box = false;
     let mut last_offset = i32::MIN;
     let joined: String = {
@@ -649,7 +649,7 @@ struct Ball {
     color: Color,
 }
 
-fn scene_balls(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
+fn scene_balls(program: &mut StdProgram) -> std::io::Result<bool> {
     let mut balls = vec![
         Ball {
             x: 4.0,
@@ -741,7 +741,7 @@ fn scene_balls(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
 /// and `run` cycles through the scenes until one returns `false` (quit).
 /// Each scene owns its own rendering.
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
 }
 
 impl App {
@@ -754,7 +754,7 @@ impl App {
     }
 
     fn run(&mut self) -> std::io::Result<()> {
-        type Scene = fn(&mut Program<Stdin, Stdout>) -> std::io::Result<bool>;
+        type Scene = fn(&mut StdProgram) -> std::io::Result<bool>;
         let scenes: [Scene; 6] = [
             scene_sprinkles,
             scene_panels,

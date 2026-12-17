@@ -963,7 +963,27 @@ fn lock_source_interrupting_readers<'a, I: Input>(
     }
 }
 
-impl Program<crate::terminal::Stdin, crate::terminal::Stdout> {
+/// A [`Program`] over process standard input and output, as built by
+/// [`Program::stdio`]. Use it to name the program in function signatures.
+///
+/// ```no_run
+/// use uncurses::program::{Program, StdProgram};
+///
+/// fn run(program: &mut StdProgram) -> std::io::Result<()> {
+///     program.enter_alt_screen()
+/// }
+///
+/// # fn main() -> std::io::Result<()> {
+/// let mut program = Program::stdio()?;
+/// program.init()?;
+/// let result = run(&mut program);
+/// let finish = program.finish();
+/// result.and(finish)
+/// # }
+/// ```
+pub type StdProgram = Program<crate::terminal::Stdin, crate::terminal::Stdout>;
+
+impl StdProgram {
     /// Build a program over the process stdio (`stdin` + `stdout`).
     pub fn stdio() -> io::Result<Self> {
         Self::new(Terminal::stdio())

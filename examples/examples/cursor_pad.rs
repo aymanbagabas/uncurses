@@ -14,10 +14,10 @@
 
 use uncurses::buffer::Bounded;
 use uncurses::event::{Event, KeyCode, MouseButton};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const HEADER: &str = "cursor_pad — arrows/mouse to move, type to write, Ctrl-C to quit";
@@ -41,7 +41,7 @@ fn clamp_to_screen(screen: &Screen<Stdout>, x: u16, y: u16) -> (u16, u16) {
 }
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
     cx: u16,
     cy: u16,
 }

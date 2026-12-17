@@ -34,10 +34,10 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::Event;
 use uncurses::probe::Probe;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 /// ~60 fps: smooth, and idles cheaply because `select!` only wakes on a tick
@@ -82,7 +82,7 @@ async fn main() -> std::io::Result<()> {
     result.and(finish)
 }
 
-async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+async fn run(program: &mut StdProgram) -> std::io::Result<()> {
     // The async input stream over the screen's own decoder. Owned, so it does
     // not borrow the screen: render freely while it is live.
     let mut events = program.event_stream();

@@ -14,10 +14,10 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 const FRAME: Duration = Duration::from_micros(16_667); // ~60 FPS
@@ -115,7 +115,7 @@ impl Field {
 }
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
     rng: Rng,
     field: Field,
     fps: Fps,

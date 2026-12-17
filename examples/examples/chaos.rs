@@ -8,9 +8,8 @@ use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::Event;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 
 const NUM_PATTERNS: usize = 100;
 const GLYPHS: &[&str] = &["@", "#", "&", "*", "=", "%", "Z", "A"];
@@ -73,7 +72,7 @@ fn build_patterns(width: u16, height: u16, rng: &mut Rng) -> Vec<Vec<Cell>> {
 }
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdProgram,
     rng: Rng,
     w: u16,
     h: u16,

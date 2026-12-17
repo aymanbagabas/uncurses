@@ -7,14 +7,11 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::{Event, GlyphReply};
 use uncurses::probe::Probe as CoreProbe;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 use uncurses_glyph::vg::Glyph;
 use uncurses_glyph::{GlyphMap, Probe};
-
-type StdProgram = Program<Stdin, Stdout>;
 
 pub fn show(names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--dump") {
