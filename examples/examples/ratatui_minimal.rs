@@ -20,11 +20,7 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Hello World!", frame.area()))?;
-        let events = terminal.backend();
-        if events.poll_event(None)?
-            && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(_) = ev
-        {
+        if let Event::KeyPress(_) = terminal.backend().read_event()? {
             break;
         }
     }
