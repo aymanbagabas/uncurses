@@ -165,7 +165,7 @@ fn render(frame: &mut Frame, app: &App) {
         ),
     };
     let text = Text::from(Line::from(msg)).patch_style(style);
-    frame.render_widget(Paragraph::new(text), help_area);
+    frame.render_widget(text, help_area);
 
     let input = Paragraph::new(app.input.as_str())
         .style(match app.input_mode {

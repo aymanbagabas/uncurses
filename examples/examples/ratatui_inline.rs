@@ -13,7 +13,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Paragraph, Widget};
+use ratatui::widgets::{Block, Paragraph, Widget};
 use ratatui::{TerminalOptions, Viewport};
 use uncurses::event::Event;
 
@@ -61,13 +61,13 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     };
 
     terminal.insert_before(1, |buffer| {
-        Paragraph::new("Inline Ratatui example").render(buffer.area, buffer);
+        "Inline Ratatui example".render(buffer.area, buffer);
     })?;
 
     loop {
         terminal.draw(|frame| {
             let area: Rect = frame.area();
-            let block = Block::default().title(" inline ").borders(Borders::ALL);
+            let block = Block::bordered().title(" inline ");
             frame.render_widget(
                 Paragraph::new(format!("{cell_label}. Press any key to exit.")).block(block),
                 area,
