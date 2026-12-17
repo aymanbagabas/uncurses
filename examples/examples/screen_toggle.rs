@@ -6,7 +6,7 @@
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::{Program, StdioProgram};
 use uncurses::style::Style;
 use uncurses::text::TextSurface;
@@ -44,34 +44,20 @@ impl App {
         loop {
             let ev = self.program.read_event()?;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q') | KeyCode::Escape,
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key)
+                    if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+                {
+                    break;
+                }
                 #[cfg(unix)]
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('z'),
-                    modifiers,
-                    repeat: false,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => {
+                Event::KeyPress(key) if key.is_ctrl('z') && !key.repeat => {
                     // suspend()/resume() preserve the alt-screen state and
                     // refit the managed area to the current window.
                     self.program.suspend()?;
                     self.program.resume()?;
                     self.render()?;
                 }
-                Event::KeyPress(Key {
-                    code: KeyCode::Space,
-                    repeat: false,
-                    ..
-                }) => {
+                Event::KeyPress(key) if key.code == KeyCode::Space && !key.repeat => {
                     self.alt = !self.alt;
                     if self.alt {
                         self.program.enter_alt_screen()?;

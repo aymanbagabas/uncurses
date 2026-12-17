@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::Event;
 use uncurses::probe::{Capabilities, Probe};
 use uncurses::program::{Program, ProgramOptions};
 use uncurses::style::Style;
@@ -83,34 +83,16 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             program.apply_defaults(&reports)?;
         }
         match event {
-            Event::KeyPress(Key {
-                code: KeyCode::Char('q'),
-                ..
-            }) => return Ok(()),
-            Event::KeyPress(Key {
-                code: KeyCode::Char('c'),
-                modifiers,
-                ..
-            }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(()),
-            Event::KeyPress(Key {
-                code: KeyCode::Char('e'),
-                ..
-            }) => {
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => return Ok(()),
+            Event::KeyPress(key) if key.is_char('e') => {
                 program.set_kitty_keyboard(Some(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES))?;
                 program.enable_bracketed_paste()?;
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('d'),
-                ..
-            }) => {
+            Event::KeyPress(key) if key.is_char('d') => {
                 program.set_kitty_keyboard(None)?;
                 program.disable_bracketed_paste()?;
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('b'),
-                repeat: false,
-                ..
-            }) => {
+            Event::KeyPress(key) if key.is_char('b') && !key.repeat => {
                 if alternate {
                     program.exit_alt_screen()?;
                     let width = program.screen().size().width;
@@ -120,11 +102,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                     program.autoresize()?;
                 }
             }
-            Event::KeyPress(Key {
-                code: KeyCode::Char('r'),
-                repeat: false,
-                ..
-            }) => {
+            Event::KeyPress(key) if key.is_char('r') && !key.repeat => {
                 if !waiting_for_reports {
                     reports = probe.query_capabilities(program.screen_mut(), true)?;
                     program.screen_mut().flush()?;

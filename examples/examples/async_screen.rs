@@ -32,7 +32,7 @@ use tokio_stream::StreamExt;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, KeyCode};
 use uncurses::probe::Probe;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
@@ -83,8 +83,6 @@ async fn main() -> std::io::Result<()> {
 }
 
 async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit_keys: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-
     // The async input stream over the screen's own decoder. Owned, so it does
     // not borrow the screen: render freely while it is live.
     let mut events = program.event_stream();
@@ -119,7 +117,11 @@ async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
                     terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
                 }
                 match ev {
-                    Event::KeyPress(ref key) if quit_keys.contains(key) => {
+                    Event::KeyPress(key)
+                        if key.is_char('q')
+                            || key.code == KeyCode::Escape
+                            || key.is_ctrl('c') =>
+                    {
                         if !batch_complete {
                             let drain = async {
                                 while let Some(event) = events.next().await {
