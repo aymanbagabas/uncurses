@@ -1,0 +1,3 @@
+<h{{ .Level }} id="{{ .Anchor }}" aria-label="{{ .PlainText }}"{{ with .Attributes.class }} class="{{ . }}"{{ end }}>
+  {{- .Text }} <a class="heading-permalink" href="#{{ .Anchor }}" aria-label="Link to {{ .PlainText }}">#</a>
+</h{{ .Level }}>

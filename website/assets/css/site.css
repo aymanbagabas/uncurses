@@ -114,6 +114,8 @@ main:focus { outline: none; }
 .prose h2 { font-size: 22px; }
 .prose h3 { font-size: 19px; }
 .prose h4 { font-size: 17px; }
+.prose a.heading-permalink { display: inline-block; min-width: 24px; color: var(--muted); font-size: .8em; font-weight: 400; line-height: 24px; text-align: center; text-decoration: none; }
+.prose a.heading-permalink:hover, .prose a.heading-permalink:focus-visible { color: var(--accent-hover); text-decoration: underline; }
 .prose ul, .prose ol { margin-block: 14px; padding-left: 26px; }
 .prose li { margin-block: 4px; }
 .prose li > p { margin-block: 6px; }
@@ -231,7 +233,7 @@ figure.term-fig figcaption { max-width: 600px; margin: 8px auto 0; color: var(--
 @media print {
   :root, :root[data-theme] { color-scheme: light; }
   body { min-height: 0; background: white; color: black; }
-  .site-header, .site-footer, .docs-sidebar, .page-toc, .search-dialog, .article-end, .page-pagination, .code-toolbar button { display: none !important; }
+  .site-header, .site-footer, .docs-sidebar, .page-toc, .search-dialog, .article-end, .page-pagination, .code-toolbar button, .heading-permalink { display: none !important; }
   .page-shell, .docs-shell { display: block; width: 100%; }
   .docs-main { max-width: none; padding: 0; }
   .prose pre { white-space: pre-wrap; }

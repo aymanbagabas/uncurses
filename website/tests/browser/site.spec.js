@@ -244,6 +244,19 @@ test("documentation keeps a sidebar, a reading column, and a footer across both"
   await expect(sidebar.getByRole("link", { name: "Keyboard input", exact: true })).toHaveAttribute("aria-current", "page");
 });
 
+test("section permalinks work without opening the page outline", async ({ page }) => {
+  await page.goto("/docs/ratatui/async/");
+  const heading = page.getByRole("heading", { name: "Draw and read in one task", exact: true });
+  const permalink = heading.getByRole("link", { name: "Link to Draw and read in one task", exact: true });
+  await expect(heading).toHaveAttribute("id", "draw-and-read-in-one-task");
+  await expect(permalink).toBeVisible();
+  await permalink.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#draw-and-read-in-one-task$/);
+  await page.reload();
+  await expect(heading).toBeInViewport();
+});
+
 test("diagrams render locally and code blocks copy their source", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const errors = [];
