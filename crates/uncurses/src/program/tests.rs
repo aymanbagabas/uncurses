@@ -625,7 +625,10 @@ fn color_queries_are_optional() {
 
     for apple in [false, true] {
         for mask in 0..8 {
-            for indices in [vec![], vec![255, 0, 15, 15]] {
+            for (indices, palette_query) in [
+                (vec![], ""),
+                (vec![255, 0, 15, 15], "\x1b]4;255;?;0;?;15;?;15;?\x07"),
+            ] {
                 let buf = RefCell::new(Vec::new());
                 let input = null_input();
                 let terminal = Terminal::from_parts(
@@ -642,7 +645,7 @@ fn color_queries_are_optional() {
                 probe.foreground_color = mask & 1 != 0;
                 probe.background_color = mask & 2 != 0;
                 probe.cursor_color = mask & 4 != 0;
-                probe.palette_colors = indices.clone();
+                probe.palette_colors = indices;
                 probe
                     .query_capabilities(program.screen_mut(), true)
                     .unwrap();
@@ -659,14 +662,27 @@ fn color_queries_are_optional() {
                         expected.push_str(query);
                     }
                 }
-                for index in &indices {
-                    expected.push_str(&format!("\x1b]4;{index};?\x07"));
-                }
-                assert_eq!(output.matches("\x1b]4;").count(), indices.len());
-                assert_eq!(output, format!("{expected}\x1b[c"));
+                assert_eq!(output, format!("{expected}{palette_query}\x1b[c"));
             }
         }
     }
+}
+
+#[test]
+fn palette_color_requests_send_batches_and_flush() {
+    let out = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&out, (20, 1));
+    program.screen_mut().write_all(b"pending").unwrap();
+    program.request_palette_colors(&[]).unwrap();
+    assert!(out.borrow().is_empty());
+
+    program
+        .request_palette_colors(&[0, 1, 2, 3, 4, 5, 6, 7, 255])
+        .unwrap();
+    assert_eq!(
+        written(&out),
+        "pending\x1b]4;0;?;1;?;2;?;3;?;4;?;5;?;6;?;7;?\x07\x1b]4;255;?\x07"
+    );
 }
 
 #[test]

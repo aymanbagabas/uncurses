@@ -38,7 +38,7 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
     probe.foreground_color = true;
     probe.background_color = true;
     probe.cursor_color = true;
-    probe.palette_colors = vec![255, 0, 15, 15];
+    probe.palette_colors = vec![255, 0, 15, 3, 5, 6, 9, 2, 15, 4];
     probe.program_status = true;
     let before = format!("{probe:?}");
     let mut output = Vec::new();
@@ -52,7 +52,8 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
             "\x1b[>q\x1b[?4m",
             "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\\x1bP+q524742\x1b\\",
             "\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07",
-            "\x1b]4;255;?\x07\x1b]4;0;?\x07\x1b]4;15;?\x07\x1b]4;15;?\x07",
+            "\x1b]4;255;?;0;?;15;?;3;?;5;?;6;?;9;?;2;?\x07",
+            "\x1b]4;15;?;4;?\x07",
             "\x1b]7501;?\x1b\\\x1b[c",
         )
         .as_bytes()
