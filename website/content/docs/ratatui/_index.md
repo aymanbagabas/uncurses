@@ -32,12 +32,11 @@ The samples in this section target the current checkout.
 
 ## A first look
 
-This program shows a box, waits for a key, and exits cleanly:
+This program shows a greeting, waits for a key, and exits cleanly:
 
 ```rust
 use std::io;
 
-use ratatui::widgets::{Block, Paragraph};
 use uncurses::event::Event;
 use uncurses_ratatui::UncursesBackend;
 
@@ -49,9 +48,7 @@ fn main() -> io::Result<()> {
 
     let result = (|| loop {
         terminal.draw(|frame| {
-            let hello = Paragraph::new("Hello! Press any key to quit.")
-                .block(Block::bordered().title("uncurses + Ratatui"));
-            frame.render_widget(hello, frame.area());
+            frame.render_widget("Hello! Press any key to quit.", frame.area());
         })?;
         if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
             return Ok(());
