@@ -11,10 +11,10 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, MouseButton};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 #[derive(Default)]
@@ -43,7 +43,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut state = State::default();
     render(program.screen_mut(), &state);

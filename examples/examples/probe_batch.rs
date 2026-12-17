@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::Position;
 use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
-use uncurses::terminal::{EnvList, Stdin, Stdout};
+use uncurses::terminal::EnvList;
 
 mod cursor {
     use std::io::{self, Write};
@@ -150,7 +150,7 @@ fn replay() -> io::Result<()> {
     Ok(())
 }
 
-fn query(program: &mut Program<Stdin, Stdout>) -> io::Result<(Capabilities, cursor::Capabilities)> {
+fn query(program: &mut StdioProgram) -> io::Result<(Capabilities, cursor::Capabilities)> {
     let mut core_probe = Probe::new(program.env());
     core_probe.eaw_width = program.screen().size().width >= 3;
     let mut extra_probe = cursor::Probe::new(program.env());
