@@ -31,7 +31,7 @@ use uncurses::ansi::mode::Mode;
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, Mouse, mouse_pixel_to_cell};
+use uncurses::event::{Event, KeyCode, Mouse, mouse_pixel_to_cell};
 use uncurses::probe::{Capabilities, Probe};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
@@ -88,8 +88,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-    let space: Key = "space".parse().unwrap();
     let mut state = State {
         pointer: None,
         show_box: false,
@@ -104,8 +102,14 @@ fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io:
             program.apply_defaults(&caps)?;
         }
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::KeyPress(ref k) if !k.repeat && *k == space => state.show_box = !state.show_box,
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
+                break;
+            }
+            Event::KeyPress(key) if key.code == KeyCode::Space && !key.repeat => {
+                state.show_box = !state.show_box
+            }
             Event::MouseMove(m) => state.pointer = Some(m),
             // The first click switches from the hint bar to the inspector.
             Event::MouseClick(m) => {

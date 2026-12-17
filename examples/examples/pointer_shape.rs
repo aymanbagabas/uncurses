@@ -19,7 +19,7 @@ use std::io;
 
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -78,8 +78,6 @@ fn main() -> io::Result<()> {
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-
     // Fixed layout; measure each label with the renderer's own width policy so
     // the hit region matches what's drawn.
     let links: Vec<Link> = LINKS
@@ -101,7 +99,11 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
+                break;
+            }
             Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some((m.x, m.y)),
             Event::Resize(_) => program.autoresize()?,
             _ => continue,

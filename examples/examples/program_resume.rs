@@ -15,7 +15,7 @@ use std::io;
 
 use uncurses::ansi::program_resume::{ProgramResume, write_program_resume};
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -71,25 +71,22 @@ fn run(
     cwd: &str,
     mut count: u32,
 ) -> io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-    let step: [Key; 2] = ["enter", "space"].map(|s| s.parse().unwrap());
-    #[cfg(unix)]
-    let suspend: Key = "ctrl+z".parse().unwrap();
-
     report(program, exe, cwd, count)?;
     loop {
         match program.read_event()? {
-            Event::KeyPress(key) if quit.contains(&key) => {
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
                 // The user ended the program, so the terminal should not
                 // bring it back. Errors and lost terminals skip this.
                 return program.clear_program_resume();
             }
-            Event::KeyPress(key) if step.contains(&key) => {
+            Event::KeyPress(key) if key.code == KeyCode::Enter || key.code == KeyCode::Space => {
                 count = count.saturating_add(1);
                 report(program, exe, cwd, count)?;
             }
             #[cfg(unix)]
-            Event::KeyPress(key) if !key.repeat && key == suspend => {
+            Event::KeyPress(key) if !key.repeat && key.is_ctrl('z') => {
                 program.suspend()?;
                 program.resume()?;
                 // Another program may have replaced the record while this

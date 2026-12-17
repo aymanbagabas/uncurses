@@ -20,7 +20,7 @@ use std::io::Write;
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyModifiers};
 use uncurses::probe::Probe;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
@@ -182,23 +182,9 @@ impl App {
                 self.program.apply_defaults(&reports)?;
             }
             match &ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
                 #[cfg(unix)]
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('z'),
-                    modifiers,
-                    repeat: false,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => {
+                Event::KeyPress(key) if key.is_ctrl('z') && !key.repeat => {
                     self.program.suspend()?;
                     self.program.resume()?;
                     self.last = String::from("(resumed)");
