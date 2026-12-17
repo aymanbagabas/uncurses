@@ -11,7 +11,7 @@ use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, Paragraph};
-use uncurses::event::Event;
+use uncurses::event::{Event, KeyCode};
 
 enum InputMode {
     Normal,
@@ -106,23 +106,23 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         };
         match app.input_mode {
             InputMode::Normal => {
-                if key.matches("q") {
+                if key.is_char('q') {
                     return Ok(());
                 }
-                if key.matches("e") {
+                if key.is_char('e') {
                     app.input_mode = InputMode::Editing;
                 }
             }
             InputMode::Editing => {
-                if key.matches("enter") {
+                if key.code == KeyCode::Enter {
                     app.submit_message();
-                } else if key.matches("backspace") {
+                } else if key.code == KeyCode::Backspace {
                     app.delete_char();
-                } else if key.matches("left") {
+                } else if key.code == KeyCode::Left {
                     app.move_cursor_left();
-                } else if key.matches("right") {
+                } else if key.code == KeyCode::Right {
                     app.move_cursor_right();
-                } else if key.matches("esc") {
+                } else if key.code == KeyCode::Escape {
                     app.input_mode = InputMode::Normal;
                 } else if let Some(text) = key.text {
                     for character in text.chars() {

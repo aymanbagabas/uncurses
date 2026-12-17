@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, KeyCode};
 use uncurses::layout::Position;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
@@ -150,16 +150,14 @@ fn run_scene(
         if program.poll_event(Some(timeout))? {
             while let Some(ev) = program.try_read_event()? {
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('q' | 'Q') | KeyCode::Escape,
-                        modifiers,
-                        ..
-                    }) if modifiers.is_empty() => return Ok(false),
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(false),
+                    Event::KeyPress(key)
+                        if key.is_char('q')
+                            || key.is_char('Q')
+                            || key.code == KeyCode::Escape
+                            || key.is_ctrl('c') =>
+                    {
+                        return Ok(false);
+                    }
                     Event::KeyPress(_) => return Ok(true),
                     Event::Resize(_) => {
                         program.autoresize()?;
