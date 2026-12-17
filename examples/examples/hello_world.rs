@@ -1,6 +1,5 @@
 //! Minimal fullscreen session with explicit teardown on success and error.
 
-use uncurses::event::Event;
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::text::TextSurface;
@@ -15,7 +14,7 @@ fn main() -> std::io::Result<()> {
         screen.set_str((0, 0), "hello, uncurses!", Style::new());
         screen.render()?;
 
-        while !matches!(program.read_event()?, Event::KeyPress(_)) {}
+        while !program.read_event()?.is_key_press() {}
         Ok(())
     })();
     let finish = program.finish();

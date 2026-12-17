@@ -23,7 +23,6 @@
 //! inline viewport, stay on the main screen.
 //!
 //! ```no_run
-//! use uncurses::event::Event;
 //! use uncurses_ratatui::UncursesBackend;
 //!
 //! fn main() -> std::io::Result<()> {
@@ -35,7 +34,7 @@
 //!         terminal.draw(|frame| {
 //!             frame.render_widget("Hello from Ratatui", frame.area());
 //!         })?;
-//!         if let Event::KeyPress(_) = terminal.backend().read_event()? {
+//!         if terminal.backend().read_event()?.is_key_press() {
 //!             return Ok(());
 //!         }
 //!     })();

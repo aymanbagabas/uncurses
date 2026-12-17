@@ -6,8 +6,6 @@
 use std::io;
 use std::time::Duration;
 
-use uncurses::event::Event;
-
 fn main() -> io::Result<()> {
     let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
     backend.init()?;
@@ -26,8 +24,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let events = terminal.backend();
         if events.poll_event(Some(Duration::from_millis(250)))?
             && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(k) = ev
-            && k.matches("q")
+            && ev.as_key_press().is_some_and(|key| key.is_char('q'))
         {
             break;
         }

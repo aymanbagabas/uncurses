@@ -67,7 +67,6 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     // exited; the main loop reads terminal input directly, not through `rx`.
     drop(tx);
 
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut app = App::default();
     app.draw(program);
 
@@ -76,9 +75,9 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
         // everything decoded so far as `AppEvent::Term`.
         if program.poll_event(Some(POLL))? {
             while let Some(ev) = program.try_read_event()? {
-                if let Event::KeyPress(ref k) = ev
-                    && quit.contains(k)
-                {
+                if ev.as_key_press().is_some_and(|key| {
+                    key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c')
+                }) {
                     return Ok(());
                 }
                 app.on(AppEvent::Term(ev), program);

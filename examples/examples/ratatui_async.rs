@@ -7,7 +7,6 @@ use std::io;
 use std::time::Duration;
 
 use tokio_stream::StreamExt;
-use uncurses::event::Event;
 use uncurses_ratatui::{DefaultTerminal, UncursesBackend};
 
 #[tokio::main]
@@ -33,9 +32,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 let Some(event) = event else {
                     return Ok(());
                 };
-                if let Event::KeyPress(key) = event?
-                    && key.matches("q")
-                {
+                if event?.as_key_press().is_some_and(|key| key.is_char('q')) {
                     return Ok(());
                 }
             }

@@ -18,7 +18,7 @@
 
 use tokio_stream::StreamExt;
 
-use uncurses::event::{Event, EventSource, Key, KeyCode, KeyModifiers};
+use uncurses::event::{EventSource, Key, KeyCode};
 use uncurses::terminal::{Stdin, Terminal};
 
 #[tokio::main]
@@ -47,9 +47,7 @@ async fn run(input: Stdin) -> std::io::Result<()> {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
                 eprint!("event: {ev:?}\r\n");
-                if let Event::KeyPress(ref k) = ev
-                    && is_quit(k)
-                {
+                if ev.as_key_press().is_some_and(is_quit) {
                     break;
                 }
             }
@@ -64,6 +62,5 @@ async fn run(input: Stdin) -> std::io::Result<()> {
 }
 
 fn is_quit(k: &Key) -> bool {
-    matches!(k.code, KeyCode::Char('q') | KeyCode::Escape)
-        || (matches!(k.code, KeyCode::Char('c')) && k.modifiers.contains(KeyModifiers::CTRL))
+    k.is_char('q') || k.code == KeyCode::Escape || k.is_ctrl('c')
 }
