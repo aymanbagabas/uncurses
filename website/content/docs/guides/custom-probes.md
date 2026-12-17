@@ -27,8 +27,8 @@ Use a blank row with room for the space and the cursor advance.
 ```rust
 mod local {
     use std::io::{self, Write};
-    use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
     use uncurses::event::Event;
+    use uncurses::probe::Terminator;
     use uncurses::terminal::Env;
 
     pub struct Probe {
@@ -50,15 +50,13 @@ mod local {
         pub fn query_capabilities<W: Write>(
             &self,
             writer: &mut W,
-            terminator: bool,
+            terminator: Terminator,
         ) -> io::Result<Capabilities> {
             let pending = self.space_width && self.term.as_deref() != Some("dumb");
             if pending {
                 writer.write_all(b"\r \x1b[6n\r\x1b[X")?;
             }
-            if terminator {
-                writer.write_all(REQUEST_PRIMARY_DA)?;
-            }
+            terminator.write(writer)?;
             Ok(Capabilities { pending, ..Capabilities::default() })
         }
 
@@ -97,7 +95,7 @@ The application checks the geometry before it selects either measurement.
 use std::io::Write;
 use std::time::{Duration, Instant};
 use uncurses::event::{Event, KeyCode};
-use uncurses::probe::Probe;
+use uncurses::probe::{Probe, Terminator};
 use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
@@ -114,8 +112,8 @@ fn main() -> std::io::Result<()> {
             + usize::from(local_probe.measures_space());
         let (mut core_caps, mut local_caps) = {
             let screen = program.screen_mut();
-            let core = core_probe.query_capabilities(screen, false)?;
-            let local = local_probe.query_capabilities(screen, true)?;
+            let core = core_probe.query_capabilities(screen, Terminator::Omit)?;
+            let local = local_probe.query_capabilities(screen, Terminator::PrimaryDa)?;
             if cursor_count > 0 {
                 screen.invalidate();
                 screen.invalidate_tracked_cursor();

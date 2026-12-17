@@ -95,7 +95,7 @@ use crate::color::Profile;
 use crate::event::Input;
 use crate::event::{DecoderFlags, Event, EventSource, KeyCode};
 use crate::layout::Position;
-use crate::probe::{Capabilities, Probe};
+use crate::probe::{Capabilities, Probe, Terminator};
 use crate::renderer::Optimizations;
 use crate::screen::Screen;
 use crate::terminal::{AsTerminalHandle, Terminal};
@@ -554,7 +554,7 @@ where
         probe: &Probe,
         timeout: Duration,
     ) -> io::Result<Capabilities> {
-        let mut caps = probe.query_capabilities(&mut self.screen, true)?;
+        let mut caps = probe.query_capabilities(&mut self.screen, Terminator::PrimaryDa)?;
         if probe.eaw_width {
             // The measurement leaves the cursor at column zero and erases
             // the cells it wrote.

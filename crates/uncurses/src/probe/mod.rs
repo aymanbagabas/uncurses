@@ -16,6 +16,52 @@ use crate::color::{Color, Profile};
 use crate::event::{ColorScheme, Event, ModifyOtherKeysMode, ProgramStatusCapabilities};
 use crate::terminal::{Env, is_apple_terminal};
 
+/// Whether a probe ends its query batch.
+///
+/// Terminals answer queries in order, and nearly all of them answer Primary
+/// Device Attributes (DA1). A DA1 request at the end of a batch therefore
+/// marks the point where the earlier replies have arrived.
+///
+/// A custom probe can accept this type and call [`write`](Self::write) after
+/// its own queries.
+///
+/// # Examples
+///
+/// ```
+/// use uncurses::probe::Terminator;
+///
+/// # fn main() -> std::io::Result<()> {
+/// let mut bytes = Vec::new();
+/// Terminator::Omit.write(&mut bytes)?;
+/// assert!(bytes.is_empty());
+/// Terminator::PrimaryDa.write(&mut bytes)?;
+/// assert_eq!(bytes, b"\x1b[c");
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Terminator {
+    /// Leave the batch open, for another probe to continue.
+    Omit,
+    /// Request Primary Device Attributes. The reply arrives as
+    /// [`Event::PrimaryDeviceAttributes`].
+    PrimaryDa,
+}
+
+impl Terminator {
+    /// Write the request that this terminator selects, without a flush.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the writer.
+    pub fn write<W: Write>(self, writer: &mut W) -> io::Result<()> {
+        match self {
+            Self::Omit => Ok(()),
+            Self::PrimaryDa => writer.write_all(crate::ansi::ctrl::REQUEST_PRIMARY_DA),
+        }
+    }
+}
+
 /// Select the terminal queries to write.
 ///
 /// [`new`](Self::new) captures environment restrictions and selects session
@@ -118,7 +164,8 @@ impl Probe {
     /// palette entries, and program status. Apple Terminal skips mode,
     /// terminal-name, modifyOtherKeys, and XTGETTCAP requests.
     ///
-    /// Set `terminator` on the last probe in a batch to append Primary DA.
+    /// Pass [`Terminator::PrimaryDa`] to the last probe in a batch,
+    /// and [`Terminator::Omit`] to the probes before it.
     /// The caller flushes the writer once after all probes have written.
     /// Errors propagate from the writer; an error can follow a partial write.
     /// The probe's configuration stays unchanged.
@@ -143,13 +190,14 @@ impl Probe {
     ///
     /// ```no_run
     /// # use std::io::{self, Write};
-    /// # use uncurses::probe::Probe;
     /// # use uncurses::program::Program;
+    /// use uncurses::probe::{Probe, Terminator};
+    ///
     /// # fn main() -> io::Result<()> {
     /// let mut program = Program::stdio()?;
     /// let mut probe = Probe::new(program.env());
     /// probe.background_color = true;
-    /// let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    /// let mut caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
     /// program.screen_mut().flush()?;
     /// # let _ = &mut caps;
     /// # Ok(())
@@ -158,10 +206,10 @@ impl Probe {
     pub fn query_capabilities<W: Write>(
         &self,
         writer: &mut W,
-        terminator: bool,
+        terminator: Terminator,
     ) -> io::Result<Capabilities> {
         use crate::ansi::color;
-        use crate::ansi::ctrl::{REQUEST_PRIMARY_DA, REQUEST_XTVERSION};
+        use crate::ansi::ctrl::REQUEST_XTVERSION;
         use crate::ansi::kitty::REQUEST_KITTY_KEYBOARD;
         use crate::ansi::termcap::write_xtgettcap;
 
@@ -204,9 +252,7 @@ impl Probe {
         if self.program_status {
             writer.write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
         }
-        if terminator {
-            writer.write_all(REQUEST_PRIMARY_DA)?;
-        }
+        terminator.write(writer)?;
         Ok(Capabilities {
             eaw_probe: self.eaw_width,
             queried_modes: if self.apple_terminal {

@@ -32,7 +32,7 @@ use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, KeyCode, Mouse, mouse_pixel_to_cell};
-use uncurses::probe::{Capabilities, Probe};
+use uncurses::probe::{Capabilities, Probe, Terminator};
 use uncurses::program::{MouseTracking, Program, ProgramOptions, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -77,7 +77,7 @@ fn main() -> std::io::Result<()> {
             Mode::IN_BAND_RESIZE,
             Mode::MOUSE_SGR_PIXEL,
         ];
-        let caps = probe.query_capabilities(program.screen_mut(), true)?;
+        let caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
         program.screen_mut().flush()?;
         // Seed the pixel size now, and refresh it on resize.
         program.request_window_pixel_size()?;

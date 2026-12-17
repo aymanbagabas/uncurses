@@ -21,7 +21,7 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, KeyModifiers};
-use uncurses::probe::Probe;
+use uncurses::probe::{Probe, Terminator};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
@@ -147,7 +147,8 @@ impl<'a> App<'a> {
             Mode::UNICODE_CORE,
             Mode::IN_BAND_RESIZE,
         ];
-        let mut reports = probe.query_capabilities(self.program.screen_mut(), true)?;
+        let mut reports =
+            probe.query_capabilities(self.program.screen_mut(), Terminator::PrimaryDa)?;
         self.program.screen_mut().flush()?;
         let mut keyboard_preference_applied = false;
         self.render()?;

@@ -42,7 +42,9 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
     probe.program_status = true;
     let before = format!("{probe:?}");
     let mut output = Vec::new();
-    let caps = probe.query_capabilities(&mut output, true).unwrap();
+    let caps = probe
+        .query_capabilities(&mut output, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(
         output,
         concat!(
@@ -62,7 +64,9 @@ fn explicit_baseline_queries_keep_their_order_and_configuration() {
     assert_eq!(format!("{probe:?}"), before);
     let expected = output.clone();
     output.clear();
-    probe.query_capabilities(&mut output, true).unwrap();
+    probe
+        .query_capabilities(&mut output, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(output, expected);
     assert_eq!(format!("{probe:?}"), before);
 }
@@ -102,7 +106,7 @@ fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
         ]);
         let mut output = Vec::new();
         Probe::new(&env)
-            .query_capabilities(&mut output, true)
+            .query_capabilities(&mut output, Terminator::PrimaryDa)
             .unwrap();
         assert_eq!(output, expected.as_bytes());
     }
@@ -130,16 +134,24 @@ fn empty_probes_write_only_an_optional_terminator_without_flushing() {
 
     let mut probe = probe_without_queries(&crate::terminal::EnvList::new());
     let mut writer = CountedWriter::default();
-    let caps = probe.query_capabilities(&mut writer, false).unwrap();
+    let caps = probe
+        .query_capabilities(&mut writer, Terminator::Omit)
+        .unwrap();
     assert_eq!(caps, Capabilities::default());
     assert!(writer.bytes.is_empty());
-    probe.query_capabilities(&mut writer, true).unwrap();
+    probe
+        .query_capabilities(&mut writer, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(writer.bytes, b"\x1b[c");
     assert_eq!(writer.flushes, 0);
     writer.bytes.clear();
     probe.background_color = true;
-    probe.query_capabilities(&mut writer, false).unwrap();
-    probe.query_capabilities(&mut writer, true).unwrap();
+    probe
+        .query_capabilities(&mut writer, Terminator::Omit)
+        .unwrap();
+    probe
+        .query_capabilities(&mut writer, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(writer.bytes, b"\x1b]11;?\x07\x1b]11;?\x07\x1b[c");
     assert_eq!(writer.flushes, 0);
     writer.flush().unwrap();
@@ -154,14 +166,14 @@ fn probe_propagates_writer_errors_after_partial_output() {
     let before = format!("{probe:?}");
     let mut bytes = [0; 5];
     let error = probe
-        .query_capabilities(&mut &mut bytes[..], true)
+        .query_capabilities(&mut &mut bytes[..], Terminator::PrimaryDa)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WriteZero);
     assert_eq!(&bytes, b"\x1b[?u\x1b");
     assert_eq!(format!("{probe:?}"), before);
 
     let error = Probe::new(&crate::terminal::EnvList::new())
-        .query_capabilities(&mut &mut [][..], true)
+        .query_capabilities(&mut &mut [][..], Terminator::PrimaryDa)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WriteZero);
 }
@@ -187,7 +199,9 @@ fn probe_selects_mode_queries_and_kitty_keyboard() {
                 probe.modify_other_keys = true;
                 probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
                 let mut output = Vec::new();
-                let mut caps = probe.query_capabilities(&mut output, true).unwrap();
+                let mut caps = probe
+                    .query_capabilities(&mut output, Terminator::PrimaryDa)
+                    .unwrap();
                 let keyboard = if kitty_keyboard { "\x1b[?u" } else { "" };
                 let mode_queries = if !apple && !modes.is_empty() {
                     "\x1b[?67$p\x1b[4$p\x1b[?67$p"

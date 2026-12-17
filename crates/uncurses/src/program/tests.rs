@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::event::ProgramStatusCapabilities;
 use crate::probe::tests::probe_without_queries;
-use crate::probe::{Capabilities, Probe};
+use crate::probe::{Capabilities, Probe, Terminator};
 use crate::text::TextSurface;
 
 #[cfg(any(unix, windows))]
@@ -394,7 +394,7 @@ fn eaw_width_query_is_optional_and_erases_the_probe() {
             let mut probe = probe_without_queries(program.env());
             probe.eaw_width = enabled;
             let caps = probe
-                .query_capabilities(program.screen_mut(), true)
+                .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                 .unwrap();
             program.screen_mut().flush().unwrap();
 
@@ -423,7 +423,7 @@ fn caller_selects_eaw_width_only_with_room_for_the_cursor_advance() {
         let mut probe = Probe::new(program.env());
         probe.eaw_width = program.screen().size().width >= 3;
         probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         program.screen_mut().flush().unwrap();
         assert_eq!(written(&buf).contains('\u{2026}'), width >= 3);
@@ -445,7 +445,7 @@ fn eaw_width_probe_repaints_erased_content_even_when_width_is_unchanged() {
     program.screen_mut().render().unwrap();
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
     probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
     program.screen_mut().set_tracked_cursor((0, 1));
@@ -479,7 +479,7 @@ fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
         probe.eaw_width = true;
         program.screen_mut().set_ambiguous_wide(width == 1);
         let mut caps = probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         program.screen_mut().set_tracked_cursor((0, 0));
         program.screen_mut().invalidate();
@@ -565,7 +565,7 @@ fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
         probe.eaw_width = true;
         program.screen_mut().set_ambiguous_wide(true);
         let mut caps = probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         if let Some(width) = width {
             caps.record(&Event::CursorPosition {
@@ -592,7 +592,9 @@ fn explicit_termcap_names_replace_automatic_queries() {
     let mut probe = probe_without_queries(&env);
     probe.termcap = Some(vec!["Co".into()]);
     let mut output = Vec::new();
-    probe.query_capabilities(&mut output, true).unwrap();
+    probe
+        .query_capabilities(&mut output, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(output, b"\x1bP+q436F\x1b\\\x1b[c");
 }
 
@@ -685,7 +687,7 @@ fn color_queries_are_optional() {
                 probe.cursor_color = mask & 4 != 0;
                 probe.palette_colors = indices;
                 probe
-                    .query_capabilities(program.screen_mut(), true)
+                    .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                     .unwrap();
                 program.screen_mut().flush().unwrap();
                 let output = written(&buf);
@@ -1212,7 +1214,7 @@ fn program_status_query_is_explicit_and_the_record_keeps_support() {
     let mut program = Program::with_render(terminal, (20, 1), ProgramOptions::default()).unwrap();
     let mut probe = probe_without_queries(program.env());
     let mut caps = probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     program.screen_mut().flush().unwrap();
     assert!(!written(&buf).contains("7501"));
@@ -1230,7 +1232,7 @@ fn program_status_query_is_explicit_and_the_record_keeps_support() {
     assert!(buf.borrow().is_empty());
     probe.program_status = true;
     probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     program.screen_mut().flush().unwrap();
     assert_eq!(written(&buf), "\x1b]7501;?\x1b\\\x1b[c");
@@ -1259,7 +1261,7 @@ fn program_status_query_is_optional_and_keeps_reply_recording() {
             let mut caps = Capabilities::default();
             for _ in 0..2 {
                 caps = probe
-                    .query_capabilities(program.screen_mut(), true)
+                    .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                     .unwrap();
                 program.screen_mut().flush().unwrap();
                 let output = written(&buf);
@@ -2312,7 +2314,7 @@ fn probe_termcap_selection_uses_detected_rather_than_forced_color() {
         assert_eq!(program.screen().color_profile(), forced);
         let mut output = Vec::new();
         Probe::new(program.env())
-            .query_capabilities(&mut output, false)
+            .query_capabilities(&mut output, Terminator::Omit)
             .unwrap();
         let output = String::from_utf8(output).unwrap();
         for query in ["\x1bP+q524742\x1b\\", "\x1bP+q5463\x1b\\"] {

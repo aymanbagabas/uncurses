@@ -22,7 +22,7 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::Event;
-use uncurses::probe::{Capabilities, Probe};
+use uncurses::probe::{Capabilities, Probe, Terminator};
 use uncurses::program::{MouseTracking, Program, ProgramOptions, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -160,7 +160,7 @@ fn main() -> std::io::Result<()> {
             uncurses::ansi::mode::Mode::UNICODE_CORE,
             uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
         ];
-        let caps = probe.query_capabilities(program.screen_mut(), true)?;
+        let caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
         std::io::Write::flush(program.screen_mut())?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::Position;
-use uncurses::probe::{Capabilities, Probe};
+use uncurses::probe::{Capabilities, Probe, Terminator};
 use uncurses::program::{Program, StdProgram};
 use uncurses::screen::Screen;
 use uncurses::terminal::EnvList;
@@ -16,10 +16,10 @@ use uncurses::terminal::EnvList;
 mod cursor {
     use std::io::{self, Write};
 
-    use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
     use uncurses::ansi::status::REQUEST_CURSOR_POSITION;
     use uncurses::event::Event;
     use uncurses::layout::Position;
+    use uncurses::probe::Terminator;
     use uncurses::terminal::Env;
 
     pub struct Probe {
@@ -34,14 +34,12 @@ mod cursor {
         pub fn query_capabilities<W: Write>(
             &self,
             writer: &mut W,
-            terminator: bool,
+            terminator: Terminator,
         ) -> io::Result<Capabilities> {
             if self.position {
                 writer.write_all(REQUEST_CURSOR_POSITION)?;
             }
-            if terminator {
-                writer.write_all(REQUEST_PRIMARY_DA)?;
-            }
+            terminator.write(writer)?;
             Ok(Capabilities {
                 position: None,
                 pending: self.position,
@@ -106,8 +104,8 @@ fn replay() -> io::Result<()> {
     let mut extra_probe = cursor::Probe::new(&env);
     extra_probe.position = true;
     let mut screen = Screen::new(Vec::new(), (80, 24));
-    let mut core = core_probe.query_capabilities(&mut screen, false)?;
-    let mut extra = extra_probe.query_capabilities(&mut screen, true)?;
+    let mut core = core_probe.query_capabilities(&mut screen, Terminator::Omit)?;
+    let mut extra = extra_probe.query_capabilities(&mut screen, Terminator::PrimaryDa)?;
     screen.flush()?;
     let terminators = screen
         .writer()
@@ -157,8 +155,8 @@ fn query(program: &mut StdProgram) -> io::Result<(Capabilities, cursor::Capabili
     extra_probe.position = true;
     let cursor_count = usize::from(core_probe.eaw_width) + usize::from(extra_probe.position);
     let screen = program.screen_mut();
-    let mut core = core_probe.query_capabilities(screen, false)?;
-    let mut extra = extra_probe.query_capabilities(screen, true)?;
+    let mut core = core_probe.query_capabilities(screen, Terminator::Omit)?;
+    let mut extra = extra_probe.query_capabilities(screen, Terminator::PrimaryDa)?;
     if core_probe.eaw_width {
         if let Some(position) = screen.tracked_cursor() {
             screen.set_tracked_cursor(Position::new(0, position.y));
@@ -234,8 +232,12 @@ mod tests {
         extra_probe.position = true;
         for reply_count in [1, 3] {
             let mut writer = Vec::new();
-            let mut core = core_probe.query_capabilities(&mut writer, false).unwrap();
-            let mut extra = extra_probe.query_capabilities(&mut writer, true).unwrap();
+            let mut core = core_probe
+                .query_capabilities(&mut writer, Terminator::Omit)
+                .unwrap();
+            let mut extra = extra_probe
+                .query_capabilities(&mut writer, Terminator::PrimaryDa)
+                .unwrap();
             let mut events = vec![
                 Event::CursorPosition {
                     position: Position::new(1, 0),

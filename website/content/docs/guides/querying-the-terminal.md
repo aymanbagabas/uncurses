@@ -12,7 +12,7 @@ The samples on this page target the current checkout.
 1. Create `Probe::new(program.env())` before you borrow the screen.
 2. Select each query that your application needs.
 3. Write the probes through the same screen writer.
-4. Set `terminator` to `true` for the final probe to append Primary Device Attributes (DA1).
+4. Pass `Terminator::PrimaryDa` to the final probe to append DA1, and `Terminator::Omit` to the others.
 5. Flush the screen once.
 6. End the screen borrow before you read events.
 
@@ -42,7 +42,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 use uncurses::ansi::mode::Mode;
 use uncurses::event::Event;
-use uncurses::probe::Probe;
+use uncurses::probe::{Probe, Terminator};
 use uncurses::program::Program;
 
 fn main() -> std::io::Result<()> {
@@ -60,7 +60,7 @@ fn main() -> std::io::Result<()> {
         probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
         let mut caps = {
             let screen = program.screen_mut();
-            let caps = probe.query_capabilities(screen, true)?;
+            let caps = probe.query_capabilities(screen, Terminator::PrimaryDa)?;
             screen.flush()?;
             caps
         };
@@ -140,7 +140,7 @@ let mut probe = Probe::new(program.env());
 probe.eaw_width = program.screen().size().width >= 3;
 let mut caps = {
     let screen = program.screen_mut();
-    let caps = probe.query_capabilities(screen, true)?;
+    let caps = probe.query_capabilities(screen, Terminator::PrimaryDa)?;
     if probe.eaw_width {
         screen.invalidate();
         screen.invalidate_tracked_cursor();

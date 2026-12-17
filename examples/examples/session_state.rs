@@ -12,7 +12,7 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::Event;
-use uncurses::probe::{Capabilities, Probe};
+use uncurses::probe::{Capabilities, Probe, Terminator};
 use uncurses::program::{Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput, is_apple_terminal};
@@ -103,7 +103,8 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
             }
             Event::KeyPress(key) if key.is_char('r') && !key.repeat => {
                 if !waiting_for_reports {
-                    reports = probe.query_capabilities(program.screen_mut(), true)?;
+                    reports =
+                        probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
                     program.screen_mut().flush()?;
                     waiting_for_reports = true;
                 }
