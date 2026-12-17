@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Paragraph};
-use uncurses::event::Event;
 
 fn main() -> io::Result<()> {
     let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
@@ -38,7 +37,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let events = terminal.backend();
         if events.poll_event(Some(Duration::from_millis(100)))?
             && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(_) = ev
+            && ev.is_key_press()
         {
             break;
         }
