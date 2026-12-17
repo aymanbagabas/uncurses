@@ -42,6 +42,9 @@ unicode-width = { workspace = true, optional = true }
 icu_segmenter = { workspace = true, optional = true }
 icu_properties = { workspace = true, optional = true }
 
+[dev-dependencies]
+vt100 = "0.15"
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
