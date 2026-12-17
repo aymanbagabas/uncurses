@@ -21,12 +21,12 @@ fn main() -> io::Result<()> {
     println!("Unchanged empty rows: zero bytes");
 
     let mut screen = Screen::new(Vec::new(), (40, 1));
-    screen.set_str((0, 0), "First row", Style::default());
+    screen.set_str((0, 0), "First row", Style::new());
     screen.render()?;
     screen.writer_mut().clear();
 
     screen.resize_height(2);
-    screen.set_str((0, 1), "Second row", Style::default());
+    screen.set_str((0, 1), "Second row", Style::new());
     screen.render()?;
     let added = String::from_utf8_lossy(screen.writer());
     assert!(added.contains("Second row"));
@@ -35,7 +35,7 @@ fn main() -> io::Result<()> {
     screen.writer_mut().clear();
 
     screen.resize_height(1);
-    screen.set_str((9, 0), "!", Style::default());
+    screen.set_str((9, 0), "!", Style::new());
     screen.insert_above("Log before shrink")?;
     let inserted = String::from_utf8_lossy(screen.writer());
     assert_eq!(inserted, "\r\n\x1b[2A\x1b[LLog before shrink\x1b[K\r\n");

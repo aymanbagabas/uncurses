@@ -30,7 +30,7 @@ fn redraw(screen: &mut Screen<Stdout>) -> std::io::Result<()> {
     } else {
         HEADER.chars().take(w as usize).collect()
     };
-    screen.set_str((0, 0), &header, Style::default());
+    screen.set_str((0, 0), &header, Style::new());
     Ok(())
 }
 
@@ -129,11 +129,9 @@ impl App {
                     }
                     KeyCode::Backspace if self.cx > 0 => {
                         self.cx -= 1;
-                        self.program.screen_mut().set_str(
-                            (self.cx, self.cy),
-                            " ",
-                            Style::default(),
-                        );
+                        self.program
+                            .screen_mut()
+                            .set_str((self.cx, self.cy), " ", Style::new());
                     }
                     _ => {
                         if let Some(text) = key.text.as_deref()
@@ -142,7 +140,7 @@ impl App {
                             let end = self.program.screen_mut().set_str(
                                 (self.cx, self.cy),
                                 text,
-                                Style::default(),
+                                Style::new(),
                             );
                             let (nx, ny) = clamp_to_screen(self.program.screen(), end.x, end.y);
                             self.cx = nx;

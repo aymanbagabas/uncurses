@@ -119,14 +119,14 @@ fn run(program: &mut StdProgram) -> io::Result<()> {
 fn render(screen: &mut Screen<Stdout>, links: &[Link]) {
     screen.clear();
 
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     screen.set_str(
         (0, 0),
         "Hover a link: the mouse becomes a hand. q quits.",
         dim,
     );
 
-    let link_style = Style::default().fg(Color::BrightBlue).underline();
+    let link_style = Style::new().fg(Color::BrightBlue).underline();
     for l in links {
         let linked = format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", l.url, l.label);
         uncurses::text::Painter::new(&mut *screen).set_str(l.area.position(), &linked, link_style);

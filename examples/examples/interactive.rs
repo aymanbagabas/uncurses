@@ -122,11 +122,7 @@ fn redraw(
         uptime.subsec_millis() / 100,
     );
     {
-        screen.set_str(
-            (0, 0),
-            &truncate(&header, w),
-            uncurses::style::Style::default(),
-        );
+        screen.set_str((0, 0), &truncate(&header, w), uncurses::style::Style::new());
     };
     let body_top = 2;
     let body_height = screen.height().saturating_sub(body_top);
@@ -134,11 +130,7 @@ fn redraw(
     for (i, line) in log.iter().skip(start).enumerate() {
         let row = body_top + i as u16;
         {
-            screen.set_str(
-                (0, row),
-                &truncate(line, w),
-                uncurses::style::Style::default(),
-            );
+            screen.set_str((0, row), &truncate(line, w), uncurses::style::Style::new());
         };
     }
     Ok(())

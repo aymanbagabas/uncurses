@@ -185,7 +185,7 @@ fn redraw(program: &mut Program<TtyInput, TtyOutput>, buf: &Buffer) {
         {
             program
                 .screen_mut()
-                .set_str((0, row as u16), &rendered, Style::default());
+                .set_str((0, row as u16), &rendered, Style::new());
         };
     }
 
@@ -207,7 +207,7 @@ fn redraw(program: &mut Program<TtyInput, TtyOutput>, buf: &Buffer) {
     program.screen_mut().set_str(
         (cursor_x, buf.row as u16),
         &cursor_ch.to_string(),
-        Style::default().reverse(),
+        Style::new().reverse(),
     );
 }
 

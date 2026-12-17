@@ -73,7 +73,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
         let screen = program.screen_mut();
         screen.clear();
         for (row, line) in lines.iter().enumerate() {
-            screen.set_str((0, row as u16), line, Style::default());
+            screen.set_str((0, row as u16), line, Style::new());
         }
         screen.render()?;
         let event = program.read_event()?;

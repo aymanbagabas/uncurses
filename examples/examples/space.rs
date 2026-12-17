@@ -241,7 +241,7 @@ fn draw(
             let fg = field.at(sx as u16, py as u16);
             let bg = field.at(sx as u16, (py + 1) as u16);
             let mut cell = glyph_cell.clone();
-            cell.set_style(Style::default().fg(fg).bg(bg));
+            cell.set_style(Style::new().fg(fg).bg(bg));
             screen.set_cell((x, y), &cell);
         }
     }
@@ -251,18 +251,14 @@ fn draw(
     screen.set_str(
         (0, 0),
         &truncate(header, width),
-        uncurses::style::Style::default(),
+        uncurses::style::Style::new(),
     );
 
     if let Some(value) = fps.value {
         let label = format!("{value:.1} fps");
         let label_w = label.chars().count() as u16;
         if label_w < width {
-            screen.set_str(
-                (width - label_w, 0),
-                &label,
-                uncurses::style::Style::default(),
-            );
+            screen.set_str((width - label_w, 0), &label, uncurses::style::Style::new());
         }
     }
 }

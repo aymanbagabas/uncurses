@@ -158,7 +158,7 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, t
     let w = screen.width();
     let h = screen.height();
 
-    let hud = Style::default().fg(Color::BrightBlack);
+    let hud = Style::new().fg(Color::BrightBlack);
     screen.set_str(
         (0, 0),
         &format!("async Screen + EventStream • frame {frames} • last key: {last_key}"),
@@ -170,7 +170,7 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, t
     if w >= 1 && h >= 1 {
         let bx = ball.x.round().clamp(0.0, (w - 1) as f32) as u16;
         let by = ball.y.round().clamp(0.0, (h - 1) as f32) as u16;
-        let dot = Style::default().fg(Color::BrightCyan).bold();
+        let dot = Style::new().fg(Color::BrightCyan).bold();
         screen.set_str((bx, by), "●", dot);
     }
 }

@@ -77,7 +77,7 @@ fn render(screen: &mut Screen<Stdout>, state: &State) {
     let w = screen.width();
     let h = screen.height();
 
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     screen.set_str((0, 0), "Move and click. q quits.", dim);
 
     let info = format!(
@@ -87,16 +87,13 @@ fn render(screen: &mut Screen<Stdout>, state: &State) {
             .map_or_else(|| "none".to_string(), |b| format!("{b:?}")),
         state.wheel,
     );
-    screen.set_str((0, 1), &info, Style::default());
+    screen.set_str((0, 1), &info, Style::new());
 
     if let Some((x, y)) = state.pointer
         && x < w
         && y < h
     {
-        let marker = Style::default()
-            .bold()
-            .fg(Color::Black)
-            .bg(Color::BrightYellow);
+        let marker = Style::new().bold().fg(Color::Black).bg(Color::BrightYellow);
         screen.set_str((x, y), "▢", marker);
     }
 

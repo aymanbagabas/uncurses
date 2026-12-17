@@ -83,7 +83,7 @@ fn redraw(program: &mut StdProgram, flip: bool) {
     let w = program.screen().width();
     let h = program.screen().height();
 
-    let footer = Style::default().fg(Color::BrightBlack);
+    let footer = Style::new().fg(Color::BrightBlack);
     let footer_text = "Press any key to swap the cards, or q to quit.";
     if h >= 2 {
         program
@@ -95,8 +95,8 @@ fn redraw(program: &mut StdProgram, flip: bool) {
         return;
     }
 
-    let border_a = Style::default().fg(Color::BrightYellow).bold();
-    let border_b = Style::default().fg(Color::BrightMagenta).bold();
+    let border_a = Style::new().fg(Color::BrightYellow).bold();
+    let border_b = Style::new().fg(Color::BrightMagenta).bold();
 
     // Card A at (3, 1); Card B offset by (10, 2) from A.
     let ax = 3u16;
@@ -120,7 +120,7 @@ fn draw_card(screen: &mut Screen<Stdout>, x: u16, y: u16, label: &str, border: S
     let blank = " ".repeat(w as usize - 2);
     // Erase interior with default bg so the lower card doesn't bleed through.
     for row in 1..h - 1 {
-        screen.set_str((x + 1, y + row), &blank, Style::default());
+        screen.set_str((x + 1, y + row), &blank, Style::new());
     }
 
     // Rounded corners + horizontals + verticals.
@@ -143,5 +143,5 @@ fn draw_card(screen: &mut Screen<Stdout>, x: u16, y: u16, label: &str, border: S
     let lw = label.chars().count() as u16;
     let lx = x + (w.saturating_sub(lw)) / 2;
     let ly = y + h / 2;
-    screen.set_str((lx, ly), label, Style::default());
+    screen.set_str((lx, ly), label, Style::new());
 }
