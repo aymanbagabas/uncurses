@@ -16,11 +16,7 @@ use uncurses::style::Style;
 use uncurses::text::TextSurface;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init()?;
-    let result = run(&mut program);
-    program.finish()?;
-    result
+    Program::stdio()?.run(run)
 }
 
 fn run(program: &mut StdioProgram) -> io::Result<()> {

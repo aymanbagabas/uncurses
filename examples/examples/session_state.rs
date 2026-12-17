@@ -19,7 +19,6 @@ use uncurses::terminal::{Terminal, TtyInput, TtyOutput, is_apple_terminal};
 use uncurses::text::TextSurface;
 
 fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
-    program.init()?;
     program.enter_alt_screen()?;
     program.autoresize()?;
     let mut probe = Probe::new(program.env());
@@ -138,7 +137,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::open()?,
         ProgramOptions {
             bracketed_paste: true,
@@ -148,9 +147,7 @@ fn main() -> io::Result<()> {
             ..ProgramOptions::new()
         },
     )?;
-    let result = run(&mut program);
-    let cleanup = program.finish();
-    result.and(cleanup)?;
+    program.run(run)?;
     println!("Session closed");
     Ok(())
 }

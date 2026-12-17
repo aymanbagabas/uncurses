@@ -114,18 +114,16 @@ impl Field {
     }
 }
 
-struct App {
-    program: StdioProgram,
+struct App<'a> {
+    program: &'a mut StdioProgram,
     rng: Rng,
     field: Field,
     fps: Fps,
     frame_count: u32,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdioProgram) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -207,17 +205,10 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn draw(

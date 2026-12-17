@@ -625,11 +625,16 @@ impl<I: Input, O: Write> Program<I, O> {
     }
 
     fn write_backspace_mode(&mut self, enabled: bool) -> io::Result<()> {
-        // Keep async decoding in step with the terminal mode change.
+        // Keep async decoding in step with the terminal mode change. Teardown
+        // runs this while a panic unwinds, so a lock that the panic poisoned
+        // must still open: panicking again would abort before the restore.
         #[cfg(windows)]
         let mut source = super::lock_source_interrupting_readers(&self.source, &self.source_waker)?;
         #[cfg(not(windows))]
-        let mut source = self.source.lock().unwrap();
+        let mut source = self
+            .source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if enabled {
             mode::Mode::BACKARROW_KEY.set(&mut self.screen)?;
         } else {

@@ -22,14 +22,10 @@ pub fn show(names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
         }
         return Ok(());
     }
-    let mut program = Program::stdio()?;
-    let result = run(&mut program, names, icons);
-    let finish = program.finish();
-    result.and(finish)
+    Program::stdio()?.run(|program| run(program, names, icons))
 }
 
 fn run(program: &mut StdioProgram, names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
-    program.init()?;
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
     probe.support = true;

@@ -13,9 +13,7 @@ use uncurses::style::Style;
 use uncurses::text::TextSurface;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
+    Program::stdio()?.run(|program| {
         program.set_cursor_style(CursorShape::Block, true)?;
         let width = program.screen().width();
         program.screen_mut().resize((width, 3));
@@ -25,7 +23,7 @@ fn main() -> io::Result<()> {
             screen.clear();
             screen.set_cursor_position((2, 1));
             screen.render()?;
-            if wait_for_key(&mut program, "", Duration::from_millis(300))? {
+            if wait_for_key(program, "", Duration::from_millis(300))? {
                 return Ok(());
             }
 
@@ -36,17 +34,15 @@ fn main() -> io::Result<()> {
                 screen.set_str((2, 1), &greeting, Style::new());
                 screen.set_cursor_position((column + 1, 1));
                 screen.render()?;
-                if wait_for_key(&mut program, &greeting, Duration::from_millis(45))? {
+                if wait_for_key(program, &greeting, Duration::from_millis(45))? {
                     return Ok(());
                 }
             }
-            if wait_for_key(&mut program, &greeting, Duration::from_secs(5))? {
+            if wait_for_key(program, &greeting, Duration::from_secs(5))? {
                 return Ok(());
             }
         }
-    })();
-    let finish = program.finish();
-    result.and(finish)
+    })
 }
 
 fn wait_for_key(program: &mut StdioProgram, greeting: &str, delay: Duration) -> io::Result<bool> {
