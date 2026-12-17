@@ -24,7 +24,6 @@ backend. `init()` enters raw mode, and `enter_alt_screen()` switches to the alt
 screen. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
 
 ```rust,ignore
-use ratatui::widgets::Paragraph;
 use uncurses::event::Event;
 use uncurses_ratatui::UncursesBackend;
 
@@ -37,7 +36,7 @@ fn main() -> std::io::Result<()> {
         loop {
             terminal.draw(|frame| {
                 frame.render_widget(
-                    Paragraph::new("from ratatui, via uncurses, press q to quit"),
+                    "from ratatui, via uncurses, press q to quit",
                     frame.area(),
                 );
             })?;

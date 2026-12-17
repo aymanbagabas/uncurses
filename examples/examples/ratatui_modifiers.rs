@@ -11,7 +11,6 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
 use uncurses::event::Event;
 
 fn main() -> io::Result<()> {
@@ -43,8 +42,10 @@ fn render(frame: &mut Frame) {
     let layout = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]);
     let [text_area, main_area] = frame.area().layout(&layout);
     frame.render_widget(
-        Paragraph::new("Note: not all terminals support all modifiers")
-            .style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+        Line::styled(
+            "Note: not all terminals support all modifiers",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ),
         text_area,
     );
 
@@ -78,11 +79,11 @@ fn render(frame: &mut Frame) {
                 }
                 let modifier_name = format!("{modifier:11?}");
                 let padding = " ".repeat(12 - modifier_name.len());
-                let paragraph = Paragraph::new(Line::from(vec![
+                let line = Line::from(vec![
                     modifier_name.fg(*fg).bg(*bg).add_modifier(*modifier),
                     padding.fg(*fg).bg(*bg).add_modifier(*modifier),
-                ]));
-                frame.render_widget(paragraph, cells[index]);
+                ]);
+                frame.render_widget(line, cells[index]);
                 index += 1;
             }
         }

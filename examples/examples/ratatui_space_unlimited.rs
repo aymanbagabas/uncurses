@@ -13,9 +13,10 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Stylize};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::text::Line;
+use ratatui::widgets::Widget;
 use uncurses::event::Event;
 
 struct Fps {
@@ -159,9 +160,7 @@ impl Widget for StatsWidget<'_> {
             } else {
                 format!("{value:.1} fps")
             };
-            Paragraph::new(text)
-                .alignment(Alignment::Right)
-                .render(area, buf);
+            Line::from(text).right_aligned().render(area, buf);
         }
     }
 }
@@ -204,21 +203,16 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let t0 = Instant::now();
         terminal.draw(|frame| {
             let area = frame.area();
-            let layout = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Min(0)])
-                .split(area);
-            let header = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Min(0), Constraint::Length(36)])
-                .split(layout[0]);
+            let [header, body] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+            let [title, stats] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(36)]).areas(header);
 
-            Paragraph::new("space (unlimited) — press q to quit")
+            "space (unlimited) — press q to quit"
                 .bold()
-                .render(header[0], frame.buffer_mut());
-            StatsWidget { fps: &fps }.render(header[1], frame.buffer_mut());
+                .render(title, frame.buffer_mut());
+            StatsWidget { fps: &fps }.render(stats, frame.buffer_mut());
 
-            let body = layout[1];
             field.ensure(body.width, body.height, &mut rng);
             StarfieldWidget {
                 field: &field,
