@@ -143,13 +143,10 @@ fn redraw(screen: &mut Screen<Stdout>, count: u32) {
     let x = w.saturating_sub(inner_w) / 2;
     let y = h / 2;
 
-    let button = Style::default()
-        .fg(Color::BrightWhite)
-        .bg(Color::Blue)
-        .bold();
+    let button = Style::new().fg(Color::BrightWhite).bg(Color::Blue).bold();
     screen.set_str((x, y), &inner, button);
 
-    let help = Style::default().fg(Color::BrightBlack);
+    let help = Style::new().fg(Color::BrightBlack);
     let hint = "click / enter / space: increment • q: quit";
     let hint_w = hint.chars().count() as u16;
     let hx = w.saturating_sub(hint_w) / 2;

@@ -67,7 +67,7 @@ fn play(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             "draw-only demo (Screen, no input) - exiting in {:.1}s",
             remaining_ms as f32 / 1000.0,
         );
-        let dim = Style::default().fg(Color::BrightBlack);
+        let dim = Style::new().fg(Color::BrightBlack);
         program.screen_mut().set_str((0, 0), &header, dim);
 
         if w >= label_w && h >= 3 {
@@ -92,7 +92,7 @@ fn play(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
             let color = palette[(frame as usize / 4) % palette.len()];
             program
                 .screen_mut()
-                .set_str((x, h / 2), label, Style::default().bold().fg(color));
+                .set_str((x, h / 2), label, Style::new().bold().fg(color));
         }
 
         // `present` renders the diff and flushes it in one call.

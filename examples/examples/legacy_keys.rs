@@ -29,7 +29,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
     program.screen_mut().resize((cols, 1));
     program
         .screen_mut()
-        .set_str((0, 0), "F2: LF; q/Ctrl-C: quit.", Style::default());
+        .set_str((0, 0), "F2: LF; q/Ctrl-C: quit.", Style::new());
     program
         .screen_mut()
         .insert_above("Legacy LF reads as Ctrl+J")?;

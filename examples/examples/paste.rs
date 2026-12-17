@@ -77,7 +77,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
 
 fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_enabled: bool) {
     screen.clear();
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     screen.set_str((0, 0), "Paste some text. F2: idle timeout. q quits.", dim);
     let setting = if timeout_enabled {
         "2 seconds"
@@ -95,9 +95,9 @@ fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_en
             let chars = text.chars().count();
             let summary =
                 format!("pasted {chars} chars across {lines} line(s); complete: {complete}");
-            screen.set_str((0, 2), &summary, Style::default());
+            screen.set_str((0, 2), &summary, Style::new());
 
-            let body = Style::default().fg(Color::BrightGreen);
+            let body = Style::new().fg(Color::BrightGreen);
             let height = screen.height();
             for (i, line) in text.lines().enumerate() {
                 let row = 4 + i as u16;
