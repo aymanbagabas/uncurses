@@ -245,7 +245,8 @@ impl Key {
     /// Shift plus `code`, in canonical form.
     ///
     /// Accepts a character or a [`KeyCode`]. `Key::shift('g')` and
-    /// `Key::from('G')` are equal.
+    /// `Key::from('G')` are equal. For a shifted symbol such as `'!'`, use
+    /// [`is_char`](Self::is_char), which follows the keyboard layout.
     ///
     /// # Examples
     ///
@@ -276,6 +277,118 @@ impl Key {
             KeyCode::Space => Some(' '),
             _ => None,
         }
+    }
+
+    /// Whether this key is the character `c`, without Ctrl, Alt, or other
+    /// command modifiers.
+    ///
+    /// The comparison accepts the produced [`text`](Self::text) or the
+    /// logical key. Case matters: `'G'` is Shift+G. Lock states and
+    /// [`location`](Self::location) are ignored, so `'1'` accepts the keypad.
+    /// With CapsLock on, the G key is both `'g'` and `'G'`. `' '` is
+    /// [`KeyCode::Space`], with or without Shift.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::Key;
+    ///
+    /// let q = Key::from('q');
+    /// let ctrl_q = Key::ctrl('q');
+    /// assert!(q.is_char('q'));
+    /// assert!(!q.is_char('Q'));
+    /// assert!(!ctrl_q.is_char('q'));
+    /// ```
+    pub fn is_char(&self, c: char) -> bool {
+        self.text
+            .as_deref()
+            .is_some_and(|text| text.chars().eq([c]))
+            || self.is_chord(c, KeyModifiers::empty())
+    }
+
+    /// Whether this key is Ctrl plus `code`, with no other command modifiers.
+    ///
+    /// Accepts a character or a [`KeyCode`]. Lock states and
+    /// [`location`](Self::location) are ignored. Shift is distinct: `'C'` is
+    /// Ctrl+Shift+C, which requires a protocol that reports it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// let key = Key::ctrl('c');
+    /// assert!(key.is_ctrl('c'));
+    /// assert!(!key.is_char('c'));
+    /// assert!(Key::ctrl(KeyCode::Left).is_ctrl(KeyCode::Left));
+    /// ```
+    pub fn is_ctrl(&self, code: impl Into<KeyCode>) -> bool {
+        self.is_chord(code, KeyModifiers::CTRL)
+    }
+
+    /// Whether this key is Alt plus `code`, with no other command modifiers.
+    ///
+    /// Accepts a character or a [`KeyCode`]. Lock states and
+    /// [`location`](Self::location) are ignored. Shift is distinct: `'X'` is
+    /// Alt+Shift+X.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// let key = Key::alt(KeyCode::Backspace);
+    /// assert!(key.is_alt(KeyCode::Backspace));
+    /// assert!(!Key::alt('X').is_alt('x'));
+    /// ```
+    pub fn is_alt(&self, code: impl Into<KeyCode>) -> bool {
+        self.is_chord(code, KeyModifiers::ALT)
+    }
+
+    /// Whether this key is Shift plus `code`, with no other modifiers.
+    ///
+    /// Accepts a character or a [`KeyCode`]. Lock states and
+    /// [`location`](Self::location) are ignored. This suits named keys. For
+    /// typed characters such as `'G'` or `'!'`, use
+    /// [`is_char`](Self::is_char), which follows the keyboard layout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// assert!(Key::shift(KeyCode::Tab).is_shift(KeyCode::Tab));
+    /// assert!(!Key::from(KeyCode::Tab).is_shift(KeyCode::Tab));
+    /// ```
+    pub fn is_shift(&self, code: impl Into<KeyCode>) -> bool {
+        self.is_chord(code, KeyModifiers::SHIFT)
+    }
+
+    /// Whether this is function key `n` (`2` for F2) without modifiers.
+    ///
+    /// Lock states are ignored. Compare [`code`](Self::code) with
+    /// [`KeyCode::F`] to accept any modifiers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// assert!(Key::from(KeyCode::F(2)).is_f(2));
+    /// assert!(!Key::shift(KeyCode::F(2)).is_f(2));
+    /// ```
+    pub fn is_f(&self, n: u8) -> bool {
+        self.code == KeyCode::F(n)
+            && self
+                .modifiers
+                .difference(KeyModifiers::LOCK_MASK)
+                .is_empty()
+    }
+
+    fn is_chord(&self, code: impl Into<KeyCode>, modifiers: KeyModifiers) -> bool {
+        let mut expected = Key::new(code.into(), modifiers).normalized();
+        expected.location = self.location;
+        *self == expected
     }
 
     /// Test whether this key matches a string pattern.
@@ -2213,6 +2326,69 @@ mod tests {
             assert_eq!(key, parsed, "{name}");
             assert_eq!(key.text, parsed.text, "{name}");
         }
+    }
+
+    #[test]
+    fn typed_predicates_agree_with_string_patterns() {
+        let shift = KeyModifiers::SHIFT;
+        let ctrl = KeyModifiers::CTRL;
+        let mut keys = Vec::new();
+        for code in [
+            KeyCode::Char('g'),
+            KeyCode::Char('G'),
+            KeyCode::Space,
+            KeyCode::F(2),
+        ] {
+            for modifiers in [
+                KeyModifiers::empty(),
+                shift,
+                KeyModifiers::CAPS_LOCK,
+                KeyModifiers::ALT,
+                ctrl,
+                ctrl | shift,
+                ctrl | KeyModifiers::NUM_LOCK,
+                ctrl | KeyModifiers::ALT,
+            ] {
+                keys.push(Key::new(code, modifiers).normalized());
+            }
+        }
+        // A layout-specific glyph carried only by `text`.
+        let mut bang = Key::new(KeyCode::Char('1'), shift);
+        bang.text = Some("!".into());
+        bang.location = KeyLocation::Keypad;
+        keys.push(bang.clone());
+
+        for key in &keys {
+            for (c, name) in [('g', "g"), ('G', "G"), ('!', "!")] {
+                assert_eq!(key.is_char(c), key.matches(name), "{key:?} {name}");
+                let chord = format!("ctrl+{name}");
+                assert_eq!(key.is_ctrl(c), key.matches(&chord), "{key:?} {chord}");
+            }
+            for (code, name) in [
+                (KeyCode::from('g'), "g"),
+                (KeyCode::from('G'), "G"),
+                (KeyCode::Space, "space"),
+                (KeyCode::F(2), "f2"),
+            ] {
+                for (actual, modifier) in [
+                    (key.is_ctrl(code), "ctrl"),
+                    (key.is_alt(code), "alt"),
+                    (key.is_shift(code), "shift"),
+                ] {
+                    let chord = format!("{modifier}+{name}");
+                    assert_eq!(actual, key.matches(&chord), "{key:?} {chord}");
+                }
+            }
+            // Shift+Space still types a space, unlike the named-key pattern.
+            assert_eq!(
+                key.is_char(' '),
+                key.matches_any(["space", "shift+space"]),
+                "{key:?} space"
+            );
+            assert_eq!(key.is_f(2), key.matches("f2"), "{key:?} f2");
+        }
+        assert!(bang.is_char('!'));
+        assert!(Key::new(KeyCode::Char('G'), ctrl).normalized().is_ctrl('G'));
     }
 
     #[test]
