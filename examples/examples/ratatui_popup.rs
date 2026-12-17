@@ -28,11 +28,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
     loop {
         terminal.draw(|frame| render(frame, show_popup))?;
-        let events = terminal.backend();
-        if events.poll_event(None)?
-            && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(key) = ev
-        {
+        if let Event::KeyPress(key) = terminal.backend().read_event()? {
             if key.is_char('q') || key.is_ctrl('c') {
                 break;
             }

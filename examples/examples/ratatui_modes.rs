@@ -70,12 +70,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             );
         })?;
         let backend = terminal.backend_mut();
-        if !backend.poll_event(None)? {
-            continue;
-        }
-        let Some(event) = backend.try_read_event()? else {
-            continue;
-        };
+        let event = backend.read_event()?;
         match &event {
             Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => return Ok(()),
             Event::ModeReport {

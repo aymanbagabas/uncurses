@@ -94,14 +94,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
     loop {
         terminal.draw(|frame| render(frame, &app))?;
-        let events = terminal.backend();
-        if !events.poll_event(None)? {
-            continue;
-        }
-        let Some(ev) = events.try_read_event()? else {
-            continue;
-        };
-        let Event::KeyPress(key) = ev else {
+        let Event::KeyPress(key) = terminal.backend().read_event()? else {
             continue;
         };
         match app.input_mode {
@@ -113,23 +106,18 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
                     app.input_mode = InputMode::Editing;
                 }
             }
-            InputMode::Editing => {
-                if key.code == KeyCode::Enter {
-                    app.submit_message();
-                } else if key.code == KeyCode::Backspace {
-                    app.delete_char();
-                } else if key.code == KeyCode::Left {
-                    app.move_cursor_left();
-                } else if key.code == KeyCode::Right {
-                    app.move_cursor_right();
-                } else if key.code == KeyCode::Escape {
-                    app.input_mode = InputMode::Normal;
-                } else if let Some(text) = key.text {
-                    for character in text.chars() {
+            InputMode::Editing => match key.code {
+                KeyCode::Enter => app.submit_message(),
+                KeyCode::Backspace => app.delete_char(),
+                KeyCode::Left => app.move_cursor_left(),
+                KeyCode::Right => app.move_cursor_right(),
+                KeyCode::Escape => app.input_mode = InputMode::Normal,
+                _ => {
+                    for character in key.text.iter().flat_map(|text| text.chars()) {
                         app.enter_char(character);
                     }
                 }
-            }
+            },
         }
     }
 }
