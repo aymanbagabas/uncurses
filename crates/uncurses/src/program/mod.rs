@@ -393,6 +393,31 @@ where
         self.source.lock().unwrap().read()
     }
 
+    /// Wait up to `timeout` for the next event. `Ok(None)` means that none
+    /// arrived. See [`EventSource::read_timeout`].
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// # let mut program = uncurses::program::Program::stdio()?;
+    /// use std::time::Duration;
+    ///
+    /// // Draw a frame about 60 times a second until a key is pressed.
+    /// let frame = Duration::from_millis(16);
+    /// loop {
+    ///     program.screen_mut().render()?;
+    ///     if let Some(event) = program.read_event_timeout(frame)?
+    ///         && event.is_key_press()
+    ///     {
+    ///         break;
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn read_event_timeout(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        self.source.lock().unwrap().read_timeout(timeout)
+    }
+
     /// Return an event to the front of the input queue, so the next
     /// [`read_event`](Self::read_event) / [`try_read_event`](Self::try_read_event)
     /// yields it before anything already queued. Restore a batch in original

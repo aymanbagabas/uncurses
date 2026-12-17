@@ -773,6 +773,37 @@ where
             .expect("poll reported a queued event"))
     }
 
+    /// Wait up to `timeout` for the next event, then return it.
+    ///
+    /// This is [`poll`](Self::poll) followed by [`try_read`](Self::try_read).
+    /// `Ok(None)` means that the timeout elapsed or a paired [`Waker`]
+    /// interrupted the wait. A zero timeout checks for input without
+    /// blocking.
+    ///
+    /// # Errors
+    ///
+    /// Propagates fatal input/readiness errors.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// use std::time::Duration;
+    /// use uncurses::event::EventSource;
+    ///
+    /// let mut events = EventSource::new(std::io::stdin())?;
+    /// match events.read_timeout(Duration::from_millis(100))? {
+    ///     Some(event) => println!("{event:?}"),
+    ///     None => println!("no input yet"),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn read_timeout(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        self.poll(Some(timeout))?;
+        Ok(self.try_read())
+    }
+
     /// Return an event to the front of the queue, so the next
     /// [`read`](Self::read) / [`try_read`](Self::try_read) yields it before
     /// anything already queued. Use to put back an event read while waiting

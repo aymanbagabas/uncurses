@@ -28,22 +28,17 @@ fn main() -> io::Result<()> {
         let mut bytes = 0;
         let mut chunks = 0;
         while let Some(timeout) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(timeout))? {
-                continue;
-            }
-            while let Some(event) = program.try_read_event()? {
-                match event {
-                    Event::ClipboardStart { .. } => {
-                        bytes = 0;
-                        chunks = 0;
-                    }
-                    Event::ClipboardChunk(chunk) => {
-                        bytes += chunk.len();
-                        chunks += 1;
-                    }
-                    Event::ClipboardEnd { complete } => return Ok((bytes, chunks, complete)),
-                    _ => {}
+            match program.read_event_timeout(timeout)? {
+                Some(Event::ClipboardStart { .. }) => {
+                    bytes = 0;
+                    chunks = 0;
                 }
+                Some(Event::ClipboardChunk(chunk)) => {
+                    bytes += chunk.len();
+                    chunks += 1;
+                }
+                Some(Event::ClipboardEnd { complete }) => return Ok((bytes, chunks, complete)),
+                _ => {}
             }
         }
         Err(io::Error::new(

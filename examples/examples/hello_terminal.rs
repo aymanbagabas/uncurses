@@ -52,10 +52,10 @@ fn main() -> io::Result<()> {
 fn wait_for_key(program: &mut StdProgram, greeting: &str, delay: Duration) -> io::Result<bool> {
     let start = Instant::now();
     while let Some(remaining) = delay.checked_sub(start.elapsed()) {
-        if !program.poll_event(Some(remaining))? {
+        let Some(event) = program.read_event_timeout(remaining)? else {
             return Ok(false);
-        }
-        match program.read_event()? {
+        };
+        match event {
             Event::KeyPress(_) => return Ok(true),
             Event::Resize(_) => {
                 program.autoresize()?;

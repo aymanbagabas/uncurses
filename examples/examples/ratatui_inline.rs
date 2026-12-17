@@ -40,16 +40,14 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     let mut exit_requested = false;
     let mut cell_size = None;
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !backend.poll_event(Some(remaining))? {
-            break;
-        }
-        match backend.try_read_event()? {
+        match backend.read_event_timeout(remaining)? {
             Some(Event::KeyPress(_)) => exit_requested = true,
             Some(Event::CellPixelSize(size)) => {
                 cell_size = Some(size);
                 break;
             }
-            _ => {}
+            Some(_) => {}
+            None => break,
         }
     }
     if exit_requested {

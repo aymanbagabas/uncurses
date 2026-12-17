@@ -359,6 +359,26 @@ mod tests {
     }
 
     #[test]
+    fn read_timeout_returns_events_and_reports_timeouts_and_wakes() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx);
+        assert_eq!(src.read_timeout(Duration::ZERO).unwrap(), None);
+
+        write_bytes(&tx, b"ab");
+        for expected in ['a', 'b'] {
+            let event = src.read_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert!(
+                event
+                    .as_key_press()
+                    .is_some_and(|key| key.is_char(expected))
+            );
+        }
+
+        src.waker().wake().unwrap();
+        assert_eq!(src.read_timeout(Duration::from_secs(5)).unwrap(), None);
+    }
+
+    #[test]
     fn vt_input_stays_enabled_and_decodes_vt_bytes() {
         let (rx, tx) = make_pipe();
         let mut src = new_reader(rx);
