@@ -34,8 +34,8 @@ fn main() -> io::Result<()> {
 }
 
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
-    let backend = terminal.backend_mut();
-    backend.request_cell_pixel_size()?;
+    terminal.backend_mut().request_cell_pixel_size()?;
+    let backend = terminal.backend();
     let deadline = Instant::now() + Duration::from_millis(300);
     let mut exit_requested = false;
     let mut cell_size = None;
@@ -73,7 +73,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
                 area,
             );
         })?;
-        let events = terminal.backend_mut();
+        let events = terminal.backend();
         if events.poll_event(None)?
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(_) = ev

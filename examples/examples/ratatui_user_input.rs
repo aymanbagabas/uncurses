@@ -94,7 +94,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
     loop {
         terminal.draw(|frame| render(frame, &app))?;
-        let events = terminal.backend_mut();
+        let events = terminal.backend();
         if !events.poll_event(None)? {
             continue;
         }

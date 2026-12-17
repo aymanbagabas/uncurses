@@ -61,7 +61,7 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
-        if let Event::KeyPress(key) = terminal.backend_mut().read_event()?
+        if let Event::KeyPress(key) = terminal.backend().read_event()?
             && key.matches("q")
         {
             return Ok(());
@@ -92,8 +92,8 @@ that `stdio()` gives you.
 
 `ratatui::Terminal::new(backend)` moves the backend into the Ratatui
 terminal. From then on, the Ratatui terminal owns it. Call
-`terminal.backend_mut()` to borrow the backend for input, modes, and
-terminal features:
+`terminal.backend()` to read input and inspect backend state. Use
+`terminal.backend_mut()` to send terminal commands or change mode state:
 
 ```rust
 use std::io;
@@ -102,20 +102,19 @@ use uncurses::event::Event;
 use uncurses_ratatui::DefaultTerminal;
 
 fn wait_for_quit(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let backend = terminal.backend_mut();
-    backend.set_title("My app")?;
-    while !matches!(backend.read_event()?, Event::KeyPress(key) if key.matches("q")) {}
+    terminal.backend_mut().set_title("My app")?;
+    while !matches!(
+        terminal.backend().read_event()?,
+        Event::KeyPress(key) if key.matches("q")
+    ) {}
 
-    // The `backend` borrow ends above, so the terminal can draw again.
     terminal.draw(|frame| frame.render_widget("Goodbye", frame.area()))?;
     Ok(())
 }
 ```
 
-`backend_mut()` returns a mutable borrow, so Rust lets you use either the
-backend or the Ratatui terminal at one time, not both. Finish with the
-backend before you call `terminal.draw`. Call `backend_mut()` again when you
-need the backend later.
+`backend()` returns a shared borrow. `backend_mut()` returns a mutable borrow,
+so finish using the backend before you call `terminal.draw`.
 
 With crossterm, an app usually writes commands straight to standard output.
 Here, each change goes through the backend instead. Then the backend can
@@ -189,7 +188,7 @@ fn main() -> io::Result<()> {
         terminal.draw(|frame| {
             frame.render_widget(format!("{} lines from the pipe", piped.lines().count()), frame.area());
         })?;
-        if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+        if let Event::KeyPress(_) = terminal.backend().read_event()? {
             return Ok(());
         }
     })();

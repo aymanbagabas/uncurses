@@ -33,7 +33,7 @@ fn main() -> io::Result<()> {
         terminal.draw(|frame| {
             frame.render_widget("Fullscreen. Press any key to quit.", frame.area());
         })?;
-        if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+        if let Event::KeyPress(_) = terminal.backend().read_event()? {
             return Ok(());
         }
     })();
@@ -85,7 +85,7 @@ fn main() -> io::Result<()> {
                 frame.render_widget(Gauge::default().percent(step * 10), frame.area());
             })?;
             // Wait, but also wake up when the user presses a key.
-            if terminal.backend_mut().poll_event(Some(Duration::from_millis(200)))? {
+            if terminal.backend().poll_event(Some(Duration::from_millis(200)))? {
                 break;
             }
         }
@@ -205,7 +205,7 @@ fn run(backend: &mut Backend) -> io::Result<()> {
 fn show_view(terminal: &mut Terminal<&mut Backend>, name: &str) -> io::Result<bool> {
     loop {
         terminal.draw(|frame| draw(frame, name))?;
-        if let Event::KeyPress(key) = terminal.backend_mut().read_event()? {
+        if let Event::KeyPress(key) = terminal.backend().read_event()? {
             if key.matches("q") {
                 return Ok(false);
             }

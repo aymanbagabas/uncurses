@@ -69,11 +69,10 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 frame.area(),
             );
         })?;
-        let backend = terminal.backend_mut();
-        if !backend.poll_event(None)? {
+        if !terminal.backend().poll_event(None)? {
             continue;
         }
-        let Some(event) = backend.try_read_event()? else {
+        let Some(event) = terminal.backend().try_read_event()? else {
             continue;
         };
         match &event {
@@ -82,22 +81,22 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 mode: Mode::SYNCHRONIZED_OUTPUT,
                 setting: ModeSetting::Set | ModeSetting::Reset,
             } => {
-                backend.set_synchronized_output(true);
+                terminal.backend_mut().set_synchronized_output(true);
                 last = format!("{event:?}");
             }
             Event::KeyPress(key) if key.matches("p") && !key.repeat => {
-                backend.pause()?;
+                terminal.backend_mut().pause()?;
                 println!("Paused. The terminal is in its normal state for 2 seconds.");
                 std::thread::sleep(Duration::from_secs(2));
-                backend.resume()?;
+                terminal.backend_mut().resume()?;
                 // Other output can change the screen, so repaint all of it.
                 terminal.clear()?;
                 last = String::from("resumed after pause");
             }
             #[cfg(unix)]
             Event::KeyPress(key) if key.matches("ctrl+z") => {
-                backend.suspend()?;
-                backend.resume()?;
+                terminal.backend_mut().suspend()?;
+                terminal.backend_mut().resume()?;
                 terminal.clear()?;
                 last = String::from("resumed after suspend");
             }

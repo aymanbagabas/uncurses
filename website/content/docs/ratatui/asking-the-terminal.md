@@ -36,7 +36,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             );
         })?;
 
-        match terminal.backend_mut().read_event()? {
+        match terminal.backend().read_event()? {
             Event::BackgroundColor(color) => background = color.to_hex(),
             Event::ColorScheme(value) => scheme = format!("{value:?}"),
             Event::KeyPress(key) if key.matches("q") => return Ok(()),
@@ -135,7 +135,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         let help = if ctrl_i_works { "Ctrl+I: info, q: quit" } else { "q: quit" };
         terminal.draw(|frame| frame.render_widget(help, frame.area()))?;
-        match terminal.backend_mut().read_event()? {
+        match terminal.backend().read_event()? {
             Event::KittyKeyboardEnhancements(_) => {
                 terminal
                     .backend_mut()

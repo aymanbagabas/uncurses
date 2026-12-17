@@ -21,7 +21,7 @@ inline views, terminal features, queries, and pause or suspend.
 
 This sample targets the current checkout. `UncursesBackend::stdio()` creates the
 backend. `init()` enters raw mode, and `enter_alt_screen()` switches to the alt
-screen. `draw()` renders widgets, and `backend_mut().read_event()` reads input.
+screen. `draw()` renders widgets, and `backend().read_event()` reads input.
 
 ```rust,ignore
 use uncurses::event::Event;
@@ -41,7 +41,7 @@ fn main() -> std::io::Result<()> {
                 );
             })?;
 
-            let ev = terminal.backend_mut().read_event()?;
+            let ev = terminal.backend().read_event()?;
             if matches!(ev, Event::KeyPress(key) if key.matches("q")) {
                 break;
             }
