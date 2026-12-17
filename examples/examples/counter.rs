@@ -5,7 +5,7 @@
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, MouseButton};
+use uncurses::event::{Event, Key, KeyCode, MouseButton};
 use uncurses::layout::Position;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
@@ -40,15 +40,15 @@ impl App {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
-        // Parse key bindings once. `Key: FromStr`, and `==` compares on
-        // the canonical chord identity — so plain equality is the right
-        // operator for keyboard-shortcut matching.
+        // Build key bindings once. `==` compares the canonical chord
+        // identity, so plain equality is the right operator for
+        // keyboard-shortcut matching.
         Ok(Self {
             program,
             count: 0,
             button_rect: None,
-            quit_keys: ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap()),
-            click_keys: ["enter", "space"].map(|s| s.parse().unwrap()),
+            quit_keys: ['q'.into(), KeyCode::Escape.into(), Key::ctrl('c')],
+            click_keys: [KeyCode::Enter.into(), KeyCode::Space.into()],
         })
     }
 
