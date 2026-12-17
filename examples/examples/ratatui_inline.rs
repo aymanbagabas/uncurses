@@ -73,11 +73,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
                 area,
             );
         })?;
-        let events = terminal.backend();
-        if events.poll_event(None)?
-            && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(_) = ev
-        {
+        if let Event::KeyPress(_) = terminal.backend().read_event()? {
             break;
         }
     }
