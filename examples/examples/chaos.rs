@@ -2,7 +2,7 @@
 //! glyphs/colors/attrs and renders them as fast as possible. Reports
 //! FPS on exit. `Esc` or `Ctrl-C` quits.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
@@ -120,13 +120,7 @@ impl App {
     fn run(&mut self) -> std::io::Result<()> {
         loop {
             let mut quit = false;
-            while let Some(ev) = {
-                if self.program.poll_event(Some(std::time::Duration::ZERO))? {
-                    self.program.try_read_event()?
-                } else {
-                    None
-                }
-            } {
+            while let Some(ev) = self.program.read_event_timeout(Duration::ZERO)? {
                 match ev {
                     Event::KeyPress(Key {
                         code: KeyCode::Escape,

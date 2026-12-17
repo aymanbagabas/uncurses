@@ -189,10 +189,7 @@ impl App {
     fn run(&mut self) -> io::Result<()> {
         loop {
             // Drain pending input without blocking the render loop.
-            while self.program.poll_event(Some(Duration::ZERO))? {
-                let Some(ev) = self.program.try_read_event()? else {
-                    break;
-                };
+            while let Some(ev) = self.program.read_event_timeout(Duration::ZERO)? {
                 match ev {
                     Event::KeyPress(Key {
                         code: KeyCode::Char('q'),
