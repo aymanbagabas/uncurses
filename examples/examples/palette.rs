@@ -24,28 +24,21 @@ const THEME: [(u8, Color); 6] = [
 ];
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
+    Program::stdio()?.run(|program| {
         // Keep the swatches on the palette indices that the theme changes.
         program.screen_mut().set_color_profile(Profile::TrueColor);
         let width = program.screen().width();
         program.screen_mut().resize((width, 4));
 
-        draw(
-            &mut program,
-            "Terminal palette. Press a key to apply the theme.",
-        )?;
-        wait_for_key(&mut program)?;
+        draw(program, "Terminal palette. Press a key to apply the theme.")?;
+        wait_for_key(program)?;
         program.set_palette_colors(&THEME)?;
         draw(
-            &mut program,
+            program,
             "Theme applied with one OSC 4. Press a key to quit.",
         )?;
-        wait_for_key(&mut program)
-    })();
-    let finish = program.finish();
-    result.and(finish)
+        wait_for_key(program)
+    })
 }
 
 fn draw(program: &mut Program<Stdin, Stdout>, message: &str) -> io::Result<()> {

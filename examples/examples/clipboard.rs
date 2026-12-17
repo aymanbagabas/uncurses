@@ -13,9 +13,7 @@ use uncurses::event::Event;
 use uncurses::program::Program;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::stdio()?;
-    let result = (|| -> io::Result<(usize, usize, bool)> {
-        program.init()?;
+    let reply: io::Result<_> = Program::stdio()?.run(|program| {
         if std::env::args().any(|arg| arg == "--no-idle-timeout") {
             program
                 .event_source()
@@ -50,10 +48,8 @@ fn main() -> io::Result<()> {
             io::ErrorKind::TimedOut,
             "clipboard reply exceeded the caller deadline",
         ))
-    })();
-    let finish = program.finish();
-    let (bytes, chunks, complete) = result?;
-    finish?;
+    });
+    let (bytes, chunks, complete) = reply?;
     println!("Clipboard: {bytes} wire bytes in {chunks} chunks; complete: {complete}");
     Ok(())
 }

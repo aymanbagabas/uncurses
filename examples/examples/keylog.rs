@@ -117,26 +117,15 @@ fn truncate(s: &str, width: u16) -> String {
 }
 
 /// Event-logger app. Runs inline (no alt screen) on the controlling
-/// tty. `start` enters raw mode and configures the inline status area,
-/// `run` logs every event into the scrollback, and `stop` restores the
-/// terminal. On Unix, Ctrl-Z suspends and resumes cleanly.
-struct App {
-    program: Program<TtyInput, TtyOutput>,
+/// tty. `start` configures the inline status area and `run` logs every event
+/// into the scrollback. On Unix, Ctrl-Z suspends and resumes cleanly.
+struct App<'a> {
+    program: &'a mut Program<TtyInput, TtyOutput>,
     last: String,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        // Enable motion mouse tracking (for drag) and focus reporting so the
-        // log shows the full breadth of events.
-        let mut program = Program::with_options(
-            Terminal::open()?,
-            ProgramOptions {
-                mouse: Some(MouseTracking::MOTION),
-                ..ProgramOptions::default()
-            },
-        )?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<TtyInput, TtyOutput>) -> std::io::Result<Self> {
         program.enable_focus_events()?;
         program.hide_cursor()?;
         // Inline status area is two rows tall; insert_above scrolls events
@@ -150,7 +139,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, &self.last)?;
+        redraw(self.program, &self.last)?;
         self.program.screen_mut().render()
     }
 
@@ -218,15 +207,17 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    // Motion tracking (for drag) and the focus reporting in `start` make the
+    // log show the full breadth of events.
+    let program = Program::with_options(
+        Terminal::open()?,
+        ProgramOptions {
+            mouse: Some(MouseTracking::MOTION),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.run(|program| App::start(program)?.run())
 }

@@ -211,15 +211,11 @@ fn main() -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--replay") {
         return replay();
     }
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
+    let replies: io::Result<_> = Program::stdio()?.run(|program| {
         program.enter_alt_screen()?;
-        query(&mut program)
-    })();
-    let finish = program.finish();
-    let (core, extra) = result?;
-    finish?;
+        query(program)
+    });
+    let (core, extra) = replies?;
     println!("Core ambiguous width: {:?}", core.eaw_width());
     println!("Extra cursor position: {:?}", extra.position);
     Ok(())

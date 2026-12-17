@@ -12,14 +12,12 @@ use uncurses::program::Program;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
-struct App {
-    program: Program<TtyInput, TtyOutput>,
+struct App<'a> {
+    program: &'a mut Program<TtyInput, TtyOutput>,
 }
 
-impl App {
-    fn start() -> io::Result<Self> {
-        let mut program = Program::open()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<TtyInput, TtyOutput>) -> io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
         Ok(Self { program })
@@ -68,15 +66,8 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> io::Result<()> {
-        self.program.finish()
-    }
 }
 
-fn main() -> io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+fn main() -> std::io::Result<()> {
+    Program::open()?.run(|program| App::start(program)?.run())
 }
