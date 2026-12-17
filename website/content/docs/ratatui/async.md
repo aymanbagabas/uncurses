@@ -47,7 +47,7 @@ async fn main() -> io::Result<()> {
 }
 
 async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let mut events = terminal.backend_mut().event_stream();
+    let mut events = terminal.backend().event_stream();
     let mut tick = tokio::time::interval(Duration::from_millis(16)); // ~60 FPS
     let mut frames = 0u64;
 

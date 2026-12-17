@@ -35,7 +35,7 @@
 //!         terminal.draw(|frame| {
 //!             frame.render_widget("Hello from Ratatui", frame.area());
 //!         })?;
-//!         if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+//!         if let Event::KeyPress(_) = terminal.backend().read_event()? {
 //!             return Ok(());
 //!         }
 //!     })();
@@ -232,21 +232,21 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Pop a queued event without input I/O.
     ///
     /// Panics if the source lock is poisoned.
-    pub fn try_read_event(&mut self) -> io::Result<Option<Event>> {
+    pub fn try_read_event(&self) -> io::Result<Option<Event>> {
         Ok(self.source.lock().unwrap().try_read())
     }
 
     /// Read the next event, with a blocking wait if needed.
     ///
     /// Returns input errors. Panics if the source lock is poisoned.
-    pub fn read_event(&mut self) -> io::Result<Event> {
+    pub fn read_event(&self) -> io::Result<Event> {
         self.source.lock().unwrap().read()
     }
 
     /// Put an event at the front of the input queue.
     ///
     /// Panics if the source lock is poisoned.
-    pub fn unread_event(&mut self, event: Event) {
+    pub fn unread_event(&self, event: Event) {
         self.source.lock().unwrap().unread(event);
     }
 

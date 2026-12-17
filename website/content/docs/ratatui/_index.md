@@ -50,7 +50,7 @@ fn main() -> io::Result<()> {
         terminal.draw(|frame| {
             frame.render_widget("Hello! Press any key to quit.", frame.area());
         })?;
-        if let Event::KeyPress(_) = terminal.backend_mut().read_event()? {
+        if let Event::KeyPress(_) = terminal.backend().read_event()? {
             return Ok(());
         }
     })();

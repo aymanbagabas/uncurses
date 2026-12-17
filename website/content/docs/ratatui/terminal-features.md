@@ -197,7 +197,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.backend_mut().request_mode(Mode::SYNCHRONIZED_OUTPUT)?;
     loop {
         terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
-        match terminal.backend_mut().read_event()? {
+        match terminal.backend().read_event()? {
             Event::ModeReport {
                 mode: Mode::SYNCHRONIZED_OUTPUT,
                 setting: ModeSetting::Set | ModeSetting::Reset,

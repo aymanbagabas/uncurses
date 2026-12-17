@@ -173,7 +173,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let remaining = next_frame.saturating_duration_since(now);
 
         if !remaining.is_zero() {
-            let events = terminal.backend_mut();
+            let events = terminal.backend();
             if events.poll_event(Some(remaining))? {
                 while let Some(ev) = events.try_read_event()? {
                     match ev {

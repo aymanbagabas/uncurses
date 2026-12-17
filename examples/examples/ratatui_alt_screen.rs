@@ -34,7 +34,7 @@ fn run(backend: &mut UncursesBackend<Stdin, Stdout>) -> io::Result<()> {
                 let text = Paragraph::new("Press 'a' to switch views, 'q' to quit");
                 frame.render_widget(text.block(Block::bordered().title(title)), area);
             })?;
-            let Event::KeyPress(key) = terminal.backend_mut().read_event()? else {
+            let Event::KeyPress(key) = terminal.backend().read_event()? else {
                 continue;
             };
             if key.matches("q") {

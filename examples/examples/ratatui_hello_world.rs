@@ -23,7 +23,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         terminal.draw(|frame| {
             frame.render_widget("Hello World! (press 'q' to quit)", frame.area());
         })?;
-        let events = terminal.backend_mut();
+        let events = terminal.backend();
         if events.poll_event(Some(Duration::from_millis(250)))?
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(k) = ev

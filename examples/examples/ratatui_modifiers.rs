@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(render)?;
-        let events = terminal.backend_mut();
+        let events = terminal.backend();
         if events.poll_event(None)?
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(_) = ev

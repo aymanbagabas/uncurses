@@ -6,7 +6,7 @@ weight: 3
 The backend sends keys, mouse input, paste, focus changes, size changes, and
 terminal replies through one `Event` type. Your app chooses when to read
 events and what each event means. Read events with
-`terminal.backend_mut()`, as
+`terminal.backend()`, as
 [Getting started]({{< relref "getting-started.md#reach-the-backend-through-the-ratatui-terminal" >}}) explains.
 
 ## Wait for a key
@@ -23,7 +23,7 @@ use uncurses_ratatui::DefaultTerminal;
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Press q to quit", frame.area()))?;
-        if let Event::KeyPress(key) = terminal.backend_mut().read_event()?
+        if let Event::KeyPress(key) = terminal.backend().read_event()?
             && key.matches("q")
         {
             return Ok(());
@@ -67,8 +67,8 @@ use uncurses_ratatui::DefaultTerminal;
 fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| frame.render_widget("Animation frame", frame.area()))?;
-        if terminal.backend_mut().poll_event(Some(Duration::from_millis(16)))? {
-            while let Some(event) = terminal.backend_mut().try_read_event()? {
+        if terminal.backend().poll_event(Some(Duration::from_millis(16)))? {
+            while let Some(event) = terminal.backend().try_read_event()? {
                 if matches!(event, uncurses::event::Event::KeyPress(_)) {
                     return Ok(());
                 }
@@ -163,9 +163,9 @@ use uncurses::event::Event;
 use uncurses_ratatui::DefaultTerminal;
 
 fn keep_non_keys(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let event = terminal.backend_mut().read_event()?;
+    let event = terminal.backend().read_event()?;
     if !matches!(event, Event::KeyPress(_)) {
-        terminal.backend_mut().unread_event(event);
+        terminal.backend().unread_event(event);
     }
     Ok(())
 }
