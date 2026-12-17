@@ -91,9 +91,9 @@ that `stdio()` gives you.
 ## Reach the backend through the Ratatui terminal
 
 `ratatui::Terminal::new(backend)` moves the backend into the Ratatui
-terminal. From then on, the Ratatui terminal owns it. Call
-`terminal.backend()` to read input and inspect backend state. Use
-`terminal.backend_mut()` to send terminal commands or change mode state:
+terminal. Use `terminal.backend()` for input or to inspect backend state.
+Use `terminal.backend_mut()` when you send commands or change modes. You can
+also read input through that same borrow:
 
 ```rust
 use std::io;
@@ -102,19 +102,16 @@ use uncurses::event::Event;
 use uncurses_ratatui::DefaultTerminal;
 
 fn wait_for_quit(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    terminal.backend_mut().set_title("My app")?;
-    while !matches!(
-        terminal.backend().read_event()?,
-        Event::KeyPress(key) if key.matches("q")
-    ) {}
+    let backend = terminal.backend_mut();
+    backend.set_title("My app")?;
+    while !matches!(backend.read_event()?, Event::KeyPress(key) if key.matches("q")) {}
 
     terminal.draw(|frame| frame.render_widget("Goodbye", frame.area()))?;
     Ok(())
 }
 ```
 
-`backend()` returns a shared borrow. `backend_mut()` returns a mutable borrow,
-so finish using the backend before you call `terminal.draw`.
+Finish with either backend borrow before you call `terminal.draw()`.
 
 With crossterm, an app usually writes commands straight to standard output.
 Here, each change goes through the backend instead. Then the backend can
