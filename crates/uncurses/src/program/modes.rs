@@ -1113,10 +1113,23 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
-    /// Request a terminal palette color by index (`OSC 4 ; index ; ? ST`).
-    /// Reply: `OSC 4 ; index ; rgb:... ST`.
+    /// Request one terminal palette color by index (`OSC 4`) and flush.
+    /// The reply arrives as [`Event::PaletteColor`](crate::event::Event::PaletteColor).
     pub fn request_palette_color(&mut self, index: u8) -> io::Result<()> {
         crate::ansi::color::write_request_palette_color(&mut self.screen, index)?;
+        self.screen.flush()
+    }
+
+    /// Request terminal palette colors in list order, including duplicates.
+    ///
+    /// Each OSC 4 sequence requests up to eight entries. This method flushes
+    /// once after all requests. An empty slice is a no-op.
+    /// Replies arrive as [`Event::PaletteColor`](crate::event::Event::PaletteColor).
+    pub fn request_palette_colors(&mut self, indices: &[u8]) -> io::Result<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        color::write_request_palette_colors(&mut self.screen, indices)?;
         self.screen.flush()
     }
 

@@ -1,10 +1,11 @@
-//! Query terminal colors with a Probe and print the replies.
+//! Query terminal colors and print the replies.
 //!
-//! Run with `cargo run --example query_colors`. The probe selects the color
-//! queries; `Probe::query_capabilities` sends the requests and returns a record
-//! that the read loop fills. The example waits up to 300 milliseconds. Colors
-//! without a reply remain unknown. Add `--truecolor` to select the initial
-//! renderer profile.
+//! Run with `cargo run --example query_colors`. `Program::request_palette_colors`
+//! requests the 16 palette entries in two batches of eight. The probe sends
+//! the other color queries and returns a record for all replies.
+//!
+//! The example waits up to 300 milliseconds. Colors without a reply remain
+//! unknown. Add `--truecolor` to select the initial renderer profile.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -44,11 +45,11 @@ fn main() -> io::Result<()> {
 }
 
 fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<Capabilities> {
+    program.request_palette_colors(&(0..16).collect::<Vec<_>>())?;
     let mut probe = Probe::new(program.env());
     probe.foreground_color = true;
     probe.background_color = true;
     probe.cursor_color = true;
-    probe.palette_colors = (0..16).collect();
     let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
     program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);

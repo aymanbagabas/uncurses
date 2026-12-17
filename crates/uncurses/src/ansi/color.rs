@@ -96,15 +96,22 @@ pub fn write_set_palette_colors<W: Write, S: AsRef<str>>(
 
 /// Push the bytes of [`write_set_palette_colors`] onto the end of `buf`.
 pub fn push_set_palette_colors<S: AsRef<str>>(buf: &mut Vec<u8>, colors: &[(u8, S)]) {
-    if colors.is_empty() {
+    push_palette_pairs(
+        buf,
+        colors.iter().map(|(index, color)| (*index, color.as_ref())),
+    );
+}
+
+fn push_palette_pairs<'a>(buf: &mut Vec<u8>, pairs: impl ExactSizeIterator<Item = (u8, &'a str)>) {
+    if pairs.len() == 0 {
         return;
     }
     buf.extend_from_slice(b"\x1b]4");
-    for (index, color) in colors {
+    for (index, color) in pairs {
         buf.push(b';');
-        push_u16(buf, (*index).into());
+        push_u16(buf, index.into());
         buf.push(b';');
-        buf.extend_from_slice(color.as_ref().as_bytes());
+        buf.extend_from_slice(color.as_bytes());
     }
     buf.push(0x07);
 }
@@ -134,6 +141,16 @@ pub fn write_request_palette_color<W: Write>(w: &mut W, index: u8) -> io::Result
 /// Push the bytes of [`write_request_palette_color`] onto the end of `buf`.
 pub fn push_request_palette_color(buf: &mut Vec<u8>, index: u8) {
     push_set_palette_color(buf, index, "?");
+}
+
+pub(crate) fn write_request_palette_colors<W: Write>(w: &mut W, indices: &[u8]) -> io::Result<()> {
+    let mut buf = Vec::new();
+    for batch in indices.chunks(8) {
+        buf.clear();
+        push_palette_pairs(&mut buf, batch.iter().map(|&index| (index, "?")));
+        w.write_all(&buf)?;
+    }
+    Ok(())
 }
 
 /// Reset one indexed palette entry with `ESC ] 104 ; <index> BEL`.

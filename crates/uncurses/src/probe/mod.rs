@@ -67,6 +67,7 @@ pub struct Probe {
     /// Query the cursor color.
     pub cursor_color: bool,
     /// Query these palette entries in list order, including duplicates.
+    /// Each OSC 4 sequence requests up to eight entries.
     pub palette_colors: Vec<u8>,
     /// Query the accepted OSC 7501 program states and kinds.
     pub program_status: bool,
@@ -196,9 +197,7 @@ impl Probe {
         if self.cursor_color {
             writer.write_all(color::REQUEST_CURSOR_COLOR)?;
         }
-        for &index in &self.palette_colors {
-            color::write_request_palette_color(writer, index)?;
-        }
+        color::write_request_palette_colors(writer, &self.palette_colors)?;
         if self.program_status {
             writer.write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
         }
