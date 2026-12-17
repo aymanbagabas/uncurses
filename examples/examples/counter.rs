@@ -13,28 +13,17 @@ use uncurses::style::Style;
 use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
-/// Click-counter app: owns a self-managing [`Program`] plus its own UI
-/// state. `start` enters the alternate screen and enables mouse tracking,
-/// `run` drives the event loop, and teardown is handled by
-/// [`Program::finish`].
-struct App {
-    program: StdProgram,
+/// Click-counter app: borrows the [`Program`] and owns its own UI state.
+/// `start` enters the alternate screen and `run` drives the event loop.
+/// [`Program::run`] handles setup and teardown.
+struct App<'a> {
+    program: &'a mut StdProgram,
     count: u32,
     button_rect: Option<Rect>,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        // Begin a session and enable plain (click) mouse tracking; the
-        // screen picks the best mode and encoding the terminal supports.
-        let mut program = Program::with_options(
-            Terminal::stdio(),
-            ProgramOptions {
-                mouse: Some(MouseTracking::empty()),
-                ..ProgramOptions::default()
-            },
-        )?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -84,17 +73,19 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    // Enable plain (click) mouse tracking; the program picks the best mode
+    // and encoding the terminal supports.
+    let program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::empty()),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.run(|program| App::start(program)?.run())
 }
 
 fn button_label(count: u32) -> String {

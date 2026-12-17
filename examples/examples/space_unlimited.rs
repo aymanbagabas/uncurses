@@ -141,20 +141,18 @@ impl Field {
     }
 }
 
-/// Uncapped starfield app. `start` enters raw mode + alternate screen
+/// Uncapped starfield app. `start` enters the alternate screen
 /// and `run` renders frames as fast as possible while draining input.
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     rng: Rng,
     field: Field,
     fps: Fps,
     frame_count: u32,
 }
 
-impl App {
-    fn start() -> io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -202,17 +200,10 @@ impl App {
             self.render()?;
         }
     }
-
-    fn stop(self) -> io::Result<()> {
-        self.program.finish()
-    }
 }
 
-fn main() -> io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+fn main() -> std::io::Result<()> {
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn draw(

@@ -15,15 +15,13 @@ const CARD_H: u16 = 10;
 // Fits two stacked cards (rows 1..13) + footer row.
 const VIEW_H: u16 = 15;
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     flip: bool,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         program.hide_cursor()?;
         // Inline view: keep the terminal width but only as tall as the
         // two stacked cards plus the footer.
@@ -37,7 +35,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, self.flip);
+        redraw(self.program, self.flip);
         self.program.screen_mut().render()
     }
 
@@ -65,17 +63,10 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn redraw(program: &mut StdProgram, flip: bool) {

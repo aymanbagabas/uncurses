@@ -71,8 +71,8 @@ fn build_patterns(width: u16, height: u16, rng: &mut Rng) -> Vec<Vec<Cell>> {
         .collect()
 }
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     rng: Rng,
     w: u16,
     h: u16,
@@ -82,10 +82,8 @@ struct App {
     summary: Option<(u64, f64, f64)>,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -149,17 +147,16 @@ impl App {
 
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    let summary = app.summary;
-    app.stop()?;
+    let mut summary = None;
+    let result = Program::stdio()?.run(|program| {
+        let mut app = App::start(program)?;
+        let result = app.run();
+        summary = app.summary;
+        result
+    });
     if let Some((frames, elapsed, fps)) = summary {
         println!("Frames: {frames} in {elapsed:.2}s — {fps:.0} FPS");
     }

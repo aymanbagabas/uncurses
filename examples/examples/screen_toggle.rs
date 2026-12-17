@@ -14,15 +14,13 @@ use uncurses::text::TextSurface;
 // Inline mode: 4 rows is enough for the message + help.
 const INLINE_ROWS: u16 = 4;
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     alt: bool,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         program.hide_cursor()?;
         let cols = program.screen().width();
         program.screen_mut().resize((cols, INLINE_ROWS));
@@ -34,7 +32,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, self.alt);
+        redraw(self.program, self.alt);
         self.program.screen_mut().render()
     }
 
@@ -76,17 +74,10 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn redraw(program: &mut StdProgram, alt: bool) {

@@ -40,23 +40,14 @@ fn clamp_to_screen(screen: &Screen<Stdout>, x: u16, y: u16) -> (u16, u16) {
     (x.min(w), y.min(h))
 }
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     cx: u16,
     cy: u16,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        // Enable plain mouse tracking so left clicks reposition the cursor.
-        let mut program = Program::with_options(
-            Terminal::stdio(),
-            ProgramOptions {
-                mouse: Some(MouseTracking::empty()),
-                ..ProgramOptions::default()
-            },
-        )?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.show_cursor()?;
 
@@ -166,15 +157,16 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    // Enable plain mouse tracking so left clicks reposition the cursor.
+    let program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::empty()),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.run(|program| App::start(program)?.run())
 }

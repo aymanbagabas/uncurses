@@ -43,16 +43,14 @@ struct State {
     ticks: u32,
 }
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     state: State,
     term_cols: u16,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> std::io::Result<Self> {
         let term_cols = program.screen().width();
         let state = State {
             ticks: 10,
@@ -71,7 +69,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        fit_and_redraw(&mut self.program, &self.state, self.term_cols);
+        fit_and_redraw(self.program, &self.state, self.term_cols);
         self.program.screen_mut().render()
     }
 
@@ -177,17 +175,10 @@ impl App {
 
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 /// Paint the current frame and size the screen to the rows it used.

@@ -100,11 +100,7 @@ fn main() -> io::Result<()> {
         &ICONS
     };
     let format = icons[0].payload.format();
-    let mut program = Program::stdio()?;
-    let result = run(&mut program, icons);
-    let finish = program.finish();
-    let outcome = result?;
-    finish?;
+    let outcome = Program::stdio()?.run(|program| run(program, icons))?;
 
     let mut out = io::stdout().lock();
     match outcome {
@@ -149,7 +145,6 @@ fn main() -> io::Result<()> {
 }
 
 fn run(program: &mut StdProgram, icons: &[Icon]) -> io::Result<Outcome> {
-    program.init()?;
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
     probe.support = true;

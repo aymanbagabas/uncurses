@@ -14,15 +14,14 @@ use uncurses::program::{Program, ProgramOptions};
 use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             prefer_in_band_resize: false,
             ..ProgramOptions::default()
         },
     )?;
-    let result: io::Result<_> = (|| {
-        program.init()?;
+    let width: io::Result<_> = program.run(|program| {
         let mut probe = Probe::new(program.env());
         probe.eaw_width = program.screen().size().width >= 3;
         let screen = program.screen_mut();
@@ -48,11 +47,8 @@ fn main() -> io::Result<()> {
         }
         program.apply_defaults(&caps)?;
         Ok(caps.eaw_width())
-    })();
-    let finish = program.finish();
-    let width = result?;
-    finish?;
-    match width {
+    });
+    match width? {
         Some(width) => println!("East Asian ambiguous width: {width} column(s)"),
         None => println!("East Asian ambiguous width: unknown"),
     }

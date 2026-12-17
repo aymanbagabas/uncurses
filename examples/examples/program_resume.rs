@@ -53,15 +53,11 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    let mut program = Program::stdio()?;
-    let result = (|| {
-        program.init()?;
+    Program::stdio()?.run(|program| {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
-        run(&mut program, exe, cwd, count)
-    })();
-    let finish = program.finish();
-    result.and(finish)
+        run(program, exe, cwd, count)
+    })
 }
 
 fn run(program: &mut StdProgram, exe: &str, cwd: &str, mut count: u32) -> io::Result<()> {

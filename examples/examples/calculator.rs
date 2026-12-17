@@ -271,27 +271,27 @@ impl Calc {
 fn main() -> std::io::Result<()> {
     // Inline (no alt screen), so clicks arrive in whole-screen coordinates and
     // have to be mapped into the surface.
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             mouse: Some(MouseTracking::empty()),
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    let (cols, rows) = (program.screen().width(), program.screen().height());
-    fit(program.screen_mut(), cols, rows);
-    program.hide_cursor()?;
+    program.run(|program| {
+        let (cols, rows) = (program.screen().width(), program.screen().height());
+        fit(program.screen_mut(), cols, rows);
+        program.hide_cursor()?;
 
-    let result = run(&mut program);
-    // Shrink the surface and sign off, one blank row above and a couple of
-    // columns to the left of the message.
-    program.screen_mut().resize((cols.max(1), 2));
-    program.screen_mut().clear();
-    program.screen_mut().set_str((2, 1), "Bye!", Style::new());
-    program.screen_mut().render()?;
-    program.finish()?;
-    result
+        let result = run(program);
+        // Shrink the surface and sign off, one blank row above and a couple of
+        // columns to the left of the message.
+        program.screen_mut().resize((cols.max(1), 2));
+        program.screen_mut().clear();
+        program.screen_mut().set_str((2, 1), "Bye!", Style::new());
+        program.screen_mut().render()?;
+        result
+    })
 }
 
 /// Size the inline surface: full terminal width (so the keypad can be

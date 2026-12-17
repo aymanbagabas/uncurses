@@ -25,16 +25,12 @@ const TEXT: &str = "Hello, World! ";
 const FRAME_TIME: Duration = Duration::from_millis(120);
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    // The cursor stays visible: it is the resting point below the marquee.
-    program.show_cursor()?;
-
-    let result = run(&mut program);
-
-    program.finish()?;
-    result
+    Program::stdio()?.run(|program| {
+        program.enter_alt_screen()?;
+        // The cursor stays visible: it is the resting point below the marquee.
+        program.show_cursor()?;
+        run(program)
+    })
 }
 
 fn run(program: &mut StdProgram) -> std::io::Result<()> {

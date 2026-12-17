@@ -407,8 +407,8 @@ fn unicode_char_width(ch: char) -> usize {
 
 // -- Main loop ---------------------------------------------------------------
 
-struct App {
-    program: StdProgram,
+struct App<'a> {
+    program: &'a mut StdProgram,
     state: ExplorerState,
     quit_keys: [Key; 2],
     up_keys: [Key; 2],
@@ -422,8 +422,8 @@ struct App {
     refresh_key: Key,
 }
 
-impl App {
-    fn start() -> io::Result<Self> {
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdProgram) -> io::Result<Self> {
         let start_dir = env::args()
             .nth(1)
             .map(PathBuf::from)
@@ -432,16 +432,6 @@ impl App {
 
         let state = ExplorerState::new(start_dir);
 
-        // Begin a session with SGR-encoded mouse tracking (clicks + wheel);
-        // the screen picks the best mode and encoding the terminal supports.
-        let mut program = Program::with_options(
-            Terminal::stdio(),
-            ProgramOptions {
-                mouse: Some(MouseTracking::empty()),
-                ..ProgramOptions::default()
-            },
-        )?;
-        program.init()?;
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -584,20 +574,19 @@ impl App {
 
         Ok(())
     }
-
-    fn stop(self) -> io::Result<()> {
-        // `finish` tears down every staged mode (alt screen, mouse, cursor),
-        // flushes, and restores the terminal. The event stream stops and
-        // joins its reader thread when the screen drops.
-        self.program.finish()
-    }
 }
 
-fn main() -> io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+fn main() -> std::io::Result<()> {
+    // Enable SGR-encoded mouse tracking (clicks + wheel); the program picks
+    // the best mode and encoding the terminal supports.
+    let program = Program::with_options(
+        Terminal::stdio(),
+        ProgramOptions {
+            mouse: Some(MouseTracking::empty()),
+            ..ProgramOptions::default()
+        },
+    )?;
+    program.run(|program| App::start(program)?.run())
 }
 
 #[cfg(test)]

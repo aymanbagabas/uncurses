@@ -146,28 +146,26 @@ impl Selection {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             mouse: Some(MouseTracking::MOTION),
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    let mut probe = Probe::new(program.env());
-    probe.modes = vec![
-        uncurses::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,
-        uncurses::ansi::mode::Mode::UNICODE_CORE,
-        uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
-    ];
-    let caps = probe.query_capabilities(program.screen_mut(), true)?;
-    std::io::Write::flush(program.screen_mut())?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = run(&mut program, caps);
-    program.finish()?;
-    result
+    program.run(|program| {
+        let mut probe = Probe::new(program.env());
+        probe.modes = vec![
+            uncurses::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,
+            uncurses::ansi::mode::Mode::UNICODE_CORE,
+            uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
+        ];
+        let caps = probe.query_capabilities(program.screen_mut(), true)?;
+        std::io::Write::flush(program.screen_mut())?;
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        run(program, caps)
+    })
 }
 
 fn rows(screen: &Screen<Stdout>) -> Vec<Row> {

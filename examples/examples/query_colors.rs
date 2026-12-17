@@ -17,7 +17,7 @@ use uncurses::program::{Program, ProgramOptions, StdProgram};
 use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             color_profile: std::env::args()
@@ -27,12 +27,11 @@ fn main() -> io::Result<()> {
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-
-    let initial_profile = program.screen().color_profile();
-    let result = query_colors(&mut program);
-    program.finish()?;
-    let caps = result?;
+    let replies: io::Result<_> = program.run(|program| {
+        let initial_profile = program.screen().color_profile();
+        Ok((initial_profile, query_colors(program)?))
+    });
+    let (initial_profile, caps) = replies?;
 
     println!("initial color profile: {initial_profile:?}");
     println!("foreground color: {:?}", caps.foreground_color());

@@ -2536,6 +2536,65 @@ mod teardown_failure {
             "finish must hand the terminal back even when teardown fails"
         );
     }
+
+    /// Run `app` in a session whose output can break, and check that the
+    /// terminal is raw inside the closure and restored afterwards.
+    fn run_session<T>(app: impl FnOnce(&Cell<bool>) -> io::Result<T>) -> Option<io::Result<T>> {
+        let (Some((_ma, input)), Some((_mb, out))) = (open_pty_pair(), open_pty_pair()) else {
+            return None;
+        };
+        prime(&input, true);
+        prime(&out, true);
+        let broken = Cell::new(false);
+        let output = Breakable {
+            tty: &out,
+            broken: &broken,
+            fail_on_flush: false,
+        };
+        let terminal = Terminal::new(&input, output, EnvList::from_pairs([("TERM", "xterm")]));
+        let program = Program::new(terminal).expect("program over two ptys");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            program.run(|_| {
+                assert!(!opost(&input) && !opost(&out), "the closure must run raw");
+                app(&broken)
+            })
+        }));
+        assert!(
+            opost(&input) && opost(&out),
+            "run must hand the terminal back"
+        );
+        Some(result.unwrap_or_else(|_| Err(io::Error::other("panicked"))))
+    }
+
+    #[test]
+    fn run_restores_the_terminal_and_reports_the_first_error() {
+        let Some(value) = run_session(|_| Ok(7)) else {
+            return;
+        };
+        assert_eq!(value.unwrap(), 7);
+
+        // The application error wins over the teardown error it may cause.
+        let error = run_session(|broken| -> io::Result<()> {
+            broken.set(true);
+            Err(io::ErrorKind::InvalidData.into())
+        });
+        assert_eq!(
+            error.unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let error = run_session(|broken| {
+            broken.set(true);
+            Ok(())
+        });
+        assert_eq!(
+            error.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        let error = run_session(|_| -> io::Result<()> { panic!("application panic") });
+        assert_eq!(error.unwrap().unwrap_err().to_string(), "panicked");
+    }
 }
 
 /// Switching screen buffers is the program's job: it emits 1049 and brings the
