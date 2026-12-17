@@ -183,6 +183,9 @@ impl std::hash::Hash for Key {
 impl Key {
     /// Construct a [`Key`] with the given code and modifiers.
     ///
+    /// For bindings, prefer the canonical forms `Key::from('q')`,
+    /// `Key::from(KeyCode::Enter)`, and [`Key::ctrl`].
+    ///
     /// This is a transparent constructor: no canonicalization is
     /// performed. Optional fields (`text`, `shifted_key`, `base_key`)
     /// start empty, [`repeat`](Self::repeat) starts `false`, and
@@ -202,6 +205,58 @@ impl Key {
             shifted_key: None,
             base_key: None,
         }
+    }
+
+    /// Ctrl plus `code`, in canonical form.
+    ///
+    /// Accepts a character or a [`KeyCode`]. An uppercase letter adds Shift,
+    /// so `Key::ctrl('C')` is Ctrl+Shift+C.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// // Typed bindings, compared with `==`.
+    /// let quit: [Key; 3] = ['q'.into(), KeyCode::Escape.into(), Key::ctrl('c')];
+    /// assert!(quit.contains(&"ctrl+c".parse().unwrap()));
+    /// assert_eq!(Key::ctrl(KeyCode::Left).to_string(), "ctrl+left");
+    /// ```
+    pub fn ctrl(code: impl Into<KeyCode>) -> Self {
+        Self::new(code.into(), KeyModifiers::CTRL).normalized()
+    }
+
+    /// Alt plus `code`, in canonical form.
+    ///
+    /// Accepts a character or a [`KeyCode`]. An uppercase letter adds Shift.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// assert_eq!(Key::alt('x').to_string(), "alt+x");
+    /// assert_eq!(Key::alt(KeyCode::Enter).to_string(), "alt+enter");
+    /// ```
+    pub fn alt(code: impl Into<KeyCode>) -> Self {
+        Self::new(code.into(), KeyModifiers::ALT).normalized()
+    }
+
+    /// Shift plus `code`, in canonical form.
+    ///
+    /// Accepts a character or a [`KeyCode`]. `Key::shift('g')` and
+    /// `Key::from('G')` are equal.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Key, KeyCode};
+    ///
+    /// assert_eq!(Key::shift(KeyCode::Tab).to_string(), "shift+tab");
+    /// assert_eq!(Key::shift('g'), Key::from('G'));
+    /// ```
+    pub fn shift(code: impl Into<KeyCode>) -> Self {
+        Self::new(code.into(), KeyModifiers::SHIFT).normalized()
     }
 
     /// Consume `self` and return the canonical form. The recommended
@@ -257,11 +312,11 @@ impl Key {
     /// # Examples
     ///
     /// ```
-    /// use uncurses::event::{Key, KeyCode, KeyModifiers};
+    /// use uncurses::event::Key;
     ///
     /// // Case-sensitive: g and G are distinct (vim-style).
-    /// let plain_g = Key::new(KeyCode::Char('g'), KeyModifiers::empty()).normalized();
-    /// let big_g   = Key::new(KeyCode::Char('G'), KeyModifiers::empty()).normalized();
+    /// let plain_g = Key::from('g');
+    /// let big_g = Key::from('G');
     /// assert!(plain_g.matches("g"));
     /// assert!(!plain_g.matches("G"));
     /// assert!(big_g.matches("G"));
@@ -294,9 +349,9 @@ impl Key {
     /// # Examples
     ///
     /// ```
-    /// use uncurses::event::{Key, KeyCode, KeyModifiers};
+    /// use uncurses::event::Key;
     ///
-    /// let key = Key::new(KeyCode::Char('c'), KeyModifiers::CTRL).normalized();
+    /// let key = Key::ctrl('c');
     /// assert!(key.matches_any(["esc", "ctrl+c", "q"]));
     /// assert!(!key.matches_any(["esc", "q"]));
     /// ```
@@ -1002,6 +1057,32 @@ fn parse_key(s: &str) -> Result<(Key, Option<KeyLocation>), ParseKeyError> {
         .normalized(),
         location,
     ))
+}
+
+/// Converts a character to its key code. `' '` is [`KeyCode::Space`].
+impl From<char> for KeyCode {
+    fn from(c: char) -> Self {
+        match c {
+            ' ' => KeyCode::Space,
+            c => KeyCode::Char(c),
+        }
+    }
+}
+
+/// Converts a key code to the canonical key without command modifiers. An
+/// uppercase letter adds Shift.
+impl From<KeyCode> for Key {
+    fn from(code: KeyCode) -> Self {
+        Self::new(code, KeyModifiers::empty()).normalized()
+    }
+}
+
+/// Converts a character to the canonical key that types it. An uppercase
+/// letter adds Shift, and `' '` is [`KeyCode::Space`].
+impl From<char> for Key {
+    fn from(c: char) -> Self {
+        KeyCode::from(c).into()
+    }
 }
 
 impl std::str::FromStr for Key {
@@ -2110,6 +2191,28 @@ mod tests {
         )
         .normalized();
         assert_eq!(parsed, live);
+    }
+
+    #[test]
+    fn typed_constructors_agree_with_parsed_keys() {
+        for (key, name) in [
+            (Key::from('q'), "q"),
+            (Key::from('G'), "G"),
+            (Key::from(' '), "space"),
+            (Key::from(KeyCode::Escape), "esc"),
+            (Key::from(KeyCode::Char('G')), "G"),
+            (Key::ctrl('c'), "ctrl+c"),
+            (Key::ctrl('C'), "ctrl+shift+c"),
+            (Key::ctrl(' '), "ctrl+space"),
+            (Key::ctrl(KeyCode::Left), "ctrl+left"),
+            (Key::alt('x'), "alt+x"),
+            (Key::shift('g'), "G"),
+            (Key::shift(KeyCode::Tab), "shift+tab"),
+        ] {
+            let parsed: Key = name.parse().unwrap();
+            assert_eq!(key, parsed, "{name}");
+            assert_eq!(key.text, parsed.text, "{name}");
+        }
     }
 
     #[test]
