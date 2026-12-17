@@ -1,0 +1,200 @@
+//! Shifting the rest of a row instead of repainting it.
+//!
+//! Typing into a line of an editor, or deleting from one, moves everything
+//! after the cursor sideways. Repainting writes every moved cell; the
+//! terminal can move them itself with `ICH`, which opens blanks and pushes
+//! the rest of the row right, or `DCH`, which removes cells and pulls the
+//! rest left. Before a changed row is drawn, the pass looks for a shift
+//! that leaves fewer cells to draw, prices both ways exactly enough to
+//! choose, and shifts the row in the terminal model; drawing then writes
+//! only what still differs.
+
+use std::ops::Range;
+
+use super::diff::{Cells, Drawn, MOVE, Price, cost_between, first_difference, last_difference};
+use super::render::Pass;
+use super::{Glyph, Pen};
+use crate::ansi::screen::{Dch, Ich};
+use crate::renderer::Optimizations;
+
+/// The widest shift tried.
+const MAX_SHIFT: usize = 64;
+
+/// The fewest bytes a shift writes: `CSI @` or `CSI P`.
+const MIN_SHIFT: usize = 3;
+
+/// The most shifts priced per row.
+const MAX_CANDIDATES: usize = 4;
+
+impl Pass<'_> {
+    /// Shift the rest of row `y`, whose changes lie in `lo..hi`, when that
+    /// leaves less to draw. Returns, when it shifted, the columns the shift
+    /// lined up, which need no look.
+    ///
+    /// An insert of `k` at the first change `a` puts the cell shown at `a`
+    /// at `a + k`, and a delete brings the cell shown at `a + k` to `a`, so
+    /// the shifts worth pricing are where those cells match: two masks of
+    /// a word each. Each is priced against drawing the row as it is, in a
+    /// race that stops every price once a cheaper one is done.
+    pub(super) fn shift_row(&mut self, y: u16, lo: usize, hi: usize) -> Option<Range<usize>> {
+        let caps = self.term.caps;
+        let (ich, dch) = (caps.has(Optimizations::ICH), caps.has(Optimizations::DCH));
+        let w = self.w();
+        if !(ich || dch) || hi - lo < 4 {
+            return None;
+        }
+        let row = usize::from(y) * w;
+        let shown = &self.term.shown;
+        let a = first_difference(self.next, shown, row + lo, row + hi) - row;
+        let end = last_difference(self.next, shown, row + a, row + hi) - row;
+        if end <= a + 2 || shown.glyphs[row + a].is_continuation() {
+            return None;
+        }
+        let (next, shown) = (
+            Cells::of(self.next, row..row + w),
+            Cells::of(shown, row..row + w),
+        );
+        // Drawing the changes as they are, which a shift has to beat with at
+        // least its own sequence.
+        if cost_between(next.get(a..end), shown.get(a..end), MOVE, MIN_SHIFT) <= MIN_SHIFT {
+            return None;
+        }
+        // Moving a default blank is never worth it: the shift opens them.
+        let blank = |cells: Cells, x| cells.holds(x, Glyph::SPACE.0, Pen::DEFAULT.0);
+        let reach = a + 1..(a + 1 + MAX_SHIFT).min(end);
+        // Bit `k - 1` of each: shift `k` lines up the cells at `a`.
+        let mut inserts = if ich && !blank(shown, a) {
+            next.get(reach.clone())
+                .matching(shown.glyph(a), shown.pen(a))
+        } else {
+            0
+        };
+        let mut deletes = if dch && !blank(next, a) {
+            shown.get(reach).matching(next.glyph(a), next.pen(a))
+        } else {
+            0
+        };
+        let starts_glyph = |x: usize| x >= w || !Glyph(shown.glyph(x)).is_continuation();
+        let mut shifts = [0isize; MAX_CANDIDATES];
+        let mut found = 0;
+        while found < MAX_CANDIDATES && (inserts | deletes) != 0 {
+            let bit = (inserts | deletes).trailing_zeros();
+            let k = bit as isize + 1;
+            // A shift must not split a wide glyph at either edge.
+            if inserts >> bit & 1 == 1 && starts_glyph(w - k as usize) {
+                (shifts[found], found) = (k, found + 1);
+            }
+            if found < MAX_CANDIDATES && deletes >> bit & 1 == 1 && starts_glyph(a + k as usize) {
+                (shifts[found], found) = (-k, found + 1);
+            }
+            inserts &= !(1 << bit);
+            deletes &= !(1 << bit);
+        }
+        if found == 0 || !self.term.known(row + a..row + w) {
+            return None;
+        }
+        // The cells inserts open are a prefix of the row from `a`, and those
+        // deletes open a suffix of it: one mask each, as long as the widest
+        // shift, prices them all.
+        let widest = |sign: isize| {
+            shifts[..found]
+                .iter()
+                .filter(|&&k| k.signum() == sign)
+                .map(|k| k.unsigned_abs())
+                .max()
+                .unwrap_or(0)
+        };
+        let tail = w - widest(-1);
+        let opened = Opened {
+            head: next
+                .get(a..a + widest(1))
+                .drawn_mask(Glyph::SPACE.0, Pen::DEFAULT.0),
+            tail: next.get(tail..w).drawn_mask(Glyph::SPACE.0, Pen::DEFAULT.0),
+            tail_start: tail,
+        };
+        let mut race = [None; 1 + MAX_CANDIDATES];
+        for (slot, &k) in race[1..].iter_mut().zip(&shifts[..found]) {
+            *slot = Some((shifted(next, shown, a, k, &opened), k));
+        }
+        race[0] = Some((Price::new(next.get(a..end), shown.get(a..end), MOVE, 0), 0));
+        let (shift, first) = cheapest(&mut race[..=found]);
+        let n = shift.unsigned_abs();
+        // The shifted cells line up from where they land to the first one
+        // the price found changed.
+        let clean = match shift {
+            0 => return None,
+            1.. => {
+                self.term.insert_chars(&mut self.o, a, y, n);
+                a + n..first.map_or(w, |x| a + n + x)
+            }
+            _ => {
+                self.term.delete_chars(&mut self.o, a, y, n);
+                a..first.map_or(w - n, |x| a + x)
+            }
+        };
+        Some(clean)
+    }
+}
+
+/// The cells a shift of row opens: inserts at the shift's column, deletes
+/// at the row's end.
+struct Opened<'a> {
+    head: Drawn<'a>,
+    tail: Drawn<'a>,
+    tail_start: usize,
+}
+
+/// The price of drawing the rest of a row from column `a` after shifting
+/// it by `shift`: the shift itself, the bytes drawn over the default blanks
+/// it opens, and what still differs from the shifted row.
+fn shifted<'a>(
+    next: Cells<'a>,
+    shown: Cells<'a>,
+    a: usize,
+    shift: isize,
+    opened: &Opened<'_>,
+) -> Price<'a> {
+    let w = next.len();
+    let n = shift.unsigned_abs();
+    if shift > 0 {
+        // Opened at `a..a + n`, where the cursor stays; the rest comes from
+        // `a..w - n`, and is reached from the opened cells, or from `a`
+        // when none of them is drawn.
+        let drawn = opened.head.bytes(0..n);
+        let fixed = Ich::new(n as u16).map_or(0, Ich::encoded_len) + drawn;
+        let gap = if drawn > 0 { 0 } else { n };
+        Price::new(next.get(a + n..w), shown.get(a..w - n), MOVE, fixed).with_gap(gap)
+    } else {
+        // `a..w - n` comes from `a + n..w`, reached from `a`, where the
+        // cursor stays; `w - n..w` opens, and takes a move to reach.
+        let tail = w - opened.tail_start;
+        let drawn = opened.tail.bytes(tail - n..tail);
+        let fixed = Dch::new(n as u16).map_or(0, Dch::encoded_len)
+            + drawn
+            + if drawn > 0 { MOVE } else { 0 };
+        Price::new(next.get(a..w - n), shown.get(a + n..w), MOVE, fixed).with_gap(0)
+    }
+}
+
+/// The shift of the cheapest price in `race`, the first on a tie, and the
+/// first cell that price found changed, raced: the price lowest so far
+/// takes the next step until it is done.
+fn cheapest(race: &mut [Option<(Price<'_>, isize)>]) -> (isize, Option<usize>) {
+    loop {
+        let (price, shift) = race
+            .iter_mut()
+            .flatten()
+            .reduce(|best, entry| {
+                if entry.0.cost() < best.0.cost() {
+                    entry
+                } else {
+                    best
+                }
+            })
+            .expect("the race has the unshifted row");
+        if price.done() {
+            return (*shift, price.first());
+        }
+        price.step();
+    }
+}

@@ -76,7 +76,10 @@ use ratatui::layout::{Position, Size};
 use ratatui::style::{Color, Modifier};
 use uncurses::ansi::seq::SmallSeq;
 use uncurses::ansi::{cursor, kitty, mode::Mode, screen, sgr};
+use uncurses::color::Profile;
 use uncurses::event::{DecoderFlags, Event, EventSource, Input, KeyCode};
+use uncurses::raw::{Canvas, Glyph, Pen};
+use uncurses::renderer::Optimizations;
 use uncurses::terminal::{Stdin, Stdout, Terminal, TtyInput, TtyOutput};
 
 #[doc(no_inline)]
@@ -141,6 +144,7 @@ pub struct UncursesBackend<I: Input + Copy, O: Output> {
     cursor_visible: bool,
     sync_output: bool,
     frame: Vec<u8>,
+    canvas: Option<Canvas>,
 }
 
 impl UncursesBackend<Stdin, Stdout> {
@@ -186,7 +190,53 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             cursor_visible: true,
             sync_output: false,
             frame: Vec::new(),
+            canvas: None,
         })
+    }
+
+    /// Draw through a [`Canvas`] that remembers what the terminal shows.
+    ///
+    /// Off by default. Ratatui still selects the changed cells; the canvas
+    /// then compares them with what it drew, scrolls a block of rows that
+    /// moved together inside a scroll region, erases blank row tails, and
+    /// plans the cheapest cursor moves, so a scrolling list or log costs a
+    /// few bytes per frame rather than a repaint.
+    ///
+    /// On the alternate screen the canvas owns the window. On the main
+    /// screen, under an inline or fixed viewport, it draws only what Ratatui
+    /// sends and erases or scrolls only rows it drew in full, so the shell's
+    /// history around the viewport survives. Colors are reduced to the
+    /// profile the terminal's environment reports.
+    ///
+    /// The terminal keeps the pen of the last cell drawn from one draw to
+    /// the next; the backend resets it before writing anything else,
+    /// including what is written through its [`Write`] implementation.
+    /// Turning canvas mode off resets it and drops the canvas.
+    pub fn set_canvas(&mut self, enabled: bool) {
+        if enabled == self.canvas.is_some() {
+            return;
+        }
+        if !enabled {
+            // The plain path starts each draw from the default pen. A write
+            // error leaves the pen as it was; the next draw sets every cell.
+            let _ = self.write_frame(|_| {});
+        }
+        self.canvas = enabled.then(|| {
+            let mut canvas = Canvas::new(0, 0);
+            canvas.set_owns_screen(self.state.alt_screen);
+            canvas.set_color_profile(Profile::detect_from(self.terminal.env(), true));
+            canvas
+        });
+    }
+
+    /// Whether draws go through a canvas.
+    pub fn canvas(&self) -> bool {
+        self.canvas.is_some()
+    }
+
+    #[cfg(test)]
+    fn canvas_interned(&self) -> usize {
+        self.canvas.as_ref().map_or(0, Canvas::interned)
     }
 
     /// Enable synchronized output for non-empty [`Backend::draw`] updates.
@@ -299,9 +349,16 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.state.alt_screen = true;
         self.state.chosen.insert(Mode::ALT_SCREEN_SAVE_CURSOR);
         self.frame.clear();
+        self.push_canvas_pen_reset();
         Mode::ALT_SCREEN_SAVE_CURSOR.push_set(&mut self.frame);
         self.push_buffer_modes();
-        self.write_frame_buffer()
+        self.write_frame_buffer()?;
+        if let Some(canvas) = &mut self.canvas {
+            // The alternate screen starts blank and is the application's.
+            canvas.set_owns_screen(true);
+            canvas.assume_blank();
+        }
+        Ok(())
     }
 
     /// Leave the alternate screen and flush output.
@@ -313,6 +370,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             return Ok(());
         }
         self.frame.clear();
+        self.push_canvas_pen_reset();
         if self.state.kitty_keyboard.is_some() {
             // Clear the alternate buffer's flags. That buffer stays inactive.
             kitty::push_set_kitty_keyboard(
@@ -326,6 +384,11 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.write_frame_buffer()?;
         // Forget the mode only after the write, so restore() can retry it.
         self.state.alt_screen = false;
+        if let Some(canvas) = &mut self.canvas {
+            // The main screen holds what was there before; share it.
+            canvas.set_owns_screen(false);
+            canvas.reset();
+        }
         Ok(())
     }
 
@@ -409,6 +472,8 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// Returns the output result and the terminal result.
     fn release(&mut self) -> (io::Result<()>, io::Result<()>) {
         self.frame.clear();
+        // Closes a link the canvas left open; the reset below covers SGR.
+        self.push_canvas_pen_reset();
         self.state.push_teardown(&mut self.frame);
         sgr::push_sgr(&mut self.frame, &[]);
         Mode::CURSOR_VISIBLE.push_set(&mut self.frame);
@@ -443,7 +508,15 @@ impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
 }
 
 impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
+    /// Write straight to the terminal. In canvas mode the pen the canvas
+    /// left set is reset first, as a draw without the canvas would leave
+    /// it, and the canvas forgets the pen and the cursor afterward.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.canvas.is_some() {
+            self.frame.clear();
+            self.push_canvas_pen_reset();
+            self.writer.write_all(&self.frame)?;
+        }
         self.writer.write(buf)
     }
 
@@ -458,11 +531,34 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.writer.flush()
     }
 
+    /// Note that output outside the canvas moved what the screen shows: the
+    /// canvas forgets both frames and draws what Ratatui sends next.
+    fn forget_screen(&mut self) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.reset();
+        }
+    }
+
     /// Build sequences in the frame buffer, then write and flush them once.
+    ///
+    /// In canvas mode the canvas's pen is reset first: an erase or a scroll
+    /// would otherwise paint with its background.
     fn write_frame(&mut self, build: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
         self.frame.clear();
+        self.push_canvas_pen_reset();
         build(&mut self.frame);
         self.write_frame_buffer()
+    }
+
+    /// Before output outside the canvas, reset the pen the canvas left set,
+    /// and have the canvas forget the pen and the cursor, which that output
+    /// may change.
+    fn push_canvas_pen_reset(&mut self) {
+        if let Some(canvas) = &mut self.canvas {
+            canvas.reset_pen(&mut self.frame);
+            canvas.forget_pen();
+            canvas.forget_cursor();
+        }
     }
 }
 
@@ -480,12 +576,43 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
         let sync_output = self.sync_output;
         let bracket_cursor = self.cursor_visible && !sync_output;
-        let Self { writer, frame, .. } = self;
+        let Self {
+            writer,
+            frame,
+            canvas,
+            terminal,
+            raw,
+            ..
+        } = self;
         frame.clear();
         if sync_output {
             Mode::SYNCHRONIZED_OUTPUT.push_set(frame);
         } else if bracket_cursor {
             Mode::CURSOR_VISIBLE.push_reset(frame);
+        }
+
+        if let Some(canvas) = canvas {
+            // Outside raw mode the terminal driver turns a line feed into CR LF.
+            let onlcr = if *raw {
+                Optimizations::empty()
+            } else {
+                Optimizations::ONLCR
+            };
+            canvas.set_optimizations(Optimizations::default() | onlcr);
+            paint_cells(canvas, terminal, content);
+            canvas.render(frame);
+            // Pens and glyphs are made afresh each draw, so none is held
+            // across one and the tables can shrink to what the frames use.
+            let cells = usize::from(canvas.width()) * usize::from(canvas.height());
+            if canvas.interned() > 4 * cells + 1024 {
+                canvas.compact();
+            }
+            if sync_output {
+                Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
+            } else if bracket_cursor {
+                Mode::CURSOR_VISIBLE.push_set(frame);
+            }
+            return writer.write_all(frame);
         }
 
         let mut next_position = None;
@@ -591,6 +718,18 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
         let position = position.into();
+        let Self { canvas, frame, .. } = self;
+        if let Some(canvas) = canvas
+            && position.x < canvas.width()
+            && position.y < canvas.height()
+        {
+            frame.clear();
+            canvas.place_cursor(frame, position.x, position.y);
+            return self.write_frame_buffer();
+        }
+        if let Some(canvas) = &mut self.canvas {
+            canvas.forget_cursor();
+        }
         self.write_frame(|frame| cursor::push_cup(frame, position.y, position.x))
     }
 
@@ -605,7 +744,19 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             ClearType::BeforeCursor => screen::push_ed(frame, 1),
             ClearType::CurrentLine => screen::push_el(frame, 2),
             ClearType::UntilNewLine => screen::push_el(frame, 0),
-        })
+        })?;
+        if let Some(canvas) = &mut self.canvas {
+            if clear_type == ClearType::All {
+                // Ratatui clears after a resize, so take the new size here.
+                if let Ok(size) = self.terminal.get_window_size() {
+                    canvas.resize(size.col, size.row);
+                }
+                canvas.assume_blank();
+            } else {
+                canvas.reset();
+            }
+        }
+        Ok(())
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -626,6 +777,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.forget_screen();
         self.write_frame(|frame| frame.resize(usize::from(n), b'\n'))
     }
 
@@ -633,6 +785,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
+        self.forget_screen();
         self.write_frame(|frame| {
             cursor::push_save_cursor(frame);
             if region.end - region.start == 1 {
@@ -662,6 +815,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
+        self.forget_screen();
         self.write_frame(|frame| {
             cursor::push_save_cursor(frame);
             if region.end - region.start == 1 {
@@ -743,6 +897,115 @@ impl<I: Input + Copy, O: Output> Backend for &mut UncursesBackend<I, O> {
 
 /// A Ratatui terminal over process standard input and output.
 pub type DefaultTerminal = ratatui::Terminal<UncursesBackend<Stdin, Stdout>>;
+
+/// Paint Ratatui's changed cells into the canvas, growing it to the window
+/// when a cell falls outside.
+fn paint_cells<'a, I: Input + Copy, O: Output>(
+    canvas: &mut Canvas,
+    terminal: &Terminal<I, O>,
+    cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
+) {
+    let mut last: Option<(CellStyle, Pen)> = None;
+    for (x, y, cell) in cells {
+        if x >= canvas.width() || y >= canvas.height() {
+            let size = terminal.get_window_size().unwrap_or_default();
+            canvas.resize(
+                size.col.max(x + 1).max(canvas.width()),
+                size.row.max(y + 1).max(canvas.height()),
+            );
+        }
+        let style = (cell.fg, cell.bg, cell.underline_color, cell.modifier);
+        let pen = match last {
+            Some((last_style, pen)) if last_style == style => pen,
+            _ => {
+                let pen = canvas.pen(&uncurses_style(cell));
+                last = Some((style, pen));
+                pen
+            }
+        };
+        // Ratatui measured the cell when it laid it out; keep its width so
+        // the canvas places what follows where Ratatui did.
+        let width = u8::try_from(cell.cell_width()).unwrap_or(u8::MAX);
+        let glyph = match canvas.glyph_of_width(cell.symbol(), width) {
+            Some(glyph) => glyph,
+            // A symbol holding a control draws as a blank, never as the
+            // control.
+            None if cell.symbol().chars().any(char::is_control) => Glyph::SPACE,
+            None => continue,
+        };
+        // Ratatui models the columns a wide glyph leaves behind when it is
+        // overwritten as default blanks and does not send them again, where
+        // the canvas keeps their pen. Make them default blanks here too.
+        let end = x.saturating_add(u16::from(glyph.width()));
+        let orphans = (end..canvas.width())
+            .take_while(|&x| canvas.get(x, y).is_some_and(|(g, _)| g.is_continuation()))
+            .count() as u16;
+        canvas.put(x, y, glyph, pen);
+        if orphans > 0 {
+            canvas.fill(end, y, orphans, Glyph::SPACE, Pen::DEFAULT);
+        }
+    }
+}
+
+/// The parts of a Ratatui cell that decide its pen.
+type CellStyle = (Color, Color, Color, Modifier);
+
+/// The uncurses style of a Ratatui cell.
+fn uncurses_style(cell: &Cell) -> uncurses::style::Style {
+    use uncurses::style::{AttrFlags, Style, UnderlineStyle};
+    let mut attrs = AttrFlags::empty();
+    for (from, to) in [
+        (Modifier::BOLD, AttrFlags::BOLD),
+        (Modifier::DIM, AttrFlags::FAINT),
+        (Modifier::ITALIC, AttrFlags::ITALIC),
+        (Modifier::SLOW_BLINK, AttrFlags::SLOW_BLINK),
+        (Modifier::RAPID_BLINK, AttrFlags::RAPID_BLINK),
+        (Modifier::REVERSED, AttrFlags::REVERSE),
+        (Modifier::HIDDEN, AttrFlags::CONCEAL),
+        (Modifier::CROSSED_OUT, AttrFlags::STRIKETHROUGH),
+    ] {
+        attrs.set(to, cell.modifier.contains(from));
+    }
+    let underline = if cell.modifier.contains(Modifier::UNDERLINED) {
+        UnderlineStyle::Single
+    } else {
+        UnderlineStyle::None
+    };
+    Style {
+        fg: uncurses_color(cell.fg),
+        bg: uncurses_color(cell.bg),
+        underline_color: uncurses_color(cell.underline_color),
+        underline,
+        attrs,
+    }
+}
+
+/// The uncurses color of a Ratatui color; `Reset` is no color.
+fn uncurses_color(color: Color) -> Option<uncurses::color::Color> {
+    use uncurses::color::Color as C;
+    let named = match color {
+        Color::Reset => return None,
+        Color::Rgb(r, g, b) => return Some(C::Rgb(r, g, b)),
+        Color::Indexed(n) => return Some(C::Indexed(n)),
+        Color::Black => 0,
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Gray => 7,
+        Color::DarkGray => 8,
+        Color::LightRed => 9,
+        Color::LightGreen => 10,
+        Color::LightYellow => 11,
+        Color::LightBlue => 12,
+        Color::LightMagenta => 13,
+        Color::LightCyan => 14,
+        Color::White => 15,
+    };
+    C::from_named(named)
+}
 
 // At most 11 modifier codes and three RGB colors, plus CSI framing.
 const SGR_CAPACITY: usize = 100;
@@ -963,14 +1226,14 @@ mod pty_tests {
     use std::fs::File;
     use std::io::{self, Write};
     use std::num::NonZeroU16;
-    use std::os::fd::{AsFd, BorrowedFd, FromRawFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use ratatui::backend::{Backend, ClearType};
     use ratatui::buffer::{Buffer, Cell, CellDiffOption};
     use ratatui::layout::Rect;
-    use ratatui::style::Color;
+    use ratatui::style::{Color, Modifier};
     use uncurses::libc;
     use uncurses::terminal::{EnvList, Terminal};
 
@@ -1049,13 +1312,26 @@ mod pty_tests {
     fn backend_with_options(
         options: super::BackendOptions,
     ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        backend_with(options, EnvList::new())
+    }
+
+    fn backend_in(
+        env: EnvList,
+    ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
+        backend_with(super::BackendOptions::default(), env)
+    }
+
+    fn backend_with(
+        options: super::BackendOptions,
+        env: EnvList,
+    ) -> Option<(UncursesBackend<&'static File, Recorder>, &'static Recorded)> {
         let tty = pty_slave()?;
         let recorded = Box::leak(Box::new(Recorded {
             tty,
             bytes: Mutex::new(Vec::new()),
             fail_next: AtomicBool::new(false),
         }));
-        let terminal = Terminal::new(tty, Recorder(recorded), EnvList::new());
+        let terminal = Terminal::new(tty, Recorder(recorded), env);
         Some((
             UncursesBackend::with_options(terminal, options).expect("backend over a PTY"),
             recorded,
@@ -1548,6 +1824,246 @@ mod pty_tests {
             canonical
         );
         assert_eq!(out.take(), b"\x1b[m\x1b[?25h");
+    }
+
+    /// Give the PTY a window size, as a terminal emulator would.
+    fn set_window_size(tty: &File, cols: u16, rows: u16) {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `tty` is an open PTY and `size` outlives the call.
+        assert_eq!(
+            unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+            0
+        );
+    }
+
+    type RecordedTerminal = ratatui::Terminal<UncursesBackend<&'static File, Recorder>>;
+
+    /// A fullscreen Ratatui terminal over a canvas backend, and the emulator
+    /// that reads its output.
+    fn canvas_terminal(
+        cols: u16,
+        rows: u16,
+    ) -> Option<(RecordedTerminal, &'static Recorded, vt100::Parser)> {
+        let (mut backend, out) = backend_in(EnvList::from_pairs([
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+        ]))?;
+        set_window_size(out.tty, cols, rows);
+        backend.set_canvas(true);
+        // The canvas owns the screen once it is cleared, as ratatui does
+        // for a fullscreen viewport.
+        backend.clear().unwrap();
+        let terminal = ratatui::Terminal::new(backend).unwrap();
+        Some((terminal, out, vt100::Parser::new(rows, cols, 0)))
+    }
+
+    /// Assert the emulator shows a drawn buffer, symbol by symbol.
+    #[track_caller]
+    fn assert_matches_buffer(buffer: &Buffer, vt: &vt100::Parser) {
+        let screen = vt.screen();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                let cell = &buffer[(x, y)];
+                let shown = screen.cell(y, x).unwrap();
+                if shown.is_wide_continuation() {
+                    continue;
+                }
+                let contents = shown.contents();
+                let text = if contents.is_empty() {
+                    " "
+                } else {
+                    contents.as_str()
+                };
+                assert_eq!(text, cell.symbol(), "({x}, {y})\n{}", screen.contents());
+                // A blank shows neither its foreground nor its weight.
+                if text == " " && !cell.modifier.contains(Modifier::REVERSED) {
+                    continue;
+                }
+                let fg = match cell.fg {
+                    Color::Reset => vt100::Color::Default,
+                    Color::Rgb(r, g, b) => vt100::Color::Rgb(r, g, b),
+                    Color::Indexed(n) => vt100::Color::Idx(n),
+                    _ => shown.fgcolor(),
+                };
+                assert_eq!(shown.fgcolor(), fg, "fg at ({x}, {y})");
+                assert_eq!(
+                    shown.bold(),
+                    cell.modifier.contains(Modifier::BOLD),
+                    "bold at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    /// On the main screen the canvas shares the window: a fixed viewport
+    /// draws its rows and leaves the shell's lines above it alone.
+    #[test]
+    fn a_canvas_under_a_fixed_viewport_keeps_rows_outside_it() {
+        use ratatui::text::Line;
+        use ratatui::widgets::Paragraph;
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        set_window_size(out.tty, 20, 10);
+        backend.set_canvas(true);
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 6, 20, 3)),
+        };
+        let mut terminal = ratatui::Terminal::with_options(backend, options).unwrap();
+        let mut vt = vt100::Parser::new(10, 20, 0);
+        vt.process(b"shell history line");
+        for text in ["in the viewport", "changed", "in the viewport"] {
+            terminal
+                .draw(|f| f.render_widget(Paragraph::new(Line::from(text)), f.area()))
+                .unwrap();
+            vt.process(&out.take());
+            assert_eq!(
+                vt.screen().rows(0, 20).next().unwrap(),
+                "shell history line"
+            );
+            assert_eq!(vt.screen().rows(0, 20).nth(6).unwrap().trim_end(), text);
+        }
+    }
+
+    /// The canvas reduces colors to the profile the environment reports.
+    #[test]
+    fn a_canvas_reduces_colors_for_a_256_color_terminal() {
+        let Some((mut backend, out)) =
+            backend_in(EnvList::from_pairs([("TERM", "xterm-256color")]))
+        else {
+            return;
+        };
+        set_window_size(out.tty, 10, 2);
+        backend.set_canvas(true);
+        let mut cell = Cell::default();
+        cell.set_symbol("x").set_fg(Color::Rgb(255, 0, 0));
+        out.take();
+        backend.draw([(0u16, 0u16, &cell)].into_iter()).unwrap();
+        Backend::flush(&mut backend).unwrap();
+        let bytes = String::from_utf8_lossy(&out.take()).into_owned();
+        assert!(bytes.contains("38;5;196mx"), "{bytes:?}");
+    }
+
+    /// Ratatui does not sanitize symbols; the canvas draws a control as a
+    /// blank rather than sending it.
+    #[test]
+    fn a_canvas_never_sends_a_control_from_a_symbol() {
+        let Some((mut terminal, out, _)) = canvas_terminal(20, 2) else {
+            return;
+        };
+        out.take();
+        terminal
+            .draw(|f| {
+                f.buffer_mut()[(0, 0)].set_symbol("a\x1b]52;c;cHduZWQ=\x07");
+            })
+            .unwrap();
+        let bytes = out.take();
+        assert!(
+            !bytes.windows(2).any(|w| w == b"\x1b]"),
+            "{:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
+    /// Distinct clusters in every draw do not grow the canvas's tables
+    /// without bound.
+    #[test]
+    fn a_canvas_compacts_what_draws_no_longer_use() {
+        let Some((mut terminal, out, mut vt)) = canvas_terminal(4, 1) else {
+            return;
+        };
+        for i in 0..3000u32 {
+            let cluster = format!("{}\u{301}", char::from_u32(0x4e00 + i).unwrap());
+            let drawn = terminal
+                .draw(|f| {
+                    f.buffer_mut()[(0, 0)].set_symbol(&cluster);
+                })
+                .unwrap()
+                .buffer
+                .clone();
+            vt.process(&out.take());
+            assert_matches_buffer(&drawn, &vt);
+        }
+        assert!(terminal.backend().canvas_interned() < 2048);
+    }
+
+    #[test]
+    fn canvas_draws_match_ratatui_buffers() {
+        use ratatui::text::Line;
+        use ratatui::widgets::Paragraph;
+        let Some((mut terminal, out, mut vt)) = canvas_terminal(40, 10) else {
+            return;
+        };
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let pieces = [
+            "ab",
+            " ",
+            "\u{4e2d}",
+            "\u{6587}\u{5b57}",
+            "x",
+            "--",
+            "\u{ff21}",
+        ];
+        for _ in 0..400 {
+            let lines: Vec<Line> = (0..10)
+                .map(|_| {
+                    let text: String = (0..next() % 12)
+                        .map(|_| pieces[(next() % pieces.len() as u64) as usize])
+                        .collect();
+                    let style =
+                        ratatui::style::Style::new().fg(Color::Indexed((next() % 256) as u8));
+                    Line::styled(text, if next() % 3 == 0 { style.bold() } else { style })
+                })
+                .collect();
+            let drawn = terminal
+                .draw(|f| f.render_widget(Paragraph::new(lines), f.area()))
+                .unwrap()
+                .buffer
+                .clone();
+            vt.process(&out.take());
+            assert_matches_buffer(&drawn, &vt);
+        }
+    }
+
+    #[test]
+    fn a_scrolling_list_scrolls_through_the_canvas() {
+        use ratatui::widgets::Paragraph;
+        let Some((mut terminal, out, mut vt)) = canvas_terminal(40, 12) else {
+            return;
+        };
+        let log = |first: usize| {
+            (first..first + 12)
+                .map(|n| format!("{n:>4} | an entry in a long list"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        terminal
+            .draw(|f| f.render_widget(Paragraph::new(log(0)), f.area()))
+            .unwrap();
+        vt.process(&out.take());
+        let drawn = terminal
+            .draw(|f| f.render_widget(Paragraph::new(log(1)), f.area()))
+            .unwrap()
+            .buffer
+            .clone();
+        let bytes = out.take();
+        vt.process(&bytes);
+        assert_matches_buffer(&drawn, &vt);
+        let text = String::from_utf8_lossy(&bytes);
+        // One line deleted at the top moves the list up.
+        assert!(text.contains("\x1b[H\x1b[M"), "{text:?}");
+        assert!(bytes.len() < 80, "{} bytes: {text:?}", bytes.len());
     }
 }
 
