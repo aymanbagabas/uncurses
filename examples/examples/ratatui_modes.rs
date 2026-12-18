@@ -77,7 +77,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             continue;
         };
         match &event {
-            Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            Event::KeyPress(key) if key.is_char('q') => return Ok(()),
             Event::ModeReport {
                 mode: Mode::SYNCHRONIZED_OUTPUT,
                 setting: ModeSetting::Set | ModeSetting::Reset,
@@ -85,7 +85,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 backend.set_synchronized_output(true);
                 last = format!("{event:?}");
             }
-            Event::KeyPress(key) if key.matches("p") && !key.repeat => {
+            Event::KeyPress(key) if key.is_char('p') && !key.repeat => {
                 backend.pause()?;
                 println!("Paused. The terminal is in its normal state for 2 seconds.");
                 std::thread::sleep(Duration::from_secs(2));
@@ -95,7 +95,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 last = String::from("resumed after pause");
             }
             #[cfg(unix)]
-            Event::KeyPress(key) if key.matches("ctrl+z") => {
+            Event::KeyPress(key) if key.is_ctrl('z') => {
                 backend.suspend()?;
                 backend.resume()?;
                 terminal.clear()?;

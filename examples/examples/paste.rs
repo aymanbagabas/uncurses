@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -33,7 +33,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<(String, bool)> = None;
     let mut timeout_enabled = true;
     // Holds chunk bytes between PasteStart and PasteEnd.
@@ -43,8 +42,12 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::KeyPress(key) if !key.repeat && key.matches("f2") => {
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
+                break;
+            }
+            Event::KeyPress(key) if !key.repeat && key.is_f(2) => {
                 timeout_enabled = !timeout_enabled;
                 program
                     .event_source()

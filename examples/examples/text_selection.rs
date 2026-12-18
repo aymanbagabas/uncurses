@@ -21,7 +21,7 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::{Event, KeyCode};
 use uncurses::probe::{Capabilities, Probe};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
@@ -175,7 +175,6 @@ fn rows(screen: &Screen<Stdout>) -> Vec<Row> {
 }
 
 fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut rows = rows(program.screen());
     let mut selection = Selection::default();
 
@@ -195,7 +194,11 @@ fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io:
             continue;
         }
         match event {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
+                break;
+            }
             Event::MouseClick(m) => {
                 let point = locate(&rows, m.x, m.y);
                 selection.anchor = Some(point);

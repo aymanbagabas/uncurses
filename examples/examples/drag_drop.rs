@@ -12,7 +12,7 @@ use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use uncurses::ansi::drag_drop::write_drag_drop;
 use uncurses::buffer::SurfaceMut;
-use uncurses::event::{Event, Key, SequenceKind};
+use uncurses::event::{Event, SequenceKind};
 use uncurses::program::Program;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
@@ -387,7 +387,6 @@ fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> 
     write_drag_drop(program.screen_mut(), &["t=o", "x=1"], b"")?;
     program.screen_mut().flush()?;
     demo.status = "Ready for text drops and drag gestures".into();
-    let quit: [Key; 2] = ["q", "ctrl+c"].map(|key| key.parse().unwrap());
     loop {
         let screen = program.screen_mut();
         screen.clear();
@@ -400,7 +399,7 @@ fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> 
         screen.set_str((0, 4), &demo.preview, Style::new());
         screen.render()?;
         match program.read_event()? {
-            Event::KeyPress(key) if quit.contains(&key) => return Ok(()),
+            Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => return Ok(()),
             Event::Resize(_) => {
                 program.autoresize()?;
             }

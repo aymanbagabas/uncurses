@@ -13,7 +13,7 @@
 //! - Ctrl-C: quit.
 
 use uncurses::buffer::Bounded;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers, MouseButton};
+use uncurses::event::{Event, KeyCode, MouseButton};
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -83,11 +83,7 @@ impl App {
         loop {
             let ev = self.program.read_event()?;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key) if key.is_ctrl('c') => break,
                 Event::KeyPress(key) => match key.code {
                     KeyCode::Up => {
                         let (nx, ny) = clamp_to_screen(

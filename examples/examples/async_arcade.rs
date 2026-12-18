@@ -297,11 +297,7 @@ impl World {
     }
 
     fn quit_key(&self, k: &Key) -> bool {
-        matches!(
-            k.code,
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Escape
-        ) || (matches!(k.code, KeyCode::Char('c'))
-            && k.modifiers.contains(uncurses::event::KeyModifiers::CTRL))
+        k.is_char('q') || k.is_char('Q') || k.code == KeyCode::Escape || k.is_ctrl('c')
     }
 
     fn move_sel(&mut self, d: i16) {

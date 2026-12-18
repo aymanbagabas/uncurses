@@ -7,7 +7,7 @@
 use std::io;
 
 use uncurses::buffer::Bounded;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::Event;
 use uncurses::program::Program;
 use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
@@ -46,15 +46,7 @@ impl App {
 
             let ev = self.program.read_event()?;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    ..
-                }) => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => break,
                 Event::Resize(_) => {
                     self.program.autoresize()?;
                     (w, h) = (
