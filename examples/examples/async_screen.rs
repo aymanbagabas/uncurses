@@ -92,7 +92,7 @@ async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     // The terminal name query needs no cursor report.
     let mut probe = Probe::new(program.env());
     probe.terminal_name = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
     program.screen_mut().flush()?;
     let mut batch_complete = false;
     let mut terminal = String::from("(asking)");

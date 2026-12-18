@@ -43,18 +43,20 @@ mod detection {
             Self { support: false }
         }
 
-        pub fn query_capabilities<W: Write>(
-            &self,
-            writer: &mut W,
-            terminator: bool,
-        ) -> io::Result<Capabilities> {
+        pub fn query_capabilities<W: Write>(&self, writer: &mut W) -> io::Result<Capabilities> {
             if self.support {
                 writer.write_all(REQUEST_DRAG_DROP)?;
             }
-            if terminator {
-                writer.write_all(REQUEST_PRIMARY_DA)?;
-            }
             Ok(Capabilities::default())
+        }
+
+        pub fn query_capabilities_terminated<W: Write>(
+            &self,
+            writer: &mut W,
+        ) -> io::Result<Capabilities> {
+            let caps = self.query_capabilities(writer)?;
+            writer.write_all(REQUEST_PRIMARY_DA)?;
+            Ok(caps)
         }
     }
 
@@ -84,10 +86,10 @@ mod detection {
         fn support_query_and_reply_stay_in_the_domain() {
             let mut probe = Probe::new(&EnvList::new());
             let mut out = Vec::new();
-            probe.query_capabilities(&mut out, false).unwrap();
+            probe.query_capabilities(&mut out).unwrap();
             assert!(out.is_empty());
             probe.support = true;
-            let mut caps = probe.query_capabilities(&mut out, true).unwrap();
+            let mut caps = probe.query_capabilities_terminated(&mut out).unwrap();
             assert_eq!(out, b"\x1b]72;t=q\x1b\\\x1b[c");
             caps.record(&Event::DragDrop {
                 options: vec![("t".into(), "m".into())],
@@ -361,7 +363,7 @@ fn run(program: &mut Program<Stdin, Stdout>, demo: &mut Demo) -> io::Result<()> 
     program.init()?;
     let mut probe = detection::Probe::new(program.env());
     probe.support = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
     program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {

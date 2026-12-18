@@ -118,8 +118,9 @@ impl Probe {
     /// palette entries, and program status. Apple Terminal skips mode,
     /// terminal-name, modifyOtherKeys, and XTGETTCAP requests.
     ///
-    /// Set `terminator` on the last probe in a batch to append Primary DA.
-    /// The caller flushes the writer once after all probes have written.
+    /// This writes no Primary DA request, so another probe can join the
+    /// batch. End the batch with [`Probe::query_capabilities_terminated`]
+    /// on the last probe. The caller flushes the writer once after all probes have written.
     /// Errors propagate from the writer; an error can follow a partial write.
     /// The probe's configuration stays unchanged.
     ///
@@ -146,19 +147,15 @@ impl Probe {
     /// let mut program = Program::stdio()?;
     /// let mut probe = Probe::new(program.env());
     /// probe.background_color = true;
-    /// let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    /// let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
     /// program.screen_mut().flush()?;
     /// # let _ = &mut caps;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn query_capabilities<W: Write>(
-        &self,
-        writer: &mut W,
-        terminator: bool,
-    ) -> io::Result<Capabilities> {
+    pub fn query_capabilities<W: Write>(&self, writer: &mut W) -> io::Result<Capabilities> {
         use crate::ansi::color;
-        use crate::ansi::ctrl::{REQUEST_PRIMARY_DA, REQUEST_XTVERSION};
+        use crate::ansi::ctrl::REQUEST_XTVERSION;
         use crate::ansi::kitty::REQUEST_KITTY_KEYBOARD;
         use crate::ansi::termcap::write_xtgettcap;
 
@@ -201,9 +198,6 @@ impl Probe {
         if self.program_status {
             writer.write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
         }
-        if terminator {
-            writer.write_all(REQUEST_PRIMARY_DA)?;
-        }
         Ok(Capabilities {
             eaw_probe: self.eaw_width,
             queried_modes: if self.apple_terminal {
@@ -213,6 +207,21 @@ impl Probe {
             },
             ..Capabilities::default()
         })
+    }
+
+    /// Write selected queries and end the batch with a Primary DA request.
+    ///
+    /// This is [`Probe::query_capabilities`] followed by one Primary DA
+    /// request. Call it on the last probe in a batch, or on the only probe.
+    /// The terminal answers DA1 after the earlier queries, so its reply marks
+    /// the end of initial collection.
+    pub fn query_capabilities_terminated<W: Write>(
+        &self,
+        writer: &mut W,
+    ) -> io::Result<Capabilities> {
+        let caps = self.query_capabilities(writer)?;
+        writer.write_all(crate::ansi::ctrl::REQUEST_PRIMARY_DA)?;
+        Ok(caps)
     }
 }
 

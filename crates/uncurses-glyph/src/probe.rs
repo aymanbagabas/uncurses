@@ -31,25 +31,31 @@ impl Probe {
     /// Write selected queries and return an empty capability record.
     ///
     /// Apple Terminal receives no Glyph APC because it mishandles APC strings.
-    /// If `terminator` is `true`, append one Primary DA request.
     /// This method does not flush the writer or change the probe.
     ///
-    /// To compose domains, send their queries with `terminator` set to `false`,
-    /// then append one Primary DA request and flush. Pass events to each
+    /// To compose domains, send their queries with this method, then end the
+    /// batch with [`Probe::query_capabilities_terminated`] on the last probe
+    /// and flush. Pass events to each
     /// record. The application detects [`Event::PrimaryDeviceAttributes`] and
     /// sets its own deadline for terminals that do not reply.
-    pub fn query_capabilities<W: Write>(
-        &self,
-        writer: &mut W,
-        terminator: bool,
-    ) -> io::Result<Capabilities> {
+    pub fn query_capabilities<W: Write>(&self, writer: &mut W) -> io::Result<Capabilities> {
         if self.support && !self.apple_terminal {
             writer.write_all(REQUEST_GLYPH_SUPPORT)?;
         }
-        if terminator {
-            writer.write_all(REQUEST_PRIMARY_DA)?;
-        }
         Ok(Capabilities::default())
+    }
+
+    /// Write selected queries and end the batch with a Primary DA request.
+    ///
+    /// This is [`Probe::query_capabilities`] followed by one Primary DA
+    /// request. Call it on the last probe in a batch, or on the only probe.
+    pub fn query_capabilities_terminated<W: Write>(
+        &self,
+        writer: &mut W,
+    ) -> io::Result<Capabilities> {
+        let caps = self.query_capabilities(writer)?;
+        writer.write_all(REQUEST_PRIMARY_DA)?;
+        Ok(caps)
     }
 }
 
@@ -106,10 +112,10 @@ mod tests {
         let mut probe = Probe::new(&EnvList::new());
         probe.support = false;
         let mut writer = Writer::default();
-        let caps = probe.query_capabilities(&mut writer, false).unwrap();
+        let caps = probe.query_capabilities(&mut writer).unwrap();
         assert!(writer.bytes.is_empty());
         assert!(caps.support().is_none());
-        probe.query_capabilities(&mut writer, true).unwrap();
+        probe.query_capabilities_terminated(&mut writer).unwrap();
         assert_eq!(writer.bytes, b"\x1b[c");
         assert_eq!(writer.flushes, 0);
     }
@@ -119,10 +125,10 @@ mod tests {
         let probe = Probe::new(&EnvList::new());
         let original = probe.clone();
         let mut writer = Writer::default();
-        probe.query_capabilities(&mut writer, false).unwrap();
+        probe.query_capabilities(&mut writer).unwrap();
         assert_eq!(writer.bytes, b"\x1b_25a1;s\x1b\\");
         writer.bytes.clear();
-        let caps = probe.query_capabilities(&mut writer, true).unwrap();
+        let caps = probe.query_capabilities_terminated(&mut writer).unwrap();
         assert_eq!(writer.bytes, b"\x1b_25a1;s\x1b\\\x1b[c");
         assert_eq!(writer.flushes, 0);
         assert!(caps.support().is_none());
@@ -138,12 +144,12 @@ mod tests {
         drop(env);
 
         let mut writer = Writer::default();
-        apple.query_capabilities(&mut writer, false).unwrap();
+        apple.query_capabilities(&mut writer).unwrap();
         assert!(writer.bytes.is_empty());
-        apple.query_capabilities(&mut writer, true).unwrap();
+        apple.query_capabilities_terminated(&mut writer).unwrap();
         assert_eq!(writer.bytes, b"\x1b[c");
         writer.bytes.clear();
-        other.query_capabilities(&mut writer, false).unwrap();
+        other.query_capabilities(&mut writer).unwrap();
         assert_eq!(writer.bytes, b"\x1b_25a1;s\x1b\\");
         assert_eq!(writer.flushes, 0);
         assert!(apple.support);

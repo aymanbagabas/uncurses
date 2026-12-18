@@ -50,7 +50,7 @@ fn query_colors(program: &mut Program<Stdin, Stdout>) -> io::Result<Capabilities
     probe.foreground_color = true;
     probe.background_color = true;
     probe.cursor_color = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
     program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
