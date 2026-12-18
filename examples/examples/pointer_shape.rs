@@ -20,6 +20,7 @@ use std::io;
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
+use uncurses::layout::Rect;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -41,19 +42,11 @@ const LINKS: [(&str, &str); 3] = [
     ),
 ];
 
-/// A placed, measured hyperlink and the cell row it occupies.
+/// A hyperlink and the cells it occupies.
 struct Link {
     label: &'static str,
     url: &'static str,
-    x: u16,
-    y: u16,
-    w: u16,
-}
-
-impl Link {
-    fn contains(&self, x: u16, y: u16) -> bool {
-        y == self.y && x >= self.x && x < self.x + self.w
-    }
+    area: Rect,
 }
 
 fn main() -> io::Result<()> {
@@ -88,13 +81,16 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
         .map(|(i, &(label, url))| Link {
             label,
             url,
-            x: 4,
-            y: 3 + i as u16 * 2,
-            w: program.screen_mut().str_width(label),
+            area: Rect::new(
+                4,
+                3 + i as u16 * 2,
+                program.screen_mut().str_width(label),
+                1,
+            ),
         })
         .collect();
 
-    let mut pointer: Option<(u16, u16)> = None;
+    let mut pointer = None;
     let mut hovering = false;
     render(program.screen_mut(), &links);
 
@@ -102,12 +98,12 @@ fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
         let event = program.read_event()?;
         match event {
             Event::KeyPress(ref k) if quit.contains(k) => break,
-            Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some((m.x, m.y)),
+            Event::MouseMove(m) | Event::MouseClick(m) => pointer = Some(m.position()),
             Event::Resize(_) => program.autoresize()?,
             _ => continue,
         }
 
-        let now_hovering = pointer.is_some_and(|(x, y)| links.iter().any(|l| l.contains(x, y)));
+        let now_hovering = pointer.is_some_and(|at| links.iter().any(|l| l.area.contains(at)));
         if now_hovering != hovering {
             hovering = now_hovering;
             if hovering {
@@ -135,7 +131,7 @@ fn render(screen: &mut Screen<Stdout>, links: &[Link]) {
     let link_style = Style::default().fg(Color::BrightBlue).underline();
     for l in links {
         let linked = format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", l.url, l.label);
-        uncurses::text::Painter::new(&mut *screen).set_str((l.x, l.y), &linked, link_style);
+        uncurses::text::Painter::new(&mut *screen).set_str(l.area.position(), &linked, link_style);
     }
 
     let _ = screen.render();
