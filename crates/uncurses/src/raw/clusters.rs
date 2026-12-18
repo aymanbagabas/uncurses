@@ -1,0 +1,79 @@
+//! Grapheme clusters that do not fit in a [`Glyph`].
+
+use rustc_hash::FxHashMap;
+
+use super::Glyph;
+
+/// Interned clusters of more than one scalar, such as a flag, a joined
+/// emoji, or a letter with combining marks.
+///
+/// Each distinct cluster gets one index, so two glyphs that refer to
+/// clusters are equal exactly when the clusters are.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Clusters {
+    text: Vec<Box<str>>,
+    uncertain: Vec<bool>,
+    index: FxHashMap<Box<str>, u32>,
+}
+
+impl Clusters {
+    /// The glyph for `cluster` drawn `width` columns wide, or `None` when
+    /// the pool is full.
+    pub fn glyph(&mut self, cluster: &str, width: u8) -> Option<Glyph> {
+        let width = width.min(Glyph::MAX_WIDTH);
+        if let Some(&index) = self.index.get(cluster) {
+            return Some(Glyph::cluster(index, width));
+        }
+        let index = u32::try_from(self.text.len())
+            .ok()
+            .filter(|&index| index <= Glyph::MAX_CLUSTER)?;
+        self.text.push(cluster.into());
+        self.uncertain.push(width_is_uncertain(cluster));
+        self.index.insert(cluster.into(), index);
+        Some(Glyph::cluster(index, width))
+    }
+
+    /// Whether terminals disagree on the cluster's width, so the cursor
+    /// position after it is not known.
+    #[inline]
+    pub fn uncertain(&self, index: u32) -> bool {
+        self.uncertain[index as usize]
+    }
+
+    /// The text of a cluster glyph.
+    #[inline]
+    pub fn get(&self, index: u32) -> &str {
+        &self.text[index as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// Keep only the clusters `live` reports, renumbered in order, and
+    /// return the map from old index to new.
+    pub fn retain(&mut self, live: &[bool]) -> Vec<u32> {
+        let mut remap = vec![u32::MAX; self.text.len()];
+        let mut kept = Vec::new();
+        let uncertain = std::mem::take(&mut self.uncertain);
+        self.index.clear();
+        for (old, text) in std::mem::take(&mut self.text).into_iter().enumerate() {
+            if live[old] {
+                remap[old] = kept.len() as u32;
+                self.index.insert(text.clone(), kept.len() as u32);
+                self.uncertain.push(uncertain[old]);
+                kept.push(text);
+            }
+        }
+        self.text = kept;
+        remap
+    }
+}
+
+/// Whether terminals measure `cluster` differently: emoji joined by ZWJ,
+/// emoji presentation selected by VS16, skin-tone modifiers, and flags.
+fn width_is_uncertain(cluster: &str) -> bool {
+    cluster.chars().skip(1).any(|c| {
+        matches!(c, '\u{200D}' | '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{1F1E6}'..='\u{1F1FF}')
+    })
+}
