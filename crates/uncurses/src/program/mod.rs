@@ -83,16 +83,16 @@ pub use state::State;
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bitflags::bitflags;
 
 use crate::ansi::{mode, progress};
 use crate::color::Profile;
 use crate::event::Input;
-use crate::event::{DecoderFlags, Event, EventSource};
+use crate::event::{DecoderFlags, Event, EventSource, KeyCode};
 use crate::layout::Position;
-use crate::probe::Capabilities;
+use crate::probe::{Capabilities, Probe};
 use crate::renderer::Optimizations;
 use crate::screen::Screen;
 use crate::terminal::{AsTerminalHandle, Terminal};
@@ -139,7 +139,7 @@ where
 ///
 /// Constructors store these options. [`Program::init`] applies startup
 /// settings, and [`Program::apply_defaults`] uses the adoption preferences.
-/// [`Probe`](crate::probe::Probe) selects queries.
+/// [`Probe`] selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -485,6 +485,103 @@ where
     }
 
     // --- Capabilities -----------------------------------------------------
+
+    /// Send the queries that `probe` selects and wait up to `timeout` for the
+    /// replies.
+    ///
+    /// Replies go into the returned record. Other events, such as keys typed
+    /// during the wait, return to the front of the input queue in order.
+    /// The wait ends early at the terminal's Primary DA reply, which follows
+    /// the others. After a timeout the record holds the replies so far, and
+    /// [`primary_device_attributes`](Capabilities::primary_device_attributes)
+    /// is `None`.
+    ///
+    /// This blocks, so call it during startup. To keep handling events while
+    /// replies arrive, or to wait in async code, use
+    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
+    /// and record the replies in your own loop. Settings change only when you
+    /// pass the record to [`apply_defaults`](Self::apply_defaults).
+    ///
+    /// # Errors
+    ///
+    /// Returns write errors and fatal input errors.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// use std::time::Duration;
+    /// use uncurses::{probe::Probe, program::Program};
+    ///
+    /// let mut program = Program::stdio()?;
+    /// let result = (|| {
+    ///     program.init()?;
+    ///     let mut probe = Probe::new(program.env());
+    ///     probe.background_color = true;
+    ///     let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
+    ///     program.apply_defaults(&caps)
+    /// })();
+    /// let finish = program.finish();
+    /// result.and(finish)
+    /// # }
+    /// ```
+    pub fn query_capabilities(
+        &mut self,
+        probe: &Probe,
+        timeout: Duration,
+    ) -> io::Result<Capabilities> {
+        let mut caps = probe.query_capabilities(&mut self.screen, true)?;
+        if probe.eaw_width {
+            // The measurement leaves the cursor at column zero and erases
+            // the cells it wrote.
+            if let Some(position) = self.screen.tracked_cursor() {
+                self.screen.set_tracked_cursor(Position::new(0, position.y));
+            }
+            self.screen.invalidate();
+        }
+        self.screen.flush()?;
+
+        let mut others = Vec::new();
+        let result = self.collect_replies(&mut caps, &mut others, timeout);
+        for event in others.into_iter().rev() {
+            self.unread_event(event);
+        }
+        result.map(|()| caps)
+    }
+
+    /// Record replies until Primary DA or the timeout. Append every other
+    /// event to `others`.
+    fn collect_replies(
+        &mut self,
+        caps: &mut Capabilities,
+        others: &mut Vec<Event>,
+        timeout: Duration,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !self.poll_event(Some(remaining))? {
+                break;
+            }
+            let Some(event) = self.try_read_event()? else {
+                continue;
+            };
+            if !caps.record_reply(&event) {
+                others.push(event);
+                continue;
+            }
+            match event {
+                Event::PrimaryDeviceAttributes(_) => break,
+                // A report on row one also decodes as F3, just before it.
+                Event::CursorPosition { position, page: 0 } if position.y == 0 => {
+                    others.pop_if(
+                        |event| matches!(event, Event::KeyPress(key) if key.code == KeyCode::F(3)),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 
     /// Apply supported defaults from a record using the retained program options.
     ///
