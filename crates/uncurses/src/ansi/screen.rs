@@ -21,130 +21,189 @@
 
 use std::io::{self, Write};
 
-use super::seq::{push_csi, push_csi2};
+use super::emit::{self, CSI_LEN, CSI2_LEN, CsiSelective, Emit, Sink, Writer, count_csi};
+
+count_csi! {
+    /// Erase character cells at the cursor with ECH, `ESC [ <n> X`.
+    Ech = b'X';
+    /// Repeat the preceding graphic character with REP, `ESC [ <n> b`.
+    Rep = b'b';
+    /// Insert blank characters at the cursor with ICH, `ESC [ <n> @`.
+    Ich = b'@';
+    /// Delete characters at the cursor with DCH, `ESC [ <n> P`.
+    Dch = b'P';
+    /// Insert blank lines at the cursor row with IL, `ESC [ <n> L`.
+    Il = b'L';
+    /// Delete lines at the cursor row with DL, `ESC [ <n> M`.
+    Dl = b'M';
+    /// Scroll the region up with SU, `ESC [ <n> S`.
+    Su = b'S';
+    /// Scroll the region down with SD, `ESC [ <n> T`.
+    Sd = b'T';
+}
+
+/// Erase part of the cursor's line with EL, `ESC [ <p> K`.
+///
+/// ```rust
+/// use uncurses::ansi::emit::to_vec;
+/// use uncurses::ansi::screen::El;
+///
+/// assert_eq!(to_vec(&El::Right), b"\x1b[K");
+/// assert_eq!(to_vec(&El::All), b"\x1b[2K");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum El {
+    /// From the cursor to the end of the line; the default.
+    #[default]
+    Right = 0,
+    /// From the start of the line to the cursor.
+    Left = 1,
+    /// The whole line.
+    All = 2,
+}
+
+/// Erase part of the display with ED, `ESC [ <p> J`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Ed {
+    /// From the cursor to the end of the screen; the default.
+    #[default]
+    Below = 0,
+    /// From the start of the screen to the cursor.
+    Above = 1,
+    /// The whole screen.
+    All = 2,
+    /// The scrollback, on terminals that keep one.
+    Scrollback = 3,
+}
+
+// SAFETY: `Writer::csi_selective` writes at most `CSI_LEN` bytes.
+unsafe impl Emit for El {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi_selective(*self as u32, b'K');
+    }
+}
+
+// SAFETY: `Writer::csi_selective` writes at most `CSI_LEN` bytes.
+unsafe impl Emit for Ed {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi_selective(*self as u32, b'J');
+    }
+}
+
+/// Set the top and bottom scroll margins with DECSTBM,
+/// `ESC [ <top+1> ; <bottom+1> r`.
+///
+/// `top` and `bottom` are zero-based, inclusive rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScrollRegion {
+    /// Zero-based top row.
+    pub top: u16,
+    /// Zero-based bottom row, inclusive.
+    pub bottom: u16,
+}
+
+// SAFETY: `Writer::csi_pair` writes at most `CSI2_LEN` bytes.
+unsafe impl Emit for ScrollRegion {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI2_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi_pair(u32::from(self.top) + 1, u32::from(self.bottom) + 1, b'r');
+    }
+}
+
+emit::display_via_emit!(El, Ed, ScrollRegion);
 
 /// Erase `n` character cells at the cursor with ECH.
 ///
 /// `n <= 1` emits `ESC [ X`; larger counts emit `ESC [ <n> X`. Erased cells are replaced with blank cells using the active rendition.
 pub fn write_ech<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[X")
-    } else {
-        write!(w, "\x1b[{n}X")
-    }
+    emit::write_to(w, &Ech::new(n).unwrap_or(Ech::ONE))
 }
 
 /// Push the ECH bytes of [`write_ech`] onto the end of `buf`.
 #[inline]
 pub fn push_ech(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[X");
-    } else {
-        push_csi(buf, n, b'X');
-    }
+    buf.emit(Ech::new(n).unwrap_or(Ech::ONE));
 }
 
 /// Repeat the preceding printable character with REP.
 ///
 /// `n <= 1` emits `ESC [ b`; larger counts emit `ESC [ <n> b`. Use only when the terminal supports REP and the preceding character is repeatable.
 pub fn write_rep<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[b")
-    } else {
-        write!(w, "\x1b[{n}b")
-    }
+    emit::write_to(w, &Rep::new(n).unwrap_or(Rep::ONE))
 }
 
 /// Push the REP bytes of [`write_rep`] onto the end of `buf`.
 #[inline]
 pub fn push_rep(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[b");
-    } else {
-        push_csi(buf, n, b'b');
-    }
+    buf.emit(Rep::new(n).unwrap_or(Rep::ONE));
 }
 
 /// Insert `n` blank character cells at the cursor with ICH.
 ///
 /// `n <= 1` emits `ESC [ @`; larger counts emit `ESC [ <n> @`. Existing cells shift right within the line.
 pub fn write_ich<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[@")
-    } else {
-        write!(w, "\x1b[{n}@")
-    }
+    emit::write_to(w, &Ich::new(n).unwrap_or(Ich::ONE))
 }
 
 /// Push the ICH bytes of [`write_ich`] onto the end of `buf`.
 #[inline]
 pub fn push_ich(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[@");
-    } else {
-        push_csi(buf, n, b'@');
-    }
+    buf.emit(Ich::new(n).unwrap_or(Ich::ONE));
 }
 
 /// Delete `n` character cells at the cursor with DCH.
 ///
 /// `n <= 1` emits `ESC [ P`; larger counts emit `ESC [ <n> P`. Cells to the right shift left and blanks are inserted at the right edge.
 pub fn write_dch<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[P")
-    } else {
-        write!(w, "\x1b[{n}P")
-    }
+    emit::write_to(w, &Dch::new(n).unwrap_or(Dch::ONE))
 }
 
 /// Push the DCH bytes of [`write_dch`] onto the end of `buf`.
 #[inline]
 pub fn push_dch(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[P");
-    } else {
-        push_csi(buf, n, b'P');
-    }
+    buf.emit(Dch::new(n).unwrap_or(Dch::ONE));
 }
 
 /// Erase in line with EL, `ESC [ <n> K`.
 ///
 /// `n == 0` emits `ESC [ K` (cursor through end of line), `1` erases start through cursor, and `2` erases the entire line. Other values are emitted as provided.
 pub fn write_el<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => w.write_all(b"\x1b[K"),
-        _ => write!(w, "\x1b[{n}K"),
-    }
+    emit::write_to(w, &CsiSelective(n, b'K'))
 }
 
 /// Push the EL bytes of [`write_el`] onto the end of `buf`.
 #[inline]
 pub fn push_el(buf: &mut Vec<u8>, n: u16) {
-    if n == 0 {
-        buf.extend_from_slice(b"\x1b[K");
-    } else {
-        push_csi(buf, n, b'K');
-    }
+    buf.emit(CsiSelective(n, b'K'));
 }
 
 /// Erase in display with ED, `ESC [ <n> J`.
 ///
 /// `n == 0` emits `ESC [ J` (cursor through end of screen), `1` erases start through cursor, `2` erases the visible screen, and `3` requests scrollback/display clearing where supported.
 pub fn write_ed<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => w.write_all(b"\x1b[J"),
-        _ => write!(w, "\x1b[{n}J"),
-    }
+    emit::write_to(w, &CsiSelective(n, b'J'))
 }
 
 /// Push the ED bytes of [`write_ed`] onto the end of `buf`.
 #[inline]
 pub fn push_ed(buf: &mut Vec<u8>, n: u16) {
-    if n == 0 {
-        buf.extend_from_slice(b"\x1b[J");
-    } else {
-        push_csi(buf, n, b'J');
-    }
+    buf.emit(CsiSelective(n, b'J'));
 }
 
 /// Erase from cursor through end of line: exact bytes `ESC [ K` (`EL 0`).
@@ -210,97 +269,65 @@ pub fn push_erase_screen(buf: &mut Vec<u8>) {
 ///
 /// `n <= 1` emits `ESC [ L`; larger counts emit `ESC [ <n> L`. Lines below shift downward within the scrolling region.
 pub fn write_insert_lines<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[L")
-    } else {
-        write!(w, "\x1b[{n}L")
-    }
+    emit::write_to(w, &Il::new(n).unwrap_or(Il::ONE))
 }
 
 /// Push the IL bytes of [`write_insert_lines`] onto the end of `buf`.
 #[inline]
 pub fn push_insert_lines(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[L");
-    } else {
-        push_csi(buf, n, b'L');
-    }
+    buf.emit(Il::new(n).unwrap_or(Il::ONE));
 }
 
 /// Delete `n` lines with DL.
 ///
 /// `n <= 1` emits `ESC [ M`; larger counts emit `ESC [ <n> M`. Lines below shift upward within the scrolling region.
 pub fn write_delete_lines<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[M")
-    } else {
-        write!(w, "\x1b[{n}M")
-    }
+    emit::write_to(w, &Dl::new(n).unwrap_or(Dl::ONE))
 }
 
 /// Push the DL bytes of [`write_delete_lines`] onto the end of `buf`.
 #[inline]
 pub fn push_delete_lines(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[M");
-    } else {
-        push_csi(buf, n, b'M');
-    }
+    buf.emit(Dl::new(n).unwrap_or(Dl::ONE));
 }
 
 /// Scroll up by `n` lines with SU.
 ///
 /// `n <= 1` emits `ESC [ S`; larger counts emit `ESC [ <n> S`.
 pub fn write_scroll_up<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[S")
-    } else {
-        write!(w, "\x1b[{n}S")
-    }
+    emit::write_to(w, &Su::new(n).unwrap_or(Su::ONE))
 }
 
 /// Push the SU bytes of [`write_scroll_up`] onto the end of `buf`.
 #[inline]
 pub fn push_scroll_up(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[S");
-    } else {
-        push_csi(buf, n, b'S');
-    }
+    buf.emit(Su::new(n).unwrap_or(Su::ONE));
 }
 
 /// Scroll down by `n` lines with SD.
 ///
 /// `n <= 1` emits `ESC [ T`; larger counts emit `ESC [ <n> T`.
 pub fn write_scroll_down<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    if n <= 1 {
-        w.write_all(b"\x1b[T")
-    } else {
-        write!(w, "\x1b[{n}T")
-    }
+    emit::write_to(w, &Sd::new(n).unwrap_or(Sd::ONE))
 }
 
 /// Push the SD bytes of [`write_scroll_down`] onto the end of `buf`.
 #[inline]
 pub fn push_scroll_down(buf: &mut Vec<u8>, n: u16) {
-    if n <= 1 {
-        buf.extend_from_slice(b"\x1b[T");
-    } else {
-        push_csi(buf, n, b'T');
-    }
+    buf.emit(Sd::new(n).unwrap_or(Sd::ONE));
 }
 
 /// Set top and bottom margins with DECSTBM, `ESC [ <top+1> ; <bottom+1> r`.
 ///
 /// `top` and `bottom` are zero-based API row indices; the terminal parameters are one-based.
 pub fn write_scroll_region<W: Write>(w: &mut W, top: u16, bottom: u16) -> io::Result<()> {
-    write!(w, "\x1b[{};{}r", top + 1, bottom + 1)
+    emit::write_to(w, &ScrollRegion { top, bottom })
 }
 
 /// Push the DECSTBM bytes of [`write_scroll_region`] onto the end of `buf`.
 #[inline]
 pub fn push_scroll_region(buf: &mut Vec<u8>, top: u16, bottom: u16) {
-    push_csi2(buf, top + 1, bottom + 1, b'r');
+    buf.emit(ScrollRegion { top, bottom });
 }
 
 /// Reset top/bottom margins to the full screen with exact bytes `ESC [ r`.
