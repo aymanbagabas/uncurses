@@ -27,20 +27,18 @@ struct State {
 fn main() -> std::io::Result<()> {
     // `motion: true` asks for move events (not just press/release); the
     // screen negotiates the best mode and encoding the terminal supports.
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             mouse: Some(MouseTracking::MOTION),
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = run(&mut program);
-    program.finish()?;
-    result
+    program.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        run(program)
+    })
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {

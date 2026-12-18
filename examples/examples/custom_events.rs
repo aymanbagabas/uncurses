@@ -46,14 +46,11 @@ enum AppEvent {
 const POLL: Duration = Duration::from_millis(50);
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = run(&mut program);
-    program.finish()?;
-    result
+    Program::stdio()?.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        run(program)
+    })
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {

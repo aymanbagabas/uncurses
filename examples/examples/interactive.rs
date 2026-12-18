@@ -19,18 +19,16 @@ use uncurses::text::TextSurface;
 
 const TICK: Duration = Duration::from_millis(500);
 
-/// Event-polling demo app. `start` enters raw mode + alternate screen,
+/// Event-polling demo app. `start` enters the alternate screen,
 /// `run` polls on a 500 ms tick to advance the clock even when idle.
-struct App {
-    program: Program<Stdin, Stdout>,
+struct App<'a> {
+    program: &'a mut Program<Stdin, Stdout>,
     started: Instant,
     log: VecDeque<String>,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<Stdin, Stdout>) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
         Ok(Self {
@@ -96,17 +94,10 @@ impl App {
             }
         }
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn push(log: &mut VecDeque<String>, line: String, height: u16) {

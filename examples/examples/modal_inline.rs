@@ -22,15 +22,13 @@ const SURFACE_H: u16 = 16;
 const MODAL_W: u16 = 36;
 const MODAL_H: u16 = 7;
 
-struct App {
-    program: Program<Stdin, Stdout>,
+struct App<'a> {
+    program: &'a mut Program<Stdin, Stdout>,
     modal_open: bool,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<Stdin, Stdout>) -> std::io::Result<Self> {
         let w = SURFACE_W.min(program.screen().width().max(1));
         let h = SURFACE_H.min(program.screen().height().max(1));
         program.screen_mut().resize((w, h));
@@ -43,7 +41,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, self.modal_open);
+        redraw(self.program, self.modal_open);
         self.program.screen_mut().render()
     }
 
@@ -102,17 +100,10 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn redraw(program: &mut Program<Stdin, Stdout>, modal_open: bool) {

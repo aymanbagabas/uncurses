@@ -59,22 +59,20 @@ impl Link {
 fn main() -> io::Result<()> {
     // `MOTION` enables any-event tracking so we get hover moves with no button
     // held, which is what tells us when the pointer enters or leaves a link.
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             mouse: Some(MouseTracking::MOTION),
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = run(&mut program);
-    // finish() resets the pointer shape as part of teardown, so a hand left
+    // run() resets the pointer shape as part of teardown, so a hand left
     // hovering at exit is restored for us.
-    program.finish()?;
-    result
+    program.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        run(program)
+    })
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {

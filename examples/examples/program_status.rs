@@ -68,9 +68,7 @@ fn main() -> io::Result<()> {
 }
 
 fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
-    let mut program = Program::stdio()?;
-    let result: io::Result<Option<ProgramStatusCapabilities>> = (|| {
-        program.init()?;
+    Program::stdio()?.run(|program| {
         let mut probe = Probe::new(program.env());
         probe.program_status = true;
         let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
@@ -89,9 +87,5 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
             }
         }
         Ok(caps.program_status().cloned())
-    })();
-    let finish = program.finish();
-    let caps = result?;
-    finish?;
-    Ok(caps)
+    })
 }

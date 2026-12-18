@@ -183,18 +183,16 @@ fn redraw(program: &mut Program<TtyInput, TtyOutput>, buf: &Buffer) {
     );
 }
 
-struct App {
-    program: Program<TtyInput, TtyOutput>,
+struct App<'a> {
+    program: &'a mut Program<TtyInput, TtyOutput>,
     buffer: Buffer,
     paste: Option<Vec<u8>>,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::open()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<TtyInput, TtyOutput>) -> std::io::Result<Self> {
         // Inline mode: no alternate screen. Bracketed paste is enabled by
         // default, so PasteStart/Chunk/End events arrive as the user pastes.
-        program.init()?;
         program.hide_cursor()?;
         // Start one row tall; the prompt grows as lines are added.
         let w = program.screen().width();
@@ -211,7 +209,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, &self.buffer);
+        redraw(self.program, &self.buffer);
         self.program.screen_mut().render()
     }
 
@@ -280,15 +278,8 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::open()?.run(|program| App::start(program)?.run())
 }

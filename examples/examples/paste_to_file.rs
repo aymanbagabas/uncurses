@@ -92,14 +92,12 @@ enum Outcome {
 }
 
 fn main() -> std::io::Result<()> {
-    let mut program = Program::stdio()?;
-    program.init()?; // bracketed paste on by default
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = run(&mut program);
-    program.finish()?;
-    result
+    // Bracketed paste is enabled by default.
+    Program::stdio()?.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        run(program)
+    })
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {

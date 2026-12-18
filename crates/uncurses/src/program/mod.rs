@@ -51,6 +51,9 @@
 //! # }
 //! ```
 //!
+//! [`Program::run`] wraps that lifecycle around a closure, and restores the
+//! terminal when the closure fails or panics.
+//!
 //! # Options and defaults
 //!
 //! [`new`](Program::new), [`stdio`](Program::stdio), and [`open`](Program::open)
@@ -788,6 +791,81 @@ where
             self.enable_mouse(tracking)?;
         }
         Ok(())
+    }
+
+    /// Run `app` inside a session: call [`init`](Self::init), run the
+    /// closure, then restore the terminal as [`finish`](Self::finish) does.
+    ///
+    /// The terminal is restored when `app` returns an error, when setup
+    /// fails partway, and when `app` panics and unwinds. A panic message
+    /// prints before the unwind, so leaving the alt screen can hide it.
+    ///
+    /// The closure can return any error type that an [`io::Error`] converts
+    /// into. Call `init` and `finish` yourself to run async code or to own
+    /// the program for longer than one call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error: from setup, then `app`, then teardown.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use uncurses::program::Program;
+    /// use uncurses::style::Style;
+    /// use uncurses::text::TextSurface;
+    ///
+    /// fn main() -> std::io::Result<()> {
+    ///     Program::stdio()?.run(|program| {
+    ///         program.enter_alt_screen()?;
+    ///         let screen = program.screen_mut();
+    ///         screen.set_str((0, 0), "hello", Style::new());
+    ///         screen.render()?;
+    ///         while !matches!(program.read_event()?, uncurses::event::Event::KeyPress(_)) {}
+    ///         Ok(())
+    ///     })
+    /// }
+    /// ```
+    pub fn run<T, E>(self, app: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<io::Error>,
+    {
+        /// Restores the terminal if the closure unwinds.
+        struct Session<I, O>
+        where
+            I: Input + Copy,
+            O: Write + Copy + AsTerminalHandle,
+        {
+            program: Program<I, O>,
+            active: bool,
+        }
+
+        impl<I, O> Drop for Session<I, O>
+        where
+            I: Input + Copy,
+            O: Write + Copy + AsTerminalHandle,
+        {
+            fn drop(&mut self) {
+                if self.active {
+                    // The panic is already on its way to the caller.
+                    let _ = self.program.pause();
+                }
+            }
+        }
+
+        let mut session = Session {
+            program: self,
+            active: true,
+        };
+        let result = match session.program.init() {
+            Ok(()) => app(&mut session.program),
+            Err(error) => Err(error.into()),
+        };
+        session.active = false;
+        let finish = session.program.pause();
+        let value = result?;
+        finish?;
+        Ok(value)
     }
 
     /// Query the current terminal window size through

@@ -56,35 +56,34 @@ fn main() -> std::io::Result<()> {
     // Request motion tracking and pixel-accurate coordinates. The screen only
     // turns pixels on when the terminal actually supports SGR-pixel encoding,
     // so this degrades to cell coordinates on its own.
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             mouse: Some(MouseTracking::MOTION | MouseTracking::PIXELS),
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-    // `init` probes nothing, so ask for the capabilities this example needs.
-    // The replies arrive as ordinary events; the run loop records each one in
-    // `caps`, and `resolve` reads `MOUSE_SGR_PIXEL` from it once the terminal
-    // has answered.
-    let mut probe = Probe::new(program.env());
-    probe.modes = vec![
-        Mode::SYNCHRONIZED_OUTPUT,
-        Mode::UNICODE_CORE,
-        Mode::IN_BAND_RESIZE,
-        Mode::MOUSE_SGR_PIXEL,
-    ];
-    let caps = probe.query_capabilities(program.screen_mut(), true)?;
-    program.screen_mut().flush()?;
-    // Seed the pixel size now, and refresh it on resize.
-    program.request_window_pixel_size()?;
+    program.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        // `init` probes nothing, so ask for the capabilities this example needs.
+        // The replies arrive as ordinary events; the run loop records each one in
+        // `caps`, and `resolve` reads `MOUSE_SGR_PIXEL` from it once the terminal
+        // has answered.
+        let mut probe = Probe::new(program.env());
+        probe.modes = vec![
+            Mode::SYNCHRONIZED_OUTPUT,
+            Mode::UNICODE_CORE,
+            Mode::IN_BAND_RESIZE,
+            Mode::MOUSE_SGR_PIXEL,
+        ];
+        let caps = probe.query_capabilities(program.screen_mut(), true)?;
+        program.screen_mut().flush()?;
+        // Seed the pixel size now, and refresh it on resize.
+        program.request_window_pixel_size()?;
 
-    let result = run(&mut program, caps);
-    program.finish()?;
-    result
+        run(program, caps)
+    })
 }
 
 fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {

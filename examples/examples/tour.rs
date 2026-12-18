@@ -744,17 +744,15 @@ fn scene_balls(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
     })
 }
 
-/// Scene-runner app. `start` enters raw mode + the alternate screen,
+/// Scene-runner app. `start` enters the alternate screen,
 /// and `run` cycles through the scenes until one returns `false` (quit).
 /// Each scene owns its own rendering.
-struct App {
-    program: Program<Stdin, Stdout>,
+struct App<'a> {
+    program: &'a mut Program<Stdin, Stdout>,
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut Program<Stdin, Stdout>) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
         Ok(Self { program })
@@ -773,22 +771,15 @@ impl App {
 
         'outer: loop {
             for scene in scenes {
-                if !scene(&mut self.program)? {
+                if !scene(self.program)? {
                     break 'outer;
                 }
             }
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
