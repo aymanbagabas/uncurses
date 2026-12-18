@@ -99,12 +99,10 @@ fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io:
 fn read_until(program: &mut StdProgram, mut done: impl FnMut(&Event) -> bool) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
+        let Some(event) = program.read_event_timeout(remaining)? else {
             break;
-        }
-        if let Some(event) = program.try_read_event()?
-            && done(&event)
-        {
+        };
+        if done(&event) {
             return Ok(());
         }
     }
