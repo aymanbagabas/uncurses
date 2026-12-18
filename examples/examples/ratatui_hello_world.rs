@@ -25,8 +25,8 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         })?;
         let backend = terminal.backend();
         if let Some(ev) = backend.read_event_timeout(Duration::from_millis(250))?
-            && let Event::KeyPress(k) = ev
-            && k.matches("q")
+            && let Event::KeyPress(key) = ev
+            && key.matches_any(["q", "ctrl+c"])
         {
             break;
         }

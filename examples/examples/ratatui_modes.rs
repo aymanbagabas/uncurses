@@ -77,7 +77,7 @@ fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             continue;
         };
         match &event {
-            Event::KeyPress(key) if key.matches("q") => return Ok(()),
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => return Ok(()),
             Event::ModeReport {
                 mode: Mode::SYNCHRONIZED_OUTPUT,
                 setting: ModeSetting::Set | ModeSetting::Reset,
