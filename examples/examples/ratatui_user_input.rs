@@ -94,14 +94,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
     loop {
         terminal.draw(|frame| render(frame, &app))?;
-        let events = terminal.backend();
-        if !events.poll_event(None)? {
-            continue;
-        }
-        let Some(ev) = events.try_read_event()? else {
-            continue;
-        };
-        let Event::KeyPress(key) = ev else {
+        let Event::KeyPress(key) = terminal.backend().read_event()? else {
             continue;
         };
         match app.input_mode {
