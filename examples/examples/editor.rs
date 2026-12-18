@@ -9,7 +9,7 @@
 //!
 //! This app holds a scratch buffer. Press `e` to edit it in `$EDITOR`
 //! (falling back to `vi`); when the editor exits, the edited text appears
-//! back in the app. Press `q` to quit.
+//! back in the app. Press `q` or `Ctrl-C` to quit.
 //!
 //! Run with `cargo run --example editor`.
 
@@ -43,10 +43,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(Key {
-                code: KeyCode::Char('q'),
-                ..
-            }) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::KeyPress(Key {
                 code: KeyCode::Char('e'),
                 ..

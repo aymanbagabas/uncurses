@@ -2,7 +2,7 @@
 //! viewport runs through six short scenes — random sprinkles, nested
 //! coloured panels, line-by-line art, a styled banner with a hyperlink
 //! and the five underline styles, a marquee, and bouncing balls. The
-//! sequence loops; press `q`, `Q`, `Esc`, or `Ctrl-C` at a prompt to
+//! sequence loops; press `q` or `Ctrl-C` at a prompt to
 //! exit. Any other key skips ahead.
 //!
 //! The banner scene shows: an OSC 8 hyperlink wrapped around a label,
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::Event;
 use uncurses::layout::Position;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
@@ -150,16 +150,7 @@ fn run_scene(
         if program.poll_event(Some(timeout))? {
             while let Some(ev) = program.try_read_event()? {
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('q' | 'Q') | KeyCode::Escape,
-                        modifiers,
-                        ..
-                    }) if modifiers.is_empty() => return Ok(false),
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(false),
+                    Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => return Ok(false),
                     Event::KeyPress(_) => return Ok(true),
                     Event::Resize(_) => {
                         program.autoresize()?;
@@ -612,7 +603,7 @@ fn scene_marquee(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> 
             footer(
                 program,
                 a,
-                "scene 5 / 6 — marquee — any key to continue, Q to quit",
+                "scene 5 / 6 — marquee — any key to continue, q to quit",
             );
         }
         let speed_chars_per_sec = 12.0f32;
@@ -704,7 +695,7 @@ fn scene_balls(program: &mut Program<Stdin, Stdout>) -> std::io::Result<bool> {
             footer(
                 program,
                 a,
-                "scene 6 / 6 — bouncing balls — any key to continue, Q to quit",
+                "scene 6 / 6 — bouncing balls — any key to continue, q to quit",
             );
         }
         let blank = Cell::new(" ", 1);

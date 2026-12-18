@@ -1,7 +1,7 @@
 //! Inline / alt-screen toggle demo.
 //!
 //! Press `space` to switch between inline mode and the alternate
-//! screen. `q`, `Esc` or `Ctrl-C` exits. On Unix, `Ctrl-Z` suspends the
+//! screen. `q` or `Ctrl-C` exits. On Unix, `Ctrl-Z` suspends the
 //! process and it resumes cleanly with `fg`.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
@@ -45,16 +45,7 @@ impl App {
         loop {
             let ev = self.program.read_event()?;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q') | KeyCode::Escape,
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
                 #[cfg(unix)]
                 Event::KeyPress(Key {
                     code: KeyCode::Char('z'),
