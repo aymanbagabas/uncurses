@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
         let mut probe = Probe::new(program.env());
         probe.eaw_width = program.screen().size().width >= 3;
         let screen = program.screen_mut();
-        let mut caps = probe.query_capabilities(screen, true)?;
+        let mut caps = probe.query_capabilities_terminated(screen)?;
         if probe.eaw_width {
             if let Some(position) = screen.tracked_cursor() {
                 screen.set_tracked_cursor(Position::new(0, position.y));
