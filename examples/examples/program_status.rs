@@ -73,7 +73,7 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
         program.init()?;
         let mut probe = Probe::new(program.env());
         probe.program_status = true;
-        let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+        let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
         program.screen_mut().flush()?;
 
         let deadline = Instant::now() + Duration::from_millis(300);

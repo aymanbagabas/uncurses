@@ -50,16 +50,21 @@ mod local {
         pub fn query_capabilities<W: Write>(
             &self,
             writer: &mut W,
-            terminator: bool,
         ) -> io::Result<Capabilities> {
             let pending = self.space_width && self.term.as_deref() != Some("dumb");
             if pending {
                 writer.write_all(b"\r \x1b[6n\r\x1b[X")?;
             }
-            if terminator {
-                writer.write_all(REQUEST_PRIMARY_DA)?;
-            }
             Ok(Capabilities { pending, ..Capabilities::default() })
+        }
+
+        pub fn query_capabilities_terminated<W: Write>(
+            &self,
+            writer: &mut W,
+        ) -> io::Result<Capabilities> {
+            let caps = self.query_capabilities(writer)?;
+            writer.write_all(REQUEST_PRIMARY_DA)?;
+            Ok(caps)
         }
 
         pub fn measures_space(&self) -> bool {
@@ -114,8 +119,8 @@ fn main() -> std::io::Result<()> {
             + usize::from(local_probe.measures_space());
         let (mut core_caps, mut local_caps) = {
             let screen = program.screen_mut();
-            let core = core_probe.query_capabilities(screen, false)?;
-            let local = local_probe.query_capabilities(screen, true)?;
+            let core = core_probe.query_capabilities(screen)?;
+            let local = local_probe.query_capabilities_terminated(screen)?;
             if cursor_count > 0 {
                 screen.invalidate();
                 screen.invalidate_tracked_cursor();
