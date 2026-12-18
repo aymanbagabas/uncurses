@@ -17,9 +17,8 @@
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Program, TtyProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{TtyInput, TtyOutput};
 use uncurses::text::{TextSurface, char_width};
 
 /// Editable multiline buffer with a single cursor.
@@ -149,7 +148,7 @@ fn char_index_to_byte(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-fn redraw(program: &mut Program<TtyInput, TtyOutput>, buf: &Buffer) {
+fn redraw(program: &mut TtyProgram, buf: &Buffer) {
     program.screen_mut().clear();
     for (row, line) in buf.lines.iter().enumerate() {
         let prefix = if row == 0 { "> " } else { ". " };
@@ -184,7 +183,7 @@ fn redraw(program: &mut Program<TtyInput, TtyOutput>, buf: &Buffer) {
 }
 
 struct App {
-    program: Program<TtyInput, TtyOutput>,
+    program: TtyProgram,
     buffer: Buffer,
     paste: Option<Vec<u8>>,
 }

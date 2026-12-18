@@ -8,12 +8,11 @@ use std::io;
 
 use uncurses::buffer::Bounded;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
-use uncurses::terminal::{TtyInput, TtyOutput};
+use uncurses::program::{Program, TtyProgram};
 use uncurses::text::TextSurface;
 
 struct App {
-    program: Program<TtyInput, TtyOutput>,
+    program: TtyProgram,
 }
 
 impl App {

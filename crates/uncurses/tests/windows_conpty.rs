@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use uncurses::event::{
     DecoderFlags, Event, EventSource, Input, KeyCode, KeyModifiers, MouseButton,
 };
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
-use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, TtyProgram};
+use uncurses::terminal::{Terminal, TtyInput};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, ENABLE_EXTENDED_FLAGS, ENABLE_MOUSE_INPUT,
@@ -300,7 +300,7 @@ fn input_mode(input: TtyInput) -> u32 {
     mode
 }
 
-fn check_input(program: &mut Program<TtyInput, TtyOutput>) {
+fn check_input(program: &mut TtyProgram) {
     for code in [
         KeyCode::Char('c'),
         KeyCode::Char('a'),

@@ -36,10 +36,10 @@ use std::path::PathBuf;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, MouseButton};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const PREVIEW_LIMIT: usize = 64 * 1024;
@@ -412,7 +412,7 @@ fn unicode_char_width(ch: char) -> usize {
 // -- Main loop ---------------------------------------------------------------
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     state: ExplorerState,
     quit_keys: [Key; 3],
     up_keys: [Key; 2],

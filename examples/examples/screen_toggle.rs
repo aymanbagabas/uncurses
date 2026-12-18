@@ -7,16 +7,15 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 // Inline mode: 4 rows is enough for the message + help.
 const INLINE_ROWS: u16 = 4;
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     alt: bool,
 }
 
@@ -108,7 +107,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn redraw(program: &mut Program<Stdin, Stdout>, alt: bool) {
+fn redraw(program: &mut StdioProgram, alt: bool) {
     program.screen_mut().clear();
     let mode = if alt {
         " alt-screen mode "
