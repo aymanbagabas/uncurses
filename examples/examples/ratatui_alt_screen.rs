@@ -37,7 +37,7 @@ fn run(backend: &mut UncursesBackend<Stdin, Stdout>) -> io::Result<()> {
             let Event::KeyPress(key) = terminal.backend().read_event()? else {
                 continue;
             };
-            if key.matches("q") {
+            if key.matches_any(["q", "ctrl+c"]) {
                 return Ok(());
             }
             if key.matches("a") && !key.repeat {

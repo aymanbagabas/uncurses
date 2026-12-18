@@ -13,7 +13,7 @@
 //! as UTF-8 on `PasteEnd`, and inserted at the cursor (embedded newlines
 //! split lines).
 //!
-//! Press `Esc` or `Ctrl-C` to exit.
+//! Press `Ctrl-C` to exit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
@@ -223,11 +223,10 @@ impl App {
 
         while let Ok(ev) = self.program.read_event() {
             match ev {
+                Event::KeyPress(key) if key.matches("ctrl+c") => break,
                 Event::KeyPress(Key {
                     code, modifiers, ..
                 }) => match code {
-                    KeyCode::Escape => break,
-                    KeyCode::Char('c') if modifiers.contains(KeyModifiers::CTRL) => break,
                     KeyCode::Char('d')
                         if modifiers.contains(KeyModifiers::CTRL) && !self.buffer.is_blank() =>
                     {

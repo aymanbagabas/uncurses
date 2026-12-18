@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses::program::Program;
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -103,7 +103,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<Outcome> = None;
     let mut sink: Option<PasteSink> = None;
     render(program.screen_mut(), last.as_ref());
@@ -111,7 +110,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::PasteStart => sink = Some(PasteSink::new()),
             Event::PasteChunk(bytes) => {
                 if let Some(s) = sink.as_mut() {

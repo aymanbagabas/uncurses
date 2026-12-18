@@ -1,7 +1,7 @@
 //! Centered click-counter button.
 //!
 //! Press `enter` or `space`, or click the button with the mouse, to increment.
-//! `q`, `Esc`, or `Ctrl-C` exits.
+//! `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
@@ -21,7 +21,6 @@ struct App {
     program: Program<Stdin, Stdout>,
     count: u32,
     button_rect: Option<(u16, u16, u16)>,
-    quit_keys: [Key; 3],
     click_keys: [Key; 2],
 }
 
@@ -47,7 +46,6 @@ impl App {
             program,
             count: 0,
             button_rect: None,
-            quit_keys: ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap()),
             click_keys: ["enter", "space"].map(|s| s.parse().unwrap()),
         })
     }
@@ -65,7 +63,7 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(ref key) if self.quit_keys.contains(key) => break,
+                Event::KeyPress(ref key) if key.matches_any(["q", "ctrl+c"]) => break,
                 Event::KeyPress(ref key) if self.click_keys.contains(key) => {
                     self.count = self.count.saturating_add(1);
                     dirty = true;

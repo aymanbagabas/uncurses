@@ -3,7 +3,7 @@
 //! The screen is anchored top-left and filled with paragraph text. A
 //! fixed-size modal box can be toggled on and off with `space` or `m`.
 //! When the modal is hidden, the text underneath becomes visible
-//! again. `q`, `Esc`, or `Ctrl-C` exits.
+//! again. `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
@@ -43,7 +43,6 @@ const BACKGROUND: &[&str] = &[
 struct App {
     program: Program<Stdin, Stdout>,
     modal_open: bool,
-    quit_keys: [Key; 3],
     toggle_keys: [Key; 2],
 }
 
@@ -60,7 +59,6 @@ impl App {
         Ok(Self {
             program,
             modal_open: true,
-            quit_keys: ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap()),
             toggle_keys: ["space", "m"].map(|s| s.parse().unwrap()),
         })
     }
@@ -77,7 +75,7 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(ref key) if self.quit_keys.contains(key) => break,
+                Event::KeyPress(ref key) if key.matches_any(["q", "ctrl+c"]) => break,
                 Event::KeyPress(ref key) if !key.repeat && self.toggle_keys.contains(key) => {
                     self.modal_open = !self.modal_open;
                     dirty = true;

@@ -33,7 +33,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             && let Some(ev) = events.try_read_event()?
             && let Event::KeyPress(key) = ev
         {
-            if key.matches("q") {
+            if key.matches_any(["q", "ctrl+c"]) {
                 break;
             }
             if key.matches("p") && !key.repeat {

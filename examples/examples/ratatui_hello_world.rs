@@ -26,8 +26,8 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let events = terminal.backend();
         if events.poll_event(Some(Duration::from_millis(250)))?
             && let Some(ev) = events.try_read_event()?
-            && let Event::KeyPress(k) = ev
-            && k.matches("q")
+            && let Event::KeyPress(key) = ev
+            && key.matches_any(["q", "ctrl+c"])
         {
             break;
         }

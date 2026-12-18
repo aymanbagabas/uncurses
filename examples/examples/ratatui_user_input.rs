@@ -106,7 +106,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         };
         match app.input_mode {
             InputMode::Normal => {
-                if key.matches("q") {
+                if key.matches_any(["q", "ctrl+c"]) {
                     return Ok(());
                 }
                 if key.matches("e") {
