@@ -122,7 +122,7 @@ fn paint_background(screen: &mut Screen<Stdout>) {
     if w == 0 || h == 0 {
         return;
     }
-    let body = Style::default().fg(Color::BrightBlack);
+    let body = Style::new().fg(Color::BrightBlack);
     // Reserve the bottom row for the status line.
     let body_rows = h.saturating_sub(1);
     for y in 0..body_rows {
@@ -137,7 +137,7 @@ fn paint_status(screen: &mut Screen<Stdout>, modal_open: bool) {
         return;
     }
     let y = h - 1;
-    let status = Style::default().fg(Color::Black).bg(Color::BrightWhite);
+    let status = Style::new().fg(Color::Black).bg(Color::BrightWhite);
     let blank = Cell::new(" ", 1).with_style(status);
     screen.fill_rect(Rect::new(0, y, screen.width(), 1), &blank);
     let label = if modal_open {
@@ -160,12 +160,9 @@ fn modal_rect(screen: &Screen<Stdout>) -> Option<Rect> {
 }
 
 fn paint_modal(program: &mut Program<Stdin, Stdout>, rect: Rect) {
-    let frame = Style::default()
-        .fg(Color::BrightWhite)
-        .bg(Color::Blue)
-        .bold();
-    let body = Style::default().fg(Color::BrightWhite).bg(Color::Blue);
-    let hint = Style::default()
+    let frame = Style::new().fg(Color::BrightWhite).bg(Color::Blue).bold();
+    let body = Style::new().fg(Color::BrightWhite).bg(Color::Blue);
+    let hint = Style::new()
         .fg(Color::BrightYellow)
         .bg(Color::Blue)
         .italic();
