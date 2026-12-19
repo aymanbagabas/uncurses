@@ -18,7 +18,7 @@ fn main() {
         Canvas::try_from_storage(80, 4, &mut glyphs[..], &mut pens[..], &mut damage[..]).unwrap();
     let mut renderer = Renderer::new();
     renderer.set_history(History::Damage);
-    let env = EnvList::from_pairs([("TERM", "xterm-256color")]);
+    let env = EnvList::from_pairs([("TERM", "xterm-256color"), ("SSH_TTY", "/dev/pts/2")]);
     renderer.configure_terminal(&env, true);
 
     let mut out = Vec::with_capacity(1024);

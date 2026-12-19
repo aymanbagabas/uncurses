@@ -516,3 +516,20 @@ fn visibility_support_comes_from_the_generic_mode_report() {
         );
     }
 }
+
+#[test]
+fn ssh_without_replies_needs_no_extended_terminal_features() {
+    use crate::renderer::{Optimizations, Renderer};
+    for key in ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "STY", "TMUX"] {
+        let env = crate::terminal::EnvList::from_pairs([("TERM", "xterm-kitty"), (key, "1")]);
+        let mut f = Renderer::new();
+        f.configure_terminal(&env, true);
+        assert!(!f.optimizations().intersects(
+            Optimizations::BCE | Optimizations::REP | Optimizations::CHT | Optimizations::CBT
+        ));
+        assert!(!f.synchronized_output());
+        assert!(!Optimizations::supports_decst8c(&env));
+    }
+    let env = crate::terminal::EnvList::from_pairs([("SSH_TTY", "/dev/pts/0")]);
+    assert_eq!(Optimizations::from_env(&env), Optimizations::none());
+}

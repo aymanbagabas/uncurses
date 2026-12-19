@@ -585,7 +585,8 @@ impl Renderer {
     }
 
     /// Choose capabilities for an output from its environment and whether
-    /// it is a terminal, without asking it anything.
+    /// it is a terminal, without asking it anything. SSH and multiplexers
+    /// get conservative edits.
     pub fn configure_terminal(&mut self, env: &dyn crate::terminal::Env, is_tty: bool) {
         self.set_optimizations(Optimizations::from_env(env));
         self.set_color_profile(Profile::detect_from(env, is_tty));
