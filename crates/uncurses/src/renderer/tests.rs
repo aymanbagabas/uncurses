@@ -770,6 +770,18 @@ fn rows_that_went_blank_at_the_bottom_are_one_erase() {
 }
 
 #[test]
+fn a_long_blank_run_inside_a_row_is_erased_in_place() {
+    let mut h = Harness::new(60, 2);
+    let row: String = ('a'..='z').cycle().take(60).collect();
+    h.canvas.put_str(0, 0, &row, Pen::DEFAULT);
+    h.render();
+    h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
+    // From past the full row: a carriage return and a forward move.
+    assert_eq!(h.render(), b"\x1b[1;11H\x1b[30X");
+    h.assert_shown("interior blanks");
+}
+
+#[test]
 fn a_full_row_wraps_into_the_next_without_a_move() {
     let mut h = Harness::new(4, 2);
     h.render();
@@ -1167,6 +1179,20 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
     assert_eq!(h.render(), b"\x1b[Hhello\x1b[K");
     h.assert_shown("tail");
+}
+
+/// Changed blanks inside a row are erased when that beats printing them.
+#[test]
+fn blanks_inside_a_row_take_the_cheapest_form() {
+    let mut h = Harness::new(80, 2);
+    h.renderer
+        .set_optimizations(Optimizations::xterm() | Optimizations::ONLCR);
+    h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
+    h.render();
+    h.canvas
+        .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
+    assert_eq!(h.render(), b"\x1b[Hab\x1b[20X\x1b[1;23Hcd");
+    h.assert_shown("inner blanks");
 }
 
 /// The frame keeps looks: a color change the profile cannot show changes

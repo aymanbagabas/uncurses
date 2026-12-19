@@ -13,6 +13,9 @@ use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
 use super::term::{Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
+use crate::ansi::cursor::Cup;
+use crate::ansi::screen::Ech;
+use crate::renderer::Optimizations;
 use crate::renderer::{Plane, RowDamage};
 use diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
 
@@ -26,6 +29,8 @@ enum Run {
     /// An erase from here to the end of the row, leaving blanks that look
     /// like the pen.
     EraseRest(Pen),
+    /// An erase in place of this many blanks, which look like the pen.
+    Erase(usize, Pen),
     /// This many one-byte glyphs drawn with the pen.
     Ascii(usize, Pen),
     /// One glyph on its own: a cluster, a scalar, or a glyph the edge cuts.
@@ -358,6 +363,10 @@ impl Pass<'_> {
                     self.term.erase_right(&mut self.o, x, y, blank);
                     return self.w();
                 }
+                Run::Erase(n, blank) => {
+                    self.term.erase_chars(&mut self.o, x, y, n, blank);
+                    x + n
+                }
                 Run::Ascii(n, pen) => {
                     self.paint(x, y, n, pen, Text::Ascii);
                     x + n
@@ -388,12 +397,51 @@ impl Pass<'_> {
             return Run::EraseRest(blank);
         }
         let glyph = self.next.glyphs[i];
+        if let Some(n) = self.erasable_blanks(row, x, hi) {
+            return Run::Erase(n, self.next.pens[i]);
+        }
         // Only one-byte glyphs join a run.
         if glyph.is_ascii() {
             let (n, pen) = self.ascii_run(i, row + end);
             return Run::Ascii(self.blank_break(i, n), pen);
         }
         Run::One
+    }
+
+    /// How many blanks of one erasable look from column `x` of row `row` an
+    /// erase in place writes for less than drawing what changed among them,
+    /// if any.
+    ///
+    /// The blanks stop short of splitting a wide glyph the terminal shows.
+    /// Erasing leaves the cursor before them, so what follows them pays a
+    /// move past them; drawing pays only for the blanks that changed.
+    fn erasable_blanks(&self, row: usize, x: usize, hi: usize) -> Option<usize> {
+        let (w, i) = (self.w(), row + x);
+        let pen = self.next.pens[i];
+        if self.next.glyphs[i] != Glyph::SPACE
+            || !self.term.caps.has(Optimizations::ECH)
+            || !self.term.erasable(pen)
+        {
+            return None;
+        }
+        let mut n = Cells::of(self.next, i..row + hi).leading(Glyph::SPACE.0, pen.0);
+        while n > 0 && x + n < w && self.term.shown.glyphs[i + n].is_continuation() {
+            n -= 1;
+        }
+        // Drawing takes at most a byte a blank, so only blanks that
+        // outnumber the bytes of their erase are worth pricing.
+        let ech = Ech::new(n as u16)?.encoded_len();
+        if n <= ech {
+            return None;
+        }
+        let follow = if x + n < hi {
+            Cup::new((row / w) as u16, (x + n) as u16).encoded_len()
+        } else {
+            0
+        };
+        let erase = ech + follow;
+        let draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+        (erase < draw && self.term.known(i..i + n)).then_some(n)
     }
 
     /// The length of the run of one-byte glyphs from cell `i`, short of

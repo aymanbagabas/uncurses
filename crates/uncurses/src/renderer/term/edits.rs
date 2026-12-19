@@ -31,6 +31,15 @@ impl Term {
             self.blank_shown(row + x, row + self.w(), blank);
         }
     }
+    /// Erase `n` cells from column `x` of row `y` in place, leaving blanks
+    /// that look like `blank`, which must be [erasable](Self::erasable).
+    pub fn erase_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize, blank: Pen) {
+        self.move_to(o, x as u16, y, false);
+        self.use_erase(o, blank);
+        o.bytes.emit(Ech::new(n as u16));
+        let i = usize::from(y) * self.w() + x;
+        self.blank_shown(i, i + n, blank);
+    }
     /// Erase from the start of row `y` to the end of the screen, leaving
     /// blanks that look like `blank`, which must be
     /// [erasable](Self::erasable).

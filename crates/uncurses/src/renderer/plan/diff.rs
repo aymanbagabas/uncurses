@@ -85,6 +85,27 @@ impl<'a> Cells<'a> {
         }) && gr.iter().zip(pr).all(|(&g, &p)| g == glyph && p == pen)
     }
 
+    /// How many cells from the start are `glyph` with `pen`.
+    #[inline]
+    pub fn leading(self, glyph: u32, pen: u64) -> usize {
+        // A short stretch is found one cell at a time.
+        let probe = self.len().min(PROBE);
+        if let Some(x) = (0..probe).find(|&x| !self.holds(x, glyph, pen)) {
+            return x;
+        }
+        let mut at = probe;
+        while at < self.len() {
+            let len = (self.len() - at).min(64);
+            let other = !self.get(at..at + len).matching(glyph, pen);
+            let x = other.trailing_zeros() as usize;
+            if x < len {
+                return at + x;
+            }
+            at += len;
+        }
+        self.len()
+    }
+
     /// How many cells at the end are `glyph` with `pen`.
     #[inline]
     pub fn trailing(self, glyph: u32, pen: u64) -> usize {
@@ -493,6 +514,10 @@ mod tests {
             let all = Cells::of(&next, 0..n);
             let is = |x: usize| next.glyphs[x] == Glyph::SPACE && next.pens[x] == Pen::DEFAULT;
             let (space, default) = (Glyph::SPACE.0, Pen::DEFAULT.0);
+            assert_eq!(
+                all.leading(space, default),
+                (0..n).take_while(|&x| is(x)).count()
+            );
             assert_eq!(all.all_are(space, default), (0..n).all(is));
             let drawn = (0..n)
                 .filter(|&x| !is(x))
