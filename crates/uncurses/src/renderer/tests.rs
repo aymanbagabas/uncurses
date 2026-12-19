@@ -548,7 +548,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         (
             Optimizations::default(),
             &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
-            &b"\x1b[m\x1b[A\r\x1b[M\x1b[H\x1b[L"[..],
+            &b"\x1b[m\x1bM\r\x1b[M\x1b[H\x1b[L"[..],
         ),
         (
             Optimizations::default().difference(Optimizations::IL_DL),
@@ -1959,9 +1959,9 @@ fn a_return_move_beats_pinning_the_last_mark() {
     for (x, y) in [(3, 2), (37, 2), (4, 3), (25, 3), (15, 4), (24, 4)] {
         h.canvas.put_str(x, y, "x", pen);
     }
-    // Visiting the last mark early and returning to where row order ends
-    // is cheaper than ending on it.
-    assert_eq!(h.render().len(), 47);
+    // The independent subset solver in render_routes prices the cheapest
+    // path ending at the last mark at 48 bytes. A return saves two.
+    assert_eq!(h.render().len(), 46);
     h.assert_shown("free final mark");
     assert_eq!(h.vt.screen().cursor_position(), (4, 25));
     h.canvas.put_str(25, 4, "!", pen);

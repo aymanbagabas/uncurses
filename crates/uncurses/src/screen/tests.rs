@@ -2613,7 +2613,7 @@ fn alt_screen_insert_line_in_middle_renders_both_frames() {
     let out = s(&buf);
     // From row 3, RI + CR + EL blanks row 2. LF moves DEF to row 3,
     // then CR + LF moves GHI to row 4.
-    assert_eq!(out, "\x1b[?25l\x1b[2H\x1b[K\nDEF\r\nGHI\x1b[?25h");
+    assert_eq!(out, "\x1b[?25l\x1bM\r\x1b[K\nDEF\r\nGHI\x1b[?25h");
 }
 
 #[test]

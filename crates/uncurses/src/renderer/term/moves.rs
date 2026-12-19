@@ -3,7 +3,7 @@
 //! Every candidate is priced by the bytes it writes, from the encoded
 //! lengths of the typed sequences, and the cheapest wins.
 
-use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Vpa};
+use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Hpa, Vpa};
 use crate::ansi::emit::{CSI_LEN, Emit, Writer, csi_len};
 use crate::renderer::Optimizations;
 
@@ -17,6 +17,7 @@ pub(crate) const TAB_STOP: u16 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moves {
     cha: bool,
+    hpa: bool,
     vpa: bool,
     bs: bool,
     /// A tab moves to the next of the default stops, every eight columns,
@@ -44,6 +45,7 @@ impl Moves {
     pub fn new(optimizations: Optimizations, relative: bool) -> Self {
         Self {
             cha: optimizations.contains(Optimizations::CHA),
+            hpa: optimizations.contains(Optimizations::HPA),
             vpa: optimizations.contains(Optimizations::VPA) && !relative,
             bs: optimizations.contains(Optimizations::BS),
             tabs: optimizations.contains(Optimizations::TABS),
@@ -122,8 +124,10 @@ impl Moves {
         if to == 0 && 1 < best.0 {
             best = (1, Return);
         }
-        if self.cha && Cha(to).encoded_len() < best.0 {
-            best = (Cha(to).encoded_len(), Column(to));
+        // CHA and HPA name a column alike; either serves.
+        if (self.cha || self.hpa) && Cha(to).encoded_len() < best.0 {
+            let column = if self.cha { Column(to) } else { Position(to) };
+            best = (Cha(to).encoded_len(), column);
         }
         if self.tabs && to > from {
             let last = width.saturating_sub(1);
@@ -211,6 +215,13 @@ impl Moves {
         } else {
             (csi_len(u32::from(from - to)), Up(from - to))
         };
+        // A reverse index moves up a row in two bytes, and scrolls only at
+        // the top margin; the canvas leaves the margins at the screen's
+        // edges, so from below the first row it only moves. A band's rows
+        // may start above the screen, where no row is below the margin.
+        if from > to && from - to == 1 && !self.relative && 2 < best.0 {
+            best = (2, ReverseIndex);
+        }
         // Without ONLCR a line feed moves down and keeps the column.
         if to > from && !self.onlcr && to - from <= MAX_CONTROLS && usize::from(to - from) < best.0
         {
@@ -238,6 +249,8 @@ pub(crate) enum Horizontal {
     Backspace(u16),
     /// `CHA`.
     Column(u16),
+    /// `HPA`, for a terminal without `CHA`.
+    Position(u16),
     Return,
     /// Forward by tab stops, then a move forward or backspaces.
     Tabs {
@@ -300,6 +313,8 @@ pub(crate) enum Vertical {
     Up(u16),
     LineFeed(u16),
     Row(u16),
+    /// `ESC M`, up one row.
+    ReverseIndex,
 }
 
 /// `n` copies of a control byte, up to [`MAX_CONTROLS`], as one store.
@@ -353,6 +368,7 @@ unsafe impl Emit for Horizontal {
             Self::Forward(n) => Cuf::new(n).emit(w),
             Self::Back(n) => Cub::new(n).emit(w),
             Self::Column(x) => Cha(x).emit(w),
+            Self::Position(x) => Hpa(x).emit(w),
             Self::Return => w.byte(b'\r'),
             Self::Backspace(n) => controls(w, 0x08, n),
             Self::Tabs { run, forward, back } => {
@@ -382,6 +398,7 @@ unsafe impl Emit for Vertical {
             Self::Up(n) => Cuu::new(n).emit(w),
             Self::LineFeed(n) => controls(w, b'\n', n),
             Self::Row(y) => Vpa(y).emit(w),
+            Self::ReverseIndex => w.array(*b"\x1bM"),
         }
     }
 }
@@ -562,6 +579,7 @@ mod tests {
         );
         // The last stop is the last column.
         assert_eq!(to_vec(&tabs.step(false, (72, 0), (78, 0), 80).1), b"\t\x08");
+        assert_eq!(to_vec(&moves.step(false, (4, 7), (0, 6), 80).1), b"\x1bM\r");
         let vpa = Moves::new(Optimizations::modern(), false);
         assert_eq!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), b"\x1b[6d");
     }
