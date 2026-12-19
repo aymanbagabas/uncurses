@@ -92,6 +92,8 @@ struct Options {
 /// Buffers a render reuses, so a steady stream of frames allocates nothing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Scratch {
+    /// Reusable space for scheduling independent writes.
+    pub(super) batch: super::plan::routes::Batch,
     /// Shown rows by hash, sorted.
     pub shown_rows: Vec<(u64, u16)>,
     /// Votes per scroll distance.
@@ -200,7 +202,7 @@ impl Renderer {
             History::Damage => self.encode_damage(canvas, out, cleared),
         }
         if let Some(pos) = resting {
-            self.rest_at(&canvas.atlas, out, pos.x, pos.y, true);
+            self.rest_at(&canvas.atlas, out, pos.x, pos.y, Approach::Retrace);
         }
         if frame.close(out, body, resized) {
             self.last = Some(canvas.size());
@@ -275,28 +277,37 @@ impl Renderer {
         y: u16,
     ) {
         if x < canvas.width && y < canvas.height {
-            let current = self.known == Known::Exact
-                && self.drawn == Some(Drawn::of(canvas.width, canvas.height, &canvas.atlas));
-            self.rest_at(&canvas.atlas, out, x, y, current);
+            let approach = self.approach(canvas, Approach::Retrace);
+            self.rest_at(&canvas.atlas, out, x, y, approach);
         }
     }
 
-    /// Leave the cursor at `(x, y)`. With `current`, the image is of the
-    /// canvas as it is and nothing since has cast doubt on it, so a cluster
-    /// the terminal may draw at another width can be walked past.
-    fn rest_at(&mut self, atlas: &Atlas, out: &mut Vec<u8>, x: u16, y: u16, current: bool) {
+    /// How far a cursor move may lean on the image of what the terminal
+    /// shows: no further than `wanted`, and not at all unless the image is
+    /// of `canvas` as it is and nothing since has cast doubt on it.
+    fn approach<G, P, D>(&self, canvas: &Canvas<G, P, D>, wanted: Approach) -> Approach {
+        let current = self.known == Known::Exact
+            && self.drawn == Some(Drawn::of(canvas.width, canvas.height, &canvas.atlas));
+        if current { wanted } else { Approach::Move }
+    }
+
+    /// Leave the cursor at `(x, y)` as `approach` allows.
+    fn rest_at(&mut self, atlas: &Atlas, out: &mut Vec<u8>, x: u16, y: u16, approach: Approach) {
         let mut o = Out {
             bytes: out,
             pens: &atlas.pens,
             clusters: &atlas.clusters,
         };
         self.walked = None;
-        let walk = current
-            .then(|| self.term.uncertain_before(&atlas.clusters, x, y))
-            .flatten();
+        let walk = match approach {
+            Approach::Move => None,
+            Approach::Retrace => self.term.uncertain_before(&atlas.clusters, x, y),
+        };
         if let Some(from) = walk {
             self.term.walk(&mut o, from, x, y);
             self.walked = Some(Position::new(x, y));
+        } else if approach == Approach::Retrace {
+            self.term.place(&mut o, x, y);
         } else {
             self.term.move_to(&mut o, x, y, false);
         }
@@ -570,6 +581,16 @@ impl Renderer {
     pub(crate) fn flows(&self) -> bool {
         self.term.flow && self.options.drift == Drift::Flow
     }
+}
+
+/// How a cursor move may use the image of what the terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Approach {
+    /// Control sequences only.
+    Move,
+    /// Also finish a move by writing shown cells again where that is
+    /// cheaper, which only a frame just drawn can be sure of.
+    Retrace,
 }
 
 fn clamp(pos: Position, size: Size) -> Position {

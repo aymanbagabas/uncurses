@@ -117,7 +117,7 @@ impl Renderer {
                     pen: pen.reduced(profile),
                     text,
                 };
-                self.term.draw::<false>(&mut out, &next, stroke);
+                self.term.draw::<false>(&mut out, &next, stroke, None);
                 x = end;
             }
             if let Some(blank) = tail {

@@ -23,6 +23,15 @@ pub(in crate::renderer) enum Text {
     Clipped,
 }
 
+/// A cursor move can finish by printing unchanged cells with either
+/// pen. The split is where the pen changes, in screen columns.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::renderer) struct Approach {
+    pub step: Step,
+    pub start: u16,
+    pub split: u16,
+}
+
 /// Single-byte glyphs, written as their low bytes.
 pub(crate) struct Ascii<'a>(pub &'a [Glyph]);
 
@@ -96,10 +105,18 @@ unsafe impl Emit for ClusterText<'_> {
 }
 
 impl Term {
-    /// Write a stroke and record what it shows.
+    /// Every write, scheduled or immediate, commits exactly the
+    /// same span and postcondition. A scheduled approach already includes
+    /// the move and any safe overprint on either side of the pen change.
     #[inline]
-    pub(in crate::renderer) fn paint(&mut self, o: &mut Out<'_>, next: &View<'_>, stroke: Stroke) {
-        self.draw::<true>(o, next, stroke);
+    pub(in crate::renderer) fn paint(
+        &mut self,
+        o: &mut Out<'_>,
+        next: &View<'_>,
+        stroke: Stroke,
+        approach: Option<Approach>,
+    ) {
+        self.draw::<true>(o, next, stroke, approach);
     }
     #[inline]
     pub(in crate::renderer) fn draw<const RECORD: bool>(
@@ -107,6 +124,7 @@ impl Term {
         o: &mut Out<'_>,
         next: &View<'_>,
         stroke: Stroke,
+        approach: Option<Approach>,
     ) {
         let Stroke {
             x,
@@ -118,23 +136,44 @@ impl Term {
         let row = usize::from(y) * self.w();
         let cells = row + usize::from(x)..row + usize::from(end);
         let glyphs = &next.glyphs[cells.clone()];
-        self.move_to(o, x, y, true);
-        self.set_pen(o, pen);
+        let prefix = if let Some(Approach { step, start, split }) = approach {
+            debug_assert!(self.pen.is_some_and(|p| !p.in_table()) && !pen.in_table());
+            let before = row + usize::from(start)..row + usize::from(split);
+            let after = before.end..cells.start;
+            let change = PenSgr::between(self.pen.unwrap(), pen);
+            self.pen = Some(pen);
+            Some((
+                step,
+                Scalars(&next.glyphs[before]),
+                change,
+                Scalars(&next.glyphs[after]),
+            ))
+        } else {
+            self.move_to(o, x, y, true);
+            self.set_pen(o, pen);
+            None
+        };
         let pens = &next.pens[cells];
         if RECORD {
             self.copy_shown(usize::from(x), y, glyphs, pens);
         }
         self.advance(usize::from(end), y);
         match text {
-            Text::Ascii => o.bytes.emit(Ascii(glyphs)),
-            Text::Scalars => o.bytes.emit(Scalars(glyphs)),
-            Text::Clipped => o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len())),
+            Text::Ascii => o.bytes.emit((prefix, Ascii(glyphs))),
+            Text::Scalars => o.bytes.emit((prefix, Scalars(glyphs))),
+            Text::Clipped => {
+                o.bytes.emit(prefix);
+                o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));
+            }
+            Text::Cluster(index) if self.flow && o.clusters.uncertain(index) => {
+                // The terminal decides how far it advances.
+                o.bytes
+                    .emit((prefix, ClusterText(o.clusters.get(index), glyphs[0])));
+                self.cursor = Cursor::Unknown;
+            }
             Text::Cluster(index) => {
-                o.bytes.emit(ClusterText(o.clusters.get(index), glyphs[0]));
-                if self.flow && o.clusters.uncertain(index) {
-                    // The terminal decides how far it advances.
-                    self.cursor = Cursor::Unknown;
-                }
+                o.bytes
+                    .emit((prefix, ClusterText(o.clusters.get(index), glyphs[0])));
             }
         }
     }

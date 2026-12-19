@@ -829,6 +829,27 @@ fn painting_over_half_a_wide_glyph_blanks_the_other_half() {
 }
 
 #[test]
+fn the_cursor_is_placed_from_where_rendering_left_it() {
+    let mut h = Harness::new(80, 24);
+    h.canvas.put_str(0, 3, "prompt>", Pen::DEFAULT);
+    h.render();
+    // The cursor waits after the text, so the caret is already there.
+    h.out.clear();
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 7, 3);
+    assert!(h.out.is_empty());
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 10, 3);
+    // Three known blanks cost less than a four-byte cursor instruction.
+    assert_eq!(h.out, b"   ");
+    h.vt.process(&h.out);
+    assert_eq!(h.vt.screen().cursor_position(), (3, 10));
+    // After someone else moves it, the next move is absolute.
+    h.renderer.invalidate_tracked_cursor();
+    h.out.clear();
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 11, 3);
+    assert_eq!(h.out, b"\x1b[4;12H");
+}
+
+#[test]
 fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
     let mut h = Harness::new(20, 3);
     h.canvas.put_str(2, 1, "kept", Pen::DEFAULT);
@@ -1183,7 +1204,7 @@ fn an_erase_pays_only_against_what_changed() {
         .put_str(1, 0, "NORMAL  19  19,200 cells/frame      ", bar);
     assert_eq!(
         h.render(),
-        &b"\x1b[2GNORMAL\x1b[2C19\x1b[2C19,200 cells/frame \x1b[C    \x1b[m "[..]
+        b"\x1b[2GNORMAL  19  19,200 cells/frame      \x1b[m "
     );
     h.assert_shown("status");
 }
@@ -1595,6 +1616,101 @@ fn a_shared_canvas_repaints_after_a_resize() {
 }
 
 #[test]
+fn sparse_colors_change_once_per_column_and_finish_in_row_order() {
+    let mut h = Harness::new(20, 3);
+    h.onlcr = false;
+    h.renderer
+        .set_optimizations(Optimizations::xterm() | Optimizations::BS);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    let green = h.canvas.pen(&Style::new().fg(Color::Green));
+    h.render();
+    for y in 0..3 {
+        h.canvas.put_str(0, y, "a", red);
+        h.canvas.put_str(8, y, "b", green);
+    }
+    // Six literals, ten SGR bytes, and fourteen bytes of motion. Several
+    // orders within a column have this cost.
+    assert_eq!(h.render().len(), 30);
+    h.assert_shown("two columns");
+    // The next glyph needs neither a move nor a pen change.
+    h.canvas.put_str(9, 2, "c", green);
+    assert_eq!(h.render(), b"c");
+    h.assert_shown("after the route");
+}
+
+#[test]
+fn a_move_can_finish_by_printing_on_either_side_of_the_pen_change() {
+    let mut h = Harness::new(40, 1);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    let blue = h.canvas.pen(&Style::new().fg(Color::Blue));
+    h.canvas.put_str(1, 0, "ab", red);
+    h.canvas.put_str(4, 0, "cd", red);
+    h.render();
+    h.canvas.put_str(0, 0, "X", red);
+    h.canvas.put_str(3, 0, "Y", blue);
+    h.canvas.put_str(6, 0, "Z", red);
+    assert_eq!(h.render(), b"\rXab\x1b[34mY\x1b[31mcdZ");
+    h.assert_shown("reprinted gaps");
+}
+
+#[test]
+fn recurring_routes_follow_the_current_paint_and_line_discipline() {
+    let mut h = Harness::new(40, 8);
+    let raw = Optimizations::BS | Optimizations::TABS | Optimizations::CHA;
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    let blue = h.canvas.pen(&Style::new().fg(Color::Blue));
+    for (frame, text) in ["a", "b", "│", "d", "e", "f"].into_iter().enumerate() {
+        h.onlcr = frame >= 4;
+        h.renderer
+            .set_optimizations(if h.onlcr { Optimizations::ONLCR } else { raw });
+        for y in 0..8 {
+            for x in [8, 24] {
+                let pen = if frame % 2 == 0 { red } else { blue };
+                h.canvas.put_str(x, y, text, pen);
+            }
+        }
+        h.render();
+        h.assert_shown("sparse columns");
+        assert_eq!(h.vt.screen().cursor_position(), (7, 25));
+        if h.onlcr {
+            assert!(!h.out.iter().any(|b| matches!(b, 8 | 9)));
+        } else {
+            assert!(h.out.windows(2).any(|bytes| bytes == b"\n\x08"));
+        }
+    }
+}
+
+#[test]
+fn a_reused_palette_can_cost_less_than_one_pen_change_per_cell() {
+    let mut h = Harness::new(40, 1);
+    let pens = [Color::Rgb(100, 200, 100), Color::Rgb(200, 100, 100)]
+        .map(|c| h.canvas.pen(&Style::new().fg(c)));
+    h.render();
+    for x in 0..24 {
+        h.canvas.put_str(x, 0, "x", pens[usize::from(x % 2)]);
+    }
+    let bytes = h.render();
+    assert_eq!(bytes.iter().filter(|&&b| b == b'm').count(), 2);
+    h.assert_shown("two interleaved colors");
+}
+
+#[test]
+fn a_gap_can_straddle_the_pen_change_and_contain_a_wide_scalar() {
+    let mut h = Harness::new(40, 1);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    let blue = h.canvas.pen(&Style::new().fg(Color::Blue));
+    h.canvas.put_str(1, 0, "a", red);
+    h.canvas.put_str(2, 0, "b", blue);
+    h.canvas.put_str(4, 0, "界", blue);
+    h.render();
+    h.canvas.put_str(0, 0, "X", red);
+    h.canvas.put_str(3, 0, "Y", blue);
+    h.canvas.put_str(6, 0, "Z", blue);
+    assert_eq!(h.render(), "\r\x1b[31mXa\x1b[34mbY界Z".as_bytes());
+    h.assert_shown("unchanged glyphs on both sides of SGR");
+}
+
+#[test]
 fn adjacent_rows_can_pay_for_a_scroll_without_a_vote() {
     let mut h = Harness::new(96, 5);
     let selected = h.canvas.pen(&Style::new().reverse());
@@ -1640,6 +1756,31 @@ fn scrolling_can_cross_an_edited_row() {
     let n = h.render().len();
     h.assert_shown("scroll with a pinned and partly edited row");
     assert!(n < 190, "wrote {n} bytes");
+}
+
+#[test]
+fn a_return_move_beats_pinning_the_last_mark() {
+    let mut h = Harness::new(40, 10);
+    h.onlcr = false;
+    h.renderer.set_placement(Placement::Shared);
+    h.canvas.unpaint();
+    h.vt.process(&[b'#'; 400]);
+    h.renderer
+        .set_optimizations(Optimizations::BS | Optimizations::CHA | Optimizations::VPA);
+    h.renderer.reset_pen(&mut h.out);
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 0, 0);
+    h.feed();
+    let pen = h.canvas.pen(&Style::new().fg(Color::Rgb(100, 200, 100)));
+    for (x, y) in [(3, 2), (37, 2), (4, 3), (25, 3), (15, 4), (24, 4)] {
+        h.canvas.put_str(x, y, "x", pen);
+    }
+    // Visiting the last mark early and returning to where row order ends
+    // is cheaper than ending on it.
+    assert_eq!(h.render().len(), 52);
+    h.assert_shown("free final mark");
+    assert_eq!(h.vt.screen().cursor_position(), (4, 25));
+    h.canvas.put_str(25, 4, "!", pen);
+    assert_eq!(h.render(), b"!");
 }
 
 #[test]
@@ -1719,6 +1860,25 @@ fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
     );
     assert!(out.ends_with(b"!"));
     assert!(!out.windows(3).any(|s| s == b"[2J"));
+}
+
+#[test]
+fn caret_can_replay_the_shown_text_but_never_the_next_frame() {
+    let mut h = Harness::new(24, 2);
+    h.canvas.put_str(0, 0, "cargo run", Pen::DEFAULT);
+    h.render();
+    h.out.clear();
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 2, 0);
+    h.feed();
+    h.canvas.put_str(2, 0, "XX", Pen::DEFAULT);
+    h.out.clear();
+    h.renderer.place_cursor(&h.canvas, &mut h.out, 4, 0);
+    assert_eq!(h.out, b"rg");
+    h.feed();
+    assert_eq!(h.vt.screen().rows(0, 24).next().unwrap(), "cargo run");
+    assert_eq!(h.vt.screen().cursor_position(), (0, 4));
+    h.render();
+    h.assert_shown("pending paint after caret");
 }
 
 #[test]

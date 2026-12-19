@@ -23,7 +23,7 @@ use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
 use crate::style::{Link, StyleDiff};
-use moves::Moves;
+use moves::{Moves, Step};
 
 mod edits;
 mod motion;
@@ -31,8 +31,8 @@ pub(crate) mod moves;
 mod text;
 mod wire;
 
-pub(in crate::renderer) use text::ClusterText;
-pub(in crate::renderer) use text::{Stroke, Text};
+pub(in crate::renderer) use text::{Approach, Stroke, Text};
+pub(in crate::renderer) use text::{ClusterText, Scalars};
 
 /// Where the terminal's cursor is, as far as the canvas knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

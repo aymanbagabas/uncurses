@@ -297,6 +297,48 @@ pub(crate) struct PenSgr {
     pub to: Pen,
 }
 
+impl PenSgr {
+    #[inline]
+    pub(super) fn between(from: Pen, to: Pen) -> Option<Self> {
+        debug_assert!(!from.in_table() && !to.in_table());
+        (from != to).then_some(Self {
+            from: Some(from),
+            to,
+        })
+    }
+
+    /// Price the exact spelling chosen by the encoder, including a reset
+    /// when it beats removing attributes individually.
+    pub(super) fn encoded_len(self) -> usize {
+        use crate::ansi::emit::{SLACK, Sink};
+        use crate::ansi::seq::SmallSeq;
+        if let Some(from) = self.from {
+            let diff = from.0 ^ self.to.0;
+            let fg = self.to.0 & FG_BITS;
+            let bg = self.to.0 & BG_BITS;
+            // Assigning colors only sets a subset of the full pen.
+            // There is nothing to remove, so a reset cannot be shorter.
+            if diff >> ATTRS == 0
+                && diff != 0
+                && (diff & FG_BITS == 0 || fg != 0)
+                && (diff & BG_BITS == 0 || bg != 0)
+            {
+                let colors = if diff & FG_BITS == 0 {
+                    bg
+                } else if diff & BG_BITS == 0 {
+                    fg
+                } else {
+                    fg | bg
+                };
+                return 2 + params_len(colors);
+            }
+        }
+        let mut bytes = SmallSeq::<{ SGR_LEN + SLACK }>::new();
+        bytes.emit(self);
+        bytes.len()
+    }
+}
+
 const INTENSITY: u16 = AttrFlags::BOLD.bits() | AttrFlags::FAINT.bits();
 const BLINK: u16 = AttrFlags::SLOW_BLINK.bits() | AttrFlags::RAPID_BLINK.bits();
 
@@ -702,6 +744,7 @@ mod tests {
                 };
                 let bytes = to_vec(&sgr);
                 assert_eq!(bytes, to_vec(&diff), "{from:?} -> {to:?}");
+                assert_eq!(sgr.encoded_len(), bytes.len(), "{from:?} -> {to:?}");
             }
             let mut reset = b"\x1b[0;".to_vec();
             let opener = to_vec(&from.style().unwrap());
