@@ -187,6 +187,11 @@ impl Term {
             if glyph.is_continuation() {
                 continue;
             }
+            if glyph == Glyph::UNKNOWN {
+                // Not the canvas's to draw: step over it.
+                o.bytes.emit(crate::ansi::cursor::Cuf::new(1));
+                continue;
+            }
             let room = range.end - i;
             if usize::from(glyph.width()) > room {
                 self.set_pen(o, cells.pens[i].on_blank().reduced(self.caps.profile));

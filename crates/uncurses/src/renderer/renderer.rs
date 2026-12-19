@@ -3,7 +3,7 @@
 
 use super::atlas::{Atlas, AtlasId};
 use super::canvas::{Canvas, Plane};
-use super::term::{Caps, Cursor, Out, Term};
+use super::term::{Addressing, Caps, Cursor, Out, Term};
 use super::{Glyph, Optimizations, Pen, RowDamage};
 use crate::ansi::mode::Mode;
 use crate::color::Profile;
@@ -32,6 +32,19 @@ pub enum Drift {
     /// Every cell keeps its column: drawing after the cluster starts with a
     /// move to it, for layouts whose columns must line up.
     Realign,
+}
+
+/// Where frames go on the terminal.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Placement {
+    /// The whole screen, as on the alternate screen: addressed absolutely,
+    /// cleared before the first frame.
+    #[default]
+    Fullscreen,
+    /// The whole screen, shared with other writers: addressed absolutely,
+    /// never cleared; only painted cells are drawn, and only cells the
+    /// renderer drew are erased or moved.
+    Shared,
 }
 
 /// How far the renderer trusts its picture of the terminal.
@@ -229,13 +242,14 @@ impl Renderer {
         was
     }
 
-    /// Clear the terminal when nothing about it is known, and return whether
-    /// it was cleared. A frame with no cells needs no clearing.
+    /// Clear the terminal when nothing about it is known, as the placement
+    /// clears, and return whether it was cleared. A shared screen is never
+    /// cleared, and a frame with no cells needs no clearing.
     fn settle(&mut self, o: &mut Out<'_>, width: u16, height: u16) -> bool {
         if self.known != Known::Nothing {
             return false;
         }
-        if width == 0 || height == 0 {
+        if self.term.addressing == Addressing::Shared || width == 0 || height == 0 {
             self.term.forget_shown();
             return false;
         }
@@ -395,6 +409,27 @@ impl Renderer {
     }
 
     // --- Settings --------------------------------------------------------
+
+    /// Choose where frames go. A change forgets what the terminal shows.
+    pub fn set_placement(&mut self, placement: Placement) {
+        if self.placement() == placement {
+            return;
+        }
+        self.term.set_addressing(match placement {
+            Placement::Fullscreen => Addressing::Screen,
+            Placement::Shared => Addressing::Shared,
+        });
+        self.invalidate();
+        self.walked = None;
+    }
+
+    /// Where frames go.
+    pub fn placement(&self) -> Placement {
+        match self.term.addressing {
+            Addressing::Screen => Placement::Fullscreen,
+            Addressing::Shared => Placement::Shared,
+        }
+    }
 
     /// Choose how much of the last frame to keep. A change forgets what the
     /// terminal shows.

@@ -70,7 +70,7 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     pub(crate) fn resolve_column(&self, i: usize) -> Cell {
         let glyph = self.planes.glyphs[i];
         let pen = self.planes.pens[i];
-        if glyph == Glyph::SPACE && pen == Pen::DEFAULT {
+        if glyph == Glyph::UNKNOWN || glyph == Glyph::SPACE && pen == Pen::DEFAULT {
             return Cell::BLANK;
         }
         let mut cell = Cell::new(&*self.text(glyph), glyph.width());

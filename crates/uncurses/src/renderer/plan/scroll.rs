@@ -93,6 +93,7 @@ impl Pass<'_> {
             if saved > cost
                 && best
                     .is_none_or(|(d, b, net)| rank(distance, block, saved - cost) > rank(d, b, net))
+                && self.term.known(top * w..(bottom + 1) * w)
             {
                 best = Some((distance, block, saved - cost));
             }

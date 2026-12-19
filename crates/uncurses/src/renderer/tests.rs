@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use super::{Canvas, Glyph, Pen};
+use super::{Canvas, Glyph, Pen, Placement};
 use crate::color::{Color, Profile};
 use crate::renderer::Optimizations;
 use crate::renderer::Renderer;
@@ -126,7 +126,16 @@ impl Harness {
         for y in 0..self.canvas.height() {
             for x in 0..self.canvas.width() {
                 let cell = screen.cell(y, x).unwrap();
-                let (glyph, pen) = self.canvas.get(x, y).unwrap();
+                let Some((glyph, pen)) = self.canvas.get(x, y) else {
+                    // Never painted on a shared screen: still what was there.
+                    if cell.contents() != "#" {
+                        panic!(
+                            "unpainted cell changed at ({x}, {y}) {context}\n{}",
+                            self.dump()
+                        );
+                    }
+                    continue;
+                };
                 let fail =
                     |what: &str| panic!("{what} differs at ({x}, {y}) {context}\n{}", self.dump());
                 // A glyph cut by the right edge shows as its blank.
@@ -858,6 +867,48 @@ fn periodic_rows_scroll_by_one() {
     assert!(bytes.len() < 100, "{} bytes", bytes.len());
 }
 
+/// A canvas that does not own the screen draws only what it paints and
+/// never erases or scrolls rows it has not drawn in full.
+#[test]
+fn a_shared_screen_keeps_what_the_canvas_did_not_draw() {
+    let mut h = Harness::new(20, 6);
+    h.renderer.set_placement(Placement::Shared);
+    h.canvas.unpaint();
+    h.vt.process(b"history 0\r\nhistory 1\r\nhistory 2");
+    for frame in 0..4 {
+        for y in 3..6 {
+            h.canvas.fill(0, y, 20, Glyph::SPACE, Pen::DEFAULT);
+            h.canvas.put_str(
+                0,
+                y,
+                if frame % 2 == 0 {
+                    "short"
+                } else {
+                    "a longer line"
+                },
+                Pen::DEFAULT,
+            );
+        }
+        h.render();
+        let rows: Vec<String> = h.vt.screen().rows(0, 20).collect();
+        assert_eq!(&rows[..3], ["history 0", "history 1", "history 2"]);
+        assert_eq!(
+            rows[3].trim_end(),
+            if frame % 2 == 0 {
+                "short"
+            } else {
+                "a longer line"
+            }
+        );
+    }
+    // Unpainted, the canvas draws nothing, so it writes nothing.
+    h.canvas.unpaint();
+    h.renderer.invalidate();
+    assert_eq!(h.render(), b"");
+    let rows: Vec<String> = h.vt.screen().rows(0, 20).collect();
+    assert_eq!(&rows[..3], ["history 0", "history 1", "history 2"]);
+}
+
 #[test]
 fn malformed_rows_and_empty_sizes_render_without_panicking() {
     let mut h = Harness::new(6, 2);
@@ -988,6 +1039,63 @@ fn fuzz_random_frames_with_resizes() {
     }
 }
 
+#[test]
+#[ignore = "long fuzz; run with --ignored"]
+fn fuzz_painting_over_a_shared_screen() {
+    let mut state = 0x6a09_e667_f3bc_c908u64;
+    for round in 0..400 {
+        let (width, height) = (
+            1 + (next(&mut state) % 90) as u16,
+            1 + (next(&mut state) % 30) as u16,
+        );
+        let mut h = Harness::new(width, height);
+        h.renderer.set_placement(Placement::Shared);
+        h.canvas.unpaint();
+        let fill: Vec<u8> = (0..height)
+            .flat_map(|y| {
+                let mut row = format!("\x1b[{};1H", y + 1).into_bytes();
+                row.extend(std::iter::repeat_n(b'#', usize::from(width)));
+                row
+            })
+            .collect();
+        h.vt.process(&fill);
+        h.renderer
+            .set_optimizations(Optimizations::modern() | Optimizations::BS);
+        h.onlcr = false;
+        let pens = pens(&mut h.canvas);
+        for frame in 0..100 {
+            if next(&mut state).is_multiple_of(37) {
+                // Someone else resets the pen and erases the screen.
+                h.vt.process(b"\x1b[m\x1b[2J");
+                h.renderer.assume_blank();
+            }
+            for _ in 0..(next(&mut state) % 6) {
+                let x = (next(&mut state) % u64::from(width)) as u16;
+                let y = (next(&mut state) % u64::from(height)) as u16;
+                let pen = pens[(next(&mut state) % pens.len() as u64) as usize];
+                let len = (next(&mut state) % u64::from(width)) as u16;
+                match next(&mut state) % 3 {
+                    0 => {
+                        h.canvas.fill(x, y, len, Glyph::SPACE, pen);
+                    }
+                    1 => {
+                        h.canvas
+                            .put(x, y, Glyph::scalar('\u{4e2d}', 2).unwrap(), pen);
+                    }
+                    _ => {
+                        let text = PIECES[(next(&mut state) % PIECES.len() as u64) as usize];
+                        h.canvas.put_str(x, y, text, pen);
+                    }
+                }
+            }
+            h.render();
+            h.assert_shown(&format!(
+                "shared round {round} {width}x{height} frame {frame}"
+            ));
+        }
+    }
+}
+
 /// The frame keeps looks: a color change the profile cannot show changes
 /// nothing on the terminal, so nothing is written.
 #[test]
@@ -1112,7 +1220,7 @@ fn stretch_pens(canvas: &mut Canvas) -> Vec<Pen> {
 }
 
 /// Paint shapes the new code paths care about.
-fn paint_stretches(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
+fn paint_stretches(canvas: &mut Canvas, pens: &[Pen], state: &mut u64, shared: bool) {
     let (w, h) = (canvas.width(), canvas.height());
     if w == 0 || h == 0 {
         return;
@@ -1157,15 +1265,22 @@ fn paint_stretches(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
                 canvas.put(x + k * 2 % w.max(1), y, g, p);
             }
         }
-        4 => shift_row_sideways(canvas, y, state),
-        5 => shift_rows(canvas, state),
-        _ => paint_randomly(canvas, pens, state),
+        4 if !shared => shift_row_sideways(canvas, y, state),
+        5 if !shared => shift_rows(canvas, state),
+        4 | 5 => {
+            canvas.put(x, y, Glyph::scalar('\u{ff21}', 2).unwrap(), pen(state));
+        }
+        _ if !shared => paint_randomly(canvas, pens, state),
+        _ => {
+            let text = PIECES[(next(state) % PIECES.len() as u64) as usize];
+            canvas.put_str(x, y, text, pen(state));
+        }
     }
 }
 
 #[test]
 #[ignore = "long fuzz; run with --ignored"]
-fn fuzz_profiles_and_stretches() {
+fn fuzz_profiles_shared_screens_and_stretches() {
     let seed: u64 = 1;
     let rounds: u64 = 300;
     let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ seed.wrapping_mul(0x1234_5678_9abc_def1);
@@ -1209,10 +1324,23 @@ fn fuzz_profiles_and_stretches() {
         ][(next(&mut state) % 5) as usize];
         h.renderer.set_optimizations(optimizations);
         h.renderer.set_color_profile(h.profile);
+        let shared = next(&mut state).is_multiple_of(4);
+        if shared {
+            h.renderer.set_placement(Placement::Shared);
+            h.canvas.unpaint();
+            let fill: Vec<u8> = (0..height)
+                .flat_map(|y| {
+                    let mut row = format!("\x1b[{};1H", y + 1).into_bytes();
+                    row.extend(std::iter::repeat_n(b'#', usize::from(width)));
+                    row
+                })
+                .collect();
+            h.vt.process(&fill);
+        }
         let pens = stretch_pens(&mut h.canvas);
         for frame in 0..150 {
             for _ in 0..(1 + next(&mut state) % 4) {
-                paint_stretches(&mut h.canvas, &pens, &mut state);
+                paint_stretches(&mut h.canvas, &pens, &mut state, shared);
             }
             h.render();
             if next(&mut state).is_multiple_of(5) {
@@ -1231,7 +1359,7 @@ fn fuzz_profiles_and_stretches() {
                 h.feed();
             }
             h.assert_shown(&format!(
-                "seed {seed} round {round} {width}x{height} frame {frame} {optimizations:?} {:?}",
+                "seed {seed} round {round} {width}x{height} frame {frame} {optimizations:?} {:?} shared {shared}",
                 h.profile
             ));
             // After a render the model shows every painted cell.
@@ -1325,6 +1453,26 @@ fn cursor_addresses_cost_what_they_write() {
             );
         }
     }
+}
+
+#[test]
+fn a_shared_canvas_repaints_after_a_resize() {
+    let mut canvas = Canvas::new(10, 2);
+    let mut renderer = Renderer::new();
+    renderer.set_placement(Placement::Shared);
+    canvas.unpaint();
+    canvas.put_str(0, 0, "abc", Pen::DEFAULT);
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    canvas.resize(12, 2);
+    renderer.invalidate();
+    out.clear();
+    renderer.render(&mut canvas, &mut out);
+    assert!(
+        String::from_utf8_lossy(&out).contains("abc"),
+        "nothing repainted: {:?}",
+        String::from_utf8_lossy(&out)
+    );
 }
 
 #[test]
@@ -1515,4 +1663,17 @@ fn caller_storage_is_returned_intact_on_error_and_keeps_exact_pens_on_success() 
     assert_eq!((g.as_ptr(), p.as_ptr(), d.as_ptr()), ids);
     assert_eq!(p[3], raw);
     assert!(d.iter().all(|s| !s.changed()));
+}
+
+#[test]
+fn history_free_updates_leave_unknown_gaps_and_unpainted_rows_alone() {
+    let mut h = Harness::new(20, 3);
+    h.renderer.set_placement(Placement::Shared);
+    h.canvas.unpaint();
+    h.renderer.set_history(crate::renderer::History::Damage);
+    h.vt.process(&[b'#'; 60]);
+    h.canvas.put_str(1, 1, "abcdefgh", Pen::DEFAULT);
+    h.canvas.put_str(16, 1, "end", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("foreign gap between touched spans");
 }

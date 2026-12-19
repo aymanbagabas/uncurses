@@ -380,6 +380,10 @@ impl Pass<'_> {
     fn draw_one(&mut self, row: usize, x: usize, y: u16) -> usize {
         let i = row + x;
         let glyph = self.next.glyphs[i];
+        if glyph == Glyph::UNKNOWN {
+            // Never painted: not the canvas's to draw.
+            return x + 1;
+        }
         if glyph.is_continuation() {
             // Its owner drew it; only a malformed row reaches one alone.
             self.term.shown.glyphs[i] = glyph;

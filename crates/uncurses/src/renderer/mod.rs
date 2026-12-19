@@ -3,7 +3,8 @@
 //! A [`Canvas`] holds what the application wants shown: a [`Glyph`] and a
 //! [`Pen`] per cell. A [`Renderer`] holds what it knows about the terminal,
 //! and [renders](Renderer::render) a canvas by writing the cheapest bytes
-//! that make the terminal show it. [`History`] chooses whether the
+//! that make the terminal show it, on a screen of its own or
+//! [shared](Placement::Shared) with other writers. [`History`] chooses whether the
 //! renderer keeps an image of the terminal to compare with, and
 //! [`Optimizations`] lists the editing sequences the terminal supports.
 //!
@@ -79,5 +80,5 @@ pub use canvas::{Canvas, Plane, RowDamage, RowsMut};
 pub use caps::Optimizations;
 pub use glyph::{Glyph, GlyphText};
 pub use pen::Pen;
-pub use renderer::{Drift, History, Renderer};
+pub use renderer::{Drift, History, Placement, Renderer};
 pub use surface::{CellView, Edit};

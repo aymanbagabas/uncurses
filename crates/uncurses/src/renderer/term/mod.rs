@@ -47,6 +47,17 @@ pub(crate) enum Cursor {
     Adrift { y: u16 },
 }
 
+/// How cells are addressed, and which the renderer may erase or move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Addressing {
+    /// The whole screen, addressed absolutely, every cell the renderer's.
+    Screen,
+    /// The whole screen, addressed absolutely, shared with other writers:
+    /// nothing is cleared, and only cells known to the renderer are erased
+    /// or moved.
+    Shared,
+}
+
 /// The terminal settings a render depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Caps {
@@ -91,6 +102,7 @@ pub(crate) struct Term {
     /// The canvas may have left a hyperlink open.
     pub linked: bool,
     pub caps: Caps,
+    pub addressing: Addressing,
     /// Clusters are measured a code point at a time, so the terminal may
     /// draw some of them wider or narrower than their width says.
     pub flow: bool,
@@ -106,6 +118,7 @@ impl Term {
             pen: None,
             linked: false,
             caps,
+            addressing: Addressing::Screen,
             flow: false,
         }
     }
@@ -125,6 +138,11 @@ impl Term {
             self.shown.pens.resize(cells, Pen::DEFAULT);
         }
         (self.width, self.height) = (width, height);
+    }
+
+    /// Change how cells are addressed.
+    pub fn set_addressing(&mut self, addressing: Addressing) {
+        self.addressing = addressing;
     }
 
     /// Change the sequences the terminal supports.
@@ -163,6 +181,14 @@ impl Term {
     #[inline(always)]
     pub fn w(&self) -> usize {
         usize::from(self.width)
+    }
+
+    /// Whether the canvas may erase or move cells `range`: it owns the
+    /// screen, or it knows every one of them.
+    #[inline]
+    pub fn known(&self, range: std::ops::Range<usize>) -> bool {
+        self.addressing != Addressing::Shared
+            || !self.shown.glyph_words(range).contains(&Glyph::UNKNOWN.0)
     }
 
     /// Forget what every cell shows.

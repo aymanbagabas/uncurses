@@ -137,6 +137,9 @@ pub struct Canvas<G = Vec<Glyph>, P = Vec<Pen>, D = Vec<RowDamage>> {
     pub(crate) planes: Planes<G, P>,
     pub(crate) damage: D,
     pub(crate) atlas: Atlas,
+    /// What a cell holds until painted: a blank, or nothing at all on a
+    /// canvas that only draws what it paints.
+    vacant: Glyph,
 }
 
 impl Canvas {
@@ -149,6 +152,7 @@ impl Canvas {
             planes: Planes::filled(cells, Glyph::SPACE, Pen::DEFAULT),
             damage: vec![RowDamage::CLEAN; usize::from(height)],
             atlas: Atlas::default(),
+            vacant: Glyph::SPACE,
         }
     }
 
@@ -164,14 +168,14 @@ impl Canvas {
         let (old, w) = (usize::from(self.width), usize::from(width));
         if width == self.width {
             let cells = w * usize::from(height);
-            self.planes.glyphs.resize(cells, Glyph::SPACE);
+            self.planes.glyphs.resize(cells, self.vacant);
             self.planes.pens.resize(cells, Pen::DEFAULT);
             self.damage
                 .resize(usize::from(height), RowDamage::whole(width));
             self.height = height;
             return;
         }
-        let mut planes = Planes::filled(w * usize::from(height), Glyph::SPACE, Pen::DEFAULT);
+        let mut planes = Planes::filled(w * usize::from(height), self.vacant, Pen::DEFAULT);
         let n = old.min(w);
         for y in 0..usize::from(height.min(self.height)) {
             let (from, to) = (y * old, y * w);
@@ -261,6 +265,7 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
             planes: Planes { glyphs, pens },
             damage,
             atlas: Atlas::default(),
+            vacant: Glyph::SPACE,
         };
         canvas.damage_all();
         Ok(canvas)
@@ -415,16 +420,43 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     }
 
     /// The glyph and pen at a cell, as painted. Returns `None` outside the
-    /// canvas.
+    /// canvas and for a cell left [unpainted](Self::unpaint).
     pub fn get(&self, x: u16, y: u16) -> Option<(Glyph, Pen)> {
         let i = self.index(x, y)?;
-        Some((self.planes.glyphs[i], self.planes.pens[i]))
+        (self.planes.glyphs[i] != Glyph::UNKNOWN)
+            .then(|| (self.planes.glyphs[i], self.planes.pens[i]))
     }
 
     #[inline(always)]
     pub(crate) fn index(&self, x: u16, y: u16) -> Option<usize> {
         (x < self.width && y < self.height)
             .then(|| usize::from(y) * usize::from(self.width) + usize::from(x))
+    }
+
+    /// Leave every cell unpainted, now and when the canvas grows: a renderer
+    /// draws nothing there and leaves whatever the terminal shows, as on a
+    /// screen shared with other writers.
+    pub fn unpaint(&mut self) {
+        self.vacant = Glyph::UNKNOWN;
+        self.planes.glyphs.fill(Glyph::UNKNOWN);
+        self.planes.pens.fill(Pen::DEFAULT);
+    }
+
+    /// Paint unpainted cells blank, now and when the canvas grows, as after
+    /// the screen they show was erased with the default pen.
+    pub fn claim_unpainted(&mut self) {
+        self.vacant = Glyph::SPACE;
+        for y in 0..self.height {
+            let row = usize::from(y) * usize::from(self.width);
+            let cells = &mut self.planes.glyphs[row..row + usize::from(self.width)];
+            if cells.contains(&Glyph::UNKNOWN) {
+                cells
+                    .iter_mut()
+                    .filter(|g| **g == Glyph::UNKNOWN)
+                    .for_each(|g| *g = Glyph::SPACE);
+                self.damage[usize::from(y)] = RowDamage::whole(self.width);
+            }
+        }
     }
 
     /// Paint every column blank with the default pen.
