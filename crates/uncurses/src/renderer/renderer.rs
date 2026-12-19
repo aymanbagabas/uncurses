@@ -106,6 +106,8 @@ pub(crate) struct Scratch {
     pub votes: Vec<u32>,
     /// Shown and painted hashes, populated for changed rows only.
     pub hashes: Vec<(u64, u64)>,
+    /// Whether this frame hashed its changed rows, listed in `shown_rows`.
+    pub hashed: bool,
     /// The bytes repainting each row would take, once computed this frame.
     pub repaint: Vec<u32>,
 }

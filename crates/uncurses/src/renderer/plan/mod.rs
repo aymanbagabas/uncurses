@@ -157,6 +157,7 @@ impl Pass<'_> {
             }
         }
         self.flush();
+        self.keep_row_hashes();
     }
 
     /// Turn conservative damage into verified damage in place. Record

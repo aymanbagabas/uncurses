@@ -108,6 +108,11 @@ pub(crate) struct Term {
     /// What each cell shows: a glyph and a pen with the look the terminal
     /// gives it, or [`Glyph::UNKNOWN`] where that is not known.
     pub shown: Planes,
+    /// A hash of each row `shown` holds, as the scroll planner takes them,
+    /// or zero where not known: what a frame painted, kept for the next
+    /// frame to compare with. A write forgets its row's; a scroll moves
+    /// them with their rows.
+    pub row_hashes: Vec<u64>,
     pub cursor: Cursor,
     /// The terminal's pen as the profile draws it, when known.
     pub pen: Option<Pen>,
@@ -126,6 +131,7 @@ impl Term {
             width: 0,
             height: 0,
             shown: Planes::default(),
+            row_hashes: Vec::new(),
             cursor: Cursor::Unknown,
             pen: None,
             linked: false,
@@ -150,6 +156,10 @@ impl Term {
             self.shown.pens.resize(cells, Pen::DEFAULT);
         }
         (self.width, self.height) = (width, height);
+        self.row_hashes.clear();
+        if image {
+            self.row_hashes.resize(usize::from(height), 0);
+        }
     }
 
     /// Change how cells are addressed.
@@ -183,6 +193,7 @@ impl Term {
     pub(crate) fn assume_blank(&mut self) {
         self.shown.glyphs.fill(Glyph::SPACE);
         self.shown.pens.fill(Pen::DEFAULT);
+        self.row_hashes.fill(0);
     }
 
     /// Forget what `len` cells from `(x, y)` show, widened to whole glyphs.
@@ -203,6 +214,7 @@ impl Term {
                 hi += 1;
             }
             self.shown.glyphs[lo..hi].fill(Glyph::UNKNOWN);
+            self.row_hashes[usize::from(y)] = 0;
         }
         true
     }
@@ -229,10 +241,14 @@ impl Term {
     /// Forget what every cell shows.
     pub fn forget_shown(&mut self) {
         self.shown.glyphs.fill(Glyph::UNKNOWN);
+        self.row_hashes.fill(0);
     }
 
     #[inline(always)]
     fn copy_shown(&mut self, x: usize, y: u16, glyphs: &[Glyph], pens: &[Pen]) {
+        if let Some(hash) = self.row_hashes.get_mut(usize::from(y)) {
+            *hash = 0;
+        }
         let i = usize::from(y) * self.w() + x;
         if glyphs.len() == 1 {
             // A lone cell is two moves, not two copy calls.
@@ -249,6 +265,10 @@ impl Term {
     fn blank_shown(&mut self, from: usize, to: usize, blank: Pen) {
         self.shown.glyphs[from..to].fill(Glyph::SPACE);
         self.shown.pens[from..to].fill(blank);
+        if from < to && !self.row_hashes.is_empty() {
+            let w = self.w();
+            self.row_hashes[from / w..=(to - 1) / w].fill(0);
+        }
     }
 
     /// Hand the band's top `count` rows to the scrollback, so the band
@@ -266,6 +286,7 @@ impl Term {
         if !self.shown.glyphs.is_empty() {
             self.shown.glyphs.drain(..cells);
             self.shown.pens.drain(..cells);
+            self.row_hashes.drain(..usize::from(count));
         }
         self.cursor = match self.cursor {
             Cursor::At { x, y } if y >= count => Cursor::At { x, y: y - count },

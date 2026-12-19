@@ -163,10 +163,15 @@ impl Pass<'_> {
         hashes.resize(h, (0, 0));
         for (y, hashes) in hashes.iter_mut().enumerate() {
             if self.damage[y].changed() {
-                *hashes = (self.row_hash(y, false), self.row_hash(y, true));
+                let shown = match self.term.row_hashes.get(y) {
+                    Some(&kept) if kept != 0 => kept,
+                    _ => self.row_hash(y, false),
+                };
+                *hashes = (shown, self.row_hash(y, true));
                 shown_rows.push((hashes.0, y as u16));
             }
         }
+        self.scratch.hashed = true;
         shown_rows.sort_unstable();
         // votes[h - 1 + d] counts distance d in -(h - 1)..=(h - 1).
         votes.clear();
@@ -220,6 +225,20 @@ impl Pass<'_> {
                 .filter(|&(count, _)| count == top)
                 .map(|(_, distance)| distance)
         })
+    }
+
+    /// Keep the painted hashes this frame worked out as those of the rows
+    /// the terminal now shows, for the next frame's votes.
+    pub(super) fn keep_row_hashes(&mut self) {
+        if !std::mem::take(&mut self.scratch.hashed) {
+            return;
+        }
+        for &(_, y) in &self.scratch.shown_rows {
+            let y = usize::from(y);
+            if let Some(kept) = self.term.row_hashes.get_mut(y) {
+                *kept = self.scratch.hashes[y].1;
+            }
+        }
     }
 
     /// The next contiguous stretch of exact matches. Only a changed

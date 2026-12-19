@@ -258,6 +258,8 @@ impl Term {
         };
         let dest = if distance > 0 { top * w } else { (top + n) * w };
         self.shown.glyphs.copy_within(moved.clone(), dest);
+        self.row_hashes
+            .copy_within(moved.start / w..moved.end / w, dest / w);
         self.shown.pens.copy_within(moved, dest);
         self.blank_shown(exposed.start * w, exposed.end * w, Pen::DEFAULT);
     }
