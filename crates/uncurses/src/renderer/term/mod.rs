@@ -18,7 +18,7 @@ use super::{Glyph, Pen};
 use crate::ansi::cursor::Cup;
 use crate::ansi::emit::{Emit, Sink, Writer};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::Ed;
+use crate::ansi::screen::{Dl, Ed, Il, ScrollRegion, Sd, Su};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
@@ -62,6 +62,11 @@ impl Caps {
             profile,
             autowrap,
         }
+    }
+
+    #[inline(always)]
+    pub fn has(&self, flag: Optimizations) -> bool {
+        self.optimizations.contains(flag)
     }
 }
 

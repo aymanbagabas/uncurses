@@ -71,7 +71,21 @@ struct Options {
     history: History,
     drift: Drift,
     sync: bool,
+    scroll: bool,
     cursor_visible: bool,
+}
+
+/// Buffers a render reuses, so a steady stream of frames allocates nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Scratch {
+    /// Shown rows by hash, sorted.
+    pub shown_rows: Vec<(u64, u16)>,
+    /// Votes per scroll distance.
+    pub votes: Vec<u32>,
+    /// Shown and painted hashes, populated for changed rows only.
+    pub hashes: Vec<(u64, u64)>,
+    /// The bytes repainting each row would take, once computed this frame.
+    pub repaint: Vec<u32>,
 }
 
 /// Brings a terminal to what a [`Canvas`] shows, writing the fewest bytes
@@ -100,6 +114,7 @@ pub struct Renderer {
     /// Pens as the color profile draws them, kept only once some pen
     /// needs converting.
     pub(crate) projected: Vec<Pen>,
+    pub(crate) scratch: Scratch,
 }
 
 impl Default for Renderer {
@@ -125,11 +140,13 @@ impl Renderer {
                 history: History::Retained,
                 drift: Drift::Flow,
                 sync: false,
+                scroll: false,
                 cursor_visible: false,
             },
             resting: None,
             walked: None,
             projected: Vec::new(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -382,6 +399,7 @@ impl Renderer {
     pub fn set_history(&mut self, history: History) {
         if self.options.history != history {
             self.options.history = history;
+            self.scratch = Scratch::default();
             self.projected = Vec::new();
             self.drawn = None;
             self.invalidate();
@@ -424,6 +442,9 @@ impl Renderer {
     }
 
     /// Choose the sequences the terminal supports beyond cursor addressing.
+    ///
+    /// [`CSR`](Optimizations::CSR) with [`SU_SD`](Optimizations::SU_SD), or
+    /// [`IL_DL`](Optimizations::IL_DL), scroll.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
         self.term.set_optimizations(optimizations);
     }
@@ -465,6 +486,14 @@ impl Renderer {
         self.options.sync
     }
 
+    /// Let frames scroll rows that moved instead of repainting them. Off by
+    /// default: a scroll moves every column of its rows, and what it moves
+    /// wrongly is repainted in the same frame, which shows unless the frame
+    /// is presented at once.
+    pub fn set_scroll_optimize(&mut self, enabled: bool) {
+        self.options.scroll = enabled;
+    }
+
     /// Note whether the terminal cursor is visible. A visible cursor is
     /// hidden around each unsynchronized frame so it does not dance across
     /// the cells; set this only when it is true, or the frame turns the
@@ -481,6 +510,10 @@ impl Renderer {
     /// The size of the last frame that wrote something.
     pub fn last_size(&self) -> Option<Size> {
         self.last
+    }
+
+    pub(crate) fn scroll_allowed(&self) -> bool {
+        self.options.scroll
     }
 
     pub(crate) fn flows(&self) -> bool {

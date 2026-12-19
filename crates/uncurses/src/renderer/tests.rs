@@ -26,9 +26,11 @@ struct Harness {
 impl Harness {
     fn new(width: u16, height: u16) -> Self {
         let canvas = Canvas::new(width, height);
+        let mut renderer = Renderer::new();
+        renderer.set_scroll_optimize(true);
         Self {
             canvas,
-            renderer: Renderer::new(),
+            renderer,
             vt: vt100::Parser::new(height, width, 0),
             out: Vec::new(),
             profile: Profile::TrueColor,
@@ -516,6 +518,59 @@ fn shift_row_sideways(canvas: &mut Canvas, y: u16, state: &mut u64) {
     }
 }
 
+/// A log view: numbered lines above a status bar.
+fn log_frame(canvas: &mut Canvas, first_line: usize, status: Pen) {
+    let h = canvas.height();
+    canvas.clear();
+    for y in 0..h - 1 {
+        let n = first_line + usize::from(y);
+        let line = format!("{n:>4} | request served in {} ms", n * 7 % 97);
+        canvas.put_str(0, y, &line, Pen::DEFAULT);
+    }
+    canvas.put_str(0, h - 1, &format!(" status: line {first_line} "), status);
+}
+
+#[test]
+fn a_log_that_grows_by_a_line_scrolls_its_region() {
+    // With line edits, a delete at the top and an insert above the status
+    // bar move the lines; without them, a scroll region does. Either opens
+    // a default blank row, so the status bar's reverse pen is reset first.
+    for (optimizations, up, down) in [
+        (
+            Optimizations::default(),
+            &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
+            &b"\x1b[m\x1b[11H\x1b[M\x1b[H\x1b[L"[..],
+        ),
+        (
+            Optimizations::default().difference(Optimizations::IL_DL),
+            b"\x1b[m\x1b[1;11r\x1b[S\x1b[r",
+            b"\x1b[m\x1b[1;11r\x1b[T\x1b[r",
+        ),
+    ] {
+        let mut h = Harness::new(60, 12);
+        h.renderer
+            .set_optimizations(optimizations | Optimizations::ONLCR);
+        let status = h.canvas.pen(&Style::new().reverse());
+        log_frame(&mut h.canvas, 0, status);
+        h.render();
+        log_frame(&mut h.canvas, 1, status);
+        let bytes = h.render().to_vec();
+        h.assert_shown("scrolled log");
+        // The moved lines are scrolled, not repainted, and the status bar
+        // is left alone.
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(bytes.starts_with(up), "{text:?}");
+        assert!(bytes.len() < 110, "{} bytes: {text:?}", bytes.len());
+
+        // Moving back down scrolls the other way.
+        log_frame(&mut h.canvas, 0, status);
+        let bytes = h.render().to_vec();
+        h.assert_shown("scrolled back");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(bytes.starts_with(down), "{text:?}");
+    }
+}
+
 #[test]
 fn repeated_rows_still_find_their_distance() {
     // Rows that repeat vote for many distances; the block's own distance
@@ -530,6 +585,29 @@ fn repeated_rows_still_find_their_distance() {
     shift_rows(&mut h.canvas, &mut 7);
     h.render();
     h.assert_shown("repeated rows");
+}
+
+#[test]
+fn repeating_rows_scroll_by_the_shortest_distance() {
+    // Rows that repeat every three match at distances 1, 4, -2, and more;
+    // the block that moved by one is the longest, and it wins.
+    let mut h = Harness::new(30, 15);
+    let rows = ["aaaa aaaa", "bbbb bbbb", "cccc cccc"];
+    for y in 0..15 {
+        h.canvas
+            .put_str(0, y, rows[usize::from(y) % 3], Pen::DEFAULT);
+    }
+    h.render();
+    for y in 0..15 {
+        h.canvas.fill(0, y, 30, Glyph::SPACE, Pen::DEFAULT);
+        h.canvas
+            .put_str(0, y, rows[(usize::from(y) + 1) % 3], Pen::DEFAULT);
+    }
+    let bytes = h.render().to_vec();
+    h.assert_shown("repeating rows");
+    let text = String::from_utf8_lossy(&bytes);
+    // One line deleted at the top moves every row up by one.
+    assert!(text.starts_with("\x1b[H\x1b[M"), "{text:?}");
 }
 
 #[test]
@@ -751,6 +829,33 @@ fn a_profile_change_repaints_shown_cells() {
     h.renderer.set_color_profile(h.profile);
     assert!(String::from_utf8_lossy(h.render()).contains("38;5;"));
     h.assert_shown("reduced");
+}
+
+/// Rows that repeat every four, moved up one: the shortest distance gets
+/// the votes, and one row is repainted.
+#[test]
+fn periodic_rows_scroll_by_one() {
+    let mut h = Harness::new(40, 80);
+    let pens: Vec<Pen> = (0..4u8)
+        .map(|k| h.canvas.pen(&Style::new().fg(Color::Rgb(40 * k, 200, 100))))
+        .collect();
+    let row = "x".repeat(40);
+    let paint = |canvas: &mut Canvas, shift: usize| {
+        for y in 0..80 {
+            canvas.put_str(0, y, &row, pens[(usize::from(y) + shift) % 4]);
+        }
+    };
+    paint(&mut h.canvas, 0);
+    h.render();
+    paint(&mut h.canvas, 1);
+    let bytes = h.render().to_vec();
+    h.assert_shown("periodic");
+    assert!(
+        bytes.starts_with(b"\x1b[H\x1b[M"),
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(bytes.len() < 100, "{} bytes", bytes.len());
 }
 
 #[test]
@@ -1220,6 +1325,54 @@ fn cursor_addresses_cost_what_they_write() {
             );
         }
     }
+}
+
+#[test]
+fn adjacent_rows_can_pay_for_a_scroll_without_a_vote() {
+    let mut h = Harness::new(96, 5);
+    let selected = h.canvas.pen(&Style::new().reverse());
+    let label = " feature/terminal-rendering    9421    in review     updated three minutes ago ";
+    for (frame, active) in [1, 2, 1].into_iter().enumerate() {
+        for y in 1..=2 {
+            let pen = if y == active { selected } else { Pen::DEFAULT };
+            h.canvas.put_str(0, y, label, pen);
+        }
+        let bytes = h.render().to_vec();
+        h.assert_shown("adjacent selection");
+        if frame > 0 {
+            assert!(bytes.len() < label.len() + 60, "{bytes:?}");
+            assert_eq!(h.vt.screen().cursor_position(), (2, label.len() as u16));
+        }
+    }
+}
+
+#[test]
+fn scrolling_can_cross_an_edited_row() {
+    let mut h = Harness::new(88, 14);
+    // Every row has a distinct body, as in a paged list. The renderer
+    // must repair the edited row even outside its original damage.
+    let labels: Vec<_> = (0..15u8)
+        .map(|y| {
+            (0..70u8)
+                .map(|x| char::from(b'a' + ((x as u16 * (y as u16 + 1) + y as u16) % 26) as u8))
+                .collect::<String>()
+        })
+        .collect();
+    for (y, label) in labels.iter().take(14).enumerate() {
+        h.canvas.put_str(0, y as u16, label, Pen::DEFAULT);
+    }
+    h.render();
+    for y in 0..14u16 {
+        if y == 6 {
+            h.canvas.put_str(12, y, "!", Pen::DEFAULT);
+        } else {
+            h.canvas
+                .put_str(0, y, &labels[usize::from(y) + 1], Pen::DEFAULT);
+        }
+    }
+    let n = h.render().len();
+    h.assert_shown("scroll with a pinned and partly edited row");
+    assert!(n < 190, "wrote {n} bytes");
 }
 
 #[test]

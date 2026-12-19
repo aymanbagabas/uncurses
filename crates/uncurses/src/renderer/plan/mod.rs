@@ -7,9 +7,10 @@
 
 mod damage;
 mod diff;
+mod scroll;
 
 use super::canvas::{Canvas, Span, View};
-use super::renderer::Renderer;
+use super::renderer::{Renderer, Scratch};
 use super::term::{Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
 use crate::renderer::{Plane, RowDamage};
@@ -30,6 +31,7 @@ pub(crate) struct Pass<'a> {
     pub term: &'a mut Term,
     pub o: Out<'a>,
     pub damage: &'a mut [Span],
+    pub scratch: &'a mut Scratch,
     /// Rows past a cluster the terminal may draw at another width flow.
     pub flow: bool,
 }
@@ -47,7 +49,7 @@ impl Renderer {
         P: Plane<Pen>,
         D: Plane<RowDamage>,
     {
-        let flow = self.flows();
+        let (scroll, flow) = (self.scroll_allowed(), self.flows());
         let mut next = canvas.planes.view();
         // Pens keep the colors they were painted with; the terminal gets them
         // as the profile draws them.
@@ -67,9 +69,10 @@ impl Renderer {
                 clusters: &canvas.atlas.clusters,
             },
             damage: &mut canvas.damage,
+            scratch: &mut self.scratch,
             flow,
         };
-        pass.run();
+        pass.run(scroll);
     }
 }
 
@@ -79,9 +82,18 @@ impl Pass<'_> {
         usize::from(self.term.width)
     }
 
-    fn run(&mut self) {
-        if self.refine() == 0 {
+    #[inline(always)]
+    pub(super) fn h(&self) -> usize {
+        usize::from(self.term.height)
+    }
+
+    fn run(&mut self, scroll: bool) {
+        let changed = self.refine();
+        if changed == 0 {
             return;
+        }
+        if changed > 1 && scroll {
+            self.scroll_moved_rows(changed);
         }
         for y in 0..self.term.height {
             let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
@@ -93,7 +105,7 @@ impl Pass<'_> {
 
     /// Turn conservative damage into verified damage in place. Record
     /// the first differing column so sparse updates never scan that
-    /// prefix twice.
+    /// prefix twice. A scroll replaces just the spans it invalidates.
     #[inline(always)]
     fn refine(&mut self) -> usize {
         let w = self.w();
