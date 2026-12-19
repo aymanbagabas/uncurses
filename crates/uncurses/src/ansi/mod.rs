@@ -43,8 +43,9 @@
 //! ## Typed sequences
 //!
 //! Sequences the renderer and backends emit often are values that implement
-//! [`emit::Emit`]: [`cursor::Cup`], [`screen::El`], [`mode::SetMode`], and
-//! [`hyperlink::Hyperlink`] among them. A [`emit::Sink`] takes
+//! [`emit::Emit`]: [`cursor::Cup`], [`screen::El`], [`mode::SetMode`],
+//! [`hyperlink::Hyperlink`], [`Style`](crate::style::Style), and
+//! [`StyleDiff`](crate::style::StyleDiff) among them. A [`emit::Sink`] takes
 //! one value or a tuple of them and writes the bytes with one capacity check:
 //!
 //! ```rust
