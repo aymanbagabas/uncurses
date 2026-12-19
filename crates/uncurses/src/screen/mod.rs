@@ -1046,17 +1046,25 @@ impl<W: Write> Bounded for Screen<W> {
 }
 
 impl<W: Write> Surface for Screen<W> {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.front_buf.cell(pos)
     }
 }
 
 impl<W: Write> SurfaceMut for Screen<W> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
     fn set_cell(&mut self, pos: Position, cell: &Cell) {
         self.front_buf.set_cell(pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         self.front_buf.cell_mut(pos)
     }
 

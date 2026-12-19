@@ -503,7 +503,11 @@ impl Bounded for RenderBuffer {
 }
 
 impl Surface for RenderBuffer {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.buffer.cell(pos)
     }
 }
@@ -513,7 +517,11 @@ impl SurfaceMut for RenderBuffer {
         RenderBuffer::set_cell(self, pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         RenderBuffer::cell_mut(self, pos)
     }
 
