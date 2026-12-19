@@ -205,6 +205,12 @@ impl Term {
                 Scalars(&next.glyphs[after]),
             ))
         } else {
+            // Line feeds onto rows a band has yet to reach need a pen that
+            // leaves default blanks; when the stroke's own pen does, it
+            // goes first and serves both.
+            if !self.holds(y) && pen.erases_to(Pen::DEFAULT) {
+                self.set_pen(o, pen);
+            }
             self.move_to(o, x, y, true);
             self.set_pen(o, pen);
             None

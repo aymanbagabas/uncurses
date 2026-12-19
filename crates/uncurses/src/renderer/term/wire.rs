@@ -35,10 +35,17 @@ impl Term {
     /// look like `blank`, which must be [erasable](Self::erasable).
     #[inline]
     pub(super) fn use_erase(&mut self, o: &mut Out<'_>, blank: Pen) {
+        self.set_pen(o, self.erasing(blank));
+    }
+    /// The pen [`use_erase`](Self::use_erase) leaves: the terminal's own
+    /// when an erase with it leaves blanks like `blank`, or the nearest
+    /// one that does.
+    #[inline]
+    pub(super) fn erasing(&self, blank: Pen) -> Pen {
         match self.pen {
-            Some(wire) if wire.erases_to(blank) => {}
-            Some(wire) => self.set_pen(o, wire.toward_erase(blank)),
-            None => self.set_pen(o, blank),
+            Some(wire) if wire.erases_to(blank) => wire,
+            Some(wire) => wire.toward_erase(blank),
+            None => blank,
         }
     }
     /// Make the terminal's pen `to`.

@@ -574,6 +574,29 @@ fn inline_hello_world_emits_exact_byte_stream() {
     assert_eq!(s(&buf), expected);
 }
 
+/// A band reaches each new row by a line feed. An indented row prints its
+/// leading blanks again when that is shorter than a move past them, and a
+/// row whose pen leaves default blanks takes that pen before the feed
+/// rather than a pen for the feed alone.
+#[test]
+fn inline_rows_are_reached_by_the_fewest_bytes() {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut screen = Screen::for_test(&mut buf, (20, 3))
+            .with_optimizations(Optimizations::xterm().union(Optimizations::CHA))
+            .with_color_profile(Profile::TrueColor);
+        let head = crate::style::Style::default().bold().underline();
+        screen.set_str((0u16, 0u16), "name", head);
+        screen.set_str((2u16, 1u16), "body", crate::style::Style::default());
+        screen.render().unwrap();
+        screen.flush().unwrap();
+    }
+    assert_eq!(
+        s(&buf),
+        "\x1b[?25l\r\x1b[J\x1b[1;4mname\x1b[m\r\n  body\r\n\x1b[?25h"
+    );
+}
+
 // --- color profile downsampling: each profile must emit its own SGR ---
 
 #[test]

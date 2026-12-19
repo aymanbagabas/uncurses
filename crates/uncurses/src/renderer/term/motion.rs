@@ -66,25 +66,57 @@ impl Term {
         };
         let (moves, width) = (self.caps.moves, self.width);
         let last = reached.saturating_sub(1);
-        // Feed from the cursor's column, which a line feed keeps unless the
-        // host returns the carriage with it, or from the first.
-        let (_, down, column) = [0, from.0]
-            .into_iter()
-            .filter(|&c| c == 0 || !cr)
-            .map(|c| {
-                let (cost, down) = moves.step(cr, from, (c, last), width);
-                let column = if moves.onlcr() { 0 } else { c };
-                (cost + moves.horizontal(column, x, width).0, down, column)
+        let pen = self.erasing(Pen::DEFAULT);
+        // Feed from the first column, or from the cursor's, which a line
+        // feed keeps unless the host returns the carriage with it; then
+        // cross the row by a move, or by printing again what it shows when
+        // that is shorter still.
+        let starts = [0, from.0].into_iter().filter(|&c| c == 0 || !cr).map(|c| {
+            let (cost, down) = moves.step(cr, from, (c, last), width);
+            (cost, down, if moves.onlcr() { 0 } else { c })
+        });
+        let moved = starts
+            .clone()
+            .map(|(cost, down, column)| {
+                (
+                    cost + moves.horizontal(column, x, width).0,
+                    down,
+                    column,
+                    false,
+                )
             })
             .min_by_key(|&(cost, ..)| cost)
             .unwrap();
+        let printed = starts
+            .filter_map(|(cost, down, column)| {
+                let cells = self.reprint(pen, y, column, x)?;
+                Some((cost + cells.len(), down, column, true))
+            })
+            .min_by_key(|&(cost, ..)| cost);
+        let (_, down, column, reprint) = printed.filter(|p| p.0 < moved.0).unwrap_or(moved);
         o.bytes.emit(down);
         self.use_erase(o, Pen::DEFAULT);
         o.bytes
             .extend(std::iter::repeat_n(b'\n', usize::from(y - last)));
-        o.bytes.emit(moves.horizontal(column, x, width).1);
+        match self.reprint(pen, y, column, x).filter(|_| reprint) {
+            Some(cells) => o.bytes.emit(Scalars(cells)),
+            None => o.bytes.emit(moves.horizontal(column, x, width).1),
+        }
         self.addressing = Addressing::Band { reached: y + 1 };
         self.cursor = Cursor::At { x, y };
+    }
+    /// Cells `from..to` of row `y`, when printing them again with `pen`
+    /// moves the cursor across them and changes nothing: each is a known
+    /// one-byte glyph that `pen` draws as it is shown.
+    fn reprint(&self, pen: Pen, y: u16, from: u16, to: u16) -> Option<&[Glyph]> {
+        let row = usize::from(y) * self.w();
+        let cells = row + usize::from(from)..row + usize::from(to);
+        let glyphs = self.shown.glyphs.get(cells.clone())?;
+        glyphs
+            .iter()
+            .zip(&self.shown.pens[cells])
+            .all(|(&g, &p)| g.is_ascii() && pen.draws(g, p))
+            .then_some(glyphs)
     }
     /// The cursor after drawing up to column `end` of row `y`.
     #[inline(always)]
