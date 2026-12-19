@@ -31,50 +31,63 @@ impl Pass<'_> {
     /// first at `a`, when that leaves less to draw. Returns, when it shifted, the columns the shift
     /// lined up, which need no look.
     ///
-    /// An insert of `k` at the first change `a` puts the cell shown at `a`
-    /// at `a + k`, and a delete brings the cell shown at `a + k` to `a`, so
-    /// the shifts worth pricing are where those cells match: two masks of
-    /// a word each. Each is priced against drawing the row as it is, in a
-    /// race that stops every price once a cheaper one is done.
+    /// An insert of `k` at the first change `a` carries each cell shown from
+    /// `a` on `k` columns right, and a delete brings each from `a + k` to
+    /// `k` columns left, so the shifts worth pricing are where a cell
+    /// carried lands on its match: two masks of a word each. Each is priced
+    /// against drawing the row as it is, in a race that stops every price
+    /// once a cheaper one is done.
     pub(super) fn shift_row(&mut self, y: u16, a: usize, hi: usize) -> Option<Range<usize>> {
         let caps = self.term.caps;
         let (ich, dch) = (caps.has(Optimizations::ICH), caps.has(Optimizations::DCH));
         let w = self.w();
         let row = usize::from(y) * w;
         let shown = &self.term.shown;
-        // A shift moves what follows the first change: when that is a
-        // single cell before an unchanged one, which the shift would move
-        // out of place, drawing the cell is cheaper.
-        let same = |x: usize| {
-            self.next.glyphs[row + x] == shown.glyphs[row + x]
-                && self.next.pens[row + x] == shown.pens[row + x]
-        };
-        if !(ich || dch) || hi - a < 4 || same(a + 1) {
-            return None;
-        }
-        let end = last_difference(self.next, shown, row + a, row + hi) - row;
-        if end <= a + 2 || shown.glyphs[row + a].is_continuation() {
+        if !(ich || dch) || hi - a < 4 || shown.glyphs[row + a].is_continuation() {
             return None;
         }
         let (next, shown) = (
             Cells::of(self.next, row..row + w),
             Cells::of(shown, row..row + w),
         );
-        // Moving a default blank is never worth it: the shift opens them.
-        let blank = |cells: Cells, x| cells.holds(x, Glyph::SPACE.0, Pen::DEFAULT.0);
-        let reach = a + 1..(a + 1 + MAX_SHIFT).min(end);
-        // Bit `k - 1` of each: shift `k` lines up the cells at `a`.
-        let mut inserts = if ich && !blank(shown, a) {
-            next.get(reach.clone())
-                .matching(shown.glyph(a), shown.pen(a))
-        } else {
-            0
+        // A default blank lines up with every other one, so each shift is
+        // found by the first cell from `a` that is not one: the shown cell an
+        // insert carries, and the painted cell a delete must bring.
+        let anchor = |cells: Cells| {
+            let x = a + cells.get(a..hi).leading(Glyph::SPACE.0, Pen::DEFAULT.0);
+            (x + 1 < hi && !Glyph(cells.glyph(x)).is_continuation()).then_some(x)
         };
-        let mut deletes = if dch && !blank(next, a) {
-            shown.get(reach).matching(next.glyph(a), next.pen(a))
-        } else {
-            0
+        // Bit `k - 1` of each: shift `k` lands the anchor on its match.
+        let lands = |from: Cells, to: Cells, x: usize| {
+            to.get(x + 1..(x + 1 + MAX_SHIFT).min(hi))
+                .matching(from.glyph(x), from.pen(x))
         };
+        let (at_insert, at_delete) = (anchor(shown), anchor(next));
+        let mut inserts = match at_insert {
+            Some(x) if ich => lands(shown, next, x),
+            _ => 0,
+        };
+        let mut deletes = match at_delete {
+            Some(x) if dch => lands(next, shown, x),
+            _ => 0,
+        };
+        // Most changed rows end here, before any scan for their last change.
+        if inserts | deletes == 0 {
+            return None;
+        }
+        let end = last_difference(self.next, &self.term.shown, row + a, row + hi) - row;
+        if end <= a + 2 {
+            return None;
+        }
+        // Only a landing short of the last change lines anything up.
+        let short = |at: Option<usize>| {
+            at.filter(|&x| x + 1 < end).map_or(0, |x| {
+                1u64.checked_shl((end - x - 1) as u32)
+                    .map_or(u64::MAX, |bit| bit - 1)
+            })
+        };
+        inserts &= short(at_insert);
+        deletes &= short(at_delete);
         if inserts | deletes == 0 {
             return None;
         }
@@ -85,7 +98,7 @@ impl Pass<'_> {
         }
         let starts_glyph = |x: usize| x >= w || !Glyph(shown.glyph(x)).is_continuation();
         // A shift saves at most what it lines up, and one cell never pays
-        // for the sequence: the cells after the first must line up too.
+        // for the sequence: the cell after the anchor must line up too.
         // Content that lines up later is another shift's.
         let aligned = |from: Cells, x: usize, to: Cells, y: usize| {
             x < w && y < w && from.holds(x, to.glyph(y), to.pen(y))
@@ -94,21 +107,22 @@ impl Pass<'_> {
         let mut found = 0;
         while found < MAX_CANDIDATES && (inserts | deletes) != 0 {
             let bit = (inserts | deletes).trailing_zeros();
-            let k = bit as isize + 1;
+            let k = bit as usize + 1;
             // A shift must not split a wide glyph at either edge.
-            let k1 = k as usize + 1;
-            if inserts >> bit & 1 == 1
-                && starts_glyph(w - k as usize)
-                && aligned(next, a + k1, shown, a + 1)
+            if let Some(x) = at_insert
+                && inserts >> bit & 1 == 1
+                && starts_glyph(w - k)
+                && aligned(next, x + k + 1, shown, x + 1)
             {
-                (shifts[found], found) = (k, found + 1);
+                (shifts[found], found) = (k as isize, found + 1);
             }
-            if found < MAX_CANDIDATES
+            if let Some(x) = at_delete
+                && found < MAX_CANDIDATES
                 && deletes >> bit & 1 == 1
-                && starts_glyph(a + k as usize)
-                && aligned(next, a + 1, shown, a + k1)
+                && starts_glyph(a + k)
+                && aligned(next, x + 1, shown, x + k + 1)
             {
-                (shifts[found], found) = (-k, found + 1);
+                (shifts[found], found) = (-(k as isize), found + 1);
             }
             inserts &= !(1 << bit);
             deletes &= !(1 << bit);

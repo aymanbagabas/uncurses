@@ -1693,6 +1693,41 @@ fn typing_into_a_line_shifts_the_rest() {
     h.assert_shown("deleted");
 }
 
+/// A shift is found from the first cell that is not a blank, and past a
+/// cell that matches by chance.
+#[test]
+fn shifts_are_found_past_blanks_and_chance_matches() {
+    for (before, after, expected) in [
+        // The first changed cell is a blank in the frame each shift reads.
+        (
+            "ab cdefghijklmnop",
+            "abX cdefghijklmnop",
+            &b"\x1b[3G\x1b[@X"[..],
+        ),
+        ("abX cdefghijklmnop", "ab cdefghijklmnop ", b"\x1b[3G\x1b[P"),
+        // "word" takes "lowered_" before it; its "o" matches one by chance.
+        (
+            "  *counts.entry(word).or_insert(0) += 1;",
+            "  *counts.entry(lowered_word).or_insert(0) += 1;",
+            b"\x1b[24D\x1b[8@lowered_",
+        ),
+    ] {
+        let mut h = Harness::new(80, 2);
+        h.canvas.put_str(0, 0, before, Pen::DEFAULT);
+        h.render();
+        h.canvas.fill(0, 0, 80, Glyph::SPACE, Pen::DEFAULT);
+        h.canvas.put_str(0, 0, after, Pen::DEFAULT);
+        let bytes = h.render().to_vec();
+        assert_eq!(
+            bytes,
+            expected,
+            "{after:?}: {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        h.assert_shown(after);
+    }
+}
+
 /// A run of one glyph is written once and repeated, short of the last
 /// column, where one terminal would wrap at once.
 #[test]
