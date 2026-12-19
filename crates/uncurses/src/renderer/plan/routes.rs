@@ -138,6 +138,11 @@ impl Batch {
         self.runs.last().map(|r| r.stroke.pen)
     }
 
+    /// Where the last stroke leaves the cursor, column and row.
+    pub fn last_exit(&self) -> Option<(u16, u16)> {
+        self.runs.last().map(|r| (r.stroke.end, r.stroke.y))
+    }
+
     #[inline]
     pub fn push(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>, stroke: Stroke) {
         let row = usize::from(stroke.y) * term.w();

@@ -1297,6 +1297,14 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
     assert_eq!(h.render(), b"\rhello\x1b[K");
     h.assert_shown("tail");
+    // A blank unchanged where the tail starts goes with the rest, erased
+    // from where the run leaves the cursor rather than stepped past.
+    h.canvas.put_str(0, 0, "abcdefgh ijk", Pen::DEFAULT);
+    h.render();
+    h.canvas.clear();
+    h.canvas.put_str(0, 0, "ABCDEFGH", Pen::DEFAULT);
+    assert_eq!(h.render(), b"\rABCDEFGH\x1b[K");
+    h.assert_shown("tail from the cursor");
 }
 
 /// Changed blanks inside a row are erased when that beats printing them,
