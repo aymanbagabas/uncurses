@@ -86,6 +86,7 @@ struct Options {
     sync: bool,
     external_sync: bool,
     scroll: bool,
+    reset: bool,
     cursor_visible: bool,
 }
 
@@ -158,6 +159,7 @@ impl Renderer {
                 sync: false,
                 external_sync: false,
                 scroll: true,
+                reset: false,
                 cursor_visible: false,
             },
             resting: None,
@@ -203,6 +205,14 @@ impl Renderer {
         }
         if let Some(pos) = resting {
             self.rest_at(&canvas.atlas, out, pos.x, pos.y, Approach::Retrace);
+        }
+        if self.options.reset && out.len() != body {
+            let mut o = Out {
+                bytes: out,
+                pens: &canvas.atlas.pens,
+                clusters: &canvas.atlas.clusters,
+            };
+            self.term.set_pen(&mut o, Pen::DEFAULT);
         }
         if frame.close(out, body, resized) {
             self.last = Some(canvas.size());
@@ -554,6 +564,12 @@ impl Renderer {
     /// which is visible otherwise.
     pub fn set_scroll_optimize(&mut self, enabled: bool) {
         self.options.scroll = enabled;
+    }
+
+    /// Return the terminal to the default pen after each frame that wrote
+    /// something.
+    pub fn set_reset_style(&mut self, enabled: bool) {
+        self.options.reset = enabled;
     }
 
     /// Note whether the terminal cursor is visible. A visible cursor is
