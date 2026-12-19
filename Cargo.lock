@@ -1969,6 +1969,7 @@ version = "0.0.13"
 dependencies = [
  "ratatui",
  "uncurses",
+ "vt100",
 ]
 
 [[package]]
