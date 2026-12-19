@@ -119,12 +119,27 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> SurfaceMut for Canvas<
         if cell.is_continuation() || !self.contains(pos) {
             return;
         }
-        // A cell with no text still claims its columns.
-        let Some(glyph) = (match cell.content() {
-            "" => self.atlas.blank_of_width(cell.width()),
-            text => self.atlas.glyph_of_width(text, cell.width()),
-        }) else {
-            return;
+        let text = cell.content();
+        let held =
+            self.planes.glyphs[usize::from(pos.y) * usize::from(self.width) + usize::from(pos.x)];
+        // A cell takes the cluster it holds when a frame is drawn again:
+        // comparing the text finds it without a lookup.
+        let glyph = if held.cluster_index().is_some()
+            && held != Glyph::UNKNOWN
+            && held.width() == cell.width()
+            && !text.is_empty()
+            && *self.atlas.text(held) == *text
+        {
+            held
+        } else {
+            // A cell with no text still claims its columns.
+            let Some(glyph) = (match text {
+                "" => self.atlas.blank_of_width(cell.width()),
+                text => self.atlas.glyph_of_width(text, cell.width()),
+            }) else {
+                return;
+            };
+            glyph
         };
         let pen = self.cell_pen(cell);
         self.put(pos.x, pos.y, glyph, pen);
