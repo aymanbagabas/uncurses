@@ -43,8 +43,8 @@
 //! ## Typed sequences
 //!
 //! Sequences the renderer and backends emit often are values that implement
-//! [`emit::Emit`]: [`cursor::Cup`] and [`screen::El`] among them. A
-//! [`emit::Sink`] takes
+//! [`emit::Emit`]: [`cursor::Cup`], [`screen::El`], [`mode::SetMode`], and
+//! [`hyperlink::Hyperlink`] among them. A [`emit::Sink`] takes
 //! one value or a tuple of them and writes the bytes with one capacity check:
 //!
 //! ```rust
