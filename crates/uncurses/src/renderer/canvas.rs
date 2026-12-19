@@ -578,6 +578,25 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
         if y >= self.height || x >= self.width {
             return x;
         }
+        // A style boundary often leaves a run of one cell. Route a
+        // single scalar through the glyph painter, including its clipping
+        // and overwrite rules, without setting up either text scan.
+        let bytes = text.as_bytes();
+        if bytes.len() <= 4
+            && let Some(c) = text.chars().next()
+            && c.len_utf8() == bytes.len()
+        {
+            let glyph = if c.is_ascii() {
+                Glyph::ascii(c as u8)
+            } else {
+                self.atlas.scalar(c)
+            };
+            let Some(glyph) = glyph else {
+                return x;
+            };
+            self.put(x, y, glyph, pen);
+            return x.saturating_add(u16::from(glyph.width())).min(self.width);
+        }
         self.put_clusters(x, y, text, pen)
     }
 
@@ -613,9 +632,17 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
                 continue;
             }
             let rest = &text[i..];
-            let cluster = crate::unicode::graphemes(rest).next().unwrap_or(rest);
-            i += cluster.len();
-            let glyph = self.atlas.glyph(cluster);
+            let glyph = match single_scalar(rest) {
+                Some(c) => {
+                    i += c.len_utf8();
+                    self.atlas.scalar(c)
+                }
+                None => {
+                    let cluster = crate::unicode::graphemes(rest).next().unwrap_or(rest);
+                    i += cluster.len();
+                    self.atlas.glyph(cluster)
+                }
+            };
             let Some(glyph) = glyph else {
                 continue;
             };
@@ -751,6 +778,42 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
             self.touch(y, from - row, to - row);
         }
     }
+}
+
+/// The first scalar of `text` when it is a cluster on its
+/// own, which skips grapheme segmentation for most text.
+///
+/// A scalar stands alone when neither it nor the next one can join a
+/// cluster: both lie in blocks whose every character breaks clusters on
+/// both sides (Latin, Greek, Cyrillic, punctuation, symbols, box drawing,
+/// braille, kana, CJK, and Hangul syllables), or the next one is ASCII,
+/// which never extends what precedes it. Anything else is segmented.
+#[inline]
+fn single_scalar(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    let alone = breaks_both_sides(first)
+        && chars
+            .next()
+            .is_none_or(|c| c.is_ascii() || breaks_both_sides(c));
+    alone.then_some(first)
+}
+
+/// Whether `c` is in a block where every character has the grapheme
+/// cluster break property Other, so no rule joins it to a neighbor except
+/// through a following extender, joiner, or selector.
+#[inline]
+fn breaks_both_sides(c: char) -> bool {
+    matches!(c as u32,
+        0x00A0..=0x00AC | 0x00AE..=0x02FF // Latin-1 (less the soft hyphen) to spacing modifiers
+        | 0x0370..=0x0482 | 0x048A..=0x052F // Greek and Cyrillic, less combining marks
+        | 0x2010..=0x2027 | 0x2030..=0x205E | 0x2070..=0x20CF // punctuation, super- and subscripts, currency
+        | 0x2100..=0x2BFF // letterlike to miscellaneous symbols, with box drawing and braille
+        | 0x3000..=0x3029 | 0x3030..=0x3098 | 0x309B..=0x31FF // CJK punctuation, kana, bopomofo
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF // CJK ideographs
+        | 0xAC00..=0xD7A3 // Hangul syllables
+        | 0xFF01..=0xFF9D // fullwidth and halfwidth forms, less the sound marks
+    )
 }
 
 /// How many bytes from the start are printable ASCII.

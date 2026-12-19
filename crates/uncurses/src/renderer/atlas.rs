@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::clusters::Clusters;
+use super::glyph::ScalarMemo;
 use super::pen::PenTable;
 use super::{Glyph, GlyphText, Pen};
 use crate::style::{Link, Style};
@@ -35,6 +36,7 @@ pub(crate) struct Atlas {
     policy: WidthPolicy,
     pub(crate) pens: PenTable,
     pub(crate) clusters: Clusters,
+    scalars: ScalarMemo,
 }
 
 impl Default for Atlas {
@@ -45,6 +47,7 @@ impl Default for Atlas {
             policy: WidthPolicy::default(),
             pens: PenTable::named(id.0),
             clusters: Clusters::default(),
+            scalars: ScalarMemo::default(),
         }
     }
 }
@@ -59,7 +62,10 @@ impl Atlas {
     }
 
     pub fn set_policy(&mut self, policy: WidthPolicy) {
-        self.policy = policy;
+        if policy != self.policy {
+            self.policy = policy;
+            self.scalars.clear();
+        }
     }
 
     /// How many styled pens and clusters are interned.
@@ -87,11 +93,32 @@ impl Atlas {
 
     /// The glyph for one grapheme cluster, measured with the policy.
     pub fn glyph(&mut self, cluster: &str) -> Option<Glyph> {
+        let mut chars = cluster.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && !c.is_ascii()
+        {
+            return self.scalar(c);
+        }
         let width = self
             .policy
             .mode
             .grapheme_width(cluster, self.policy.eaw_wide);
         self.glyph_of_width(cluster, width)
+    }
+
+    /// The glyph for a scalar beyond ASCII that is a cluster of its own,
+    /// from the memo when it is there.
+    #[inline]
+    pub fn scalar(&mut self, c: char) -> Option<Glyph> {
+        if let Some(glyph) = self.scalars.get(c) {
+            return Some(glyph);
+        }
+        let mut utf8 = [0; 4];
+        let text = c.encode_utf8(&mut utf8);
+        let width = self.policy.mode.grapheme_width(text, self.policy.eaw_wide);
+        let glyph = self.glyph_of_width(text, width)?;
+        self.scalars.put(c, glyph);
+        Some(glyph)
     }
 
     /// The glyph for one grapheme cluster that takes `width` columns, or
