@@ -88,12 +88,8 @@ See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}})
 
 ## Screen
 
-The pure cell-diff renderer. `Screen<W>` owns a desired cell grid, a diff
-renderer, and a writer. It does not read input, enter raw mode, query
-capabilities, or emit terminal modes. It only draws frames. Render properties
-such as fullscreen, cursor visibility, grapheme clusters, synchronized output,
-color profile, and optimizations are plain setters that cannot fail and write
-nothing.
+`Screen<W>` puts a canvas on a writer: drawing changes the canvas in
+memory, and rendering appends the changes to a queue and flushes them. `Program` handles input and the terminal session.
 
 ```rust
 use uncurses::screen::Screen;
@@ -158,8 +154,8 @@ append-style printing, anywhere a live, diffed session would get in the way.
 
 ## Canvas and renderer
 
-Below the screen, a [canvas and a renderer]({{< relref "../concepts/canvas.md" >}})
-draw without a writer. The canvas can paint into arrays you own, and the
+A screen's [canvas and renderer]({{< relref "../concepts/canvas.md" >}})
+also work on their own. The canvas can paint into arrays you own, and the
 renderer can append to a queue you own.
 
 ```rust

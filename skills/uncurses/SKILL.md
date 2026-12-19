@@ -24,8 +24,8 @@ An installed copy of this skill can be separate from the uncurses checkout.
 
 - `Program` owns the terminal session, input source, mode state, and a
   `Screen`. Use `Program::stdio()` for a session over standard input and output.
-- `Screen<W>` owns a cell grid, renderer, and writer. Draw through
-  `program.screen_mut()`, then call `render()` to diff and flush the frame.
+- `Screen<W>` joins a canvas and a renderer to a queue and a writer. Draw
+  through `program.screen_mut()`, then call `render()` to write what changed.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `uncurses::renderer::Canvas` holds `Glyph` and `Pen` arrays the
   application may own (`Canvas::try_from_storage`); split `rows_mut()` to
