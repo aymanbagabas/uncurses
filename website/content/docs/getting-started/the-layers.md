@@ -156,6 +156,30 @@ for logs, diffs, and snapshot tests.
 Composing frames this way fits one-shot output, transcripts, golden tests, and
 append-style printing, anywhere a live, diffed session would get in the way.
 
+## Canvas and renderer
+
+Below the screen, a [canvas and a renderer]({{< relref "../concepts/canvas.md" >}})
+draw without a writer. The canvas can paint into arrays you own, and the
+renderer can append to a queue you own.
+
+```rust
+use uncurses::renderer::{Canvas, Glyph, Pen, Renderer};
+
+fn main() {
+    let mut glyphs = [Glyph::SPACE; 20];
+    let mut pens = [Pen::DEFAULT; 20];
+    let mut canvas = Canvas::from_planes(20, 1, &mut glyphs[..], &mut pens[..]).unwrap();
+    let mut renderer = Renderer::new();
+    let mut queue = Vec::new();
+    canvas.put_str(0, 0, "ready", Pen::DEFAULT);
+    renderer.render(&mut canvas, &mut queue);
+    assert!(queue.ends_with(b"ready"));
+}
+```
+
+The [raw output guide]({{< relref "../guides/raw-output.md" >}}) shows how
+to append changes to a byte queue and hand the terminal back.
+
 ## EventSource
 
 The input decoder. An `EventSource` reads raw bytes from an input handle and
