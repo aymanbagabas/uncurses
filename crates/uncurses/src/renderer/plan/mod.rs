@@ -21,7 +21,7 @@ use super::{Glyph, Pen};
 use crate::ansi::screen::{Ech, Rep};
 use crate::renderer::Optimizations;
 use crate::renderer::{Plane, RowDamage};
-use diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
+use diff::{Cells, MOVE, change_cost, first_difference, first_settled};
 
 /// The fewest blanks a run stops for, to weigh erasing them: `EL` takes
 /// three bytes, so fewer never pay.
@@ -341,10 +341,7 @@ impl Pass<'_> {
                     return;
                 }
             }
-            let mut end = first_unchanged(self.next, &self.term.shown, row + x, row + hi) - row;
-            while end < hi && self.next.glyphs[row + end].is_continuation() {
-                end = first_unchanged(self.next, &self.term.shown, row + end + 1, row + hi) - row;
-            }
+            let end = first_settled(self.next, &self.term.shown, row + x, row + hi) - row;
             x = self.draw_changed(row, x, end, hi, y, tail);
             if x >= hi {
                 return;
