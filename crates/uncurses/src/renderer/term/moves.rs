@@ -10,6 +10,9 @@ use crate::renderer::Optimizations;
 /// The longest run of control bytes a move writes in one store.
 const MAX_CONTROLS: u16 = 7;
 
+/// The columns between default tab stops.
+pub(crate) const TAB_STOP: u16 = 8;
+
 /// The moves a terminal and its line discipline allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moves {

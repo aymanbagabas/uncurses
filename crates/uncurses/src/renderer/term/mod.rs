@@ -249,4 +249,28 @@ impl Term {
         self.shown.glyphs[from..to].fill(Glyph::SPACE);
         self.shown.pens[from..to].fill(blank);
     }
+
+    /// Hand the band's top `count` rows to the scrollback, so the band
+    /// starts below them, as it was.
+    pub fn release_rows(&mut self, count: u16) {
+        let Addressing::Band { reached } = self.addressing else {
+            return;
+        };
+        let count = count.min(self.height);
+        self.addressing = Addressing::Band {
+            reached: reached.saturating_sub(count).max(1),
+        };
+        self.height -= count;
+        let cells = usize::from(count) * self.w();
+        if !self.shown.glyphs.is_empty() {
+            self.shown.glyphs.drain(..cells);
+            self.shown.pens.drain(..cells);
+        }
+        self.cursor = match self.cursor {
+            Cursor::At { x, y } if y >= count => Cursor::At { x, y: y - count },
+            Cursor::PendingWrap { y } if y >= count => Cursor::PendingWrap { y: y - count },
+            Cursor::Adrift { y } if y >= count => Cursor::Adrift { y: y - count },
+            _ => Cursor::Unknown,
+        };
+    }
 }

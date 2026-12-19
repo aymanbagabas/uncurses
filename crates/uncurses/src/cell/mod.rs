@@ -494,16 +494,6 @@ impl Cell {
             && self.underline == other.underline
             && self.link == other.link
     }
-
-    #[inline]
-    pub(crate) fn matches_style(&self, style: &Style, link: Option<&Arc<Link>>) -> bool {
-        self.fg == style.fg
-            && self.bg == style.bg
-            && self.underline_color == style.underline_color
-            && self.attrs == style.attrs
-            && self.underline == style.underline
-            && self.link.as_ref() == link
-    }
 }
 
 #[cfg(test)]
@@ -811,7 +801,6 @@ mod tests {
         ));
         assert_eq!(a.style(), b.style());
         assert!(a.same_style(&b));
-        assert!(a.matches_style(&b.style(), b.link()));
         let mut same = b.clone();
         same.content.clone_from(&a.content);
         same.width = a.width;
@@ -828,7 +817,6 @@ mod tests {
         assert_eq!(cell, builder_cleared);
         assert!(cell.link().is_none());
         assert!(cell.same_style(&Cell::BLANK));
-        assert!(cell.matches_style(&Style::EMPTY, None));
         assert_ne!(a, cell);
 
         for style in [
@@ -841,7 +829,6 @@ mod tests {
         ] {
             let changed = Cell::new(" ", 1).with_style(style);
             assert!(!Cell::BLANK.same_style(&changed), "{style:?}");
-            assert!(!Cell::BLANK.matches_style(&style, None), "{style:?}");
         }
     }
 }

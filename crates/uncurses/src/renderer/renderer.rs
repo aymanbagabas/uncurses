@@ -318,6 +318,28 @@ impl Renderer {
         }
     }
 
+    /// Move the cursor between frames to `target` on a canvas of `size`: a
+    /// column past the edge wraps to the rows below, and the row is clamped
+    /// to the last. The application may have written to the terminal since
+    /// the last frame, so no cell is written again unless a cluster the
+    /// terminal may draw at another width stands in the way.
+    pub(crate) fn move_cursor<G, P, D>(
+        &mut self,
+        canvas: &Canvas<G, P, D>,
+        out: &mut Vec<u8>,
+        size: Size,
+        target: Position,
+    ) {
+        if size.width > 0 && size.height > 0 {
+            let y = target
+                .y
+                .saturating_add(target.x / size.width)
+                .min(size.height - 1);
+            let approach = self.approach(canvas, Approach::Walk);
+            self.rest_at(&canvas.atlas, out, target.x % size.width, y, approach);
+        }
+    }
+
     /// How far a cursor move may lean on the image of what the terminal
     /// shows: no further than `wanted`, and not at all unless the image is
     /// of `canvas` as it is and nothing since has cast doubt on it.
@@ -337,7 +359,7 @@ impl Renderer {
         self.walked = None;
         let walk = match approach {
             Approach::Move => None,
-            Approach::Retrace => self.term.uncertain_before(&atlas.clusters, x, y),
+            Approach::Walk | Approach::Retrace => self.term.uncertain_before(&atlas.clusters, x, y),
         };
         if let Some(from) = walk {
             self.term.walk(&mut o, from, x, y);
@@ -658,6 +680,22 @@ impl Renderer {
         self.last
     }
 
+    /// A band's rows from the top that the terminal holds, past which a
+    /// line feed scrolls.
+    pub(crate) fn release_rows(&mut self, count: u16) {
+        self.term.release_rows(count);
+        if let Some(drawn) = &mut self.drawn {
+            drawn.size.height = drawn.size.height.saturating_sub(count);
+        }
+        if let Some(last) = &mut self.last {
+            last.height = last.height.saturating_sub(count);
+        }
+        if let Some(pos) = &mut self.resting {
+            pos.y = pos.y.saturating_sub(count);
+        }
+        self.walked = None;
+    }
+
     pub(crate) fn scroll_allowed(&self) -> bool {
         self.options.scroll
             && (self.options.sync || self.options.external_sync)
@@ -674,6 +712,9 @@ impl Renderer {
 enum Approach {
     /// Control sequences only.
     Move,
+    /// Write a cluster the terminal may draw at another width again, to get
+    /// past it; otherwise control sequences.
+    Walk,
     /// Also finish a move by writing shown cells again where that is
     /// cheaper, which only a frame just drawn can be sure of.
     Retrace,

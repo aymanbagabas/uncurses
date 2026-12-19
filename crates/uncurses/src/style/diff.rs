@@ -16,24 +16,6 @@ use super::{AttrFlags, Style, UnderlineStyle};
 use crate::ansi::emit::{self, Emit, SLACK, Sink, Writer};
 use crate::ansi::seq::SmallSeq;
 
-/// Append an OSC 8 transition from borrowed hyperlink values.
-///
-/// Returns `true` if the links differ and bytes were appended.
-pub(crate) fn push_link_diff(
-    buf: &mut Vec<u8>,
-    from: Option<&Arc<super::Link>>,
-    to: Option<&Arc<super::Link>>,
-) -> bool {
-    let changed = from != to;
-    if changed {
-        match to {
-            Some(link) => crate::ansi::hyperlink::push_hyperlink(buf, &link.url, &link.params),
-            None => buf.extend_from_slice(crate::ansi::hyperlink::HYPERLINK_RESET),
-        }
-    }
-    changed
-}
-
 /// Write an OSC 8 state after the caller detects a link change.
 pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -> io::Result<()> {
     match link {
@@ -180,20 +162,6 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
     Ok(true)
 }
 
-/// Append the compact SGR sequence that transitions from `from` to `to`.
-///
-/// Appends the same bytes as [`write_style_diff`] and returns `true` if any
-/// bytes were appended.
-#[inline]
-pub(crate) fn push_style_diff(buf: &mut Vec<u8>, from: &Style, to: &Style) -> bool {
-    let start = buf.len();
-    buf.emit(StyleDiff {
-        from: *from,
-        to: *to,
-    });
-    buf.len() > start
-}
-
 /// Convert a style to fit a color capability profile.
 ///
 /// [`Profile::Disabled`](crate::color::Profile::Disabled) returns a fully
@@ -277,25 +245,6 @@ mod tests {
         assert!(wrote);
         // SGR 22 turns off bold; italic is preserved (no diff needed for it).
         assert_eq!(buf, b"\x1b[22m");
-    }
-
-    #[test]
-    fn push_style_diff_appends_written_bytes() {
-        let plain = Style::default();
-        let bold_red = Style::default().bold().fg(Color::Red);
-        let faint_rgb = Style::default().faint().bg(Color::Rgb(1, 2, 3));
-        for (from, to) in [
-            (bold_red, bold_red),
-            (bold_red, plain),
-            (plain, bold_red),
-            (bold_red, faint_rgb),
-        ] {
-            let mut written = Vec::new();
-            let wrote = write_style_diff(&mut written, &from, &to).unwrap();
-            let mut pushed = b"x".to_vec();
-            assert_eq!(push_style_diff(&mut pushed, &from, &to), wrote);
-            assert_eq!(pushed[1..], written[..]);
-        }
     }
 
     #[test]
@@ -401,41 +350,10 @@ mod tests {
         let to = Style::default().bold();
         let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
         let link = super::super::test_link("https://example.com", "");
-        assert!(push_link_diff(&mut buf, None, Some(&link)));
+        write_link(&mut buf, Some(&link)).unwrap();
         assert!(wrote);
         // SGR opener first, then OSC 8 hyperlink start.
         assert_eq!(buf, b"\x1b[1m\x1b]8;;https://example.com\x1b\\");
-    }
-
-    #[test]
-    fn test_diff_link_change_without_sgr_change() {
-        // Same SGR state, only the link differs: the old SGR-only diff would
-        // have emitted nothing. The combined diff must still toggle OSC 8.
-        let mut buf = Vec::new();
-        let link = super::super::test_link("https://example.com", "");
-        let wrote = push_link_diff(&mut buf, None, Some(&link));
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b]8;;https://example.com\x1b\\");
-    }
-
-    #[test]
-    fn test_diff_removes_hyperlink() {
-        let mut buf = Vec::new();
-        let link = super::super::test_link("https://example.com", "");
-        let wrote = push_link_diff(&mut buf, Some(&link), None);
-        assert!(wrote);
-        // No SGR change, only the OSC 8 terminator.
-        assert_eq!(buf, b"\x1b]8;;\x1b\\");
-    }
-
-    #[test]
-    fn test_diff_identical_link_writes_nothing() {
-        let mut buf = Vec::new();
-        let a = super::super::test_link("https://example.com", "");
-        let b = Arc::new((*a).clone());
-        let wrote = push_link_diff(&mut buf, Some(&a), Some(&b));
-        assert!(!wrote);
-        assert!(buf.is_empty());
     }
 
     #[test]

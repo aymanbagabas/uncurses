@@ -199,6 +199,16 @@ impl Canvas {
         self.damage = vec![RowDamage::whole(width); usize::from(height)];
         (self.width, self.height) = (width, height);
     }
+
+    /// Drop the top `count` rows, moving the rest up.
+    pub(crate) fn drop_rows(&mut self, count: u16) {
+        let count = count.min(self.height);
+        let cells = usize::from(count) * usize::from(self.width);
+        self.planes.glyphs.drain(..cells);
+        self.planes.pens.drain(..cells);
+        self.damage.drain(..usize::from(count));
+        self.height -= count;
+    }
 }
 
 impl<G: Plane<Glyph>, P: Plane<Pen>> Canvas<G, P> {

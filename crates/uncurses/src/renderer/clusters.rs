@@ -152,8 +152,11 @@ impl Clusters {
 fn width_is_uncertain(cluster: &str, width: u8, eaw_wide: bool) -> bool {
     let mut chars = cluster.chars();
     chars.next();
+    // A spacing mark adds no column to the sum, but a cluster-aware
+    // terminal widens its base to two.
     chars.any(|c| {
         matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{1F1E6}'..='\u{1F1FF}')
+            || crate::text::is_spacing_mark(c)
     }) || crate::text::WidthMode::Wc.grapheme_width(cluster, eaw_wide) != width
 }
 
@@ -176,6 +179,7 @@ mod tests {
             ("\u{1f44b}\u{1f3fd}", 2, true),
             ("\u{1f1fa}\u{1f1f8}", 2, true),
             ("\u{1F468}\u{200D}\u{1F469}", 4, true),
+            ("\u{915}\u{93e}", 1, true),
         ] {
             assert_eq!(
                 width_is_uncertain(cluster, width, false),

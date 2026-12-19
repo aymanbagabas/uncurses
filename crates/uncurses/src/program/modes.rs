@@ -508,10 +508,6 @@ impl<I: Input, O: Write> Program<I, O> {
     /// only on an actual transition.
     pub(super) fn set_alt_screen(&mut self, enter: bool) -> io::Result<()> {
         let changed = self.state.alt_screen != enter;
-        if changed && enter {
-            // Capture the inline anchor before the buffer switch hides it.
-            self.screen.save_cursor();
-        }
         if enter {
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.set(&mut self.screen)?;
         } else {
@@ -904,7 +900,6 @@ impl<I: Input, O: Write> Program<I, O> {
         }
         if fullscreen {
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.reset(&mut self.screen)?;
-            self.screen.restore_cursor();
         }
         // Now on the main screen — clear its frame too.
         if self.state.kitty_keyboard_chosen {
@@ -948,7 +943,6 @@ impl<I: Input, O: Write> Program<I, O> {
             )?;
         }
         if fullscreen {
-            self.screen.save_cursor();
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.set(&mut self.screen)?;
         }
         // Now on the alt screen (if alt was active) — re-apply on the alt

@@ -523,13 +523,14 @@ where
     /// - A Backarrow mode report sets how the decoder reads Backspace, until
     ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
     /// - A measured East Asian Ambiguous width updates
-    ///   [`Screen::set_ambiguous_wide`]. Rewrite existing text after a change.
+    ///   [`Screen::set_ambiguous_wide`](crate::renderer::Canvas::set_ambiguous_wide).
+    ///   Rewrite existing text after a change.
     /// - An `RGB` or `Tc` reply can upgrade detected ANSI colors to truecolor.
     ///   Explicit program options and color-disabled profiles are preserved.
     ///
     /// Each call applies the available measurements. Call
-    /// [`Screen::set_ambiguous_wide`] or [`Screen::set_color_profile`] after
-    /// it to choose your own values.
+    /// [`Screen::set_ambiguous_wide`](crate::renderer::Canvas::set_ambiguous_wide)
+    /// or [`Screen::set_color_profile`] after it to choose your own values.
     ///
     /// Adoption happens only while the application has taken no position of
     /// its own. Calling a mode's `enable_*` or `disable_*` method, in either
@@ -557,7 +558,7 @@ where
                 // 2026 markers per frame, so knowing the terminal understands
                 // them is all it takes. Turn it off for the session with
                 // `prefer_synchronized_output`, or per frame with
-                // [`Screen::set_synchronized_output`].
+                // [`Screen::set_synchronized_output`](crate::screen::Screen::set_synchronized_output).
                 Mode::SYNCHRONIZED_OUTPUT => {
                     if self.options.prefer_synchronized_output {
                         self.screen.set_synchronized_output(true);
@@ -701,11 +702,8 @@ where
         let env = terminal.env();
         // Provisional profile; init reapplies it with the real
         // output-is-tty signal via apply_color_profile.
-        let color_profile = Profile::detect_from(env, true);
-        let optimizations = Optimizations::from_env(env);
         let mut screen = Screen::new(terminal.output(), size);
-        screen.set_color_profile(color_profile);
-        screen.set_optimizations(optimizations);
+        screen.configure_terminal(env, true);
         let source_waker = source.lock().unwrap().waker();
         Self {
             terminal,

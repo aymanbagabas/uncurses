@@ -387,7 +387,7 @@ impl Capabilities {
     /// [`Probe::query_capabilities`](Probe::query_capabilities)
     /// measures U+2026 (HORIZONTAL ELLIPSIS) when selected.
     /// [`Program::apply_defaults`](crate::program::Program::apply_defaults)
-    /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
+    /// applies the result to [`Screen::set_ambiguous_wide`](crate::renderer::Canvas::set_ambiguous_wide).
     pub fn eaw_width(&self) -> Option<u8> {
         self.eaw_width
     }
