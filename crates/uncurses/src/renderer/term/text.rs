@@ -32,6 +32,62 @@ pub(in crate::renderer) struct Approach {
     pub split: u16,
 }
 
+/// The shortest run of one repeated byte worth a `REP`: the byte and
+/// `CSI 5 b` take five bytes, so six copies are the first saving.
+pub(in crate::renderer) const MIN_REPEAT: usize = 6;
+
+/// Choose REP inside a homogeneous write, independent of its position
+/// in the route. ASCII and UTF-8 share the same scan and keep their own
+/// bulk encoders. REP must immediately follow the scalar it repeats.
+#[inline]
+fn write_text<'a, E: Emit>(
+    bytes: &mut Vec<u8>,
+    prefix: impl Emit,
+    glyphs: &'a [Glyph],
+    repeatable: usize,
+    literal: impl Fn(&'a [Glyph]) -> E,
+    minimum: usize,
+) {
+    if repeatable < minimum {
+        bytes.emit((prefix, literal(glyphs)));
+        return;
+    }
+    let mut head = Some(prefix);
+    let mut start = 0;
+    let mut i = 0;
+    while i + minimum <= repeatable {
+        // Every candidate starting before the last cell of the
+        // window includes its final pair. A mismatch skips all of them.
+        let last = i + minimum - 1;
+        if glyphs[last] != glyphs[last - 1] {
+            i = last;
+            continue;
+        }
+        let g = glyphs[i];
+        if glyphs[i + 1] != g {
+            i += 1;
+            continue;
+        }
+        let n = 2 + glyphs[i + 2..repeatable]
+            .iter()
+            .take_while(|&&h| h == g)
+            .count();
+        let size = g.utf8().1;
+        // A terminal that remembers one UTF-16 unit can only repeat BMP
+        // scalars. A wide scalar is followed by a continuation.
+        if g.width() == 1
+            && size <= 3
+            && let Some(rep) = Rep::new(n as u16 - 1)
+            && rep.encoded_len() < (n - 1) * size
+        {
+            bytes.emit((head.take(), literal(&glyphs[start..=i]), rep));
+            start = i + n;
+        }
+        i += n;
+    }
+    bytes.emit((head, literal(&glyphs[start..])));
+}
+
 /// Single-byte glyphs, written as their low bytes.
 pub(crate) struct Ascii<'a>(pub &'a [Glyph]);
 
@@ -158,9 +214,15 @@ impl Term {
             self.copy_shown(usize::from(x), y, glyphs, pens);
         }
         self.advance(usize::from(end), y);
+        // Several terminals wrap immediately on REP at the right margin.
+        let repeatable = if self.caps.has(Optimizations::REP) {
+            glyphs.len() - usize::from(end == self.width)
+        } else {
+            0
+        };
         match text {
-            Text::Ascii => o.bytes.emit((prefix, Ascii(glyphs))),
-            Text::Scalars => o.bytes.emit((prefix, Scalars(glyphs))),
+            Text::Ascii => write_text(o.bytes, prefix, glyphs, repeatable, Ascii, MIN_REPEAT),
+            Text::Scalars => write_text(o.bytes, prefix, glyphs, repeatable, Scalars, 3),
             Text::Clipped => {
                 o.bytes.emit(prefix);
                 o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));

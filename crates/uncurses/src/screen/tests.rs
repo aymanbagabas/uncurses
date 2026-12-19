@@ -1998,6 +1998,22 @@ fn onlcr_off_emits_crlf_between_rows() {
 }
 
 #[test]
+fn rep_on_collapses_run_to_rep_sequence() {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let opts = Optimizations::default().union(Optimizations::REP);
+        let mut screen = Screen::for_test(&mut buf, (20, 1)).with_optimizations(opts);
+        for x in 0..15u16 {
+            fill(&mut screen, x, 0, "A");
+        }
+        screen.render().unwrap();
+        screen.flush().unwrap();
+    }
+    let out = s(&buf);
+    assert!(out.contains("A\x1b[14b"), "expected REP 14: {out:?}");
+}
+
+#[test]
 fn rep_off_repeats_glyph_literally() {
     let mut buf: Vec<u8> = Vec::new();
     {

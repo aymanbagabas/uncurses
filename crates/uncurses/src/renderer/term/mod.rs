@@ -18,7 +18,7 @@ use super::{Glyph, Pen};
 use crate::ansi::cursor::Cup;
 use crate::ansi::emit::{Emit, Sink, Writer};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::{Dl, Ech, Ed, El, Il, ScrollRegion, Sd, Su};
+use crate::ansi::screen::{Dl, Ech, Ed, El, Il, Rep, ScrollRegion, Sd, Su};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
@@ -31,7 +31,7 @@ pub(crate) mod moves;
 mod text;
 mod wire;
 
-pub(in crate::renderer) use text::{Approach, Stroke, Text};
+pub(in crate::renderer) use text::{Approach, MIN_REPEAT, Stroke, Text};
 pub(in crate::renderer) use text::{ClusterText, Scalars};
 
 /// Where the terminal's cursor is, as far as the canvas knows.

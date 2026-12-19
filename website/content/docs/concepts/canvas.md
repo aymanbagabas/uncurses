@@ -64,8 +64,8 @@ canvas with that image and writes the cheapest bytes that make them agree:
   address.
 - When frames are presented at once, rows that moved together scroll into
   place with line inserts and deletes or a scroll region.
-- Blank stretches are erased, and rows that went blank at the bottom are
-  cleared with one erase.
+- A repeated character is written once and repeated, blank stretches are
+  erased, and rows that went blank at the bottom are cleared with one erase.
 - The pen changes by the shortest set of attribute and color changes, or by a
   reset when that is shorter.
 

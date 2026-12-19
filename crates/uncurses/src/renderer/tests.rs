@@ -1273,18 +1273,25 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.assert_shown("tail");
 }
 
-/// Changed blanks inside a row are erased when that beats printing them.
+/// Changed blanks inside a row are erased when that beats printing them,
+/// and printed as a blank and a repeat when that beats the erase and the
+/// move past it.
 #[test]
 fn blanks_inside_a_row_take_the_cheapest_form() {
-    let mut h = Harness::new(80, 2);
-    h.renderer
-        .set_optimizations(Optimizations::xterm() | Optimizations::ONLCR);
-    h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
-    h.render();
-    h.canvas
-        .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
-    assert_eq!(h.render(), b"\rab\x1b[20X\x1b[20Ccd");
-    h.assert_shown("inner blanks");
+    for (optimizations, expected) in [
+        (Optimizations::xterm(), &b"\rab\x1b[20X\x1b[20Ccd"[..]),
+        (Optimizations::modern(), &b"\rab \x1b[19bcd"[..]),
+    ] {
+        let mut h = Harness::new(80, 2);
+        h.renderer
+            .set_optimizations(optimizations | Optimizations::ONLCR);
+        h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
+        h.render();
+        h.canvas
+            .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
+        assert_eq!(h.render(), expected, "{optimizations:?}");
+        h.assert_shown("inner blanks");
+    }
 }
 
 /// The frame keeps looks: a color change the profile cannot show changes
@@ -1669,6 +1676,31 @@ fn a_shared_canvas_repaints_after_a_resize() {
         "nothing repainted: {:?}",
         String::from_utf8_lossy(&out)
     );
+}
+
+/// A run of one glyph is written once and repeated, short of the last
+/// column, where one terminal would wrap at once.
+#[test]
+fn a_run_of_one_glyph_is_repeated() {
+    let mut h = Harness::new(40, 2);
+    h.renderer
+        .set_optimizations(Optimizations::modern() | Optimizations::ONLCR);
+    h.canvas.put_str(0, 0, &"=".repeat(30), Pen::DEFAULT);
+    assert!(h.render().ends_with(b"=\x1b[29b"));
+    h.assert_shown("ascii");
+}
+
+#[test]
+fn a_repeat_can_cross_an_unchanged_ascii_byte() {
+    let mut h = Harness::new(20, 1);
+    h.renderer
+        .set_optimizations(Optimizations::modern() | Optimizations::ONLCR);
+    h.canvas.put_str(3, 0, "=", Pen::DEFAULT);
+    h.render();
+    h.canvas.put_str(0, 0, "=======", Pen::DEFAULT);
+    // Neither changed half would pay for REP alone.
+    assert_eq!(h.render(), b"\r=\x1b[6b");
+    h.assert_shown("repeat across an unchanged cell");
 }
 
 #[test]

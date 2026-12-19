@@ -13,9 +13,9 @@ mod scroll;
 
 use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
-use super::term::{Out, Stroke, Term, Text};
+use super::term::{MIN_REPEAT, Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
-use crate::ansi::screen::Ech;
+use crate::ansi::screen::{Ech, Rep};
 use crate::renderer::Optimizations;
 use crate::renderer::{Plane, RowDamage};
 use diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
@@ -434,7 +434,8 @@ impl Pass<'_> {
     ///
     /// The blanks stop short of splitting a wide glyph the terminal shows.
     /// Erasing leaves the cursor before them, so what follows them pays a
-    /// move past them; drawing pays only for the blanks that changed.
+    /// move past them; drawing pays only for the blanks that changed, or a
+    /// blank and a repeat of it.
     fn erasable_blanks(&self, row: usize, x: usize, hi: usize) -> Option<usize> {
         let (w, i) = (self.w(), row + x);
         let pen = self.next.pens[i];
@@ -463,7 +464,10 @@ impl Pass<'_> {
             0
         };
         let erase = ech + follow;
-        let draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+        let mut draw = change_cost(self.next, &self.term.shown, i..i + n, MOVE, erase);
+        if self.term.caps.has(Optimizations::REP) && n >= MIN_REPEAT && x + n < w {
+            draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
+        }
         (erase < draw && self.term.known(i..i + n)).then_some(n)
     }
 
