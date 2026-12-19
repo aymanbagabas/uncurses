@@ -1,6 +1,6 @@
 //! Scanning text in address order, a word or vector at a time.
 
-use fearless_simd::{Level, Simd, dispatch, prelude::*, u8x16, u64x8};
+use fearless_simd::{Level, Simd, dispatch, prelude::*, u8x16, u32x8, u64x8};
 
 /// Short strings use the target baseline. This is a compile-time choice,
 /// including on machines which also support wider vectors.
@@ -70,6 +70,39 @@ pub(super) fn ascii_equal(bytes: &[u8], glyphs: &[u32], pens: &[u64], pen: u64) 
         let ink = u64x8::from_slice(s, &pens[..8]).simd_ne(pen)
             | u64x8::from_slice(s, &pens[8..]).simd_ne(pen);
         !(diff.any_true() | ink.any_true())
+    })
+}
+
+/// First different column. A single reduction across both planes skips
+/// equal blocks. Extract lane bits only once, on the block that differs.
+#[inline(always)]
+pub(super) fn first<S: Simd>(s: S, a: &[u32], b: &[u32], x: &[u64], y: &[u64]) -> usize {
+    let n = a.len();
+    let mut i = 0;
+    while i + 8 <= n {
+        let glyphs = u32x8::from_slice(s, &a[i..i + 8]).simd_ne(u32x8::from_slice(s, &b[i..i + 8]));
+        let pens = u64x8::from_slice(s, &x[i..i + 8]).simd_ne(u64x8::from_slice(s, &y[i..i + 8]));
+        let changed = glyphs | fearless_simd::mask32x8::from(pens);
+        if changed.any_true() {
+            return i + changed.to_bitmask().trailing_zeros() as usize;
+        }
+        i += 8;
+    }
+    while i < n && (a[i] == b[i]) & (x[i] == y[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Two classifications from one set of loads. Callers which only want
+/// the difference mask let the compiler discard the width calculation.
+#[inline(always)]
+pub(super) fn classify(g: &[u32; 8], p: &[u64; 8], old: &[u32; 8], saved: &[u64; 8]) -> (u64, u64) {
+    dispatch!(Level::baseline(), s => {
+        let glyphs=u32x8::from_slice(s,g);
+        let ink=u64x8::from_slice(s,p).simd_ne(u64x8::from_slice(s,saved));
+        let changed=glyphs.simd_ne(u32x8::from_slice(s,old)) | fearless_simd::mask32x8::from(ink);
+        (changed.to_bitmask(), (glyphs-1).simd_ge(0x7f).to_bitmask())
     })
 }
 

@@ -259,11 +259,20 @@ impl<'a> Cells<'a> {
     #[inline(always)]
     fn changed_and_wide(self, other: Self) -> (u64, u64) {
         let n = self.len().min(other.len()).min(64);
+        let (g, p) = (&self.glyphs[..n], &self.pens[..n]);
+        let (sg, sp) = (&other.glyphs[..n], &other.pens[..n]);
+        let ((gc, gr), (pc, pr)) = (g.as_chunks::<8>(), p.as_chunks::<8>());
+        let ((sgc, sgr), (spc, spr)) = (sg.as_chunks::<8>(), sp.as_chunks::<8>());
         let (mut changed, mut wide) = (0, 0);
-        for j in 0..n {
-            let g = self.glyphs[j];
-            changed |= u64::from((g != other.glyphs[j]) | (self.pens[j] != other.pens[j])) << j;
-            wide |= u64::from(g.wrapping_sub(1) >= 0x7F) << j;
+        for (k, (((g, p), sg), sp)) in gc.iter().zip(pc).zip(sgc).zip(spc).enumerate() {
+            let (c, v) = crate::renderer::lanes::classify(g, p, sg, sp);
+            changed |= c << (8 * k);
+            wide |= v << (8 * k);
+        }
+        let base = 8 * gc.len();
+        for (j, (((g, p), sg), sp)) in gr.iter().zip(pr).zip(sgr).zip(spr).enumerate() {
+            changed |= u64::from((g != sg) | (p != sp)) << (base + j);
+            wide |= u64::from(g.wrapping_sub(1) >= 0x7F) << (base + j);
         }
         (changed, wide)
     }

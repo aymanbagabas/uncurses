@@ -137,6 +137,7 @@ pub struct Renderer {
     /// needs converting.
     pub(crate) projected: Vec<Pen>,
     pub(crate) scratch: Scratch,
+    level: fearless_simd::Level,
 }
 
 impl Default for Renderer {
@@ -172,6 +173,7 @@ impl Renderer {
             parked: None,
             projected: Vec::new(),
             scratch: Scratch::default(),
+            level: fearless_simd::Level::new(),
         }
     }
 
@@ -706,6 +708,10 @@ impl Renderer {
 
     pub(crate) fn flows(&self) -> bool {
         self.term.flow && self.options.drift == Drift::Flow
+    }
+
+    pub(crate) fn level(&self) -> fearless_simd::Level {
+        self.level
     }
 }
 

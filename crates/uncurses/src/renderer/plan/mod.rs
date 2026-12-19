@@ -65,7 +65,7 @@ impl Renderer {
         P: Plane<Pen>,
         D: Plane<RowDamage>,
     {
-        let (scroll, flow) = (self.scroll_allowed(), self.flows());
+        let (scroll, flow, level) = (self.scroll_allowed(), self.flows(), self.level());
         let mut next = canvas.planes.view();
         // Pens keep the colors they were painted with; the terminal gets them
         // as the profile draws them.
@@ -88,7 +88,7 @@ impl Renderer {
             scratch: &mut self.scratch,
             flow,
         };
-        pass.run(scroll);
+        pass.run(level, scroll);
     }
 }
 
@@ -103,8 +103,8 @@ impl Pass<'_> {
         usize::from(self.term.height)
     }
 
-    fn run(&mut self, scroll: bool) {
-        let changed = self.refine();
+    fn run(&mut self, level: fearless_simd::Level, scroll: bool) {
+        let changed = fearless_simd::dispatch!(level, s => self.refine(s));
         if changed == 0 {
             return;
         }
@@ -127,7 +127,7 @@ impl Pass<'_> {
     /// the first differing column so sparse updates never scan that
     /// prefix twice. A scroll replaces just the spans it invalidates.
     #[inline(always)]
-    fn refine(&mut self) -> usize {
+    fn refine<S: fearless_simd::Simd>(&mut self, s: S) -> usize {
         let w = self.w();
         let shown = &self.term.shown;
         let mut changed = 0;
@@ -135,8 +135,14 @@ impl Pass<'_> {
             if !span.changed() {
                 continue;
             }
-            let (lo, hi) = (y * w + usize::from(span.lo), y * w + usize::from(span.hi));
-            let skip = first_difference(self.next, shown, lo, hi) - lo;
+            let range = y * w + usize::from(span.lo)..y * w + usize::from(span.hi);
+            let skip = super::lanes::first(
+                s,
+                self.next.glyph_words(range.clone()),
+                shown.glyph_words(range.clone()),
+                self.next.pen_words(range.clone()),
+                shown.pen_words(range),
+            );
             span.lo += skip as u16;
             if span.changed() {
                 changed += 1;
