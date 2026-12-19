@@ -9,6 +9,9 @@ use std::hash::BuildHasher;
 
 use super::Glyph;
 use crate::ansi::emit::{Emit, Writer};
+use crate::color::convert::{
+    ANSI16_OF_INDEX, ANSI256_OF_INDEX, rgb_to_ansi16_index, rgb_to_ansi256_index,
+};
 use crate::color::{Color, Profile};
 use crate::style::sgr::{Params, RESET, SGR_LEN};
 use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
@@ -228,10 +231,24 @@ impl Pen {
     }
 }
 
-/// A color field as `profile` draws it, by [`Profile::convert`].
-#[inline]
+/// A color field as `profile` draws it, by the same conversion as
+/// [`Profile::convert`]: a palette color through its palette entry, an RGB
+/// color by the nearest palette color.
+#[inline(always)]
 fn reduce_color(bits: u64, profile: Profile) -> u64 {
-    color_bits(color_from_bits(bits).and_then(|color| profile.convert(color)))
+    let value = bits as u32 & 0x00FF_FFFF;
+    let rgb = || ((value >> 16) as u8, (value >> 8) as u8, value as u8);
+    match (bits >> 24, profile) {
+        (0, _) => 0,
+        (KIND_RGB, Profile::Ansi256) => {
+            (KIND_INDEXED << 24) | u64::from(rgb_to_ansi256_index(rgb()))
+        }
+        (KIND_RGB, _) => (KIND_NAMED << 24) | u64::from(rgb_to_ansi16_index(rgb())),
+        (_, Profile::Ansi256) => {
+            (KIND_INDEXED << 24) | u64::from(ANSI256_OF_INDEX[value as u8 as usize])
+        }
+        (_, _) => (KIND_NAMED << 24) | u64::from(ANSI16_OF_INDEX[value as u8 as usize]),
+    }
 }
 
 #[inline(always)]
