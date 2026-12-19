@@ -124,7 +124,7 @@ impl Atlas {
     /// The glyph for one grapheme cluster that takes `width` columns, or
     /// `None` for no columns, no text, or a control character.
     pub fn glyph_of_width(&mut self, cluster: &str, width: u8) -> Option<Glyph> {
-        if width == 0 || cluster.chars().any(char::is_control) {
+        if width == 0 {
             return None;
         }
         let mut chars = cluster.chars();

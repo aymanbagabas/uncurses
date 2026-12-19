@@ -22,6 +22,10 @@ pub(crate) struct Clusters {
     index: HashTable<u32>,
     /// How many entries a terminal may draw at another width.
     uncertain: usize,
+    /// The slot the last lookup found. A cell takes the cluster of the cell
+    /// before it often enough, as a row of one emoji does, that comparing
+    /// it first saves the hash and the probe.
+    recent: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,16 +39,24 @@ struct Entry {
 }
 
 impl Clusters {
-    /// The glyph for `cluster` taking `width` columns, interned by value.
-    /// `eaw_wide` is how the terminal measures ambiguous code points.
+    /// The glyph for `cluster` taking `width` columns, interned by value,
+    /// or `None` for a cluster with a control character. `eaw_wide` is how
+    /// the terminal measures ambiguous code points.
     pub fn glyph(&mut self, cluster: &str, width: u8, eaw_wide: bool) -> Option<Glyph> {
         let width = width.min(Glyph::MAX_WIDTH);
+        if let Some(slot) = self.recent
+            && self.key(slot) == (cluster, width)
+        {
+            return Some(Glyph::cluster(self.base + slot, width));
+        }
         let hash = FxBuildHasher.hash_one((cluster, width));
         let found = self
             .index
             .find(hash, |&slot| self.key(slot) == (cluster, width));
         let slot = match found {
             Some(&slot) => slot,
+            // Only a cluster that passed is interned.
+            None if cluster.chars().any(char::is_control) => return None,
             None => {
                 let slot = u32::try_from(self.entries.len()).ok()?;
                 if self.base.checked_add(slot)? > Glyph::MAX_CLUSTER {
@@ -54,6 +66,7 @@ impl Clusters {
                 slot
             }
         };
+        self.recent = Some(slot);
         Some(Glyph::cluster(self.base + slot, width))
     }
 
