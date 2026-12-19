@@ -107,10 +107,12 @@ impl Term {
 
     /// Take a new size, keeping the rows that remain when only the height
     /// changed. With `image`, keep an image of what each cell shows.
-    pub fn reshape(&mut self, width: u16, height: u16) {
+    pub fn reshape(&mut self, width: u16, height: u16, image: bool) {
         let cells = usize::from(width) * usize::from(height);
         let kept = self.shown.glyphs.len() == self.w() * usize::from(self.height);
-        if width != self.width || !kept {
+        if !image {
+            self.shown = Planes::default();
+        } else if width != self.width || !kept {
             self.shown = Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT);
         } else {
             // Rows gained are blank.

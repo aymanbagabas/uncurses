@@ -1302,8 +1302,39 @@ fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
 }
 
 #[test]
+fn history_budget_can_change_without_repainting_the_input() {
+    use crate::renderer::History;
+    let mut h = Harness::new(32, 4);
+    h.renderer.set_history(History::Damage);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "hello there", red);
+    h.canvas.put_str(2, 1, "漢字e\u{301}🙂", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("initial direct frame");
+    assert!(h.renderer.term.shown.glyphs.is_empty());
+    h.canvas.put_str(0, 0, "hello There", red);
+    h.canvas.put_str(3, 1, "!", red);
+    h.render();
+    h.assert_shown("overwritten wide owner");
+    h.renderer.forget_cells(5, 1, 1);
+    h.canvas.touch_columns(5, 1, 1);
+    assert!(!h.render().is_empty());
+    h.assert_shown("damaged continuation");
+    for history in [History::Retained, History::Damage] {
+        h.renderer.set_history(history);
+        h.render();
+        h.assert_shown("history switch");
+        assert_eq!(
+            h.renderer.term.shown.pens.is_empty(),
+            history == History::Damage
+        );
+        assert!(h.render().is_empty());
+    }
+}
+
+#[test]
 fn caller_storage_is_returned_intact_on_error_and_keeps_exact_pens_on_success() {
-    use crate::renderer::RowDamage;
+    use crate::renderer::{History, RowDamage};
     let mut g = [Glyph::SPACE; 8];
     let mut p = [Pen::DEFAULT; 8];
     let mut d = [RowDamage::CLEAN; 2];
@@ -1317,13 +1348,16 @@ fn caller_storage_is_returned_intact_on_error_and_keeps_exact_pens_on_success() 
     let raw = f.pen(&Style::new().fg(Color::Rgb(41, 87, 204)));
     f.put_str(0, 0, "blue", raw);
     let mut out = Vec::new();
-    renderer.set_color_profile(Profile::Ansi);
-    renderer.render(&mut f, &mut out);
-    assert_eq!(f.get(0, 0).unwrap().1, raw);
-    out.clear();
-    renderer.set_color_profile(Profile::TrueColor);
-    renderer.render(&mut f, &mut out);
-    assert!(String::from_utf8_lossy(&out).contains("38;2;41;87;204"));
+    for history in [History::Retained, History::Damage] {
+        renderer.set_history(history);
+        renderer.set_color_profile(Profile::Ansi);
+        renderer.render(&mut f, &mut out);
+        assert_eq!(f.get(0, 0).unwrap().1, raw);
+        out.clear();
+        renderer.set_color_profile(Profile::TrueColor);
+        renderer.render(&mut f, &mut out);
+        assert!(String::from_utf8_lossy(&out).contains("38;2;41;87;204"));
+    }
     let (g, p, d) = f.into_storage();
     assert_eq!((g.as_ptr(), p.as_ptr(), d.as_ptr()), ids);
     assert_eq!(p[3], raw);

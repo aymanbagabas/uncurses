@@ -10,6 +10,17 @@ use crate::color::Profile;
 use crate::layout::{Position, Size};
 use crate::text::WidthPolicy;
 
+/// How much of the last presentation to keep between renders.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum History {
+    /// Keep an image of what the terminal shows, and compare changed cells
+    /// with it to plan edits and scrolls.
+    #[default]
+    Retained,
+    /// Keep no image: repaint what was painted since the last render.
+    Damage,
+}
+
 /// What follows a cluster the terminal may draw wider or narrower than its
 /// width says, as a terminal that measures a code point at a time may.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,6 +68,7 @@ impl Drawn {
 /// anything by themselves.
 #[derive(Clone, Copy, Debug)]
 struct Options {
+    history: History,
     drift: Drift,
     sync: bool,
     cursor_visible: bool,
@@ -66,7 +78,7 @@ struct Options {
 /// its model of the terminal allows.
 ///
 /// The renderer keeps what it knows about the terminal: what each cell
-/// shows, where the cursor is, which pen it
+/// shows (with [`History::Retained`]), where the cursor is, which pen it
 /// draws with, and what it supports. A canvas is lent to it for one
 /// [`render`](Self::render), and may be painted again as soon as that
 /// returns.
@@ -110,6 +122,7 @@ impl Renderer {
             drawn: None,
             last: None,
             options: Options {
+                history: History::Retained,
                 drift: Drift::Flow,
                 sync: false,
                 cursor_visible: false,
@@ -150,7 +163,10 @@ impl Renderer {
             canvas.damage_all();
         }
         self.known = Known::Exact;
-        self.encode_retained(canvas, out, cleared);
+        match self.options.history {
+            History::Retained => self.encode_retained(canvas, out, cleared),
+            History::Damage => self.encode_damage(canvas, out, cleared),
+        }
         if let Some(pos) = resting {
             self.rest_at(&canvas.atlas, out, pos.x, pos.y, true);
         }
@@ -169,9 +185,15 @@ impl Renderer {
         if was == Some(now) {
             return was;
         }
-        self.term.reshape(now.size.width, now.size.height);
-        if was.is_none_or(|was| was.size.width != now.size.width) {
-            self.known = Known::Nothing;
+        let retained = self.options.history == History::Retained;
+        match was {
+            Some(was) if was.size.width == now.size.width => {
+                self.term.reshape(now.size.width, now.size.height, retained)
+            }
+            _ => {
+                self.term.reshape(now.size.width, now.size.height, retained);
+                self.known = Known::Nothing;
+            }
         }
         self.term.flow = now.policy.mode == crate::text::WidthMode::Wc;
         if let Some(was) = was {
@@ -354,6 +376,22 @@ impl Renderer {
     }
 
     // --- Settings --------------------------------------------------------
+
+    /// Choose how much of the last frame to keep. A change forgets what the
+    /// terminal shows.
+    pub fn set_history(&mut self, history: History) {
+        if self.options.history != history {
+            self.options.history = history;
+            self.projected = Vec::new();
+            self.drawn = None;
+            self.invalidate();
+        }
+    }
+
+    /// How much of the last frame is kept.
+    pub fn history(&self) -> History {
+        self.options.history
+    }
 
     /// Choose what follows a cluster the terminal may draw at another width.
     pub fn set_drift(&mut self, drift: Drift) {

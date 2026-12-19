@@ -220,14 +220,18 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// nothing. On a size mismatch all three come back unchanged. Every
     /// cell counts as painted, whatever the records say.
     ///
+    /// For ASCII text with inline pens, [`History::Damage`](crate::renderer::History::Damage)
+    /// and enough output capacity, rendering allocates nothing either.
+    ///
     /// ```
-    /// use uncurses::renderer::{Canvas, Glyph, Pen, Renderer, RowDamage};
+    /// use uncurses::renderer::{Canvas, Glyph, History, Pen, Renderer, RowDamage};
     /// let mut g = [Glyph::SPACE; 80];
     /// let mut p = [Pen::DEFAULT; 80];
     /// let mut d = [RowDamage::CLEAN; 2];
     /// let mut out = Vec::with_capacity(128);
     /// let mut canvas = Canvas::try_from_storage(40, 2, &mut g[..], &mut p[..], &mut d[..]).unwrap();
     /// let mut renderer = Renderer::new();
+    /// renderer.set_history(History::Damage);
     /// canvas.put_str(0, 0, "ready", Pen::DEFAULT);
     /// renderer.render(&mut canvas, &mut out);
     /// assert!(out.ends_with(b"ready"));

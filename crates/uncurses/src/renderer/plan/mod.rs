@@ -5,6 +5,7 @@
 //! [`Term`](super::term::Term), which keeps the model of what the terminal
 //! shows in step with the bytes.
 
+mod damage;
 mod diff;
 
 use super::canvas::{Canvas, Span, View};
