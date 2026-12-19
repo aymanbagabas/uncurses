@@ -23,8 +23,8 @@
 //!
 //! Painting marks the columns to compare in each row. The renderer first
 //! looks for blocks that can scroll into place, then scans the remaining
-//! changes in row order. Scrolls and writes all update the same model of the
-//! terminal.
+//! changes in row order. Scrolls, erases, and writes all update the same
+//! model of the terminal.
 mod atlas;
 #[cfg(uncurses_bench)]
 mod bench;

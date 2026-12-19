@@ -14,11 +14,18 @@ use super::renderer::{Renderer, Scratch};
 use super::term::{Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
 use crate::renderer::{Plane, RowDamage};
-use diff::{first_difference, first_unchanged};
+use diff::{Cells, MOVE, change_cost, first_difference, first_unchanged};
+
+/// The fewest blanks a run stops for, to weigh erasing them: `EL` takes
+/// three bytes, so fewer never pay.
+pub(super) const MIN_ERASE: usize = 4;
 
 /// What the next stretch of a changed row becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
+    /// An erase from here to the end of the row, leaving blanks that look
+    /// like the pen.
+    EraseRest(Pen),
     /// This many one-byte glyphs drawn with the pen.
     Ascii(usize, Pen),
     /// One glyph on its own: a cluster, a scalar, or a glyph the edge cuts.
@@ -92,8 +99,11 @@ impl Pass<'_> {
         if changed == 0 {
             return;
         }
-        if changed > 1 && scroll {
-            self.scroll_moved_rows(changed);
+        if changed > 1 {
+            if scroll {
+                self.scroll_moved_rows(changed);
+            }
+            self.erase_blank_bottom();
         }
         for y in 0..self.term.height {
             let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
@@ -125,6 +135,41 @@ impl Pass<'_> {
             }
         }
         changed
+    }
+
+    /// The look of painted row `y` when it is blanks of one look.
+    pub(super) fn blank_row(&self, y: usize) -> Option<Pen> {
+        let w = self.w();
+        let pen = *self.next.pens.get(y * w)?;
+        let row = Cells::of(self.next, y * w..(y + 1) * w);
+        row.all_are(Glyph::SPACE.0, pen.0).then_some(pen)
+    }
+
+    /// Erase the rows at the bottom that became blanks of one erasable look
+    /// with one `ED`, when more than one of them changed, rather than an
+    /// `EL` per row. A frame cleared to blank costs a move and three bytes.
+    fn erase_blank_bottom(&mut self) {
+        let (w, h) = (self.w(), self.h());
+        if w == 0 {
+            return;
+        }
+        let Some(blank) = self.blank_row(h - 1).filter(|&b| self.term.erasable(b)) else {
+            return;
+        };
+        let (mut top, mut changed) = (h, 0);
+        // The erase reaches every row below; each must be the canvas's.
+        while top > 0
+            && self.blank_row(top - 1) == Some(blank)
+            && self.term.known((top - 1) * w..top * w)
+        {
+            top -= 1;
+            changed += usize::from(self.damage[top].changed());
+        }
+        if changed < 2 {
+            return;
+        }
+        self.term.erase_below(&mut self.o, top as u16, blank);
+        self.damage[top..].fill(Span::CLEAN);
     }
 
     /// Whether cell `x` of a row continues a wide glyph in either frame.
@@ -234,8 +279,15 @@ impl Pass<'_> {
 
     /// Repaint row `y` from column `from` and let the terminal lay it out.
     fn repaint_tail(&mut self, y: u16, from: usize) {
-        let w = self.w();
-        self.term.flow(&mut self.o, self.next, y, from..w);
+        let row = usize::from(y) * self.w();
+        let (end, blank) = match self
+            .blank_tail(row)
+            .filter(|_| self.term.known(row + from..row + self.w()))
+        {
+            Some((start, pen)) => (start.max(from), Some(pen)),
+            None => (self.w(), None),
+        };
+        self.term.flow(&mut self.o, self.next, y, from..end, blank);
     }
 
     /// Draw what changed in columns `first..hi` of row `y`, the first of
@@ -243,6 +295,7 @@ impl Pass<'_> {
     fn diff_row(&mut self, y: u16, lo: usize, first: usize, hi: usize) {
         let w = self.w();
         let row = usize::from(y) * w;
+        let tail = self.blank_tail(row);
 
         let mut x = first;
         loop {
@@ -268,7 +321,7 @@ impl Pass<'_> {
             while end < hi && self.next.glyphs[row + end].is_continuation() {
                 end = first_unchanged(self.next, &self.term.shown, row + end + 1, row + hi) - row;
             }
-            x = self.draw_changed(row, x, end, y);
+            x = self.draw_changed(row, x, end, hi, y, tail);
             if x >= hi {
                 return;
             }
@@ -289,10 +342,22 @@ impl Pass<'_> {
 
     /// Draw the changed columns `x..end`, every one of which differs but
     /// for continuations of changed glyphs, and return the column after the
-    /// last one drawn.
-    fn draw_changed(&mut self, row: usize, mut x: usize, end: usize, y: u16) -> usize {
+    /// last one drawn, which an erase may carry past `end` up to `hi`.
+    fn draw_changed(
+        &mut self,
+        row: usize,
+        mut x: usize,
+        end: usize,
+        hi: usize,
+        y: u16,
+        tail: Option<(usize, Pen)>,
+    ) -> usize {
         while x < end {
-            x = match self.classify(row, x, end) {
+            x = match self.classify(row, x, end, hi, tail) {
+                Run::EraseRest(blank) => {
+                    self.term.erase_right(&mut self.o, x, y, blank);
+                    return self.w();
+                }
                 Run::Ascii(n, pen) => {
                     self.paint(x, y, n, pen, Text::Ascii);
                     x + n
@@ -304,14 +369,29 @@ impl Pass<'_> {
     }
 
     /// What the changed stretch at column `x` of row `row` becomes, short of
-    /// `end`.
+    /// `end`, with the row's trailing blanks from `tail` and changes up to
+    /// `hi`.
     #[inline]
-    fn classify(&self, row: usize, x: usize, end: usize) -> Run {
+    fn classify(
+        &self,
+        row: usize,
+        x: usize,
+        end: usize,
+        hi: usize,
+        tail: Option<(usize, Pen)>,
+    ) -> Run {
         let i = row + x;
+        if let Some((from, blank)) = tail
+            && x >= from
+            && self.erase_rest_pays(row, x, hi)
+        {
+            return Run::EraseRest(blank);
+        }
+        let glyph = self.next.glyphs[i];
         // Only one-byte glyphs join a run.
-        if self.next.glyphs[i].is_ascii() {
+        if glyph.is_ascii() {
             let (n, pen) = self.ascii_run(i, row + end);
-            return Run::Ascii(n, pen);
+            return Run::Ascii(self.blank_break(i, n), pen);
         }
         Run::One
     }
@@ -375,6 +455,44 @@ impl Pass<'_> {
         }
     }
 
+    /// Where, among cells `i + 1..i + n` of a run, the first stretch of at
+    /// least [`MIN_ERASE`] blanks of one erasable look begins, or `n`. The
+    /// run stops there, so the stretch is weighed for an erase rather than
+    /// printed along with the run.
+    ///
+    /// Four set bits in a row of the mask of blanks mark a stretch, found
+    /// with three shifts; masks overlap by three cells, so no stretch falls
+    /// between two.
+    #[inline]
+    fn blank_break(&self, i: usize, n: usize) -> usize {
+        let cells = Cells::of(self.next, i..i + n);
+        let mut at = 0;
+        while at < n {
+            let len = (n - at).min(64);
+            let blanks = cells.get(at..at + len).glyph_mask(Glyph::SPACE.0);
+            let stretches = blanks & blanks >> 1 & blanks >> 2 & blanks >> 3;
+            // A stretch starts after a cell that is not a blank, and never
+            // at the start of the run.
+            let before = at == 0 || self.next.glyphs[i + at - 1] == Glyph::SPACE;
+            let mut starts = stretches & !(blanks << 1 | u64::from(before));
+            while starts != 0 {
+                let k = i + at + starts.trailing_zeros() as usize;
+                let pen = self.next.pens[k];
+                if self.next.pens[k..k + MIN_ERASE].iter().all(|&p| p == pen)
+                    && self.term.erasable(pen)
+                {
+                    return k - i;
+                }
+                starts &= starts - 1;
+            }
+            if at + len == n {
+                break;
+            }
+            at += len - (MIN_ERASE - 1);
+        }
+        n
+    }
+
     /// Draw the glyph at column `x` and return the column after it.
     #[inline]
     fn draw_one(&mut self, row: usize, x: usize, y: u16) -> usize {
@@ -400,5 +518,37 @@ impl Pass<'_> {
         let text = glyph.cluster_index().map_or(Text::Scalars, Text::Cluster);
         self.paint(x, y, end - x, pen, text);
         end
+    }
+
+    /// Whether erasing the rest of the row from column `x` costs less than
+    /// drawing what still changes in `x..hi`, a blank a byte and a move
+    /// between stretches.
+    fn erase_rest_pays(&self, row: usize, x: usize, hi: usize) -> bool {
+        if !self.term.known(row + x..row + self.w()) {
+            return false;
+        }
+        let cost = change_cost(self.next, &self.term.shown, row + x..row + hi, MOVE, 3);
+        // On a tie EL at column zero also puts us in position for a
+        // bare LF when the row below starts with another change.
+        cost > 3
+            || (cost == 3
+                && x == 0
+                && self
+                    .damage
+                    .get(row / self.w() + 1)
+                    .is_some_and(|span| span.changed() && span.lo == 0))
+    }
+
+    /// Where row `row`'s trailing run of blanks in one erasable look starts,
+    /// with that look.
+    pub(super) fn blank_tail(&self, row: usize) -> Option<(usize, Pen)> {
+        let w = self.w();
+        let last = row + w.checked_sub(1)?;
+        let pen = self.next.pens[last];
+        if self.next.glyphs[last] != Glyph::SPACE || !self.term.erasable(pen) {
+            return None;
+        }
+        let blanks = Cells::of(self.next, row..row + w).trailing(Glyph::SPACE.0, pen.0);
+        Some((w - blanks, pen))
     }
 }

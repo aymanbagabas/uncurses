@@ -68,6 +68,41 @@ impl<'a> Cells<'a> {
         self.glyphs[x]
     }
 
+    /// Whether cell `x` holds this glyph and pen.
+    #[inline(always)]
+    pub fn holds(self, x: usize, glyph: u32, pen: u64) -> bool {
+        self.glyphs[x] == glyph && self.pens[x] == pen
+    }
+
+    /// Whether every cell is `glyph` with `pen`, eight cells to a step.
+    #[inline]
+    pub fn all_are(self, glyph: u32, pen: u64) -> bool {
+        let ((gc, gr), (pc, pr)) = (self.glyphs.as_chunks::<8>(), self.pens.as_chunks::<8>());
+        gc.iter().zip(pc).all(|(g, p)| {
+            g.iter()
+                .zip(p)
+                .fold(true, |all, (&g, &p)| all & (g == glyph) & (p == pen))
+        }) && gr.iter().zip(pr).all(|(&g, &p)| g == glyph && p == pen)
+    }
+
+    /// How many cells at the end are `glyph` with `pen`.
+    #[inline]
+    pub fn trailing(self, glyph: u32, pen: u64) -> usize {
+        let mut end = self.len();
+        if end > 0 && !self.holds(end - 1, glyph, pen) {
+            return 0;
+        }
+        while end > 0 {
+            let at = end.saturating_sub(64);
+            let other = !self.get(at..end).matching(glyph, pen) & below(end - at);
+            if other != 0 {
+                return self.len() - (at + 64 - other.leading_zeros() as usize);
+            }
+            end = at;
+        }
+        self.len()
+    }
+
     /// About the bytes drawing every cell that is not `glyph` with `pen`
     /// takes, as [`Price`] counts them.
     #[inline]
@@ -107,6 +142,26 @@ impl<'a> Cells<'a> {
         }
         for (j, &g) in rest.iter().enumerate() {
             mask |= u64::from(g.wrapping_sub(1) >= 0x7F) << (8 * chunks.len() + j);
+        }
+        mask
+    }
+
+    /// A bit for each of the first `len.min(64)` cells, from bit 0, set
+    /// where the cell holds `glyph`, with any pen.
+    #[inline(always)]
+    pub fn glyph_mask(self, glyph: u32) -> u64 {
+        let n = self.len().min(64);
+        let (chunks, rest) = self.glyphs[..n].as_chunks::<8>();
+        let mut mask = 0;
+        for (k, chunk) in chunks.iter().enumerate() {
+            let mut byte = 0;
+            for (j, &g) in chunk.iter().enumerate() {
+                byte |= u64::from(g == glyph) << j;
+            }
+            mask |= byte << (8 * k);
+        }
+        for (j, &g) in rest.iter().enumerate() {
+            mask |= u64::from(g == glyph) << (8 * chunks.len() + j);
         }
         mask
     }
@@ -438,10 +493,15 @@ mod tests {
             let all = Cells::of(&next, 0..n);
             let is = |x: usize| next.glyphs[x] == Glyph::SPACE && next.pens[x] == Pen::DEFAULT;
             let (space, default) = (Glyph::SPACE.0, Pen::DEFAULT.0);
+            assert_eq!(all.all_are(space, default), (0..n).all(is));
             let drawn = (0..n)
                 .filter(|&x| !is(x))
                 .map(|x| glyph_bytes(next.glyphs[x].0));
             assert_eq!(all.drawn_bytes(space, default), drawn.sum::<usize>());
+            assert_eq!(
+                all.trailing(space, default),
+                (0..n).rev().take_while(|&x| is(x)).count()
+            );
             for from in [0, n / 3, n / 2] {
                 for to in [n, (2 * n / 3).max(from)] {
                     let differs = |i: usize| {

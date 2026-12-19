@@ -32,7 +32,7 @@ fn link_of(link: &Link) -> Hyperlink<'_> {
 
 impl Term {
     /// Make the terminal's pen one with which an erase leaves blanks that
-    /// look like `blank`, a background color and nothing else.
+    /// look like `blank`, which must be [erasable](Self::erasable).
     #[inline]
     pub(super) fn use_erase(&mut self, o: &mut Out<'_>, blank: Pen) {
         match self.pen {

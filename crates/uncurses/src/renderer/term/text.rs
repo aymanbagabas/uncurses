@@ -141,7 +141,9 @@ impl Term {
     /// Write cells `from..end` of row `y` from column `from`, the last one
     /// the terminal and the canvas agree on, and let the terminal lay them
     /// out: the row holds a cluster the terminal may draw wider or narrower
-    /// than measured, so no column past it has a name.
+    /// than measured, so no column past it has a name. With `blank`, the
+    /// row is first erased to its end in that look, which every cell after
+    /// `end` has.
     ///
     /// Autowrap is off meanwhile, so a cluster drawn wider cannot carry the
     /// row onto the next, and a carriage return settles the cursor after.
@@ -151,8 +153,13 @@ impl Term {
         next: &View<'_>,
         y: u16,
         cells: std::ops::Range<usize>,
+        blank: Option<Pen>,
     ) {
         self.move_to(o, cells.start as u16, y, false);
+        if let Some(blank) = blank {
+            self.use_erase(o, blank);
+            o.bytes.emit(El::Right);
+        }
         let row = usize::from(y) * self.w();
         let cells = row + cells.start..row + cells.end;
         self.retrace(o, next, cells.clone());
@@ -165,6 +172,9 @@ impl Term {
                 &next.glyphs[cells.clone()],
                 &next.pens[cells.clone()],
             );
+            if let Some(blank) = blank {
+                self.blank_shown(cells.end, row + self.w(), blank);
+            }
         }
     }
     /// Write `cells` one glyph after another from where the cursor is,

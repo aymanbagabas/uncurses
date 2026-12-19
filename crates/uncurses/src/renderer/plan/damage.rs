@@ -5,6 +5,8 @@ use super::super::canvas::{Canvas, Span};
 use super::super::renderer::Renderer;
 use super::super::term::{Out, Stroke, Text};
 use super::super::{Glyph, Pen, Plane, RowDamage};
+use super::MIN_ERASE;
+use super::diff::Cells;
 
 impl Renderer {
     /// Repaint what was painted in `canvas` since the last render, with no
@@ -39,11 +41,32 @@ impl Renderer {
             }
             let row = y * w;
             if flow {
-                self.term.flow(&mut out, &next, y as u16, 0..w);
+                let last = next.glyphs[row..row + w]
+                    .iter()
+                    .zip(&next.pens[row..row + w])
+                    .rposition(|(&g, &p)| g != Glyph::SPACE || p != Pen::DEFAULT)
+                    .map_or(0, |i| i + 1);
+                self.term
+                    .flow(&mut out, &next, y as u16, 0..last, Some(Pen::DEFAULT));
                 continue;
             }
             let mut x = usize::from(span.lo);
-            let hi = usize::from(span.hi);
+            let mut hi = usize::from(span.hi);
+            // A whole suffix of known blanks can be erased even with no
+            // history. Never extend the erase outside this update.
+            let mut tail = None;
+            if !erased && hi == w && hi - x >= MIN_ERASE && next.glyphs[row + w - 1] == Glyph::SPACE
+            {
+                let raw = next.pens[row + w - 1];
+                let blank = raw.reduced(profile);
+                if self.term.erasable(blank) {
+                    let count = Cells::of(&next, row + x..row + w).trailing(Glyph::SPACE.0, raw.0);
+                    if count >= MIN_ERASE {
+                        hi -= count;
+                        tail = Some(blank);
+                    }
+                }
+            }
             while x > 0 && next.glyphs[row + x].is_continuation() {
                 x -= 1;
             }
@@ -96,6 +119,9 @@ impl Renderer {
                 };
                 self.term.draw::<false>(&mut out, &next, stroke);
                 x = end;
+            }
+            if let Some(blank) = tail {
+                self.term.erase_right(&mut out, hi, y as u16, blank);
             }
         }
     }

@@ -730,6 +730,46 @@ fn a_single_change_writes_a_move_and_the_glyph() {
 }
 
 #[test]
+fn a_blank_tail_is_erased_instead_of_written() {
+    let mut h = Harness::new(80, 2);
+    let blue = h.canvas.pen(&Style::new().bg(Color::Blue));
+    h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
+    h.render();
+    h.canvas.fill(10, 0, 70, Glyph::SPACE, blue);
+    // The cursor waits past the last column, so a carriage return and a
+    // forward move beat an absolute one.
+    assert_eq!(h.render(), b"\x1b[1;11H\x1b[44m\x1b[K");
+    h.assert_shown("blank tail");
+}
+
+#[test]
+fn a_cleared_frame_is_one_erase() {
+    let mut h = Harness::new(80, 24);
+    for y in 0..24 {
+        h.canvas
+            .put_str(0, y, "content that fills part of every row", Pen::DEFAULT);
+    }
+    h.render();
+    h.canvas.clear();
+    assert_eq!(h.render(), b"\x1b[H\x1b[J");
+    h.assert_shown("cleared");
+}
+
+#[test]
+fn rows_that_went_blank_at_the_bottom_are_one_erase() {
+    let mut h = Harness::new(40, 10);
+    for y in 0..10 {
+        h.canvas.put_str(0, y, "some text", Pen::DEFAULT);
+    }
+    h.render();
+    for y in 4..10 {
+        h.canvas.fill(0, y, 40, Glyph::SPACE, Pen::DEFAULT);
+    }
+    assert_eq!(h.render(), b"\x1b[5H\x1b[J");
+    h.assert_shown("bottom blank");
+}
+
+#[test]
 fn a_full_row_wraps_into_the_next_without_a_move() {
     let mut h = Harness::new(4, 2);
     h.render();
@@ -1094,6 +1134,39 @@ fn fuzz_painting_over_a_shared_screen() {
             ));
         }
     }
+}
+
+/// Only the cells that changed count against an erase: a status line whose
+/// text got one cell shorter prints that blank rather than erasing the
+/// blanks that were already there.
+#[test]
+fn an_erase_pays_only_against_what_changed() {
+    let mut h = Harness::new(160, 2);
+    let bar = h.canvas.pen(&Style::new().bg(Color::Rgb(24, 32, 48)));
+    h.canvas
+        .put_str(1, 0, "INSERT  04  Ghostty 1.4 + Kitty 0.51 ", bar);
+    h.render();
+    h.canvas.clear();
+    h.canvas
+        .put_str(1, 0, "NORMAL  19  19,200 cells/frame      ", bar);
+    assert_eq!(
+        h.render(),
+        &b"\x1b[1;2HNORMAL\x1b[1;10H19\x1b[1;14H19,200 cells/frame \x1b[1;34H    \x1b[m "[..]
+    );
+    h.assert_shown("status");
+}
+
+/// A run of text stops where the blanks that end the row begin, so they
+/// are erased rather than printed with it.
+#[test]
+fn a_run_stops_for_the_blanks_that_end_the_row() {
+    let mut h = Harness::new(80, 2);
+    h.canvas.put_str(0, 0, &"x".repeat(40), Pen::DEFAULT);
+    h.render();
+    h.canvas.clear();
+    h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
+    assert_eq!(h.render(), b"\x1b[Hhello\x1b[K");
+    h.assert_shown("tail");
 }
 
 /// The frame keeps looks: a color change the profile cannot show changes

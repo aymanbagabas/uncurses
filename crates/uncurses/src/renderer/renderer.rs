@@ -480,6 +480,7 @@ impl Renderer {
 
     /// Choose the sequences the terminal supports beyond cursor addressing.
     ///
+    /// [`BCE`](Optimizations::BCE) erases colored blanks, and
     /// [`CSR`](Optimizations::CSR) with [`SU_SD`](Optimizations::SU_SD), or
     /// [`IL_DL`](Optimizations::IL_DL), scroll.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {

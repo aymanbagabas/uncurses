@@ -154,6 +154,14 @@ impl Pen {
         Self(self.0 & !(BG_BITS | MARKS_BLANK) | blank.0)
     }
 
+    /// Whether every terminal erases to a blank that looks like `self`: a
+    /// background color and nothing else, and no color at all without
+    /// background color erase.
+    #[inline(always)]
+    pub(crate) const fn erasable(self, bce: bool) -> bool {
+        self.0 & !BG_BITS == 0 && (bce || self.0 == 0)
+    }
+
     /// The pen nearest this one, as the terminal's, with which an erase
     /// leaves blanks that look like `blank`, which must be erasable: its
     /// background, and nothing that would also mark the erased cells.
@@ -647,10 +655,12 @@ mod tests {
             inline(Style::new().fg(Color::Red).bold().bg(Color::Blue))
         );
         assert!(toward.draws(Glyph::SPACE, blank));
+        assert!(blank.erasable(true) && !blank.erasable(false));
         let erasing = wire.toward_erase(blank);
         assert!(erasing.erases_to(blank));
         assert_eq!(erasing, toward);
         assert!(!wire.erases_to(wire.on_blank()));
+        assert!(Pen::DEFAULT.erasable(false));
         let reversed = inline(Style::new().reverse());
         assert_eq!(wire.toward_blank(reversed), reversed);
     }

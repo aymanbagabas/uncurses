@@ -370,7 +370,12 @@ impl Pass<'_> {
             return 0;
         }
         if self.scratch.repaint[y] == u32::MAX {
-            self.scratch.repaint[y] = self.repaint_cost(y) as u32;
+            let mut cost = self.repaint_cost(y);
+            if self.blank_row(y).is_some_and(|pen| self.term.erasable(pen)) {
+                // A row that ends up blank is a move and an erase.
+                cost = cost.min(MOVE + 3);
+            }
+            self.scratch.repaint[y] = cost as u32;
         }
         self.scratch.repaint[y] as usize
     }

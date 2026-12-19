@@ -1,5 +1,5 @@
-//! Edits that change cells without writing glyphs: clearing the screen,
-//! and scrolls.
+//! Edits that change cells without writing glyphs: erases, shifts of the
+//! rest of a row, and scrolls.
 
 use super::*;
 
@@ -20,6 +20,28 @@ struct LineEdit {
 }
 
 impl Term {
+    /// Erase from column `x` to the end of row `y`, leaving blanks that look
+    /// like `blank`, which must be [erasable](Self::erasable).
+    pub fn erase_right(&mut self, o: &mut Out<'_>, x: usize, y: u16, blank: Pen) {
+        self.move_to(o, x as u16, y, false);
+        self.use_erase(o, blank);
+        o.bytes.emit(El::Right);
+        let row = usize::from(y) * self.w();
+        if !self.shown.glyphs.is_empty() {
+            self.blank_shown(row + x, row + self.w(), blank);
+        }
+    }
+    /// Erase from the start of row `y` to the end of the screen, leaving
+    /// blanks that look like `blank`, which must be
+    /// [erasable](Self::erasable).
+    pub fn erase_below(&mut self, o: &mut Out<'_>, y: u16, blank: Pen) {
+        self.move_to(o, 0, y, false);
+        self.use_erase(o, blank);
+        o.bytes.emit(Ed::Below);
+        let from = usize::from(y) * self.w();
+        let to = self.shown.glyphs.len();
+        self.blank_shown(from, to, blank);
+    }
     /// Erase the whole screen to default blanks.
     pub fn erase_all(&mut self, o: &mut Out<'_>) {
         self.use_erase(o, Pen::DEFAULT);
