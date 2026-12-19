@@ -33,7 +33,6 @@ mod bench;
 pub(crate) mod canvas;
 pub(crate) mod caps;
 mod clusters;
-pub mod cost;
 mod glyph;
 mod pen;
 mod plan;

@@ -629,10 +629,11 @@ mod tests {
     }
 
     #[test]
-    fn test_cup_cost() {
-        use crate::renderer::cost::cup_cost;
-        assert_eq!(cup_cost(9, 0), 5); // \x1b[10H
-        assert_eq!(cup_cost(9, 9), 8); // \x1b[10;10H
+    fn cup_prices_what_it_writes() {
+        for (row, col) in [(0, 0), (9, 0), (9, 9), (u16::MAX, u16::MAX)] {
+            let cup = Cup::new(row, col);
+            assert_eq!(cup.encoded_len(), crate::ansi::emit::to_vec(&cup).len());
+        }
     }
 
     // --- DECSCUSR encoding tests ---
