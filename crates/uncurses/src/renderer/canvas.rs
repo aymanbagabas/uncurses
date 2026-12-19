@@ -538,22 +538,26 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
         if glyph.is_continuation() {
             return 0;
         }
-        // One column over one column: nothing wide to unhook.
+        // A glyph over one as wide that starts in the same column: nothing
+        // to unhook, and its continuations are in place.
+        let w = usize::from(glyph.width());
         if let Some(i) = self.index(x, y)
-            && glyph.width() == 1
-            && self.planes.glyphs[i].width() == 1
+            && self.planes.glyphs[i] != Glyph::UNKNOWN
+            && usize::from(self.planes.glyphs[i].width()) == w
+            && usize::from(x) + w <= usize::from(self.width)
         {
             let pen = if glyph == Glyph::SPACE {
                 pen.on_blank()
             } else {
                 pen
             };
-            if self.planes.glyphs[i] == glyph && self.planes.pens[i] == pen {
+            let pens = &mut self.planes.pens[i..i + w];
+            if self.planes.glyphs[i] == glyph && pens.iter().all(|&p| p == pen) {
                 return 0;
             }
             self.planes.glyphs[i] = glyph;
-            self.planes.pens[i] = pen;
-            self.touch(y, usize::from(x), usize::from(x) + 1);
+            pens.fill(pen);
+            self.touch(y, usize::from(x), usize::from(x) + w);
             return 0;
         }
         let w = glyph.width();
