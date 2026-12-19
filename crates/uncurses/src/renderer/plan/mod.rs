@@ -40,7 +40,10 @@ enum Run {
     Erase(usize, Pen),
     /// This many one-byte glyphs drawn with the pen.
     Ascii(usize, Pen),
-    /// One glyph on its own: a cluster, a scalar, or a glyph the edge cuts.
+    /// This many scalar glyphs, with their continuations, in the pen.
+    Scalars(usize, Pen),
+    /// One glyph on its own: a cluster, a scalar no run takes, or a glyph
+    /// the edge cuts.
     One,
 }
 
@@ -463,6 +466,10 @@ impl Pass<'_> {
                     self.paint(x, y, n, pen, Text::Ascii);
                     x + n
                 }
+                Run::Scalars(n, pen) => {
+                    self.paint(x, y, n, pen, Text::Scalars);
+                    x + n
+                }
                 Run::One => self.draw_one(row, x, y),
             };
         }
@@ -492,17 +499,23 @@ impl Pass<'_> {
         if let Some(n) = self.erasable_blanks(row, x, hi) {
             return Run::Erase(n, self.next.pens[i]);
         }
-        // Only one-byte glyphs join a run, which stops where erasing the
-        // rest of the row may start.
+        if glyph.cluster_index().is_some() {
+            // A cluster joins no run.
+            return Run::One;
+        }
+        // A run stops where erasing the rest of the row may start.
+        let stop = match tail {
+            Some((from, _)) if x < from => end.min(from),
+            _ => end,
+        };
         if glyph.is_ascii() {
-            let stop = match tail {
-                Some((from, _)) if x < from => end.min(from),
-                _ => end,
-            };
             let (n, pen) = self.ascii_run(i, row + stop);
             return Run::Ascii(self.blank_break(i, n), pen);
         }
-        Run::One
+        match self.scalar_run(i, row + stop) {
+            Some(n) => Run::Scalars(n, self.next.pens[i]),
+            None => Run::One,
+        }
     }
 
     /// How many blanks of one erasable look from column `x` of row `row` an
@@ -546,6 +559,35 @@ impl Pass<'_> {
             draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
         }
         (erase < draw && self.term.known(i..i + n)).then_some(n)
+    }
+
+    /// How many cells from `i`, short of `end`, hold two or more scalar
+    /// glyphs other than blanks, with their continuations, in the pen of the
+    /// first: a run one move and one pen change draw.
+    #[inline]
+    fn scalar_run(&self, i: usize, end: usize) -> Option<usize> {
+        let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
+        let pen = pens[i];
+        let (mut n, mut count) = (0, 0);
+        while i + n < end {
+            let glyph = glyphs[i + n];
+            let width = usize::from(glyph.width());
+            if width == 0
+                || glyph == Glyph::SPACE
+                || glyph == Glyph::UNKNOWN
+                || glyph.cluster_index().is_some()
+                || pens[i + n] != pen
+                || i + n + width > end
+                || !glyphs[i + n + 1..i + n + width]
+                    .iter()
+                    .all(|g| g.is_continuation())
+            {
+                break;
+            }
+            n += width;
+            count += 1;
+        }
+        (count >= 2).then_some(n)
     }
 
     /// The length of the run of one-byte glyphs from cell `i`, short of

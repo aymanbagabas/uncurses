@@ -1796,6 +1796,9 @@ fn a_run_of_one_glyph_is_repeated() {
     h.canvas.put_str(0, 0, &"=".repeat(30), Pen::DEFAULT);
     assert!(h.render().ends_with(b"=\x1b[29b"));
     h.assert_shown("ascii");
+    h.canvas.put_str(0, 1, &"─".repeat(40), Pen::DEFAULT);
+    assert!(h.render().ends_with("─\x1b[38b─".as_bytes()));
+    h.assert_shown("box drawing");
 }
 
 #[test]
@@ -1809,6 +1812,16 @@ fn a_repeat_can_cross_an_unchanged_ascii_byte() {
     // Neither changed half would pay for REP alone.
     assert_eq!(h.render(), b"\r=\x1b[6b");
     h.assert_shown("repeat across an unchanged cell");
+}
+
+#[test]
+fn a_box_edge_repeats_between_its_corners() {
+    let mut h = Harness::new(10, 1);
+    h.renderer.set_optimizations(Optimizations::modern());
+    h.render();
+    h.canvas.put_str(0, 0, "┌────────┐", Pen::DEFAULT);
+    assert_eq!(h.render(), "┌─\x1b[7b┐".as_bytes());
+    h.assert_shown("interior REP");
 }
 
 #[test]
