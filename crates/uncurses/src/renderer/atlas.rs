@@ -127,6 +127,14 @@ impl Atlas {
         if width == 0 {
             return None;
         }
+        match cluster.as_bytes() {
+            &[byte] if width == 1 => return Glyph::ascii(byte),
+            // A scalar takes four bytes at most: a longer cluster holds several.
+            bytes if bytes.len() > 4 => {
+                return self.clusters.glyph(cluster, width, self.policy.eaw_wide);
+            }
+            _ => {}
+        }
         let mut chars = cluster.chars();
         match (chars.next(), chars.next()) {
             (Some(c), None) if width <= 2 => Glyph::scalar(c, width),
