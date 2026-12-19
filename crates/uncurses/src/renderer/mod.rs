@@ -65,6 +65,13 @@
 //! reach beyond the surface edge; cursor planning depends on that to
 //! avoid over-counting forward tab moves near the right margin.
 
+mod atlas;
+pub(crate) mod canvas;
+mod clusters;
+mod glyph;
+mod pen;
+mod surface;
+
 pub(crate) mod buffer;
 pub(crate) mod caps;
 pub(crate) mod color_cache;
@@ -103,3 +110,8 @@ mod optimizations_golden;
 pub(crate) use buffer::RenderBuffer;
 pub use caps::Optimizations;
 pub(crate) use state::CellEncoder;
+
+pub use canvas::{Canvas, Plane, RowDamage, RowsMut};
+pub use glyph::{Glyph, GlyphText};
+pub use pen::Pen;
+pub use surface::{CellView, Edit};

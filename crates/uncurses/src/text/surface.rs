@@ -417,7 +417,7 @@ struct LiteralTail<'a> {
 /// interpreted (they are segmented and drawn like any other text). Newline and
 /// carriage return reposition within `clip`.
 #[allow(clippy::too_many_arguments)]
-fn paint_literal<S: SurfaceMut + ?Sized>(
+pub(crate) fn paint_literal<S: SurfaceMut + ?Sized>(
     target: &mut S,
     start: Position,
     clip: Rect,
