@@ -13,6 +13,7 @@
 
 extern crate test;
 
+mod canvas;
 mod public_screen;
 
 use test::{Bencher, black_box};
