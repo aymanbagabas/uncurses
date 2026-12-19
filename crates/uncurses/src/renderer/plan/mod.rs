@@ -69,15 +69,36 @@ impl Renderer {
         D: Plane<RowDamage>,
     {
         let (scrolls, flow, level) = (self.scrolls(), self.flows(), self.level());
+        let profile = self.term.caps.profile;
+        let projected = &mut self.projected;
         let mut next = canvas.planes.view();
-        // Pens keep the colors they were painted with; the terminal gets them
-        // as the profile draws them.
-        if self.term.caps.profile != crate::color::Profile::TrueColor {
-            let profile = self.term.caps.profile;
-            self.projected.clear();
-            self.projected
-                .extend(next.pens.iter().map(|pen| pen.reduced(profile)));
-            next.pens = &self.projected;
+        if profile != crate::color::Profile::TrueColor {
+            // Most negotiated palettes never need conversion. Start a
+            // cache on the first lossy pen and keep only dirty spans hot.
+            let mut cached = (Pen::DEFAULT, Pen::DEFAULT);
+            for (y, span) in canvas
+                .damage
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.changed())
+            {
+                let row = y * usize::from(canvas.width);
+                for i in row + usize::from(span.lo)..row + usize::from(span.hi) {
+                    let pen = next.pens[i];
+                    if cached.0 != pen {
+                        cached = (pen, pen.reduced(profile));
+                    }
+                    if cached.1 != pen && projected.is_empty() {
+                        projected.extend_from_slice(next.pens);
+                    }
+                    if let Some(p) = projected.get_mut(i) {
+                        *p = cached.1;
+                    }
+                }
+            }
+            if !projected.is_empty() {
+                next.pens = projected;
+            }
         }
         let mut pass = Pass {
             next: &next,
