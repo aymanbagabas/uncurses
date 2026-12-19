@@ -110,7 +110,8 @@ Tell the renderer what the terminal can do:
   `Optimizations::ONLCR`, which assumes the terminal driver turns a line feed
   into a carriage return and a line feed. In raw mode, leave it out so short
   moves down can use a line feed. Add `Optimizations::BS` when backspace moves
-  the cursor left.
+  the cursor left, and `Optimizations::TABS` when the terminal keeps its
+  default tab stops, every eight columns.
 - `set_color_profile` reduces colors for terminals with fewer of them, on the
   way out, so the canvas keeps the colors you painted.
 

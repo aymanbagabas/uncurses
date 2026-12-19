@@ -275,7 +275,7 @@ impl Route<'_> {
 }
 
 impl Prefix {
-    /// Land at the target, the old column, or the first. Printable
+    /// Land at the target, the old column, or a tab stop. Printable
     /// suffixes are priced in UTF-8 bytes on either side of the SGR.
     #[inline(always)]
     fn approach(
@@ -294,7 +294,8 @@ impl Prefix {
         if best.0 == 0 || self == Self::default() {
             return best;
         }
-        for at in [a.x, 0] {
+        let stop = if moves.tabs { x & !7 } else { 0 };
+        for at in [a.x, stop] {
             if let Some((bytes, split)) = self.landing(x, at, consecutive)
                 && bytes <= best.0
             {

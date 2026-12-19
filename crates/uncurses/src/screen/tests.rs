@@ -1825,6 +1825,25 @@ fn multiple_insert_above_emit_one_il_per_call() {
 // --- optimization on/off pairs — each asserts the **discriminating** byte ---
 
 #[test]
+fn tab_optimization_on_emits_tab_character() {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let opts = Optimizations::default().union(Optimizations::TABS);
+        let mut screen = Screen::for_test(&mut buf, (20, 1)).with_optimizations(opts);
+        fill(&mut screen, 8, 0, "X");
+        fill(&mut screen, 16, 0, "X");
+        screen.render().unwrap();
+        screen.flush().unwrap();
+    }
+    let out = s(&buf);
+    assert!(
+        out.contains('\t'),
+        "expected literal tab for advance: {out:?}"
+    );
+    assert!(!out.contains("\x1b[8C"), "tab should preempt CUF: {out:?}");
+}
+
+#[test]
 fn tab_optimization_off_emits_cuf_instead_of_tab() {
     let mut buf: Vec<u8> = Vec::new();
     {
