@@ -332,9 +332,12 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
         self.damage.fill(RowDamage::whole(self.width));
     }
 
-    /// Whether any cell was painted since the last render.
+    /// Whether any cell was painted since the last render, read without a
+    /// branch per row, which vectorizes: an idle frame reads every row.
     pub(crate) fn damaged(&self) -> bool {
-        self.damage.iter().any(|row| row.changed())
+        self.damage
+            .iter()
+            .fold(false, |any, row| any | row.changed())
     }
 
     /// The width in columns.
