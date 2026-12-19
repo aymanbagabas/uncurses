@@ -3002,11 +3002,10 @@ fn pane_scroll_frame(fixed: &str, scroll: bool, sync_output: bool, shift: i32) -
 /// with or without a count: the writers omit the parameter at one row, so
 /// requiring a digit would miss every single-row scroll.
 ///
-/// One form is invisible here. A full-region scroll of exactly one row is
-/// emitted as a bare line feed, which is byte-identical to the cursor
-/// optimizer stepping down a row, so no scan can tell them apart. Give a
-/// test either a magnitude above one or a region shorter than the view when
-/// it needs this helper to see the scroll.
+/// One form is invisible here. The whole screen scrolls up by line feeds on
+/// its last row, byte-identical to the cursor stepping down, so no scan can
+/// tell them apart. Give a test a region shorter than the view when it
+/// needs this helper to see the scroll.
 fn scrolled(out: &str) -> bool {
     if out.contains("\x1bM") {
         return true;

@@ -596,6 +596,32 @@ fn repeated_rows_still_find_their_distance() {
     h.assert_shown("repeated rows");
 }
 
+/// The whole screen scrolls a row by a line feed on its last row, or a
+/// reverse index on its first, where the row it opens is drawn next.
+#[test]
+fn the_whole_screen_scrolls_from_its_edges() {
+    const WORDS: [&str; 23] = [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+        "juliett", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo",
+        "sierra", "tango", "uniform", "victor", "whiskey",
+    ];
+    let mut h = Harness::new(20, 12);
+    let paint = |h: &mut Harness, shift: usize| {
+        for y in 0..12 {
+            let n = usize::from(y) + shift;
+            let row = format!("{} {}", WORDS[n % 23], WORDS[n * 7 % 23]);
+            h.canvas.fill(0, y, 20, Glyph::SPACE, Pen::DEFAULT);
+            h.canvas.put_str(0, y, &row, Pen::DEFAULT);
+        }
+        h.render().to_vec()
+    };
+    paint(&mut h, 10);
+    assert_eq!(paint(&mut h, 11), b"\r\nwhiskey quebec");
+    h.assert_shown("up");
+    assert_eq!(paint(&mut h, 10), b"\x1b[H\x1bMkilo bravo");
+    h.assert_shown("down");
+}
+
 #[test]
 fn repeating_rows_scroll_by_the_shortest_distance() {
     // Rows that repeat every three match at distances 1, 4, -2, and more;
@@ -615,8 +641,8 @@ fn repeating_rows_scroll_by_the_shortest_distance() {
     let bytes = h.render().to_vec();
     h.assert_shown("repeating rows");
     let text = String::from_utf8_lossy(&bytes);
-    // One line deleted at the top moves every row up by one.
-    assert!(text.starts_with("\x1b[H\x1b[M"), "{text:?}");
+    // A line feed on the last row moves every row up by one.
+    assert!(text.starts_with("\r\n"), "{text:?}");
 }
 
 #[test]
@@ -982,7 +1008,7 @@ fn periodic_rows_scroll_by_one() {
     let bytes = h.render().to_vec();
     h.assert_shown("periodic");
     assert!(
-        bytes.starts_with(b"\x1b[H\x1b[M"),
+        bytes.starts_with(b"\r\n"),
         "{:?}",
         String::from_utf8_lossy(&bytes)
     );

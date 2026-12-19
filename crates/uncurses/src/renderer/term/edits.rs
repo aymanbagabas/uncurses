@@ -10,6 +10,12 @@ enum ScrollForm {
     Region,
     /// Lines deleted, then lines inserted.
     Lines([Option<LineEdit>; 2]),
+    /// Line feeds on the last row, or reverse indexes on the first, which
+    /// scroll the whole screen as a terminal scrolls its own output.
+    Edge,
+    /// `SU` or `SD` with no region, which scroll the whole screen and leave
+    /// the cursor where it is.
+    Whole,
 }
 
 /// Lines deleted or inserted at the start of a row.
@@ -97,63 +103,121 @@ impl Term {
         self.blank_shown(end - n, end, Pen::DEFAULT);
     }
     /// About the bytes [`scroll`](Self::scroll) writes to move rows
-    /// `top..=bottom` by `distance`.
+    /// `top..=bottom` by `distance` and reach the first row it opens.
     pub fn scroll_cost(&self, top: usize, bottom: usize, distance: isize) -> usize {
         self.scroll_plan(top, bottom, distance).0
     }
-    /// The cost of the cheaper form of a scroll, and that form.
+    /// The cheapest form of a scroll, priced with the move from where it
+    /// leaves the cursor to the first row it opens, where drawing resumes.
     fn scroll_plan(&self, top: usize, bottom: usize, distance: isize) -> (usize, ScrollForm) {
-        let n = distance.unsigned_abs() as u16;
-        let region = ScrollRegion {
-            top: top as u16,
-            bottom: bottom as u16,
+        let (n, height) = (distance.unsigned_abs(), usize::from(self.height));
+        let opened = if distance > 0 { bottom + 1 - n } else { top };
+        let between = |from: usize, to: usize| {
+            let (from, to) = (from as u16, to as u16);
+            self.caps
+                .moves
+                .step(false, (0, from), (0, to), self.width)
+                .0
         };
-        // The region, the scroll, and the reset to the whole screen, which
-        // leaves the cursor at the top, likely far from the next change: a
-        // few bytes more to move from there than after a line edit.
-        let by_region = region.encoded_len() + Su::new(n).map_or(0, Su::encoded_len) + 3 + 3;
-        if !self.caps.has(Optimizations::IL_DL) {
-            return (by_region, ScrollForm::Region);
-        }
-        // Lines deleted where rows leave the block and inserted where rows
-        // enter it; below the block, the insert undoes what the delete
-        // moved, so a block that ends at the bottom needs one edit.
-        let (n, full) = (usize::from(n), bottom + 1 == usize::from(self.height));
-        let below = (!full).then(|| bottom + 1 - n);
-        let (delete, insert) = if distance > 0 {
-            (Some(top), below)
-        } else {
-            (below, Some(top))
+        let reach = |row: usize| between(row, opened);
+        let mut best: Option<(usize, ScrollForm)> = None;
+        let mut offer = |cost: usize, form| {
+            if best.is_none_or(|(least, _)| cost < least) {
+                best = Some((cost, form));
+            }
         };
-        let edits = [
-            delete.map(|row| LineEdit { row, insert: false }),
-            insert.map(|row| LineEdit { row, insert: true }),
-        ];
-        let by_lines = edits
-            .iter()
-            .flatten()
-            .map(|edit| {
-                Cup::new(edit.row as u16, 0).encoded_len()
-                    + Il::new(n as u16).map_or(0, Il::encoded_len)
-            })
-            .sum::<usize>();
-        if by_lines < by_region || !self.caps.has(Optimizations::CSR | Optimizations::SU_SD) {
-            (by_lines, ScrollForm::Lines(edits))
-        } else {
-            (by_region, ScrollForm::Region)
+        if self.caps.has(Optimizations::CSR | Optimizations::SU_SD) {
+            // The region, the scroll, and the reset to the whole screen,
+            // which leaves the cursor at the top.
+            let region = ScrollRegion {
+                top: top as u16,
+                bottom: bottom as u16,
+            };
+            let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
+            offer(
+                region.encoded_len() + scroll + 3 + reach(0),
+                ScrollForm::Region,
+            );
         }
+        if self.caps.has(Optimizations::IL_DL) {
+            // Lines deleted where rows leave the block and inserted where
+            // rows enter it; below the block, the insert undoes what the
+            // delete moved, so a block that ends at the bottom needs one.
+            let below = (bottom + 1 < height).then(|| bottom + 1 - n);
+            let (delete, insert) = if distance > 0 {
+                (Some(top), below)
+            } else {
+                (below, Some(top))
+            };
+            let edits = [
+                delete.map(|row| LineEdit { row, insert: false }),
+                insert.map(|row| LineEdit { row, insert: true }),
+            ];
+            let edit = Il::new(n as u16).map_or(0, Il::encoded_len);
+            let (mut cost, mut at) = (0, None);
+            for row in edits.iter().flatten().map(|e| e.row) {
+                cost += edit
+                    + match at {
+                        None => self.move_cost(0, row as u16),
+                        Some(from) => between(from, row),
+                    };
+                at = Some(row);
+            }
+            offer(cost + reach(at.unwrap_or(0)), ScrollForm::Lines(edits));
+        }
+        if top == 0 && bottom + 1 == height && !self.band() {
+            // A line feed on the last row, or a reverse index on the first,
+            // scrolls the screen a row; the canvas keeps the margins at the
+            // screen's edges. Either leaves the cursor on that row.
+            let (edge, each) = if distance > 0 {
+                (height - 1, 1)
+            } else {
+                (0, 2)
+            };
+            offer(
+                self.move_cost(0, edge as u16) + each * n + reach(edge),
+                ScrollForm::Edge,
+            );
+            if self.caps.has(Optimizations::SU_SD) {
+                let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
+                offer(scroll + self.move_cost(0, opened as u16), ScrollForm::Whole);
+            }
+        }
+        best.expect("a scroll is planned only with a way to write it")
     }
     /// Move rows `top..=bottom` up by `distance` rows, or down for a
     /// negative one; the rows it opens are default blanks.
     ///
-    /// The cheaper of two forms goes out: a scroll inside a scroll region
-    /// (`DECSTBM`, `SU` or `SD`, and the region reset), or, with `IL_DL`,
-    /// lines deleted and inserted at the block's edges.
+    /// The cheapest form goes out: a scroll inside a scroll region
+    /// (`DECSTBM`, `SU` or `SD`, and the region reset); with `IL_DL`, lines
+    /// deleted and inserted at the block's edges; or, for the whole screen,
+    /// `SU` or `SD` alone, or line feeds on its last row or reverse indexes
+    /// on its first.
     pub fn scroll(&mut self, o: &mut Out<'_>, top: usize, bottom: usize, distance: isize) {
         let n = distance.unsigned_abs();
         // Opened rows take the background, or none.
         self.use_erase(o, Pen::DEFAULT);
         match self.scroll_plan(top, bottom, distance).1 {
+            ScrollForm::Whole => {
+                if distance > 0 {
+                    o.bytes.emit(Su::new(n as u16));
+                } else {
+                    o.bytes.emit(Sd::new(n as u16));
+                }
+                // A cursor waiting to wrap, or adrift, may not wait or drift
+                // the same way after the screen moves under it.
+                if !matches!(self.cursor, Cursor::At { .. }) {
+                    self.cursor = Cursor::Unknown;
+                }
+            }
+            ScrollForm::Edge => {
+                let edge = if distance > 0 { self.height - 1 } else { 0 };
+                self.move_to(o, 0, edge, false);
+                for _ in 0..n {
+                    o.bytes
+                        .extend_from_slice(if distance > 0 { b"\n" } else { b"\x1bM" });
+                }
+            }
             ScrollForm::Lines(edits) => {
                 for LineEdit { row, insert } in edits.into_iter().flatten() {
                     self.move_to(o, 0, row as u16, false);

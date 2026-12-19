@@ -1867,8 +1867,8 @@ mod pty_tests {
         vt.process(&bytes);
         assert_matches_buffer(&drawn, &vt);
         let text = String::from_utf8_lossy(&bytes);
-        // One line deleted at the top moves the list up.
-        assert!(text.contains("\x1b[H\x1b[M"), "{text:?}");
+        // A line feed on the last row moves the list up.
+        assert!(text.starts_with("\x1b[?2026h\r\n"), "{text:?}");
         assert!(bytes.len() < 80, "{} bytes: {text:?}", bytes.len());
     }
 }

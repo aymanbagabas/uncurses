@@ -41,6 +41,18 @@ impl Term {
             .emit(self.caps.moves.step(cr, from, (x, y), self.width).1);
         self.cursor = Cursor::At { x, y };
     }
+    /// The bytes [`move_to`](Self::move_to) writes to reach `(x, y)` of a
+    /// screen with no glyph next.
+    pub fn move_cost(&self, x: u16, y: u16) -> usize {
+        let (cr, from) = match self.cursor {
+            Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return 0,
+            Cursor::At { x: cx, y: cy } => (false, (cx, cy)),
+            Cursor::PendingWrap { y: cy } => (true, (self.width - 1, cy)),
+            Cursor::Adrift { y: cy } => (true, (0, cy)),
+            Cursor::Unknown => return Cup::new(y, x).encoded_len(),
+        };
+        self.caps.moves.step(cr, from, (x, y), self.width).0
+    }
     /// Reach band row `y`, below the last the terminal holds, with line
     /// feeds from that last row's first column, then go on to column `x`.
     ///
