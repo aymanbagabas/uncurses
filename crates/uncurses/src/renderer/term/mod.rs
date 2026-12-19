@@ -37,7 +37,8 @@ pub(in crate::renderer) use text::{ClusterText, Scalars};
 /// Where the terminal's cursor is, as far as the canvas knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cursor {
-    /// Not known: the next move is absolute.
+    /// Not known. A screen moves absolutely; a band takes the cursor's row
+    /// for its top and starts over from there.
     Unknown,
     /// At a cell.
     At { x: u16, y: u16 },
@@ -59,6 +60,11 @@ pub(crate) enum Addressing {
     /// nothing is cleared, and only cells known to the renderer are erased
     /// or moved.
     Shared,
+    /// Rows from the one the cursor was on when the band was first drawn,
+    /// addressed relative to the cursor, so the scrollback above survives.
+    /// The terminal holds `reached` of them; a line feed from the last
+    /// reaches the next, scrolling the screen when the band is at its foot.
+    Band { reached: u16 },
 }
 
 /// The terminal settings a render depends on.
@@ -76,7 +82,7 @@ impl Caps {
             optimizations,
             profile,
             autowrap,
-            moves: Moves::new(optimizations),
+            moves: Moves::new(optimizations, false),
         }
     }
 
@@ -138,7 +144,7 @@ impl Term {
         } else if width != self.width || !kept {
             self.shown = Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT);
         } else {
-            // Rows gained are blank.
+            // Rows a band gains were erased below it.
             self.shown.glyphs.resize(cells, Glyph::SPACE);
             self.shown.pens.resize(cells, Pen::DEFAULT);
         }
@@ -148,11 +154,28 @@ impl Term {
     /// Change how cells are addressed.
     pub fn set_addressing(&mut self, addressing: Addressing) {
         self.addressing = addressing;
+        self.caps.moves = Moves::new(self.caps.optimizations, self.band());
     }
 
     /// Change the sequences the terminal supports.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
         self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
+        self.caps.moves = Moves::new(optimizations, self.band());
+    }
+
+    #[inline(always)]
+    pub fn band(&self) -> bool {
+        matches!(self.addressing, Addressing::Band { .. })
+    }
+
+    /// Whether the terminal holds row `y`, which a band reaches only by
+    /// line feeds.
+    #[inline(always)]
+    pub fn holds(&self, y: u16) -> bool {
+        match self.addressing {
+            Addressing::Band { reached } => y < reached,
+            Addressing::Screen | Addressing::Shared => true,
+        }
     }
 
     /// Note that every cell shows a default blank.

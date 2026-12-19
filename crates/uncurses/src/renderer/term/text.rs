@@ -166,10 +166,22 @@ impl Term {
                 o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));
             }
             Text::Cluster(index) if self.flow && o.clusters.uncertain(index) => {
-                // The terminal decides how far it advances.
+                // The terminal decides how far it advances. A band cannot
+                // find a row it wrapped onto, so it draws with no wrap.
+                let guard = self.band() && self.caps.autowrap;
+                if guard {
+                    crate::ansi::mode::Mode::AUTO_WRAP.push_reset(o.bytes);
+                }
                 o.bytes
                     .emit((prefix, ClusterText(o.clusters.get(index), glyphs[0])));
-                self.cursor = Cursor::Unknown;
+                if guard {
+                    crate::ansi::mode::Mode::AUTO_WRAP.push_set(o.bytes);
+                }
+                self.cursor = if self.band() {
+                    Cursor::Adrift { y }
+                } else {
+                    Cursor::Unknown
+                };
             }
             Text::Cluster(index) => {
                 o.bytes

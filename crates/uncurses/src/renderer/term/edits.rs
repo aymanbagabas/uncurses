@@ -51,11 +51,18 @@ impl Term {
         let to = self.shown.glyphs.len();
         self.blank_shown(from, to, blank);
     }
-    /// Erase the whole screen to default blanks.
+    /// Erase the frame to default blanks: the whole screen, or a band and
+    /// everything below it.
     pub fn erase_all(&mut self, o: &mut Out<'_>) {
-        self.use_erase(o, Pen::DEFAULT);
-        o.bytes.emit((Cup::HOME, Ed::All));
-        self.cursor = Cursor::At { x: 0, y: 0 };
+        if self.band() {
+            self.move_to(o, 0, 0, false);
+            self.use_erase(o, Pen::DEFAULT);
+            o.bytes.emit(Ed::Below);
+        } else {
+            self.use_erase(o, Pen::DEFAULT);
+            o.bytes.emit((Cup::HOME, Ed::All));
+            self.cursor = Cursor::At { x: 0, y: 0 };
+        }
         let cells = self.shown.glyphs.len();
         self.blank_shown(0, cells, Pen::DEFAULT);
     }

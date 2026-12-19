@@ -20,15 +20,25 @@ pub(crate) struct Moves {
     /// feed, so a line feed neither keeps the column nor is sure to return
     /// the carriage.
     onlcr: bool,
+    /// Rows have no absolute address: the frame is a band of the screen
+    /// whose top row only the terminal knows.
+    relative: bool,
 }
 
 impl Moves {
-    pub fn new(optimizations: Optimizations) -> Self {
+    /// Whether a line feed also returns the carriage.
+    #[inline(always)]
+    pub fn onlcr(self) -> bool {
+        self.onlcr
+    }
+
+    pub fn new(optimizations: Optimizations, relative: bool) -> Self {
         Self {
             cha: optimizations.contains(Optimizations::CHA),
-            vpa: optimizations.contains(Optimizations::VPA),
+            vpa: optimizations.contains(Optimizations::VPA) && !relative,
             bs: optimizations.contains(Optimizations::BS),
             onlcr: optimizations.contains(Optimizations::ONLCR),
+            relative,
         }
     }
 
@@ -44,7 +54,11 @@ impl Moves {
         width: u16,
     ) -> (usize, Step) {
         let absolute = Cup::new(y, x);
-        let mut best = (absolute.encoded_len(), Step::Absolute(absolute, None));
+        let mut best = if self.relative {
+            (usize::MAX, Step::Relative(false, None, None))
+        } else {
+            (absolute.encoded_len(), Step::Absolute(absolute, None))
+        };
         // There are two possible origins for a relative move. Keeping
         // the column requires a settled cursor. Returning to column zero
         // cancels wrap and makes LF safe even with ONLCR.
@@ -56,10 +70,10 @@ impl Moves {
                 best = (v + h, Step::Relative(false, vertical, horizontal));
             }
         }
-        if from_left {
+        if from_left || self.relative {
             let (h, horizontal) = self.horizontal(0, x, width);
             let home = Cup::new(y, 0);
-            if home.encoded_len() + h < best.0 {
+            if !self.relative && home.encoded_len() + h < best.0 {
                 best = (home.encoded_len() + h, Step::Absolute(home, horizontal));
             }
             let reset = cr || cx != 0;
@@ -229,7 +243,7 @@ mod tests {
     use super::*;
     use crate::ansi::emit::to_vec;
 
-    /// Every step costs what it writes.
+    /// Every step costs what it writes, and a band's steps never name a row.
     #[test]
     fn costs_are_the_bytes_written() {
         for optimizations in [
@@ -241,8 +255,8 @@ mod tests {
             Optimizations::xterm() | Optimizations::TABS | Optimizations::BS,
             Optimizations::all(),
         ] {
-            for cr in [false, true] {
-                let moves = Moves::new(optimizations);
+            for (relative, cr) in [(false, false), (false, true), (true, false), (true, true)] {
+                let moves = Moves::new(optimizations, relative);
                 for from in [(0, 0), (3, 2), (79, 23), (12, 9)] {
                     for to in [
                         (0, 0),
@@ -261,6 +275,12 @@ mod tests {
                     ] {
                         let (cost, step) = moves.step(cr, from, to, 80);
                         assert_eq!(cost, to_vec(&step).len(), "{from:?} -> {to:?} {step:?}");
+                        // A band has no row addresses.
+                        let bytes = to_vec(&step);
+                        assert!(
+                            !relative || !bytes.ends_with(b"H") && !bytes.ends_with(b"d"),
+                            "{from:?} -> {to:?} {step:?}"
+                        );
                     }
                 }
             }
@@ -319,7 +339,7 @@ mod tests {
             O::TABS | O::CBT | O::BS,
             O::all(),
         ] {
-            let moves = Moves::new(optimizations);
+            let moves = Moves::new(optimizations, false);
             for width in [1, 7, 8, 9, 17, 80, 83, 300] {
                 let step = if width > 100 { 7 } else { 1 };
                 for from in (0..width).step_by(step) {
@@ -344,7 +364,7 @@ mod tests {
     }
     #[test]
     fn the_cheapest_step_wins() {
-        let moves = Moves::new(Optimizations::xterm() | Optimizations::BS);
+        let moves = Moves::new(Optimizations::xterm() | Optimizations::BS, false);
         assert_eq!(
             to_vec(&moves.step(false, (10, 3), (8, 3), 80).1),
             b"\x08\x08"
@@ -352,7 +372,7 @@ mod tests {
         assert_eq!(to_vec(&moves.step(false, (10, 3), (0, 4), 80).1), b"\r\n");
         assert_eq!(to_vec(&moves.step(true, (79, 3), (0, 5), 80).1), b"\r\n\n");
         assert_eq!(to_vec(&moves.step(false, (10, 3), (10, 5), 80).1), b"\n\n");
-        let cooked = Moves::new(Optimizations::xterm() | Optimizations::ONLCR);
+        let cooked = Moves::new(Optimizations::xterm() | Optimizations::ONLCR, false);
         assert_eq!(
             to_vec(&cooked.step(false, (10, 3), (0, 5), 80).1),
             b"\r\n\n"
@@ -362,7 +382,7 @@ mod tests {
             to_vec(&cooked.step(false, (10, 3), (10, 5), 80).1),
             b"\x1b[2B"
         );
-        let vpa = Moves::new(Optimizations::modern());
+        let vpa = Moves::new(Optimizations::modern(), false);
         assert_eq!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), b"\x1b[6d");
     }
 }

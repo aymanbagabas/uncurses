@@ -143,7 +143,10 @@ impl Batch {
         let row = usize::from(stroke.y) * term.w();
         // Both frames must have glyph boundaries at both ends. The
         // renderer already guarantees this in the destination frame.
+        // Rows a band has yet to reach take line feeds, which only a
+        // direct move writes.
         if stroke.pen.in_table()
+            || !term.holds(stroke.y)
             || term.shown.glyphs[row + usize::from(stroke.x)].is_continuation()
             || (stroke.end < term.width
                 && term.shown.glyphs[row + usize::from(stroke.end)].is_continuation())
@@ -315,6 +318,7 @@ impl Term {
         }
         let end = usize::from(y) * self.w() + usize::from(x);
         if let Some(from) = Head::current(self)
+            && self.holds(y)
             && self
                 .shown
                 .glyphs

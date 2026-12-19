@@ -3,8 +3,9 @@
 //! A [`Canvas`] holds what the application wants shown: a [`Glyph`] and a
 //! [`Pen`] per cell. A [`Renderer`] holds what it knows about the terminal,
 //! and [renders](Renderer::render) a canvas by writing the cheapest bytes
-//! that make the terminal show it, on a screen of its own or
-//! [shared](Placement::Shared) with other writers. [`History`] chooses whether the
+//! that make the terminal show it, [fullscreen](Placement::Fullscreen) with
+//! absolute moves or [inline](Placement::Inline) as a band of rows
+//! addressed relative to the cursor. [`History`] chooses whether the
 //! renderer keeps an image of the terminal to compare with, and
 //! [`Optimizations`] lists the editing sequences the terminal supports.
 //!
@@ -24,7 +25,8 @@
 //! Painting marks the columns to compare in each row. The renderer first
 //! looks for blocks that can scroll into place, then scans the remaining
 //! changes in row order. Scrolls, erases, and writes all update the same
-//! model of the terminal.
+//! model of the terminal. Independent writes can go out in another order
+//! when moves and pen changes cost less that way.
 mod atlas;
 #[cfg(uncurses_bench)]
 mod bench;

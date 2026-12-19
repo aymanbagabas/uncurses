@@ -1,5 +1,5 @@
-//! Moving the cursor: to a cell, and past clusters only the terminal can
-//! measure.
+//! Moving the cursor: to a cell, onto rows a band has yet to reach, and
+//! past clusters only the terminal can measure.
 
 use super::*;
 
@@ -9,26 +9,69 @@ impl Term {
     /// carry the cursor to the next row for free.
     #[inline]
     pub fn move_to(&mut self, o: &mut Out<'_>, x: u16, y: u16, glyph_next: bool) {
-        let (cr, from) = match self.cursor {
+        let from = match self.cursor {
             Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return,
-            Cursor::At { x: cx, y: cy } => (false, (cx, cy)),
+            Cursor::At { x: cx, y: cy } => Some((false, (cx, cy))),
             Cursor::PendingWrap { y: cy }
-                if self.caps.autowrap && glyph_next && (x, y) == (0, cy + 1) =>
+                if self.caps.autowrap && glyph_next && (x, y) == (0, cy + 1) && self.holds(y) =>
             {
                 // The glyph wraps there itself.
                 self.cursor = Cursor::At { x, y };
                 return;
             }
-            Cursor::PendingWrap { y: cy } => (true, (self.width - 1, cy)),
-            Cursor::Adrift { y: cy } => (true, (0, cy)),
-            Cursor::Unknown => {
+            Cursor::PendingWrap { y: cy } => Some((true, (self.width - 1, cy))),
+            Cursor::Adrift { y: cy } => Some((true, (0, cy))),
+            Cursor::Unknown => None,
+        };
+        let step = match (from, self.addressing) {
+            (None, Addressing::Screen | Addressing::Shared) => {
                 o.bytes.emit(Cup::new(y, x));
                 self.cursor = Cursor::At { x, y };
                 return;
             }
+            // The band starts over on the cursor's row.
+            (None, Addressing::Band { .. }) => (true, (0, 0)),
+            (Some(from), _) => from,
         };
+        if !self.holds(y) {
+            return self.feed(o, step, x, y);
+        }
+        let (cr, from) = step;
         o.bytes
             .emit(self.caps.moves.step(cr, from, (x, y), self.width).1);
+        self.cursor = Cursor::At { x, y };
+    }
+    /// Reach band row `y`, below the last the terminal holds, with line
+    /// feeds from that last row's first column, then go on to column `x`.
+    ///
+    /// A feed at the foot of the screen scrolls, and with background color
+    /// erase the row it brings in takes the pen's background, so the pen
+    /// first becomes one that leaves default blanks.
+    #[cold]
+    fn feed(&mut self, o: &mut Out<'_>, (cr, from): (bool, (u16, u16)), x: u16, y: u16) {
+        let Addressing::Band { reached } = self.addressing else {
+            unreachable!("a screen holds every row");
+        };
+        let (moves, width) = (self.caps.moves, self.width);
+        let last = reached.saturating_sub(1);
+        // Feed from the cursor's column, which a line feed keeps unless the
+        // host returns the carriage with it, or from the first.
+        let (_, down, column) = [0, from.0]
+            .into_iter()
+            .filter(|&c| c == 0 || !cr)
+            .map(|c| {
+                let (cost, down) = moves.step(cr, from, (c, last), width);
+                let column = if moves.onlcr() { 0 } else { c };
+                (cost + moves.horizontal(column, x, width).0, down, column)
+            })
+            .min_by_key(|&(cost, ..)| cost)
+            .unwrap();
+        o.bytes.emit(down);
+        self.use_erase(o, Pen::DEFAULT);
+        o.bytes
+            .extend(std::iter::repeat_n(b'\n', usize::from(y - last)));
+        o.bytes.emit(moves.horizontal(column, x, width).1);
+        self.addressing = Addressing::Band { reached: y + 1 };
         self.cursor = Cursor::At { x, y };
     }
     /// The cursor after drawing up to column `end` of row `y`.
