@@ -32,13 +32,13 @@
 //! stays opt-in for callers who know their output crosses a layer that
 //! turns `\n` into `\r\n` anyway.
 //!
-//! Driving a [`CellEncoder`] yourself, or keeping the host in cooked mode?
+//! Driving a [`Renderer`] yourself, or keeping the host in cooked mode?
 //! Then the answer is yours to supply: use [`Optimizations::with_tabs`],
 //! [`Optimizations::with_bs`], and [`Optimizations::with_onlcr`]. Leaving
 //! all three off is always safe — the renderer then emits escape
 //! sequences that no line discipline can rewrite.
 //!
-//! [`CellEncoder`]: crate::renderer::CellEncoder
+//! [`Renderer`]: crate::renderer::Renderer
 
 use bitflags::bitflags;
 

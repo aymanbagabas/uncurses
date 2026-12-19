@@ -144,6 +144,13 @@ impl<'w, 'a> Params<'w, 'a> {
         }
     }
 
+    /// The writer, for parameters written straight into it, each followed
+    /// by `;`.
+    #[inline(always)]
+    pub(crate) fn writer(&mut self) -> &mut Writer<'a> {
+        self.w
+    }
+
     /// Finish the sequence.
     #[inline(always)]
     pub(crate) fn close(self) {

@@ -30,6 +30,7 @@ impl AtlasId {
 /// Interned clusters and styles, and the width policy text is measured with.
 #[derive(Debug, Clone)]
 pub(crate) struct Atlas {
+    id: AtlasId,
     policy: WidthPolicy,
     pub(crate) pens: PenTable,
     pub(crate) clusters: Clusters,
@@ -39,6 +40,7 @@ impl Default for Atlas {
     fn default() -> Self {
         let id = AtlasId::fresh();
         Self {
+            id,
             policy: WidthPolicy::default(),
             pens: PenTable::named(id.0),
             clusters: Clusters::default(),
@@ -47,6 +49,10 @@ impl Default for Atlas {
 }
 
 impl Atlas {
+    pub fn id(&self) -> AtlasId {
+        self.id
+    }
+
     pub fn policy(&self) -> WidthPolicy {
         self.policy
     }
@@ -91,14 +97,14 @@ impl Atlas {
         let mut chars = cluster.chars();
         match (chars.next(), chars.next()) {
             (Some(c), None) if width <= 2 => Glyph::scalar(c, width),
-            (Some(_), _) => self.clusters.glyph(cluster, width),
+            (Some(_), _) => self.clusters.glyph(cluster, width, self.policy.eaw_wide),
             (None, _) => None,
         }
     }
 
     /// The glyph for a cell that claims `width` columns and draws no text.
     pub fn blank_of_width(&mut self, width: u8) -> Option<Glyph> {
-        self.clusters.glyph("", width)
+        self.clusters.glyph("", width, self.policy.eaw_wide)
     }
 
     /// The text a glyph draws: empty for a continuation.

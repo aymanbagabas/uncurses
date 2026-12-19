@@ -1,7 +1,7 @@
 //! What the application wants shown: a glyph and a pen per cell, the rows
 //! painted since the last render, and the atlas that gives handles meaning.
 
-use std::ops::DerefMut;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use super::atlas::Atlas;
@@ -23,6 +23,33 @@ impl Planes {
             glyphs: vec![glyph; cells],
             pens: vec![pen; cells],
         }
+    }
+}
+
+pub(crate) type View<'a> = Planes<&'a [Glyph], &'a [Pen]>;
+
+impl<G: Deref<Target = [Glyph]>, P: Deref<Target = [Pen]>> Planes<G, P> {
+    pub fn view(&self) -> View<'_> {
+        Planes {
+            glyphs: &self.glyphs,
+            pens: &self.pens,
+        }
+    }
+
+    /// The glyph words of cells `range`.
+    #[inline(always)]
+    pub fn glyph_words(&self, range: std::ops::Range<usize>) -> &[u32] {
+        let glyphs = &self.glyphs[range];
+        // SAFETY: `Glyph` is a `repr(transparent)` `u32`.
+        unsafe { std::slice::from_raw_parts(glyphs.as_ptr().cast(), glyphs.len()) }
+    }
+
+    /// The pen words of cells `range`.
+    #[inline(always)]
+    pub fn pen_words(&self, range: std::ops::Range<usize>) -> &[u64] {
+        let pens = &self.pens[range];
+        // SAFETY: `Pen` is a `repr(transparent)` `u64`.
+        unsafe { std::slice::from_raw_parts(pens.as_ptr().cast(), pens.len()) }
     }
 }
 
@@ -68,17 +95,33 @@ impl<T, S: DerefMut<Target = [T]>> Plane<T> for S {}
 /// What the application wants shown: a [`Glyph`] and a [`Pen`] per cell and
 /// a damage record per row, in storage the application may own.
 ///
-/// A canvas knows nothing about any terminal.
+/// A canvas knows nothing about any terminal. A
+/// [`Renderer`](crate::renderer::Renderer) borrows it for one render,
+/// draws what changed, and hands it back to be painted again.
 ///
 /// ```rust
 /// use uncurses::color::Color;
-/// use uncurses::renderer::Canvas;
+/// use uncurses::renderer::{Canvas, Renderer};
 /// use uncurses::style::Style;
 ///
 /// let mut canvas = Canvas::new(20, 2);
+/// let mut renderer = Renderer::new();
 /// let green = canvas.pen(&Style::new().fg(Color::Green));
 /// canvas.put_str(0, 0, "hello", green);
-/// assert_eq!(canvas.get(0, 0).map(|(_, pen)| pen), Some(green));
+///
+/// let mut out = Vec::new();
+/// renderer.render(&mut canvas, &mut out);
+/// assert!(out.ends_with(b"\x1b[32mhello"));
+///
+/// // Painting the same text again renders nothing.
+/// out.clear();
+/// canvas.put_str(0, 0, "hello", green);
+/// renderer.render(&mut canvas, &mut out);
+/// assert!(out.is_empty());
+///
+/// // The terminal keeps the green pen until the renderer hands it back.
+/// renderer.reset_pen(&mut out);
+/// assert_eq!(out, b"\x1b[m");
 /// ```
 pub struct Canvas<G = Vec<Glyph>, P = Vec<Pen>, D = Vec<RowDamage>> {
     pub(crate) width: u16,
@@ -178,14 +221,16 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// cell counts as painted, whatever the records say.
     ///
     /// ```
-    /// use uncurses::renderer::{Canvas, Glyph, Pen, RowDamage};
+    /// use uncurses::renderer::{Canvas, Glyph, Pen, Renderer, RowDamage};
     /// let mut g = [Glyph::SPACE; 80];
     /// let mut p = [Pen::DEFAULT; 80];
     /// let mut d = [RowDamage::CLEAN; 2];
+    /// let mut out = Vec::with_capacity(128);
     /// let mut canvas = Canvas::try_from_storage(40, 2, &mut g[..], &mut p[..], &mut d[..]).unwrap();
+    /// let mut renderer = Renderer::new();
     /// canvas.put_str(0, 0, "ready", Pen::DEFAULT);
-    /// let (glyphs, _, _) = canvas.into_storage();
-    /// assert_eq!(glyphs[0], Glyph::ascii(b'r').unwrap());
+    /// renderer.render(&mut canvas, &mut out);
+    /// assert!(out.ends_with(b"ready"));
     /// ```
     pub fn try_from_storage(
         width: u16,
@@ -226,11 +271,12 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// Use inline glyphs and pens, or handles from this canvas.
     ///
     /// ```
-    /// use uncurses::renderer::{Canvas, Glyph, Pen};
+    /// use uncurses::renderer::{Canvas, Glyph, Pen, Renderer};
     /// let mut canvas = Canvas::new(4, 1);
     /// let mut next = (vec![Glyph::ascii(b'x').unwrap(); 4], vec![Pen::DEFAULT; 4]);
     /// assert!(canvas.swap_planes(&mut next.0, &mut next.1));
     /// assert_eq!(next.0, [Glyph::SPACE; 4]);
+    /// Renderer::new().render(&mut canvas, &mut Vec::new());
     /// ```
     #[must_use]
     pub fn swap_planes(&mut self, glyphs: &mut G, pens: &mut P) -> bool {
@@ -255,6 +301,11 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// Mark every cell painted.
     pub fn damage_all(&mut self) {
         self.damage.fill(RowDamage::whole(self.width));
+    }
+
+    /// Whether any cell was painted since the last render.
+    pub(crate) fn damaged(&self) -> bool {
+        self.damage.iter().any(|row| row.changed())
     }
 
     /// The width in columns.
@@ -545,12 +596,12 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// rows are marked. Split at a row boundary to paint on scoped worker
     /// threads. Prepare interned glyphs and pens before borrowing.
     ///
-    /// Using the canvas again requires all row borrows to have ended.
+    /// Encoding requires all row borrows to have ended.
     /// ```compile_fail
-    /// use uncurses::renderer::{Canvas, Glyph};
+    /// use uncurses::renderer::{Canvas, Glyph, Renderer};
     /// let mut canvas = Canvas::new(10, 1);
     /// let (glyphs, _) = canvas.rows_mut().next().unwrap();
-    /// canvas.clear();
+    /// Renderer::new().render(&mut canvas, &mut Vec::new());
     /// glyphs.fill(Glyph::SPACE);
     /// ```
     pub fn rows_mut(&mut self) -> RowsMut<'_> {

@@ -1,0 +1,185 @@
+//! The terminal as a canvas knows it, and the operations that change it.
+//!
+//! A [`Term`] holds what the terminal shows, cell by cell, where its cursor
+//! is, and which pen it draws with. Every byte a render writes goes through
+//! one of its operations, and each operation is positional: it moves the
+//! cursor where it acts, sets a pen that gives its cells the wanted look,
+//! writes its sequence, and leaves the model as the terminal is after it.
+//! So an erase can never be written while the cursor waits to wrap, a
+//! scroll never fills rows with a colored background, and what the model
+//! says is shown is what the terminal shows.
+
+use std::sync::Arc;
+
+use super::canvas::{Planes, View};
+use super::clusters::Clusters;
+use super::pen::{PenSgr, PenTable};
+use super::{Glyph, Pen};
+use crate::ansi::cursor::Cup;
+use crate::ansi::emit::{Emit, Sink, Writer};
+use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
+use crate::ansi::screen::Ed;
+use crate::color::Profile;
+use crate::renderer::Optimizations;
+use crate::style::diff::convert_style;
+use crate::style::{Link, StyleDiff};
+
+mod edits;
+mod motion;
+mod text;
+mod wire;
+
+pub(in crate::renderer) use text::ClusterText;
+pub(in crate::renderer) use text::{Stroke, Text};
+
+/// Where the terminal's cursor is, as far as the canvas knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cursor {
+    /// Not known: the next move is absolute.
+    Unknown,
+    /// At a cell.
+    At { x: u16, y: u16 },
+    /// Past the last column of row `y`: the terminal holds the cursor on the
+    /// last column and wraps before the next glyph.
+    PendingWrap { y: u16 },
+    /// On row `y`, in a column only the terminal knows, as after a cluster
+    /// it may draw wider or narrower than measured.
+    Adrift { y: u16 },
+}
+
+/// The terminal settings a render depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Caps {
+    pub optimizations: Optimizations,
+    pub profile: Profile,
+    pub autowrap: bool,
+}
+
+impl Caps {
+    pub fn new(optimizations: Optimizations, profile: Profile, autowrap: bool) -> Self {
+        Self {
+            optimizations,
+            profile,
+            autowrap,
+        }
+    }
+}
+
+/// What a render writes into, and the tables its pens and glyphs name.
+pub(crate) struct Out<'a> {
+    pub bytes: &'a mut Vec<u8>,
+    pub pens: &'a PenTable,
+    pub clusters: &'a Clusters,
+}
+
+/// The terminal as the canvas knows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Term {
+    pub width: u16,
+    pub height: u16,
+    /// What each cell shows: a glyph and a pen with the look the terminal
+    /// gives it, or [`Glyph::UNKNOWN`] where that is not known.
+    pub shown: Planes,
+    pub cursor: Cursor,
+    /// The terminal's pen as the profile draws it, when known.
+    pub pen: Option<Pen>,
+    /// The canvas may have left a hyperlink open.
+    pub linked: bool,
+    pub caps: Caps,
+    /// Clusters are measured a code point at a time, so the terminal may
+    /// draw some of them wider or narrower than their width says.
+    pub flow: bool,
+}
+
+impl Term {
+    pub fn new(caps: Caps) -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            shown: Planes::default(),
+            cursor: Cursor::Unknown,
+            pen: None,
+            linked: false,
+            caps,
+            flow: false,
+        }
+    }
+
+    /// Take a new size, keeping the rows that remain when only the height
+    /// changed. With `image`, keep an image of what each cell shows.
+    pub fn reshape(&mut self, width: u16, height: u16) {
+        let cells = usize::from(width) * usize::from(height);
+        let kept = self.shown.glyphs.len() == self.w() * usize::from(self.height);
+        if width != self.width || !kept {
+            self.shown = Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT);
+        } else {
+            // Rows gained are blank.
+            self.shown.glyphs.resize(cells, Glyph::SPACE);
+            self.shown.pens.resize(cells, Pen::DEFAULT);
+        }
+        (self.width, self.height) = (width, height);
+    }
+
+    /// Change the sequences the terminal supports.
+    pub fn set_optimizations(&mut self, optimizations: Optimizations) {
+        self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
+    }
+
+    /// Note that every cell shows a default blank.
+    pub(crate) fn assume_blank(&mut self) {
+        self.shown.glyphs.fill(Glyph::SPACE);
+        self.shown.pens.fill(Pen::DEFAULT);
+    }
+
+    /// Forget what `len` cells from `(x, y)` show, widened to whole glyphs.
+    /// Returns `false` without an image to forget them in.
+    pub(crate) fn forget_cells(&mut self, x: u16, y: u16, len: u16) -> bool {
+        if self.shown.glyphs.is_empty() {
+            return false;
+        }
+        if x < self.width && y < self.height && len > 0 {
+            let row = usize::from(y) * self.w();
+            let end = row + self.w();
+            let mut lo = row + usize::from(x);
+            let mut hi = (lo + usize::from(len)).min(end);
+            while lo > row && self.shown.glyphs[lo].is_continuation() {
+                lo -= 1;
+            }
+            while hi < end && self.shown.glyphs[hi].is_continuation() {
+                hi += 1;
+            }
+            self.shown.glyphs[lo..hi].fill(Glyph::UNKNOWN);
+        }
+        true
+    }
+
+    #[inline(always)]
+    pub fn w(&self) -> usize {
+        usize::from(self.width)
+    }
+
+    /// Forget what every cell shows.
+    pub fn forget_shown(&mut self) {
+        self.shown.glyphs.fill(Glyph::UNKNOWN);
+    }
+
+    #[inline(always)]
+    fn copy_shown(&mut self, x: usize, y: u16, glyphs: &[Glyph], pens: &[Pen]) {
+        let i = usize::from(y) * self.w() + x;
+        if glyphs.len() == 1 {
+            // A lone cell is two moves, not two copy calls.
+            self.shown.glyphs[i] = glyphs[0];
+            self.shown.pens[i] = pens[0];
+            return;
+        }
+        self.shown.glyphs[i..i + glyphs.len()].copy_from_slice(glyphs);
+        self.shown.pens[i..i + pens.len()].copy_from_slice(pens);
+    }
+
+    /// Blank cells `from..to` of the shown frame with the look `blank`.
+    #[inline(always)]
+    fn blank_shown(&mut self, from: usize, to: usize, blank: Pen) {
+        self.shown.glyphs[from..to].fill(Glyph::SPACE);
+        self.shown.pens[from..to].fill(blank);
+    }
+}

@@ -1,0 +1,1331 @@
+//! Rendering checked against an independent terminal emulator.
+//!
+//! Each case paints frames, renders them, feeds the bytes to `vt100`, and
+//! compares every cell the emulator shows with the painted frame: its text,
+//! its width, its colors, and the attributes `vt100` tracks (bold, italic,
+//! inverse, and underline).
+
+use std::sync::Arc;
+
+use super::{Canvas, Glyph, Pen};
+use crate::color::{Color, Profile};
+use crate::renderer::Optimizations;
+use crate::renderer::Renderer;
+use crate::style::{Link, Style, UnderlineStyle};
+
+/// A canvas and the emulator its output feeds.
+struct Harness {
+    canvas: Canvas,
+    renderer: Renderer,
+    vt: vt100::Parser,
+    out: Vec<u8>,
+    profile: Profile,
+    onlcr: bool,
+}
+
+impl Harness {
+    fn new(width: u16, height: u16) -> Self {
+        let canvas = Canvas::new(width, height);
+        Self {
+            canvas,
+            renderer: Renderer::new(),
+            vt: vt100::Parser::new(height, width, 0),
+            out: Vec::new(),
+            profile: Profile::TrueColor,
+            // The canvas assumes a cooked terminal unless told otherwise.
+            onlcr: true,
+        }
+    }
+
+    /// Render, feed the emulator, and return the bytes.
+    fn render(&mut self) -> &[u8] {
+        self.out.clear();
+        self.renderer.render(&mut self.canvas, &mut self.out);
+        self.feed();
+        &self.out
+    }
+
+    /// Feed the bytes in `out` to the emulator, as the terminal sees them,
+    /// checking each edit at the point the terminal reaches it.
+    fn feed(&mut self) {
+        self.strict_check();
+    }
+
+    /// Feed `out` an edit at a time, checking before each what every
+    /// terminal needs: a `REP` never reaches the last column; no erase or
+    /// character edit while the cursor waits to wrap; erases with no
+    /// reverse or underline; character, line, and scroll edits with the
+    /// default background and no reverse.
+    fn strict_check(&mut self) {
+        let (edits, tail) = split_edits(&self.out, self.onlcr);
+        let w = self.canvas.width();
+        if w == 0 {
+            self.vt
+                .process(&cooked(expand_repeats(&self.out), self.onlcr));
+            return;
+        }
+        for Edit {
+            before,
+            final_byte,
+            n,
+        } in edits
+        {
+            self.vt.process(&before);
+            let s = self.vt.screen();
+            let (_, col) = s.cursor_position();
+            let ctx = || {
+                format!(
+                    "final {:?} n {n} col {col} w {w} bytes {:?}",
+                    final_byte as char,
+                    String::from_utf8_lossy(&self.out)
+                )
+            };
+            match final_byte {
+                b'b' => {
+                    assert!(col < w, "REP after a glyph in the last column: {}", ctx());
+                    assert!(
+                        usize::from(col) + n < usize::from(w),
+                        "REP reaches the last column: {}",
+                        ctx()
+                    );
+                }
+                b'X' | b'K' | b'J' | b'@' | b'P' => {
+                    assert!(col < w, "edit in pending wrap: {}", ctx());
+                    assert!(
+                        !s.inverse() && !s.underline(),
+                        "edit with reverse or underline: {}",
+                        ctx()
+                    );
+                    if matches!(final_byte, b'@' | b'P') {
+                        assert!(
+                            s.bgcolor() == vt100::Color::Default,
+                            "ICH/DCH with a background: {}",
+                            ctx()
+                        );
+                    }
+                }
+                b'L' | b'M' | b'S' | b'T' => {
+                    assert!(
+                        !s.inverse() && s.bgcolor() == vt100::Color::Default,
+                        "line edit with bg/reverse: {}",
+                        ctx()
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.vt.process(&tail);
+    }
+
+    /// Assert the emulator shows the painted frame.
+    #[track_caller]
+    fn assert_shown(&self, context: &str) {
+        let screen = self.vt.screen();
+        for y in 0..self.canvas.height() {
+            for x in 0..self.canvas.width() {
+                let cell = screen.cell(y, x).unwrap();
+                let (glyph, pen) = self.canvas.get(x, y).unwrap();
+                let fail =
+                    |what: &str| panic!("{what} differs at ({x}, {y}) {context}\n{}", self.dump());
+                // A glyph cut by the right edge shows as its blank.
+                let mut owner = x;
+                while owner > 0 && self.canvas.get(owner, y).unwrap().0.is_continuation() {
+                    owner -= 1;
+                }
+                let (owner_glyph, owner_pen) = self.canvas.get(owner, y).unwrap();
+                let clipped = owner + u16::from(owner_glyph.width()) > self.canvas.width();
+                let (glyph, pen) = if clipped {
+                    (Glyph::SPACE, owner_pen.on_blank())
+                } else {
+                    (glyph, pen)
+                };
+                if glyph.is_continuation() {
+                    if !cell.is_wide_continuation() {
+                        fail("continuation");
+                    }
+                    continue;
+                }
+                let text = self.canvas.text(glyph);
+                let contents = cell.contents();
+                let shown = match contents.as_str() {
+                    "" => " ",
+                    text => text,
+                };
+                let (style, _) = self.canvas.pen_style(pen);
+                let style = crate::style::diff::convert_style(style, self.profile);
+                let has = |flag| style.attrs.contains(flag);
+                use crate::style::AttrFlags as A;
+                // A blank shows only its background, or in reverse video
+                // its foreground, and the lines drawn through it.
+                let glyph_shows = shown != " " || has(A::REVERSE);
+                let checks = [
+                    ("text", shown == &*text),
+                    ("width", cell.is_wide() == (glyph.width() == 2)),
+                    ("fg", !glyph_shows || cell.fgcolor() == vt_color(style.fg)),
+                    ("bg", cell.bgcolor() == vt_color(style.bg)),
+                    ("bold", shown == " " || cell.bold() == has(A::BOLD)),
+                    ("italic", shown == " " || cell.italic() == has(A::ITALIC)),
+                    ("inverse", cell.inverse() == has(A::REVERSE)),
+                    // `vt100` reads the colon form of a styled underline as
+                    // no underline, so only the plain shapes compare.
+                    (
+                        "underline",
+                        !matches!(
+                            style.underline,
+                            UnderlineStyle::None | UnderlineStyle::Single
+                        ) || cell.underline() == (style.underline == UnderlineStyle::Single),
+                    ),
+                ];
+                for (what, ok) in checks {
+                    if !ok {
+                        fail(what);
+                    }
+                }
+            }
+        }
+    }
+
+    fn dump(&self) -> String {
+        format!(
+            "canvas:\n{}\nterminal:\n{}\nbytes: {:?}",
+            (0..self.canvas.height())
+                .map(|y| (0..self.canvas.width())
+                    .map(|x| match self.canvas.get(x, y) {
+                        Some((glyph, _)) => self.canvas.text(glyph).to_string(),
+                        None => "?".into(),
+                    })
+                    .collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            self.vt.screen().contents(),
+            String::from_utf8_lossy(&self.out),
+        )
+    }
+}
+
+/// A sequence that edits or repeats, with the bytes before it as the
+/// terminal sees them, repeats spelled out and line feeds cooked.
+struct Edit {
+    before: Vec<u8>,
+    final_byte: u8,
+    n: usize,
+}
+
+/// `bytes` with each line feed preceded by a carriage return, as a
+/// terminal driver with ONLCR does, when `onlcr`.
+fn cooked(bytes: Vec<u8>, onlcr: bool) -> Vec<u8> {
+    if !onlcr {
+        return bytes;
+    }
+    let mut cooked = Vec::with_capacity(bytes.len());
+    for b in bytes {
+        if b == b'\n' {
+            cooked.push(b'\r');
+        }
+        cooked.push(b);
+    }
+    cooked
+}
+
+/// Split `bytes` before every CSI that edits or repeats, and the bytes
+/// after the last of them.
+fn split_edits(bytes: &[u8], onlcr: bool) -> (Vec<Edit>, Vec<u8>) {
+    let cook = |piece: Vec<u8>| cooked(piece, onlcr);
+    let mut pieces = Vec::new();
+    // Bytes to feed before the next piece's own bytes: a REP's copies.
+    let mut carry: Vec<u8> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            let end = i
+                + 2
+                + bytes[i + 2..]
+                    .iter()
+                    .position(|b| (0x40..=0x7e).contains(b))
+                    .unwrap();
+            let f = bytes[end];
+            if b"bXKJ@PLMST".contains(&f) {
+                let n: usize = std::str::from_utf8(&bytes[i + 2..end])
+                    .unwrap()
+                    .parse()
+                    .unwrap_or(1);
+                let mut piece = std::mem::take(&mut carry);
+                piece.extend(cook(expand_repeats(&bytes[start..i])));
+                pieces.push(Edit {
+                    before: piece,
+                    final_byte: f,
+                    n,
+                });
+                if f == b'b' {
+                    let mut g = i - 1;
+                    while (bytes[g] & 0xC0) == 0x80 {
+                        g -= 1;
+                    }
+                    for _ in 0..n {
+                        carry.extend_from_slice(&bytes[g..i]);
+                    }
+                    start = end + 1;
+                } else {
+                    start = i;
+                }
+                i = end + 1;
+                continue;
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    let mut tail = carry;
+    tail.extend(cook(expand_repeats(&bytes[start..])));
+    (pieces, tail)
+}
+
+/// `bytes` with every `REP` spelled out as copies of the glyph before it,
+/// which a `REP` must follow directly.
+fn expand_repeats(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    // Where the last glyph written starts in `out`, while it is the last
+    // thing written.
+    let mut last: Option<usize> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            0x1b if bytes.get(i + 1) == Some(&b'[') => {
+                let end = i
+                    + 2
+                    + bytes[i + 2..]
+                        .iter()
+                        .position(|b| (0x40..=0x7e).contains(b))
+                        .unwrap();
+                if bytes[end] == b'b' {
+                    let n: usize = std::str::from_utf8(&bytes[i + 2..end])
+                        .unwrap()
+                        .parse()
+                        .unwrap_or(1);
+                    let start = last.expect("REP must follow a glyph");
+                    let glyph = out[start..].to_vec();
+                    for _ in 0..n {
+                        out.extend_from_slice(&glyph);
+                    }
+                    // `vt100` would see the copies as the last glyph.
+                    last = Some(out.len() - glyph.len());
+                } else {
+                    out.extend_from_slice(&bytes[i..=end]);
+                    last = None;
+                }
+                i = end + 1;
+            }
+            0x1b if bytes.get(i + 1) != Some(&b']') => {
+                // A two-byte escape, such as a reverse index.
+                out.extend_from_slice(&bytes[i..i + 2]);
+                last = None;
+                i += 2;
+            }
+            0x1b => {
+                // OSC 8 runs to `ESC \`.
+                let end = i
+                    + 2
+                    + bytes[i + 2..]
+                        .windows(2)
+                        .position(|w| w == b"\x1b\\")
+                        .unwrap()
+                    + 2;
+                out.extend_from_slice(&bytes[i..end]);
+                last = None;
+                i = end;
+            }
+            b if b < 0x20 || b == 0x7f => {
+                out.push(b);
+                last = None;
+                i += 1;
+            }
+            b => {
+                let len = match b {
+                    0xf0.. => 4,
+                    0xe0.. => 3,
+                    0xc0.. => 2,
+                    _ => 1,
+                };
+                last = Some(out.len());
+                out.extend_from_slice(&bytes[i..i + len]);
+                i += len;
+            }
+        }
+    }
+    out
+}
+
+fn vt_color(color: Option<Color>) -> vt100::Color {
+    match color {
+        None => vt100::Color::Default,
+        Some(Color::Indexed(n)) => vt100::Color::Idx(n),
+        Some(Color::Rgb(r, g, b)) => vt100::Color::Rgb(r, g, b),
+        Some(named) => vt100::Color::Idx(named.named_index().unwrap()),
+    }
+}
+
+fn next(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+/// Text with every shape a column can take: ASCII, wide CJK, narrow
+/// non-ASCII, combining clusters, and controls that are dropped.
+const PIECES: &[&str] = &[
+    "a",
+    "hello",
+    "  ",
+    "x y z",
+    "\u{4e2d}\u{6587}",
+    "\u{d55c}",
+    "\u{e9}t\u{e9}",
+    "e\u{301}",
+    "\u{3b1}\u{3b2}",
+    "|",
+    "\t",
+    "\n",
+    "status bar",
+    "\u{2500}\u{2500}\u{2500}",
+    "\u{30ab}\u{30bf}\u{30ab}\u{30ca}",
+];
+
+fn pens(canvas: &mut Canvas) -> Vec<Pen> {
+    let link = Arc::new(Link {
+        url: "https://example.test".into(),
+        params: "id=1".into(),
+    });
+    let styles = [
+        Style::new(),
+        Style::new().bold(),
+        Style::new().fg(Color::Red),
+        Style::new().fg(Color::BrightCyan).bg(Color::Blue),
+        Style::new().bg(Color::Indexed(200)),
+        Style::new()
+            .fg(Color::Rgb(1, 2, 3))
+            .bg(Color::Rgb(250, 128, 0))
+            .italic(),
+        Style::new().reverse(),
+        Style::new().faint().underline(),
+        Style::new()
+            .underline_style(UnderlineStyle::Curly)
+            .underline_color(Color::Red),
+        Style::new().bg(Color::Green),
+    ];
+    let mut pens: Vec<Pen> = styles.iter().map(|s| canvas.pen(s)).collect();
+    pens.push(canvas.linked_pen(&Style::new().fg(Color::Blue), &link));
+    pens
+}
+
+fn paint_randomly(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
+    let (w, h) = (canvas.width(), canvas.height());
+    for _ in 0..(next(state) % 12) {
+        let x = (next(state) % u64::from(w)) as u16;
+        let y = (next(state) % u64::from(h)) as u16;
+        let pen = pens[(next(state) % pens.len() as u64) as usize];
+        match next(state) % 13 {
+            0 => canvas.clear(),
+            10 => shift_rows(canvas, &mut *state),
+            11 | 12 => shift_row_sideways(canvas, y, &mut *state),
+            1 => {
+                let len = (next(state) % u64::from(w)) as u16;
+                let glyph = [
+                    Glyph::SPACE,
+                    Glyph::ascii(b'#').unwrap(),
+                    Glyph::scalar('\u{4e2d}', 2).unwrap(),
+                ][(next(state) % 3) as usize];
+                canvas.fill(x, y, len, glyph, pen);
+            }
+            2 => {
+                canvas.put(x, y, Glyph::scalar('\u{ff21}', 2).unwrap(), pen);
+            }
+            _ => {
+                let mut text = String::new();
+                for _ in 0..=(next(state) % 4) {
+                    text.push_str(PIECES[(next(state) % PIECES.len() as u64) as usize]);
+                }
+                canvas.put_str(x, y, &text, pen);
+            }
+        }
+    }
+}
+
+/// Move a random block of rows up or down, as a scrolling view does.
+fn shift_rows(canvas: &mut Canvas, state: &mut u64) {
+    let h = canvas.height();
+    if h < 2 {
+        return;
+    }
+    let distance = 1 + (next(state) % u64::from(h - 1)) as u16;
+    let rows: Vec<(Vec<Glyph>, Vec<Pen>)> = (0..h)
+        .map(|y| {
+            let (g, p) = canvas.row_mut(y).unwrap();
+            (g.to_vec(), p.to_vec())
+        })
+        .collect();
+    let up = next(state).is_multiple_of(2);
+    for y in 0..h - distance {
+        let (to, from) = if up {
+            (y, y + distance)
+        } else {
+            (y + distance, y)
+        };
+        let (g, p) = canvas.row_mut(to).unwrap();
+        g.copy_from_slice(&rows[usize::from(from)].0);
+        p.copy_from_slice(&rows[usize::from(from)].1);
+    }
+}
+
+/// Insert or delete cells in row `y`, as typing into a line does, keeping
+/// wide glyphs whole.
+fn shift_row_sideways(canvas: &mut Canvas, y: u16, state: &mut u64) {
+    let w = usize::from(canvas.width());
+    let (glyphs, pens) = canvas.row_mut(y).unwrap();
+    let at = (next(state) % w as u64) as usize;
+    let n = 1 + (next(state) % 6) as usize;
+    if at + n >= w || glyphs[at].is_continuation() {
+        return;
+    }
+    if next(state).is_multiple_of(2) {
+        glyphs.copy_within(at..w - n, at + n);
+        pens.copy_within(at..w - n, at + n);
+        glyphs[at..at + n].fill(Glyph::ascii(b'+').unwrap());
+    } else {
+        glyphs.copy_within(at + n..w, at);
+        pens.copy_within(at + n..w, at);
+        glyphs[w - n..].fill(Glyph::SPACE);
+        pens[w - n..].fill(Pen::DEFAULT);
+    }
+    // Wide glyphs cut at either edge of the move become blanks.
+    let mut x = 0;
+    while x < w {
+        let width = usize::from(glyphs[x].width());
+        let whole = width > 0
+            && x + width <= w
+            && glyphs[x + 1..x + width].iter().all(|g| g.is_continuation());
+        if !whole {
+            glyphs[x] = Glyph::SPACE;
+            pens[x] = pens[x].on_blank();
+        }
+        x += if whole { width } else { 1 };
+    }
+}
+
+#[test]
+fn repeated_rows_still_find_their_distance() {
+    // Rows that repeat vote for many distances; the block's own distance
+    // still collects the most votes.
+    let mut h = Harness::new(20, 10);
+    let line = "x".repeat(20);
+    for y in 0..10 {
+        h.canvas
+            .put_str(0, y, if y % 2 == 0 { "====" } else { &line }, Pen::DEFAULT);
+    }
+    h.render();
+    shift_rows(&mut h.canvas, &mut 7);
+    h.render();
+    h.assert_shown("repeated rows");
+}
+
+#[test]
+fn the_pen_carries_over_between_renders() {
+    let mut h = Harness::new(20, 2);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "a", red);
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[31ma");
+    h.canvas.put_str(1, 0, "b", red);
+    assert_eq!(h.render(), b"b");
+    h.assert_shown("carried pen");
+    // Handing the terminal back resets the pen once.
+    h.out.clear();
+    h.renderer.reset_pen(&mut h.out);
+    assert_eq!(h.out, b"\x1b[m");
+    h.out.clear();
+    h.renderer.reset_pen(&mut h.out);
+    assert!(h.out.is_empty());
+    h.canvas.put_str(2, 0, "c", red);
+    assert_eq!(h.render(), b"\x1b[31mc");
+    // A pen someone else set is not trusted.
+    h.vt.process(b"\x1b[1;4m");
+    h.renderer.forget_pen();
+    h.canvas.put_str(3, 0, "d", red);
+    assert_eq!(h.render(), b"\x1b[0;31md");
+    h.assert_shown("after someone else's pen");
+}
+
+#[test]
+fn pens_a_profile_draws_alike_need_no_change() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(h.profile);
+    // Both reduce to the same palette entry.
+    let a = h.canvas.pen(&Style::new().fg(Color::Rgb(255, 0, 0)));
+    let b = h.canvas.pen(&Style::new().fg(Color::Rgb(254, 1, 1)));
+    h.canvas.put_str(0, 0, "a", a);
+    h.canvas.put_str(1, 0, "b", b);
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[38;5;196mab");
+    h.assert_shown("reduced pens");
+}
+
+#[test]
+fn clusters_are_kept_whole_around_the_single_scalar_path() {
+    let mut canvas = Canvas::new(20, 1);
+    let end = canvas.put_str(
+        0,
+        0,
+        "e\u{301}\u{e9}\u{301}\u{65e5}\u{672c}\u{1f1fa}\u{1f1f8}x",
+        Pen::DEFAULT,
+    );
+    let texts: Vec<String> = (0..end)
+        .filter_map(|x| canvas.get(x, 0))
+        .filter(|(g, _)| !g.is_continuation())
+        .map(|(g, _)| canvas.text(g).to_string())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "e\u{301}",
+            "\u{e9}\u{301}",
+            "\u{65e5}",
+            "\u{672c}",
+            "\u{1f1fa}\u{1f1f8}",
+            "x"
+        ]
+    );
+}
+
+#[test]
+fn random_frames_render_to_what_is_painted() {
+    for (width, height) in [(1, 1), (2, 3), (13, 5), (40, 12), (80, 3)] {
+        let mut state = 0x2545_f491_4f6c_dd1d ^ u64::from(width) << 32 ^ u64::from(height);
+        let mut h = Harness::new(width, height);
+        let pens = pens(&mut h.canvas);
+        for frame in 0..300 {
+            paint_randomly(&mut h.canvas, &pens, &mut state);
+            h.render();
+            h.assert_shown(&format!("{width}x{height} frame {frame}"));
+            // Nothing changed, so nothing is written.
+            h.out.clear();
+            h.renderer.render(&mut h.canvas, &mut h.out);
+            assert!(
+                h.out.is_empty(),
+                "idle render wrote {:?}",
+                String::from_utf8_lossy(&h.out)
+            );
+        }
+    }
+}
+
+#[test]
+fn repainting_the_same_frame_writes_nothing() {
+    let mut h = Harness::new(20, 4);
+    let pen = h.canvas.pen(&Style::new().fg(Color::Green));
+    h.canvas.put_str(0, 1, "same \u{4e2d} text", pen);
+    h.render();
+    h.canvas.clear();
+    h.canvas.put_str(0, 1, "same \u{4e2d} text", pen);
+    assert!(h.render().is_empty());
+}
+
+#[test]
+fn a_single_change_writes_a_move_and_the_glyph() {
+    let mut h = Harness::new(80, 24);
+    h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
+    h.render();
+    h.canvas.put_str(40, 12, "x", Pen::DEFAULT);
+    assert_eq!(h.render(), b"\x1b[13;41Hx");
+    h.assert_shown("single change");
+}
+
+#[test]
+fn a_full_row_wraps_into_the_next_without_a_move() {
+    let mut h = Harness::new(4, 2);
+    h.render();
+    h.canvas.put_str(0, 0, "abcd", Pen::DEFAULT);
+    h.canvas.put_str(0, 1, "efgh", Pen::DEFAULT);
+    assert_eq!(h.render(), b"abcdefgh");
+    h.assert_shown("wrap splice");
+}
+
+#[test]
+fn painting_over_half_a_wide_glyph_blanks_the_other_half() {
+    let mut h = Harness::new(6, 1);
+    h.canvas.put_str(0, 0, "\u{4e2d}\u{6587}", Pen::DEFAULT);
+    h.render();
+    h.canvas.put_str(1, 0, "x", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("left half");
+    h.canvas.put_str(2, 0, "y", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("right half");
+    assert_eq!(
+        h.canvas.text(h.canvas.get(0, 0).unwrap().0).to_string(),
+        " "
+    );
+}
+
+#[test]
+fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
+    let mut h = Harness::new(20, 3);
+    h.canvas.put_str(2, 1, "kept", Pen::DEFAULT);
+    h.render();
+    h.vt.process(b"\x1b[2J");
+    h.renderer.assume_blank();
+    // The pen is taken back: the erase came from someone else.
+    assert_eq!(h.render(), b"\x1b[2;3H\x1b[mkept");
+    h.assert_shown("after clear");
+}
+
+#[test]
+fn painting_nothing_leaves_a_wide_glyph_whole() {
+    let mut canvas = Canvas::new(6, 1);
+    canvas.put_str(0, 0, "\u{4e2d}", Pen::DEFAULT);
+    let wide = canvas.get(0, 0).unwrap().0;
+    canvas.put_str(1, 0, "", Pen::DEFAULT);
+    canvas.put_str(1, 0, "\n\t", Pen::DEFAULT);
+    canvas.fill(1, 0, 0, Glyph::SPACE, Pen::DEFAULT);
+    assert_eq!(canvas.get(0, 0).unwrap().0, wide);
+    assert!(canvas.get(1, 0).unwrap().0.is_continuation());
+}
+
+fn link(url: &str) -> Arc<Link> {
+    Arc::new(Link {
+        url: url.into(),
+        params: String::new(),
+    })
+}
+
+/// Tables keep every entry they hand out, so a kept pen or glyph means the
+/// same thing however many others were made and however many frames pass.
+#[test]
+fn kept_pens_and_glyphs_stay_valid_across_renders() {
+    let mut h = Harness::new(4, 1);
+    let kept = h
+        .canvas
+        .linked_pen(&Style::new(), &link("https://kept.example"));
+    let cluster = h.canvas.glyph("o\u{308}\u{301}").unwrap();
+    for i in 0..3000 {
+        let pen = h
+            .canvas
+            .linked_pen(&Style::new(), &link(&format!("https://{i}.example")));
+        h.canvas
+            .glyph(&format!("{}\u{301}", char::from_u32(0x4e00 + i).unwrap()));
+        h.canvas.put_str(0, 0, "x", pen);
+        h.render();
+    }
+    assert_eq!(
+        h.canvas.pen_style(kept).1.unwrap().url,
+        "https://kept.example"
+    );
+    assert_eq!(&*h.canvas.text(cluster), "o\u{308}\u{301}");
+}
+
+/// Controls never reach the terminal through a glyph or a link: a terminal
+/// would act on them.
+#[test]
+fn controls_are_refused_in_glyphs_and_links() {
+    let mut canvas = Canvas::new(10, 1);
+    assert_eq!(canvas.glyph_of_width("a\x1b]52;c;cHduZWQ=\x07", 1), None);
+    assert_eq!(canvas.glyph("e\u{9b}"), None);
+    assert_eq!(Glyph::scalar('\u{85}', 1), None);
+    let pen = canvas.linked_pen(
+        &Style::new(),
+        &link("https://x.example/\x1b\\\x1b]0;owned\x07"),
+    );
+    assert_eq!(pen, Pen::DEFAULT);
+}
+
+/// A profile change repaints what the old profile drew.
+#[test]
+fn a_profile_change_repaints_shown_cells() {
+    let mut h = Harness::new(4, 1);
+    let pen = h.canvas.pen(&Style::new().fg(Color::Rgb(250, 10, 10)));
+    h.canvas.put_str(0, 0, "abcd", pen);
+    h.render();
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(h.profile);
+    assert!(String::from_utf8_lossy(h.render()).contains("38;5;"));
+    h.assert_shown("reduced");
+}
+
+#[test]
+fn malformed_rows_and_empty_sizes_render_without_panicking() {
+    let mut h = Harness::new(6, 2);
+    let wide = Glyph::scalar('\u{4e2d}', 2).unwrap();
+    let (glyphs, _) = h.canvas.row_mut(0).unwrap();
+    glyphs[0] = Glyph::CONTINUATION;
+    glyphs[5] = wide;
+    let (glyphs, _) = h.canvas.row_mut(1).unwrap();
+    glyphs[1] = wide;
+    glyphs[2] = wide;
+    h.render();
+    h.canvas.put_str(0, 0, "abcdef", Pen::DEFAULT);
+    h.render();
+    h.canvas.resize(0, 0);
+    h.renderer.invalidate();
+    h.render();
+    h.canvas.resize(5, 2);
+    h.renderer.invalidate();
+    h.canvas.put_str(0, 1, "x", Pen::DEFAULT);
+    h.render();
+}
+
+/// Whoever erased the screen reset the pen first, so a kept pen is set
+/// again rather than trusted.
+#[test]
+fn a_kept_pen_is_set_again_after_an_outside_erase() {
+    let mut h = Harness::new(10, 2);
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "ab", red);
+    h.render();
+    h.vt.process(b"\x1b[m\x1b[2J");
+    h.renderer.assume_blank();
+    h.render();
+    h.assert_shown("after an outside erase");
+}
+
+#[test]
+fn a_cluster_that_does_not_fit_leaves_blanks() {
+    let mut canvas = Canvas::new(3, 1);
+    assert_eq!(canvas.put_str(0, 0, "ab\u{4e2d}", Pen::DEFAULT), 3);
+    assert_eq!(canvas.get(2, 0).unwrap().0, Glyph::SPACE);
+}
+
+#[test]
+fn controls_take_no_columns() {
+    let mut canvas = Canvas::new(10, 1);
+    assert_eq!(canvas.put_str(0, 0, "a\tb\nc\x1b", Pen::DEFAULT), 3);
+}
+
+#[test]
+fn resizing_keeps_what_fits_and_repaints() {
+    let mut h = Harness::new(10, 3);
+    h.canvas.put_str(0, 0, "0123456789", Pen::DEFAULT);
+    h.canvas.put_str(7, 1, "\u{4e2d}", Pen::DEFAULT);
+    h.render();
+    h.canvas.resize(8, 2);
+    h.renderer.invalidate();
+    h.vt.set_size(2, 8);
+    h.render();
+    h.assert_shown("resized");
+    // The wide glyph the new edge cuts stays, clipped, to come back whole.
+    assert_eq!(h.canvas.get(7, 1).unwrap().0.width(), 2);
+}
+
+#[test]
+#[ignore = "long fuzz; run with --ignored"]
+fn fuzz_random_frames_with_resizes() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for round in 0..400 {
+        let (mut width, mut height) = (
+            1 + (next(&mut state) % 90) as u16,
+            1 + (next(&mut state) % 30) as u16,
+        );
+        let mut h = Harness::new(width, height);
+        // Each round draws on a different terminal.
+        let mut optimizations = Optimizations::xterm();
+        for flag in [
+            Optimizations::BS,
+            Optimizations::ONLCR,
+            Optimizations::ECH,
+            Optimizations::BCE,
+            Optimizations::CHA,
+            Optimizations::VPA,
+            Optimizations::CSR,
+            Optimizations::IL_DL,
+            Optimizations::ICH,
+            Optimizations::DCH,
+            Optimizations::REP,
+            Optimizations::TABS,
+        ] {
+            optimizations.set(flag, next(&mut state).is_multiple_of(2));
+        }
+        h.onlcr = optimizations.contains(Optimizations::ONLCR);
+        h.profile =
+            [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][(next(&mut state) % 3) as usize];
+        h.renderer.set_optimizations(optimizations);
+        h.renderer.set_color_profile(h.profile);
+        let hand_back = next(&mut state).is_multiple_of(2);
+        let pens = pens(&mut h.canvas);
+        for frame in 0..200 {
+            if next(&mut state).is_multiple_of(50) {
+                width = 1 + (next(&mut state) % 90) as u16;
+                height = 1 + (next(&mut state) % 30) as u16;
+                h.canvas.resize(width, height);
+                h.renderer.invalidate();
+                h.vt.set_size(height, width);
+            }
+            if next(&mut state).is_multiple_of(97) {
+                h.renderer.invalidate();
+            }
+            paint_randomly(&mut h.canvas, &pens, &mut state);
+            h.render();
+            if hand_back && next(&mut state).is_multiple_of(3) {
+                // The terminal goes back to the application between frames.
+                h.out.clear();
+                h.renderer.reset_pen(&mut h.out);
+                h.feed();
+                if next(&mut state).is_multiple_of(2) {
+                    h.vt.process(b"\x1b[1;7;41m");
+                    h.renderer.forget_pen();
+                }
+            }
+            h.assert_shown(&format!(
+                "round {round} {width}x{height} frame {frame} {optimizations:?} {:?}",
+                h.profile
+            ));
+        }
+    }
+}
+
+/// The frame keeps looks: a color change the profile cannot show changes
+/// nothing on the terminal, so nothing is written.
+#[test]
+fn a_change_the_profile_cannot_show_writes_nothing() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(Profile::Ansi256);
+    let a = h.canvas.pen(&Style::new().fg(Color::Rgb(250, 0, 0)));
+    let b = h.canvas.pen(&Style::new().fg(Color::Rgb(252, 0, 0)));
+    h.canvas.put_str(0, 0, "warm", a);
+    h.render();
+    h.canvas.put_str(0, 0, "warm", b);
+    assert_eq!(h.render(), b"");
+    assert_eq!(h.canvas.get(0, 0).map(|(_, pen)| pen), Some(b));
+    assert_eq!(h.renderer.term.shown.pens[0], a.reduced(Profile::Ansi256));
+    h.assert_shown("same look");
+}
+
+/// Pens written through `row_mut` take their looks before they are
+/// compared.
+#[test]
+fn lent_rows_are_reduced_before_rendering() {
+    let mut h = Harness::new(20, 2);
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(Profile::Ansi256);
+    let pen = h.canvas.pen(&Style::new().bg(Color::Rgb(0, 0, 250)));
+    h.canvas.put_str(0, 0, "abc", pen);
+    h.render();
+    let other = h.canvas.pen(&Style::new().bg(Color::Rgb(0, 0, 252)));
+    let (glyphs, pens) = h.canvas.row_mut(0).unwrap();
+    for (x, b) in "abc".bytes().enumerate() {
+        glyphs[x] = Glyph::ascii(b).unwrap();
+        pens[x] = other;
+    }
+    assert_eq!(h.render(), b"");
+    h.assert_shown("lent row");
+}
+
+// ---------------------------------------------------------------------------
+// Cases from an adversarial review.
+
+/// The hyperlink open at each printable byte of `bytes`, from an OSC 8
+/// state carried in `open`.
+fn links_at_text(bytes: &[u8], open: &mut Option<String>) -> Vec<(u8, Option<String>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"\x1b]8;") {
+            let end = i + bytes[i..].windows(2).position(|w| w == b"\x1b\\").unwrap();
+            let body = String::from_utf8_lossy(&bytes[i + 4..end]).into_owned();
+            let url = body
+                .split_once(';')
+                .map(|(_, u)| u.to_string())
+                .unwrap_or_default();
+            *open = (!url.is_empty()).then_some(url);
+            i = end + 2;
+        } else if bytes[i] == 0x1b {
+            let end = i
+                + 2
+                + bytes[i + 2..]
+                    .iter()
+                    .position(|b| (0x40..=0x7e).contains(b))
+                    .unwrap();
+            i = end + 1;
+        } else {
+            if bytes[i] >= 0x20 {
+                out.push((bytes[i], open.clone()));
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn a_resize_keeps_the_link_open_until_closed() {
+    let mut canvas = Canvas::new(10, 2);
+    let mut renderer = Renderer::new();
+    let linked = canvas.linked_pen(&Style::new(), &link("https://a.example"));
+    canvas.put_str(0, 0, "L", linked);
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    let mut open = None;
+    links_at_text(&out, &mut open);
+    assert_eq!(open.as_deref(), Some("https://a.example"));
+    // The terminal grew; the application repaints plain text.
+    canvas.resize(12, 2);
+    renderer.invalidate();
+    canvas.put_str(0, 0, "plain", Pen::DEFAULT);
+    out.clear();
+    renderer.render(&mut canvas, &mut out);
+    let texts = links_at_text(&out, &mut open);
+    let plain: Vec<_> = texts.iter().filter(|(b, _)| *b == b'p').collect();
+    assert!(
+        plain.iter().all(|(_, link)| link.is_none()),
+        "plain text drawn inside a link: {:?} bytes {:?}",
+        plain,
+        String::from_utf8_lossy(&out)
+    );
+}
+
+fn stretch_pens(canvas: &mut Canvas) -> Vec<Pen> {
+    let mut p = pens(canvas);
+    for style in [
+        Style::new().bg(Color::Blue),
+        Style::new().bg(Color::Rgb(10, 200, 30)),
+        Style::new().fg(Color::Green).bg(Color::Blue),
+        Style::new().strikethrough(),
+        Style::new().underline().bg(Color::Red),
+        Style::new().reverse().fg(Color::Yellow),
+        Style::new().fg(Color::Indexed(33)),
+        Style::new().fg(Color::Rgb(200, 0, 0)),
+        Style::new().fg(Color::Rgb(201, 0, 0)),
+    ] {
+        p.push(canvas.pen(&style));
+    }
+    p.push(canvas.linked_pen(
+        &Style::new().underline().underline_color(Color::Blue),
+        &link("https://b.example"),
+    ));
+    p
+}
+
+/// Paint shapes the new code paths care about.
+fn paint_stretches(canvas: &mut Canvas, pens: &[Pen], state: &mut u64) {
+    let (w, h) = (canvas.width(), canvas.height());
+    if w == 0 || h == 0 {
+        return;
+    }
+    let y = (next(state) % u64::from(h)) as u16;
+    let x = (next(state) % u64::from(w)) as u16;
+    let pen = |state: &mut u64| pens[(next(state) % pens.len() as u64) as usize];
+    match next(state) % 9 {
+        0 => {
+            // A styled stretch: a pen change at every cell.
+            let len = 1 + next(state) % u64::from(w);
+            for k in 0..len as u16 {
+                let c = b"ab#-"[(next(state) % 4) as usize];
+                let p = pen(state);
+                if x + k < w {
+                    canvas.put(x + k, y, Glyph::ascii(c).unwrap(), p);
+                }
+            }
+        }
+        1 => {
+            // A long blank stretch of one look inside text.
+            let len = (next(state) % 80) as u16;
+            canvas.fill(x, y, len, Glyph::SPACE, pen(state));
+        }
+        2 => {
+            // Text, blanks, text, straddling the 64-cell windows.
+            let lead = (next(state) % 70) as usize;
+            let gap = 3 + (next(state) % 8) as usize;
+            let s = format!("{}{}{}", "x".repeat(lead), " ".repeat(gap), "yz");
+            canvas.put_str(0, y, &s, pen(state));
+        }
+        3 => {
+            // Narrow non-ASCII with alternating pens, and a wide glyph.
+            for k in 0..(next(state) % 8) as u16 {
+                let g = [
+                    canvas.glyph("\u{2500}").unwrap(),
+                    canvas.glyph("\u{e9}").unwrap(),
+                    canvas.glyph("\u{4e2d}").unwrap(),
+                    canvas.glyph("e\u{301}").unwrap(),
+                ][(next(state) % 4) as usize];
+                let p = pen(state);
+                canvas.put(x + k * 2 % w.max(1), y, g, p);
+            }
+        }
+        4 => shift_row_sideways(canvas, y, state),
+        5 => shift_rows(canvas, state),
+        _ => paint_randomly(canvas, pens, state),
+    }
+}
+
+#[test]
+#[ignore = "long fuzz; run with --ignored"]
+fn fuzz_profiles_and_stretches() {
+    let seed: u64 = 1;
+    let rounds: u64 = 300;
+    let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ seed.wrapping_mul(0x1234_5678_9abc_def1);
+    for round in 0..rounds {
+        let (width, height) = if next(&mut state).is_multiple_of(3) {
+            (
+                1 + (next(&mut state) % 5) as u16,
+                1 + (next(&mut state) % 5) as u16,
+            )
+        } else {
+            (
+                1 + (next(&mut state) % 140) as u16,
+                1 + (next(&mut state) % 20) as u16,
+            )
+        };
+        let mut h = Harness::new(width, height);
+        let mut optimizations = Optimizations::xterm();
+        for flag in [
+            Optimizations::BS,
+            Optimizations::ONLCR,
+            Optimizations::ECH,
+            Optimizations::BCE,
+            Optimizations::CHA,
+            Optimizations::VPA,
+            Optimizations::CSR,
+            Optimizations::SU_SD,
+            Optimizations::IL_DL,
+            Optimizations::ICH,
+            Optimizations::DCH,
+            Optimizations::REP,
+        ] {
+            optimizations.set(flag, !next(&mut state).is_multiple_of(3));
+        }
+        h.onlcr = optimizations.contains(Optimizations::ONLCR);
+        h.profile = [
+            Profile::TrueColor,
+            Profile::Ansi256,
+            Profile::Ansi,
+            Profile::Ascii,
+            Profile::Disabled,
+        ][(next(&mut state) % 5) as usize];
+        h.renderer.set_optimizations(optimizations);
+        h.renderer.set_color_profile(h.profile);
+        let pens = stretch_pens(&mut h.canvas);
+        for frame in 0..150 {
+            for _ in 0..(1 + next(&mut state) % 4) {
+                paint_stretches(&mut h.canvas, &pens, &mut state);
+            }
+            h.render();
+            if next(&mut state).is_multiple_of(5) {
+                h.out.clear();
+                h.renderer.reset_pen(&mut h.out);
+                h.feed();
+            }
+            if next(&mut state).is_multiple_of(7) {
+                // A caret somewhere.
+                h.out.clear();
+                let (x, y) = (
+                    (next(&mut state) % u64::from(width)) as u16,
+                    (next(&mut state) % u64::from(height)) as u16,
+                );
+                h.renderer.place_cursor(&h.canvas, &mut h.out, x, y);
+                h.feed();
+            }
+            h.assert_shown(&format!(
+                "seed {seed} round {round} {width}x{height} frame {frame} {optimizations:?} {:?}",
+                h.profile
+            ));
+            // After a render the model shows every painted cell.
+            let (c, term) = (&h.canvas, &h.renderer.term);
+            for i in 0..c.planes.glyphs.len() {
+                if c.planes.glyphs[i] != Glyph::UNKNOWN {
+                    assert!(
+                        c.planes.glyphs[i] == term.shown.glyphs[i]
+                            && c.planes.pens[i].reduced(h.profile) == term.shown.pens[i],
+                        "model left cell {i} unequal: next {:?}/{:?} shown {:?}/{:?} seed {seed} round {round} frame {frame} {width}x{height}",
+                        c.planes.glyphs[i],
+                        c.planes.pens[i],
+                        term.shown.glyphs[i],
+                        term.shown.pens[i]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "REP reaches the last column")]
+fn the_strict_check_catches_a_repeat_to_the_edge() {
+    let mut h = Harness::new(6, 1);
+    h.out = b"\x1b[Hab\x1b[4b".to_vec();
+    h.strict_check();
+}
+
+#[test]
+fn line_edits_scroll_without_su_sd() {
+    // A VT102: scroll regions and line edits, but no SU/SD.
+    let mut h = Harness::new(20, 30);
+    h.renderer
+        .set_optimizations(Optimizations::vt100() | Optimizations::ONLCR);
+    for y in 0..30 {
+        h.canvas
+            .put_str(0, y, &format!("row {y:02} content"), Pen::DEFAULT);
+    }
+    h.render();
+    // Rows 7..=20 move up by two into 5..=18; 19 and 20 are new.
+    for y in 5..=18u16 {
+        h.canvas
+            .put_str(0, y, &format!("row {:02} content", y + 2), Pen::DEFAULT);
+    }
+    h.canvas.put_str(0, 19, "new a              ", Pen::DEFAULT);
+    h.canvas.put_str(0, 20, "new b              ", Pen::DEFAULT);
+    let bytes = h.render().to_vec();
+    h.assert_shown("vt100 preset scroll");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        !text.contains("\x1b[S") && !text.contains("\x1b[2S") && !text.contains("\x1b[T"),
+        "SU/SD written to a terminal without them: {text:?}"
+    );
+}
+
+#[test]
+fn reset_pen_after_a_resize_closes_the_link() {
+    let mut canvas = Canvas::new(10, 2);
+    let mut renderer = Renderer::new();
+    let linked = canvas.linked_pen(&Style::new(), &link("https://a.example"));
+    canvas.put_str(0, 0, "L", linked);
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    // The window changes size, then the application hands the terminal back.
+    canvas.resize(12, 2);
+    renderer.invalidate();
+    renderer.reset_pen(&mut out);
+    let mut open = None;
+    links_at_text(&out, &mut open);
+    assert_eq!(
+        open,
+        None,
+        "link still open after reset_pen: {:?}",
+        String::from_utf8_lossy(&out)
+    );
+}
+
+#[test]
+fn cursor_addresses_cost_what_they_write() {
+    use crate::ansi::cursor::Cup;
+    use crate::ansi::emit::to_vec;
+    for col in [0u16, 1, 5, 9, 10, 99] {
+        for row in [0u16, 1, 9] {
+            let cup = Cup::new(row, col);
+            assert_eq!(
+                cup.encoded_len(),
+                to_vec(&cup).len(),
+                "{row} {col} {:?}",
+                String::from_utf8_lossy(&to_vec(&cup))
+            );
+        }
+    }
+}
+
+#[test]
+fn rows_are_disjoint_and_only_yielded_rows_are_damaged() {
+    let mut glyphs = [Glyph::SPACE; 60];
+    let mut pens = [Pen::DEFAULT; 60];
+    let start = glyphs.as_ptr();
+    let mut grid = Canvas::from_planes(10, 6, &mut glyphs[..], &mut pens[..]).unwrap();
+    let mut renderer = Renderer::new();
+    let mut bytes = Vec::new();
+    renderer.render(&mut grid, &mut bytes);
+    bytes.clear();
+    let (mut top, mut bottom) = grid.rows_mut().split_at(3);
+    std::thread::scope(|scope| {
+        scope.spawn(move || top.nth(1).unwrap().0.fill(Glyph::ascii(b'a').unwrap()));
+        bottom.next().unwrap().0.fill(Glyph::ascii(b'b').unwrap());
+    });
+    assert_eq!(grid.damage.iter().filter(|s| s.changed()).count(), 2);
+    renderer.render(&mut grid, &mut bytes);
+    let mut vt = vt100::Parser::new(6, 10, 0);
+    vt.process(&bytes);
+    assert_eq!(vt.screen().rows(0, 10).nth(1).unwrap(), "aaaaaaaaaa");
+    assert_eq!(vt.screen().rows(0, 10).nth(3).unwrap(), "bbbbbbbbbb");
+    let (g, p) = grid.into_planes();
+    assert_eq!(g.as_ptr(), start);
+    assert!(Canvas::from_planes(10, 5, g, p).is_none());
+    let mut empty = Canvas::new(0, 3);
+    assert_eq!(empty.rows_mut().count(), 3);
+    renderer.render(&mut empty, &mut bytes);
+}
+
+#[test]
+fn a_repeated_link_has_one_table_owner() {
+    let mut grid = Canvas::new(1, 1);
+    let url = link("https://example.com");
+    let pen = grid.linked_pen(&Style::new(), &url);
+    for _ in 0..100 {
+        assert_eq!(grid.linked_pen(&Style::new(), &url), pen);
+    }
+    assert_eq!(Arc::strong_count(&url), 2);
+}
+
+#[test]
+fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
+    let (mut a, mut b) = ([Glyph::SPACE; 4], [Pen::DEFAULT; 4]);
+    let (ga, pa) = (a.as_ptr(), b.as_ptr());
+    let mut grid = Canvas::from_planes(4, 1, &mut a[..], &mut b[..]).unwrap();
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    renderer.set_color_profile(Profile::Ansi256);
+    grid.put_str(0, 0, "test", Pen::DEFAULT);
+    renderer.render(&mut grid, &mut out);
+    out.clear();
+
+    let next = *b"test";
+    let mut glyphs = next.map(|b| Glyph::ascii(b).unwrap());
+    let mut pens = [Pen::DEFAULT; 4];
+    let (mut g, mut p) = (&mut glyphs[..], &mut pens[..]);
+    let (gb, pb) = (g.as_ptr(), p.as_ptr());
+    let mut short = [Pen::DEFAULT; 3];
+    assert!(!grid.swap_planes(&mut g, &mut &mut short[..]));
+    assert_eq!(g.as_ptr(), gb);
+    assert!(!grid.damaged());
+    assert!(grid.swap_planes(&mut g, &mut p));
+    assert_eq!((g.as_ptr(), p.as_ptr()), (ga, pa));
+    renderer.render(&mut grid, &mut out);
+    assert!(out.is_empty());
+
+    g[3] = Glyph::ascii(b'!').unwrap();
+    p[3] = Pen::inline(&Style::new().fg(Color::Rgb(22, 90, 142))).unwrap();
+    assert!(grid.swap_planes(&mut g, &mut p));
+    assert_eq!((g.as_ptr(), p.as_ptr()), (gb, pb));
+    renderer.render(&mut grid, &mut out);
+    assert_eq!(
+        renderer.term.shown.pens[3],
+        grid.planes.pens[3].reduced(Profile::Ansi256)
+    );
+    assert!(out.ends_with(b"!"));
+    assert!(!out.windows(3).any(|s| s == b"[2J"));
+}
+
+#[test]
+fn caller_storage_is_returned_intact_on_error_and_keeps_exact_pens_on_success() {
+    use crate::renderer::RowDamage;
+    let mut g = [Glyph::SPACE; 8];
+    let mut p = [Pen::DEFAULT; 8];
+    let mut d = [RowDamage::CLEAN; 2];
+    let ids = (g.as_ptr(), p.as_ptr(), d.as_ptr());
+    let (g, p, d) = Canvas::try_from_storage(8, 1, &mut g[..], &mut p[..], &mut d[..])
+        .err()
+        .unwrap();
+    assert_eq!((g.as_ptr(), p.as_ptr(), d.as_ptr()), ids);
+    let mut f = Canvas::try_from_storage(4, 2, g, p, d).unwrap();
+    let mut renderer = Renderer::new();
+    let raw = f.pen(&Style::new().fg(Color::Rgb(41, 87, 204)));
+    f.put_str(0, 0, "blue", raw);
+    let mut out = Vec::new();
+    renderer.set_color_profile(Profile::Ansi);
+    renderer.render(&mut f, &mut out);
+    assert_eq!(f.get(0, 0).unwrap().1, raw);
+    out.clear();
+    renderer.set_color_profile(Profile::TrueColor);
+    renderer.render(&mut f, &mut out);
+    assert!(String::from_utf8_lossy(&out).contains("38;2;41;87;204"));
+    let (g, p, d) = f.into_storage();
+    assert_eq!((g.as_ptr(), p.as_ptr(), d.as_ptr()), ids);
+    assert_eq!(p[3], raw);
+    assert!(d.iter().all(|s| !s.changed()));
+}

@@ -35,6 +35,8 @@ icu_properties.workspace = true
 [dev-dependencies]
 icu_properties_data.workspace = true
 
+vt100 = "0.15"
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

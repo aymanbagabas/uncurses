@@ -7,7 +7,10 @@ use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
 use std::hash::BuildHasher;
 
-use crate::color::Color;
+use super::Glyph;
+use crate::ansi::emit::{Emit, Writer};
+use crate::color::{Color, Profile};
+use crate::style::sgr::{Params, RESET, SGR_LEN};
 use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
 
 /// How one column of a [`Canvas`](super::Canvas) looks.
@@ -43,6 +46,7 @@ const TABLE: u64 = 1 << 63;
 
 /// The bits of one color field: a 2-bit kind over a 24-bit value.
 const COLOR: u64 = (1 << 26) - 1;
+const FG_BITS: u64 = COLOR << FG;
 const BG_BITS: u64 = COLOR << BG;
 const UNDERLINE_BITS: u64 = 7 << UNDERLINE;
 
@@ -131,6 +135,61 @@ impl Pen {
         Self(self.0 & keep)
     }
 
+    /// Whether the terminal, drawing with this pen, draws `glyph` painted
+    /// with `pen`: the same pen, or for a blank, a pen with its look.
+    #[inline(always)]
+    pub(crate) fn draws(self, glyph: Glyph, pen: Pen) -> bool {
+        self == pen || (glyph == Glyph::SPACE && self.on_blank() == pen)
+    }
+
+    /// The pen nearest this one, as the terminal's, that draws a blank
+    /// painted with `blank`: this pen's fields that a blank does not show,
+    /// with the rest of `blank`.
+    #[inline(always)]
+    pub(crate) const fn toward_blank(self, blank: Pen) -> Pen {
+        let canonical = blank.on_blank().0 == blank.0;
+        if !canonical || (self.0 | blank.0) & TABLE != 0 || blank.0 & REVERSE != 0 {
+            return blank;
+        }
+        Self(self.0 & !(BG_BITS | MARKS_BLANK) | blank.0)
+    }
+
+    /// The pen nearest this one, as the terminal's, with which an erase
+    /// leaves blanks that look like `blank`, which must be erasable: its
+    /// background, and nothing that would also mark the erased cells.
+    #[inline(always)]
+    pub(crate) const fn toward_erase(self, blank: Pen) -> Pen {
+        if self.0 & TABLE != 0 {
+            return blank;
+        }
+        Self(self.0 & !(BG_BITS | MARKS_BLANK) | blank.0)
+    }
+
+    /// Whether an erase, with this pen as the terminal's, leaves blanks that
+    /// look like `blank`.
+    #[inline(always)]
+    pub(crate) const fn erases_to(self, blank: Pen) -> bool {
+        self.0 & (TABLE | MARKS_BLANK) == 0 && self.0 & BG_BITS == blank.0
+    }
+
+    /// The pen as `profile` draws it. A pen kept in a table is returned as
+    /// is; its style is converted when it is written.
+    #[inline(always)]
+    pub(crate) fn reduced(self, profile: Profile) -> Self {
+        if self.0 & TABLE != 0 {
+            return self;
+        }
+        match profile {
+            Profile::TrueColor => self,
+            Profile::Disabled => Self::DEFAULT,
+            Profile::Ascii => Self(self.0 & !(FG_BITS | BG_BITS)),
+            Profile::Ansi256 | Profile::Ansi => {
+                let reduce = |shift: u32| reduce_color((self.0 >> shift) & COLOR, profile) << shift;
+                Self(self.0 & !(FG_BITS | BG_BITS) | reduce(FG) | reduce(BG))
+            }
+        }
+    }
+
     /// The table index of a pen kept in a table.
     #[inline(always)]
     pub(crate) const fn table_index(self) -> Option<u32> {
@@ -139,6 +198,12 @@ impl Pen {
         } else {
             None
         }
+    }
+
+    /// Whether the pen is kept in a table.
+    #[inline(always)]
+    pub(crate) const fn in_table(self) -> bool {
+        self.0 & TABLE != 0
     }
 
     /// The pen for entry `index` of the table named `table`.
@@ -152,6 +217,12 @@ impl Pen {
     pub(crate) const fn table(self) -> u32 {
         (self.0 >> 32) as u32 & 0x7FFF_FFFF
     }
+}
+
+/// A color field as `profile` draws it, by [`Profile::convert`].
+#[inline]
+fn reduce_color(bits: u64, profile: Profile) -> u64 {
+    color_bits(color_from_bits(bits).and_then(|color| profile.convert(color)))
 }
 
 #[inline(always)]
@@ -200,6 +271,169 @@ impl fmt::Debug for Pen {
             (Some(style), _) => write!(f, "Pen({style:?})"),
             (_, Some(index)) => write!(f, "Pen(table {index})"),
             _ => unreachable!(),
+        }
+    }
+}
+
+/// The SGR sequence that changes the terminal's pen to `to`, written from
+/// the packed bits of two inline pens as the profile draws them.
+///
+/// From a known pen it is the shortest of the delta and a reset followed by
+/// the whole target; from an unknown one, the reset and the target in one
+/// sequence. Attributes SGR clears in pairs are handled as
+/// [`StyleDiff`](crate::style::StyleDiff) handles them.
+#[derive(Clone, Copy)]
+pub(crate) struct PenSgr {
+    /// The terminal's pen, or `None` when it is not known.
+    pub from: Option<Pen>,
+    pub to: Pen,
+}
+
+const INTENSITY: u16 = AttrFlags::BOLD.bits() | AttrFlags::FAINT.bits();
+const BLINK: u16 = AttrFlags::SLOW_BLINK.bits() | AttrFlags::RAPID_BLINK.bits();
+
+// SAFETY: one SGR sequence of at most a reset, eight attributes, an
+// underline shape, and two colors, all within `SGR_LEN`.
+unsafe impl Emit for PenSgr {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        SGR_LEN
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let to = self.to.0;
+        let Some(Pen(from)) = self.from else {
+            reset_to(w, to);
+            return;
+        };
+        if from == to {
+            return;
+        }
+        if to == 0 {
+            w.bytes(RESET);
+            return;
+        }
+        if from == 0 {
+            let mut p = Params::open(w);
+            params(&mut p, to);
+            p.close();
+            return;
+        }
+
+        let start = w.written();
+        let (from_attrs, to_attrs) = ((from >> ATTRS) as u16 & 0xFF, (to >> ATTRS) as u16 & 0xFF);
+        let removed = from_attrs & !to_attrs;
+        let mut added = to_attrs & !from_attrs;
+        let mut p = Params::open(w);
+        for (pair, clear) in [(INTENSITY, 22), (BLINK, 25)] {
+            if removed & pair != 0 {
+                p.code(clear);
+                p.set_attrs(to_attrs & pair);
+                added &= !pair;
+            }
+        }
+        p.clear_attrs(removed & !(INTENSITY | BLINK));
+        p.set_attrs(added);
+        let (from_ul, to_ul) = (from & UNDERLINE_BITS, to & UNDERLINE_BITS);
+        if from_ul != to_ul {
+            match to_ul {
+                0 => p.code(24),
+                _ => p.underline(underline_from_bits((to_ul >> UNDERLINE) as u8)),
+            }
+        }
+        let mut cleared_color = false;
+        for (shift, base) in [(FG, 30), (BG, 40)] {
+            let (f, t) = ((from >> shift) & COLOR, (to >> shift) & COLOR);
+            if f != t {
+                if t == 0 {
+                    p.code(base + 9);
+                    cleared_color = true;
+                } else {
+                    color_params(p.writer(), t, base);
+                }
+            }
+        }
+        p.close();
+        // Starting over can be shorter, but only when the delta clears
+        // something: one that clears nothing sets a subset of the target.
+        let clears = removed != 0 || (from_ul != 0 && to_ul == 0) || cleared_color;
+        if clears && w.written() - start > 4 + params_len(to) {
+            w.rewind(start);
+            reset_to(w, to);
+        }
+    }
+}
+
+/// `CSI 0 ; <to> m`, or `CSI m` for the default pen.
+#[inline]
+fn reset_to(w: &mut Writer<'_>, to: u64) {
+    if to == 0 {
+        w.bytes(RESET);
+        return;
+    }
+    let mut p = Params::open(w);
+    p.code(0);
+    params(&mut p, to);
+    p.close();
+}
+
+/// The parameters that set an inline pen from the default.
+#[inline(always)]
+fn params(p: &mut Params<'_, '_>, pen: u64) {
+    p.set_attrs((pen >> ATTRS) as u16 & 0xFF);
+    p.underline(underline_from_bits((pen >> UNDERLINE) as u8 & 7));
+    for (shift, base) in [(FG, 30), (BG, 40)] {
+        let bits = (pen >> shift) & COLOR;
+        if bits != 0 {
+            color_params(p.writer(), bits, base);
+        }
+    }
+}
+
+/// The length of [`params`], separators included.
+#[inline(always)]
+fn params_len(pen: u64) -> usize {
+    let attrs = 2 * ((pen >> ATTRS) & 0xFF).count_ones() as usize;
+    let underline = match (pen >> UNDERLINE) & 7 {
+        0 => 0,
+        1 => 2,
+        _ => 4,
+    };
+    let color = |shift: u32| {
+        let bits = (pen >> shift) & COLOR;
+        let value = bits as u32 & 0x00FF_FFFF;
+        let byte = |v: u32| 2 + usize::from(v >= 10) + usize::from(v >= 100);
+        match bits >> 24 {
+            0 => 0,
+            // `3n` and `4n`, or `9n` and `10n` for the bright half.
+            KIND_NAMED => 3 + usize::from(shift == BG && value >= 8),
+            KIND_INDEXED => 5 + byte(value),
+            _ => 5 + byte(value >> 16) + byte((value >> 8) & 0xFF) + byte(value & 0xFF),
+        }
+    };
+    attrs + underline + color(FG) + color(BG)
+}
+
+/// Write the parameters of a set color field, each followed by `;`.
+#[inline(always)]
+fn color_params(w: &mut Writer<'_>, bits: u64, base: u8) {
+    let value = bits as u32 & 0x00FF_FFFF;
+    let extended = [b'0' + base / 10, b'8', b';'];
+    match bits >> 24 {
+        KIND_NAMED => {
+            let n = value as u8;
+            w.decimal_u8_then(if n < 8 { base + n } else { base + 52 + n }, b';');
+        }
+        KIND_INDEXED => {
+            w.array(extended);
+            w.array(*b"5;");
+            w.decimal_u8_then(value as u8, b';');
+        }
+        _ => {
+            w.array(extended);
+            w.array(*b"2;");
+            w.rgb_then((value >> 16) as u8, (value >> 8) as u8, value as u8, b';');
         }
     }
 }
@@ -302,6 +536,8 @@ impl PenTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ansi::emit::to_vec;
+    use crate::style::StyleDiff;
 
     fn every_color() -> impl Iterator<Item = Option<Color>> {
         [None]
@@ -388,6 +624,111 @@ mod tests {
         assert_eq!(Pen::from_table(0, 0).on_blank(), Pen::from_table(0, 0));
         for pen in [red_on_blue, marked, reversed] {
             assert_eq!(pen.on_blank().on_blank(), pen.on_blank());
+            assert!(pen.draws(Glyph::SPACE, pen.on_blank()));
+            assert!(
+                !pen.draws(Glyph::ascii(b'x').unwrap(), pen.on_blank()) || pen == pen.on_blank()
+            );
+        }
+    }
+
+    #[test]
+    fn moving_toward_a_blank_or_an_erase_changes_only_what_it_must() {
+        let wire = inline(
+            Style::new()
+                .fg(Color::Red)
+                .bold()
+                .bg(Color::Green)
+                .underline(),
+        );
+        let blank = inline(Style::new().bg(Color::Blue));
+        let toward = wire.toward_blank(blank);
+        assert_eq!(
+            toward,
+            inline(Style::new().fg(Color::Red).bold().bg(Color::Blue))
+        );
+        assert!(toward.draws(Glyph::SPACE, blank));
+        let erasing = wire.toward_erase(blank);
+        assert!(erasing.erases_to(blank));
+        assert_eq!(erasing, toward);
+        assert!(!wire.erases_to(wire.on_blank()));
+        let reversed = inline(Style::new().reverse());
+        assert_eq!(wire.toward_blank(reversed), reversed);
+    }
+
+    /// Every inline pen change matches the style diff of the two styles,
+    /// whether written as a delta or as a reset.
+    #[test]
+    fn pen_sgr_matches_the_style_diff() {
+        let colors: Vec<_> = every_color().step_by(5).collect();
+        let mut pens = Vec::new();
+        for (i, &fg) in colors.iter().enumerate() {
+            for &bg in colors.iter().skip(i % 3).step_by(3) {
+                for attrs in [0u16, 1, 2, 3, 0x18, 0x24, 0xFF] {
+                    for underline in [
+                        UnderlineStyle::None,
+                        UnderlineStyle::Single,
+                        UnderlineStyle::Curly,
+                    ] {
+                        pens.push(inline(Style {
+                            fg,
+                            bg,
+                            underline_color: None,
+                            underline,
+                            attrs: AttrFlags::from_bits_retain(attrs),
+                        }));
+                    }
+                }
+            }
+        }
+        for (i, &from) in pens.iter().enumerate() {
+            for &to in pens.iter().skip(i % 11).step_by(11) {
+                let diff = StyleDiff {
+                    from: from.style().unwrap(),
+                    to: to.style().unwrap(),
+                };
+                let sgr = PenSgr {
+                    from: Some(from),
+                    to,
+                };
+                let bytes = to_vec(&sgr);
+                assert_eq!(bytes, to_vec(&diff), "{from:?} -> {to:?}");
+            }
+            let mut reset = b"\x1b[0;".to_vec();
+            let opener = to_vec(&from.style().unwrap());
+            if opener.is_empty() {
+                reset = b"\x1b[m".to_vec();
+            } else {
+                reset.extend_from_slice(&opener[2..]);
+            }
+            assert_eq!(
+                to_vec(&PenSgr {
+                    from: None,
+                    to: from
+                }),
+                reset
+            );
+            assert_eq!(params_len(from.0), opener.len().saturating_sub(2));
+        }
+    }
+
+    #[test]
+    fn reducing_a_pen_matches_converting_its_style() {
+        for profile in [
+            Profile::TrueColor,
+            Profile::Ansi256,
+            Profile::Ansi,
+            Profile::Ascii,
+            Profile::Disabled,
+        ] {
+            for fg in every_color() {
+                for bg in every_color().step_by(3) {
+                    let style = Style::new().bold();
+                    let style = Style { fg, bg, ..style };
+                    let reduced = inline(style).reduced(profile);
+                    let converted = crate::style::diff::convert_style(style, profile);
+                    assert_eq!(reduced.style(), Some(converted), "{profile:?} {style:?}");
+                }
+            }
         }
     }
 }
