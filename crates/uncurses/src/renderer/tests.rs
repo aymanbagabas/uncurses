@@ -775,6 +775,17 @@ fn a_single_change_writes_a_move_and_the_glyph() {
     h.assert_shown("single change");
 }
 
+/// Clusters the terminal draws at their measured width join one write.
+#[test]
+fn a_row_of_clusters_is_one_write() {
+    let mut h = Harness::new(40, 2);
+    h.render();
+    let text = "e\u{301}a\u{308}".repeat(5);
+    h.canvas.put_str(0, 0, &text, Pen::DEFAULT);
+    assert_eq!(h.render(), text.as_bytes());
+    h.assert_shown("clusters");
+}
+
 #[test]
 fn a_blank_tail_is_erased_instead_of_written() {
     let mut h = Harness::new(80, 2);

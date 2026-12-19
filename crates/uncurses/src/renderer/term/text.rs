@@ -18,6 +18,9 @@ pub(in crate::renderer) struct Stroke {
 pub(in crate::renderer) enum Text {
     Ascii,
     Scalars,
+    /// Glyphs with clusters among them, each of which the terminal draws at
+    /// the width the canvas measured.
+    Glyphs,
     Cluster(u32),
     Styled,
     /// A glyph cut by the right edge, which shows as blanks.
@@ -134,6 +137,36 @@ unsafe impl Emit for Scalars<'_> {
         for &glyph in self.0 {
             let (word, len) = glyph.utf8();
             w.word(u64::from(word), len);
+        }
+    }
+}
+
+/// Glyphs and their continuations, clusters among them, read from `clusters`.
+pub(crate) struct Glyphs<'a> {
+    pub glyphs: &'a [Glyph],
+    pub clusters: &'a Clusters,
+}
+
+// SAFETY: a scalar's four bytes, or what a cluster's text writes.
+unsafe impl Emit for Glyphs<'_> {
+    #[inline]
+    fn max_len(&self) -> usize {
+        let each = |&g: &Glyph| match g.cluster_index() {
+            Some(index) => ClusterText(self.clusters.get(index), g).max_len(),
+            None => 4,
+        };
+        self.glyphs.iter().map(each).sum()
+    }
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        for &glyph in self.glyphs {
+            match glyph.cluster_index() {
+                Some(index) => ClusterText(self.clusters.get(index), glyph).emit(w),
+                None => {
+                    let (word, len) = glyph.utf8();
+                    w.word(u64::from(word), len);
+                }
+            }
         }
     }
 }
@@ -258,6 +291,14 @@ impl Term {
         match text {
             Text::Ascii => write_text(o.bytes, prefix, glyphs, repeatable, Ascii, MIN_REPEAT),
             Text::Scalars => write_text(o.bytes, prefix, glyphs, repeatable, Scalars, 3),
+            // A repeat would copy only a cluster's last code point.
+            Text::Glyphs => o.bytes.emit((
+                prefix,
+                Glyphs {
+                    glyphs,
+                    clusters: o.clusters,
+                },
+            )),
             Text::Styled => {
                 let wire = std::cell::Cell::new(pen);
                 o.bytes.emit((

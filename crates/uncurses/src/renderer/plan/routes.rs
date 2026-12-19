@@ -98,7 +98,8 @@ struct Run {
 
 impl Run {
     fn movable(self, width: u16) -> bool {
-        self.stroke.end < width && matches!(self.stroke.text, Text::Ascii | Text::Scalars)
+        self.stroke.end < width
+            && matches!(self.stroke.text, Text::Ascii | Text::Scalars | Text::Glyphs)
     }
 
     /// In a line of ASCII text, two words separated by one

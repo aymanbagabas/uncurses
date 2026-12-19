@@ -48,6 +48,9 @@ enum Run {
     Ascii(usize, Pen),
     /// This many scalar glyphs, with their continuations, in the pen.
     Scalars(usize, Pen),
+    /// This many glyphs, clusters among them, with their continuations,
+    /// in the pen.
+    Glyphs(usize, Pen),
     /// One glyph on its own: a cluster, a scalar no run takes, or a glyph
     /// the edge cuts.
     One,
@@ -480,6 +483,10 @@ impl Pass<'_> {
                     self.paint(x, y, n, pen, Text::Scalars);
                     x + n
                 }
+                Run::Glyphs(n, pen) => {
+                    self.paint(x, y, n, pen, Text::Glyphs);
+                    x + n
+                }
                 Run::One => self.draw_one(row, x, y),
             };
         }
@@ -509,10 +516,6 @@ impl Pass<'_> {
         if let Some(n) = self.erasable_blanks(row, x, hi) {
             return Run::Erase(n, self.next.pens[i]);
         }
-        if glyph.cluster_index().is_some() {
-            // A cluster joins no run.
-            return Run::One;
-        }
         // A run stops where erasing the rest of the row may start.
         let stop = match tail {
             Some((from, _)) if x < from => end.min(from),
@@ -525,8 +528,9 @@ impl Pass<'_> {
             let (n, pen) = self.ascii_run(i, row + stop);
             return Run::Ascii(self.blank_break(i, n), pen);
         }
-        match self.scalar_run(i, row + stop) {
-            Some(n) => Run::Scalars(n, self.next.pens[i]),
+        match self.glyph_run(i, row + stop) {
+            Some((n, false)) => Run::Scalars(n, self.next.pens[i]),
+            Some((n, true)) => Run::Glyphs(n, self.next.pens[i]),
             None => Run::One,
         }
     }
@@ -574,21 +578,25 @@ impl Pass<'_> {
         (erase < draw && self.term.known(i..i + n)).then_some(n)
     }
 
-    /// How many cells from `i`, short of `end`, hold two or more scalar
-    /// glyphs other than blanks, with their continuations, in the pen of the
-    /// first: a run one move and one pen change draw.
+    /// How many cells from `i`, short of `end`, hold two or more glyphs
+    /// other than blanks, with their continuations, in the pen of the
+    /// first, and whether clusters are among them: a run one move and one
+    /// pen change draw. A cluster joins only where the terminal is sure to
+    /// draw it at the width the canvas measured, so the run ends where the
+    /// canvas says, whichever way rows past an uncertain one are drawn.
     #[inline]
-    fn scalar_run(&self, i: usize, end: usize) -> Option<usize> {
+    fn glyph_run(&self, i: usize, end: usize) -> Option<(usize, bool)> {
         let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
         let pen = pens[i];
-        let (mut n, mut count) = (0, 0);
+        let (mut n, mut count, mut clusters) = (0, 0, false);
         while i + n < end {
             let glyph = glyphs[i + n];
             let width = usize::from(glyph.width());
+            let cluster = glyph.cluster_index().filter(|_| glyph != Glyph::UNKNOWN);
             if width == 0
                 || glyph == Glyph::SPACE
                 || glyph == Glyph::UNKNOWN
-                || glyph.cluster_index().is_some()
+                || cluster.is_some_and(|index| self.term.flow && self.o.clusters.uncertain(index))
                 || pens[i + n] != pen
                 || i + n + width > end
                 || !glyphs[i + n + 1..i + n + width]
@@ -597,10 +605,11 @@ impl Pass<'_> {
             {
                 break;
             }
+            clusters |= cluster.is_some();
             n += width;
             count += 1;
         }
-        (count >= 2).then_some(n)
+        (count >= 2).then_some((n, clusters))
     }
 
     /// The length of the run of one-byte glyphs from cell `i`, short of
