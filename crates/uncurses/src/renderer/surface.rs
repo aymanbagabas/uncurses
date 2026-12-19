@@ -146,6 +146,16 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> TextSurface for Canvas
     ) -> Position {
         let pos = pos.into();
         let pen = pen.into();
+        if self.contains(pos)
+            && !s.is_empty()
+            && super::lanes::printable_ascii_prefix(s.as_bytes()) == s.len()
+        {
+            let token = match &pen.link {
+                Some(link) => self.atlas.linked_pen(&pen.style, link),
+                None => self.atlas.pen(&pen.style),
+            };
+            return Position::new(self.put_ascii(pos.x, pos.y, s.as_bytes(), token), pos.y);
+        }
         let mode = self.width_policy();
         let clip = self.bounds();
         crate::text::paint_literal(

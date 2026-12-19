@@ -2056,6 +2056,8 @@ fn history_budget_can_change_without_repainting_the_input() {
     h.render();
     h.assert_shown("initial direct frame");
     assert!(h.renderer.term.shown.glyphs.is_empty());
+    h.canvas.put_str(0, 0, "hello there", red);
+    assert!(h.render().is_empty());
     h.canvas.put_str(0, 0, "hello There", red);
     h.canvas.put_str(3, 1, "!", red);
     h.render();

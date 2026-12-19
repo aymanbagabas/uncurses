@@ -34,6 +34,7 @@ pub(crate) mod canvas;
 pub(crate) mod caps;
 mod clusters;
 mod glyph;
+mod lanes;
 mod pen;
 mod plan;
 #[allow(clippy::module_inception)]

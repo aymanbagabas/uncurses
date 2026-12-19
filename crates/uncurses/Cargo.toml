@@ -21,6 +21,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 async = ["dep:futures-core"]
 
 [dependencies]
+fearless_simd.workspace = true
 hashbrown.workspace = true
 base64.workspace = true
 bitflags.workspace = true
