@@ -23,6 +23,9 @@ const MAX_SHIFT: usize = 64;
 /// The fewest bytes a shift writes: `CSI @` or `CSI P`.
 const MIN_SHIFT: usize = 3;
 
+/// The bytes of an erase to the end of the row, `CSI K`.
+const ERASE: usize = 3;
+
 /// The most shifts priced per row.
 const MAX_CANDIDATES: usize = 4;
 
@@ -153,7 +156,18 @@ impl Pass<'_> {
         for (slot, &k) in race[1..].iter_mut().zip(&shifts[..found]) {
             *slot = Some((shifted(next, shown, a, k, &opened), k));
         }
-        race[0] = Some((Price::new(next.get(a..end), shown.get(a..end), MOVE, 0), 0));
+        // Drawing the row as it is may end by erasing a tail of default
+        // blanks, which needs no pen change, where that costs less than
+        // drawing what changed in it.
+        let tail = self.blank_tail(row).filter(|&(_, pen)| pen == Pen::DEFAULT);
+        let plain = match tail.map(|(from, _)| from.max(a)) {
+            Some(t) if t < end && self.term.known(row + t..row + w) => {
+                let erase = cost_between(next.get(t..end), shown.get(t..end), MOVE, ERASE);
+                Price::new(next.get(a..t), shown.get(a..t), MOVE, erase.min(ERASE))
+            }
+            _ => Price::new(next.get(a..end), shown.get(a..end), MOVE, 0),
+        };
+        race[0] = Some((plain, 0));
         let (shift, first) = cheapest(&mut race[..=found]);
         if shift == 0 {
             return None;
@@ -197,21 +211,32 @@ fn shifted<'a>(
     let w = next.len();
     let n = shift.unsigned_abs();
     if shift > 0 {
-        // Opened at `a..a + n`, where the cursor stays; the rest comes from
-        // `a..w - n`, and is reached from the opened cells, or from `a`
-        // when none of them is drawn.
-        let drawn = opened.head.bytes(0..n);
-        let fixed = Ich::new(n as u16).map_or(0, Ich::encoded_len) + drawn;
-        let gap = if drawn > 0 { 0 } else { n };
+        // Opened at `a..a + n`, where the cursor stays: its drawn cells are
+        // reached from `a` and crossed between; the rest comes from
+        // `a..w - n`, and is reached from past the last of them.
+        let head = &opened.head;
+        let (fixed, gap) = match head.ends(0..n) {
+            Some(ends) => (
+                ends.start.min(MOVE) + head.bytes(0..n) + head.gaps(0..n, MOVE),
+                n - ends.end,
+            ),
+            None => (0, n),
+        };
+        let fixed = Ich::new(n as u16).map_or(0, Ich::encoded_len) + fixed;
         Price::new(next.get(a + n..w), shown.get(a..w - n), MOVE, fixed).with_gap(gap)
     } else {
         // `a..w - n` comes from `a + n..w`, reached from `a`, where the
         // cursor stays; `w - n..w` opens, and takes a move to reach.
         let tail = w - opened.tail_start;
-        let drawn = opened.tail.bytes(tail - n..tail);
+        let cells = tail - n..tail;
+        let drawn = opened.tail.bytes(cells.clone());
         let fixed = Dch::new(n as u16).map_or(0, Dch::encoded_len)
             + drawn
-            + if drawn > 0 { MOVE } else { 0 };
+            + if drawn > 0 {
+                MOVE + opened.tail.gaps(cells, MOVE)
+            } else {
+                0
+            };
         Price::new(next.get(a..w - n), shown.get(a + n..w), MOVE, fixed).with_gap(0)
     }
 }

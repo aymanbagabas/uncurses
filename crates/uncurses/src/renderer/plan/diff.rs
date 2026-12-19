@@ -286,6 +286,31 @@ pub(super) struct Drawn<'a> {
 }
 
 impl Drawn<'_> {
+    /// The drawn cells among `range`, from the first to past the last.
+    #[inline]
+    pub fn ends(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let drawn = self.drawn & below(range.end) & !below(range.start);
+        (drawn != 0).then(|| drawn.trailing_zeros() as usize..64 - drawn.leading_zeros() as usize)
+    }
+
+    /// About the bytes crossing the stretches of blanks between the drawn
+    /// cells among `range` takes: each printed again, or passed by a move
+    /// of `per_move` bytes, whichever is fewer.
+    #[inline]
+    pub fn gaps(&self, range: Range<usize>, per_move: usize) -> usize {
+        let mut drawn = self.drawn & below(range.end) & !below(range.start);
+        let mut cost = 0;
+        let mut last = drawn.trailing_zeros();
+        drawn &= drawn.wrapping_sub(1);
+        while drawn != 0 {
+            let at = drawn.trailing_zeros();
+            cost += ((at - last - 1) as usize).min(per_move);
+            last = at;
+            drawn &= drawn - 1;
+        }
+        cost
+    }
+
     /// About the bytes drawing the drawn cells among `range` takes.
     #[inline]
     pub fn bytes(&self, range: Range<usize>) -> usize {
@@ -603,6 +628,11 @@ mod tests {
             for (lo, hi) in [(0, n.min(64)), (n.min(64) / 3, n.min(64) / 2)] {
                 let part = all.get(lo..hi).drawn_bytes(space, default);
                 assert_eq!(head.bytes(lo..hi), part);
+                let marks: Vec<usize> = (lo..hi).filter(|&x| !is(x)).collect();
+                let ends = marks.first().map(|&a| a..marks.last().unwrap() + 1);
+                assert_eq!(head.ends(lo..hi), ends);
+                let gaps: usize = marks.windows(2).map(|w| (w[1] - w[0] - 1).min(4)).sum();
+                assert_eq!(head.gaps(lo..hi, 4), gaps);
             }
             assert_eq!(
                 all.trailing(space, default),

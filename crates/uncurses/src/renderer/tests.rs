@@ -1693,8 +1693,8 @@ fn typing_into_a_line_shifts_the_rest() {
     h.assert_shown("deleted");
 }
 
-/// A shift is found from the first cell that is not a blank, and past a
-/// cell that matches by chance.
+/// A shift is found from the first cell that is not a blank, past a cell
+/// that matches by chance, and never where it would only rewrite the row.
 #[test]
 fn shifts_are_found_past_blanks_and_chance_matches() {
     for (before, after, expected) in [
@@ -1710,6 +1710,12 @@ fn shifts_are_found_past_blanks_and_chance_matches() {
             "  *counts.entry(word).or_insert(0) += 1;",
             "  *counts.entry(lowered_word).or_insert(0) += 1;",
             b"\x1b[24D\x1b[8@lowered_",
+        ),
+        // A shift that lines up two cells of a row written again anyway.
+        (
+            "it writes moved and a",
+            "next that draws draws of rows of only writes blank keeps rows drew elit",
+            b"\rnext that draws draws of rows of only writes blank keeps rows drew elit",
         ),
     ] {
         let mut h = Harness::new(80, 2);
