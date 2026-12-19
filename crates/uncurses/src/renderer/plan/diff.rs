@@ -68,6 +68,12 @@ impl<'a> Cells<'a> {
         self.glyphs[x]
     }
 
+    /// The pen word of cell `x`.
+    #[inline(always)]
+    pub fn pen(self, x: usize) -> u64 {
+        self.pens[x]
+    }
+
     /// Whether cell `x` holds this glyph and pen.
     #[inline(always)]
     pub fn holds(self, x: usize, glyph: u32, pen: u64) -> bool {
@@ -122,6 +128,36 @@ impl<'a> Cells<'a> {
             end = at;
         }
         self.len()
+    }
+
+    /// The cells among the first `len.min(64)` that are not `glyph` with
+    /// `pen`, whose bytes [`Drawn::bytes`] counts over any part of them.
+    #[inline]
+    pub fn drawn_mask(self, glyph: u32, pen: u64) -> Drawn<'a> {
+        let n = self.len().min(64);
+        let cells = self.get(0..n);
+        let ((gc, gr), (pc, pr)) = (cells.glyphs.as_chunks::<8>(), cells.pens.as_chunks::<8>());
+        let (mut same, mut wide) = (0, 0);
+        for (k, (g, p)) in gc.iter().zip(pc).enumerate() {
+            let (mut s, mut v) = (0, 0);
+            for j in 0..8 {
+                s |= u64::from((g[j] == glyph) & (p[j] == pen)) << j;
+                v |= u64::from(g[j].wrapping_sub(1) >= 0x7F) << j;
+            }
+            same |= s << (8 * k);
+            wide |= v << (8 * k);
+        }
+        let base = 8 * gc.len();
+        for (j, (&g, &p)) in gr.iter().zip(pr).enumerate() {
+            same |= u64::from((g == glyph) & (p == pen)) << (base + j);
+            wide |= u64::from(g.wrapping_sub(1) >= 0x7F) << (base + j);
+        }
+        let drawn = !same & below(n);
+        Drawn {
+            cells,
+            drawn,
+            wide: drawn & wide,
+        }
     }
 
     /// About the bytes drawing every cell that is not `glyph` with `pen`
@@ -237,6 +273,32 @@ impl<'a> Cells<'a> {
 #[inline(always)]
 fn below(n: usize) -> u64 {
     1u64.checked_shl(n as u32).map_or(u64::MAX, |bit| bit - 1)
+}
+
+/// The cells of a stretch of at most 64 that are drawn, those that are
+/// not a given blank, so the bytes of any part of them are a popcount away.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Drawn<'a> {
+    cells: Cells<'a>,
+    drawn: u64,
+    /// The drawn cells whose glyphs are not ASCII.
+    wide: u64,
+}
+
+impl Drawn<'_> {
+    /// About the bytes drawing the drawn cells among `range` takes.
+    #[inline]
+    pub fn bytes(&self, range: Range<usize>) -> usize {
+        let part = below(range.end) & !below(range.start);
+        let mut bytes = (self.drawn & part).count_ones() as usize;
+        let mut wide = self.wide & part;
+        while wide != 0 {
+            bytes = (bytes + glyph_bytes(self.cells.glyph(wide.trailing_zeros() as usize)))
+                .saturating_sub(1);
+            wide &= wide - 1;
+        }
+        bytes
+    }
 }
 
 /// The first cell in `from..to` where the frames differ, or `to`.
@@ -384,10 +446,24 @@ impl<'a> Price<'a> {
         }
     }
 
+    /// The same price, with the cursor `gap` cells before the first one:
+    /// reaching a change costs a move, or printing the gap again.
+    #[inline]
+    pub fn with_gap(mut self, gap: usize) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
     /// The price so far.
     #[inline(always)]
     pub fn cost(&self) -> usize {
         self.cost
+    }
+
+    /// The first changed cell among those priced so far.
+    #[inline(always)]
+    pub fn first(&self) -> Option<usize> {
+        self.first
     }
 
     /// Whether every cell is priced.
@@ -523,6 +599,11 @@ mod tests {
                 .filter(|&x| !is(x))
                 .map(|x| glyph_bytes(next.glyphs[x].0));
             assert_eq!(all.drawn_bytes(space, default), drawn.sum::<usize>());
+            let head = all.drawn_mask(space, default);
+            for (lo, hi) in [(0, n.min(64)), (n.min(64) / 3, n.min(64) / 2)] {
+                let part = all.get(lo..hi).drawn_bytes(space, default);
+                assert_eq!(head.bytes(lo..hi), part);
+            }
             assert_eq!(
                 all.trailing(space, default),
                 (0..n).rev().take_while(|&x| is(x)).count()

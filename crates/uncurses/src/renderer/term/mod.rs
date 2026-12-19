@@ -18,7 +18,7 @@ use super::{Glyph, Pen};
 use crate::ansi::cursor::Cup;
 use crate::ansi::emit::{Emit, Sink, Writer};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
-use crate::ansi::screen::{Dl, Ech, Ed, El, Il, Rep, ScrollRegion, Sd, Su};
+use crate::ansi::screen::{Dch, Dl, Ech, Ed, El, Ich, Il, Rep, ScrollRegion, Sd, Su};
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;

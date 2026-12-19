@@ -1678,6 +1678,21 @@ fn a_shared_canvas_repaints_after_a_resize() {
     );
 }
 
+/// Typing into a line shifts the rest of it with `ICH` and draws only what
+/// was typed; deleting shifts it back with `DCH`.
+#[test]
+fn typing_into_a_line_shifts_the_rest() {
+    let mut h = Harness::new(40, 2);
+    h.canvas.put_str(0, 0, "hello world", Pen::DEFAULT);
+    h.render();
+    h.canvas.put_str(0, 0, "hello big world", Pen::DEFAULT);
+    assert_eq!(h.render(), b"\x1b[5D\x1b[4@big");
+    h.assert_shown("inserted");
+    h.canvas.put_str(0, 0, "hello world    ", Pen::DEFAULT);
+    assert_eq!(h.render(), b"\x1b[3D\x1b[4P");
+    h.assert_shown("deleted");
+}
+
 /// A run of one glyph is written once and repeated, short of the last
 /// column, where one terminal would wrap at once.
 #[test]

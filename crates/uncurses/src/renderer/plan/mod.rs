@@ -5,11 +5,14 @@
 //! [`Term`](super::term::Term), which keeps the model of what the terminal
 //! shows in step with the bytes.
 
+use std::ops::Range;
+
 mod damage;
 mod diff;
 mod path;
 pub(super) mod routes;
 mod scroll;
+mod shift;
 
 use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
@@ -214,11 +217,11 @@ impl Pass<'_> {
         match self.flow_from(row, first, hi) {
             Some(from) => {
                 if first < from {
-                    self.diff_row(y, lo, first, from);
+                    self.diff_row(y, lo, first, from, false);
                 }
                 self.repaint_tail(y, from);
             }
-            None => self.diff_row(y, lo, first, hi),
+            None => self.diff_row(y, lo, first, hi, true),
         }
     }
 
@@ -299,15 +302,22 @@ impl Pass<'_> {
     }
 
     /// Draw what changed in columns `first..hi` of row `y`, the first of
-    /// which differs, and nothing left of `lo`.
-    fn diff_row(&mut self, y: u16, lo: usize, first: usize, hi: usize) {
+    /// which differs, and nothing left of `lo`. With `shift`, the rest of
+    /// the row may move with ICH or DCH.
+    fn diff_row(&mut self, y: u16, lo: usize, first: usize, mut hi: usize, shift: bool) {
         let w = self.w();
         let row = usize::from(y) * w;
+        // Columns known to match, which the search for changes skips.
+        let mut clean = 0..0;
+        if shift && let Some(lined_up) = self.shift_row(y, first, hi) {
+            // The shift moved everything right of its column.
+            (hi, clean) = (w, lined_up);
+        }
         let tail = self.blank_tail(row);
 
         let mut x = first;
         loop {
-            x = first_difference(self.next, &self.term.shown, row + x, row + hi) - row;
+            x = self.next_change(row, x, hi, &clean);
             if x >= hi {
                 return;
             }
@@ -334,6 +344,21 @@ impl Pass<'_> {
                 return;
             }
         }
+    }
+
+    /// The first column of row `row` from `x`, short of `hi`, where the
+    /// frames differ, or `hi`, skipping the columns `clean`.
+    #[inline]
+    fn next_change(&self, row: usize, x: usize, hi: usize, clean: &Range<usize>) -> usize {
+        let shown = &self.term.shown;
+        if x < clean.start {
+            let change =
+                first_difference(self.next, shown, row + x, row + clean.start.min(hi)) - row;
+            if change < clean.start {
+                return change;
+            }
+        }
+        first_difference(self.next, shown, row + x.max(clean.end).min(hi), row + hi) - row
     }
 
     /// Scheduling preserves the exit pen, which subsequent operations

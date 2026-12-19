@@ -2914,9 +2914,10 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
 #[test]
 fn scroll_detection_keeps_the_tree_outside_the_scroll_region() {
     let out = two_pane_second_frame(true, true);
-    // Delete three rows starting below the tree, leaving every tree cell
-    // untouched.
+    // Delete three rows starting below the tree. Repair the four right
+    // panes with horizontal edits, leaving every tree cell untouched.
     assert!(out.contains("\x1b[5H\x1b[3M"), "{out:?}");
+    assert_eq!(out.matches("\x1b[15@").count(), 4);
     assert!(!out.contains("tree-"));
 }
 
@@ -3044,7 +3045,7 @@ fn plain_scroll_falls_back_to_redraw_without_sync_output() {
     // Without this the test is satisfied by emitting nothing at all, which
     // is not a fallback -- it is a blank screen.
     assert!(
-        out.len() > scrolls.len(),
+        out.len() > scrolls.len() && out.len() < 300,
         "the rows must be redrawn instead ({} bytes vs {} scrolled): {out:?}",
         out.len(),
         scrolls.len()
@@ -3323,6 +3324,11 @@ fn scroll_detection_is_off_until_synchronized_output_is_enabled() {
     assert!(
         !scrolled(&out),
         "detection must stay off until synchronized output is enabled: {out:?}"
+    );
+    assert_eq!(
+        out.matches("\x1b[15@").count(),
+        usize::from(H),
+        "one horizontal edit per row: {out:?}"
     );
 }
 

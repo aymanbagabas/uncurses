@@ -24,7 +24,7 @@
 //!
 //! Painting marks the columns to compare in each row. The renderer first
 //! looks for blocks that can scroll into place, then scans the remaining
-//! changes in row order. Scrolls, erases, and writes all update the same
+//! changes in row order. Shifts, erases, and writes all update the same
 //! model of the terminal. Independent writes can go out in another order
 //! when moves and pen changes cost less that way.
 mod atlas;

@@ -592,7 +592,8 @@ impl Renderer {
     ///
     /// [`BCE`](Optimizations::BCE) erases colored blanks,
     /// [`ECH`](Optimizations::ECH) blanks inside a row,
-    /// [`REP`](Optimizations::REP) repeats a glyph,
+    /// [`REP`](Optimizations::REP) repeats a glyph, [`ICH`](Optimizations::ICH)
+    /// and [`DCH`](Optimizations::DCH) shift the rest of a row,
     /// [`CHA`](Optimizations::CHA), [`VPA`](Optimizations::VPA) and
     /// [`BS`](Optimizations::BS) move, and [`CSR`](Optimizations::CSR) with
     /// [`SU_SD`](Optimizations::SU_SD), or [`IL_DL`](Optimizations::IL_DL),

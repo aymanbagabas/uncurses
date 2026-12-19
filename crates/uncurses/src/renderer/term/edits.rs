@@ -66,6 +66,36 @@ impl Term {
         let cells = self.shown.glyphs.len();
         self.blank_shown(0, cells, Pen::DEFAULT);
     }
+    /// Insert `n` default blanks at column `x` of row `y`, moving the rest
+    /// of the row right; the cells pushed past the edge are lost.
+    ///
+    /// Column `x` and column `width - n` must each start a glyph, so no wide
+    /// glyph is split.
+    pub fn insert_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
+        self.move_to(o, x as u16, y, false);
+        // Terminals give inserted cells the background, or none.
+        self.use_erase(o, Pen::DEFAULT);
+        o.bytes.emit(Ich::new(n as u16));
+        let row = usize::from(y) * self.w();
+        let (start, end) = (row + x, row + self.w());
+        self.shown.glyphs.copy_within(start..end - n, start + n);
+        self.shown.pens.copy_within(start..end - n, start + n);
+        self.blank_shown(start, start + n, Pen::DEFAULT);
+    }
+    /// Delete `n` cells at column `x` of row `y`, moving the rest of the row
+    /// left; default blanks come in at the edge.
+    ///
+    /// Columns `x` and `x + n` must each start a glyph.
+    pub fn delete_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
+        self.move_to(o, x as u16, y, false);
+        self.use_erase(o, Pen::DEFAULT);
+        o.bytes.emit(Dch::new(n as u16));
+        let row = usize::from(y) * self.w();
+        let (start, end) = (row + x, row + self.w());
+        self.shown.glyphs.copy_within(start + n..end, start);
+        self.shown.pens.copy_within(start + n..end, start);
+        self.blank_shown(end - n, end, Pen::DEFAULT);
+    }
     /// About the bytes [`scroll`](Self::scroll) writes to move rows
     /// `top..=bottom` by `distance`.
     pub fn scroll_cost(&self, top: usize, bottom: usize, distance: isize) -> usize {
