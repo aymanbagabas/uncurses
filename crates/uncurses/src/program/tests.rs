@@ -3129,3 +3129,22 @@ fn apple_terminal_truecolor_is_detected_before_capability_probes() {
         assert_eq!(program.screen().color_profile(), expected, "{version}");
     }
 }
+
+#[test]
+fn late_rgb_cannot_undo_a_forced_profile_or_enable_disabled_color() {
+    let mut caps = Capabilities::default();
+    caps.record(&Event::Termcap {
+        recognized: true,
+        entries: vec![("RGB".into(), None)],
+    });
+    for profile in [Profile::Disabled, Profile::Ascii, Profile::Ansi256] {
+        let buf = RefCell::new(Vec::new());
+        let mut app = Program::for_test(&buf, (10, 1));
+        if profile == Profile::Ansi256 {
+            app.options.color_profile = Some(profile);
+        }
+        app.screen_mut().set_color_profile(profile);
+        app.apply_defaults(&caps).unwrap();
+        assert_eq!(app.screen().color_profile(), profile);
+    }
+}
