@@ -3,6 +3,7 @@
 
 use super::atlas::{Atlas, AtlasId};
 use super::canvas::{Canvas, Plane};
+use super::plan::Scrolls;
 use super::term::{Addressing, Caps, Cursor, Out, Term};
 use super::{Glyph, Optimizations, Pen, RowDamage};
 use crate::ansi::mode::Mode;
@@ -634,8 +635,8 @@ impl Renderer {
 
     /// Wrap each frame in synchronized-output markers (DEC 2026), so a
     /// terminal that supports them presents it at once. A synchronized frame
-    /// needs no hiding of a visible cursor, and may scroll rows into place;
-    /// see [`set_scroll_optimize`](Self::set_scroll_optimize).
+    /// needs no hiding of a visible cursor, and may scroll rows that it then
+    /// repairs; see [`set_scroll_optimize`](Self::set_scroll_optimize).
     pub fn set_synchronized_output(&mut self, enabled: bool) {
         self.options.sync = enabled;
     }
@@ -652,11 +653,12 @@ impl Renderer {
     }
 
     /// Let fullscreen frames scroll rows that moved instead of repainting
-    /// them. On by default, but in effect only when frames are presented at
-    /// once, by [synchronized output](Self::set_synchronized_output) or
-    /// [externally](Self::set_external_sync): a scroll moves every column of
-    /// its rows, and what it moves wrongly is repainted in the same frame,
-    /// which is visible otherwise.
+    /// them. On by default. A scroll moves every column of its rows, so one
+    /// that moves some of them wrongly, to repaint them in the same frame,
+    /// is used only when frames are presented at once, by
+    /// [synchronized output](Self::set_synchronized_output) or
+    /// [externally](Self::set_external_sync); otherwise the terminal would
+    /// show them out of place meanwhile.
     pub fn set_scroll_optimize(&mut self, enabled: bool) {
         self.options.scroll = enabled;
     }
@@ -701,10 +703,16 @@ impl Renderer {
         self.walked = None;
     }
 
-    pub(crate) fn scroll_allowed(&self) -> bool {
-        self.options.scroll
-            && (self.options.sync || self.options.external_sync)
-            && !self.term.band()
+    /// The scrolls a frame may use: any that a frame presented at once
+    /// hides, otherwise only those that land every row they move.
+    pub(crate) fn scrolls(&self) -> Scrolls {
+        if !self.options.scroll || self.term.band() {
+            Scrolls::None
+        } else if self.options.sync || self.options.external_sync {
+            Scrolls::Repaired
+        } else {
+            Scrolls::Exact
+        }
     }
 
     pub(crate) fn flows(&self) -> bool {

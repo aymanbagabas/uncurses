@@ -14,6 +14,8 @@ pub(super) mod routes;
 mod scroll;
 mod shift;
 
+pub(crate) use scroll::Scrolls;
+
 use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
 use super::term::{MIN_REPEAT, Out, Stroke, Term, Text};
@@ -65,7 +67,7 @@ impl Renderer {
         P: Plane<Pen>,
         D: Plane<RowDamage>,
     {
-        let (scroll, flow, level) = (self.scroll_allowed(), self.flows(), self.level());
+        let (scrolls, flow, level) = (self.scrolls(), self.flows(), self.level());
         let mut next = canvas.planes.view();
         // Pens keep the colors they were painted with; the terminal gets them
         // as the profile draws them.
@@ -88,7 +90,7 @@ impl Renderer {
             scratch: &mut self.scratch,
             flow,
         };
-        pass.run(level, scroll);
+        pass.run(level, scrolls);
     }
 }
 
@@ -103,14 +105,14 @@ impl Pass<'_> {
         usize::from(self.term.height)
     }
 
-    fn run(&mut self, level: fearless_simd::Level, scroll: bool) {
+    fn run(&mut self, level: fearless_simd::Level, scrolls: Scrolls) {
         let changed = fearless_simd::dispatch!(level, s => self.refine(s));
         if changed == 0 {
             return;
         }
         if changed > 1 {
-            if scroll {
-                self.scroll_moved_rows(changed);
+            if scrolls != Scrolls::None {
+                self.scroll_moved_rows(changed, scrolls);
             }
             self.erase_blank_bottom();
         }

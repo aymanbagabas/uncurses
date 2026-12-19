@@ -5,9 +5,10 @@
 //! them. Before the row pass, a render looks for a block of rows that the
 //! painted frame holds a fixed distance from where the shown frame has
 //! them, scrolls that block inside a scroll region, and leaves the row pass
-//! to paint what scrolling exposed or failed to line up. Separate stretches
-//! moving the same distance can share one scroll when repairing the rows
-//! between them costs less than the extra rows saved.
+//! to paint what scrolling exposed or failed to line up. When frames are
+//! presented at once, separate stretches moving the same distance can share
+//! one scroll when repairing the rows between them costs less than the extra
+//! rows saved.
 //!
 //! Candidate distances come from row hashes: every changed row votes for
 //! each distance at which a displaced row hashes the same. A repeat, such
@@ -30,10 +31,28 @@ const MAX_VOTES_PER_ROW: usize = 8;
 /// across the rest.
 const HASH_SAMPLES: usize = 16;
 
+/// The fewest unchanged cells in a row that read as content the frame
+/// keeps, rather than a few its new text shares by chance.
+const MIN_KEPT: usize = 3;
+
+/// The scrolls a frame may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scrolls {
+    /// None: rows that moved are repainted.
+    None,
+    /// Blocks whose every row lands where it belongs. A scroll moves every
+    /// column of its rows, so these move nothing that should stay, and a
+    /// terminal showing the frame as it arrives shows nothing out of place.
+    Exact,
+    /// Also blocks joined across rows that the scroll leaves to repair,
+    /// which only a frame presented at once hides.
+    Repaired,
+}
+
 impl Pass<'_> {
     /// Scroll a block of rows that moved, when that is cheaper than
     /// repainting them.
-    pub(super) fn scroll_moved_rows(&mut self, changed: usize) {
+    pub(super) fn scroll_moved_rows(&mut self, changed: usize, scrolls: Scrolls) {
         let caps = self.term.caps;
         if !caps.has(Optimizations::CSR | Optimizations::SU_SD) && !caps.has(Optimizations::IL_DL) {
             return;
@@ -71,11 +90,15 @@ impl Pass<'_> {
         // until one covers every changed row; the block that saves the most
         // bytes scrolls.
         let w = self.w();
+        let joined = scrolls == Scrolls::Repaired;
         let mut best: Option<(isize, Block, usize)> = None;
         for distance in candidates.into_iter().flatten() {
-            let Some(block) = pair.or_else(|| self.verified_block(distance)) else {
+            let Some(block) = pair.or_else(|| self.verified_block(distance, joined)) else {
                 continue;
             };
+            if !joined && self.blanks_kept_cells(block, distance) {
+                continue;
+            }
             let (top, bottom) = region(block.first, block.last, distance);
             let cost = self.term.scroll_cost(top, bottom, distance)
                 + self.exposure_cost(block.first, block.last, distance);
@@ -231,20 +254,23 @@ impl Pass<'_> {
         })
     }
 
-    /// Maximum savings over intervals of consecutive stretches. An
-    /// interval ending here either starts here or extends the best one
-    /// ending at the previous stretch. A single contiguous scroll never
-    /// enters the loop and needs no row prices.
-    fn verified_block(&mut self, distance: isize) -> Option<Block> {
+    /// Maximum savings over intervals of consecutive stretches, `joined`
+    /// across the rows between them, or over single stretches. An interval
+    /// ending here either starts here or extends the best one ending at the
+    /// previous stretch. A single contiguous scroll never enters the loop
+    /// and needs no row prices.
+    fn verified_block(&mut self, distance: isize, joined: bool) -> Option<Block> {
         let mut best = self.next_stretch(distance, 0)?;
         let mut suffix = best;
         while let Some(mut next) = self.next_stretch(distance, suffix.last + 1) {
-            let credit = self.block_gain(suffix);
-            let repair = self.repair_cost(suffix.last + 1..next.first, distance, credit);
-            if repair < credit {
-                next.gain = Some(self.block_gain(next) + credit - repair);
-                next.first = suffix.first;
-                next.changed += suffix.changed;
+            if joined {
+                let credit = self.block_gain(suffix);
+                let repair = self.repair_cost(suffix.last + 1..next.first, distance, credit);
+                if repair < credit {
+                    next.gain = Some(self.block_gain(next) + credit - repair);
+                    next.first = suffix.first;
+                    next.changed += suffix.changed;
+                }
             }
             if self.block_gain(next) > self.block_gain(best) {
                 best = next;
@@ -301,20 +327,41 @@ impl Pass<'_> {
     /// starts blank, so each of its painted cells that is not blank is
     /// drawn, where without the scroll only its changed cells would be.
     fn exposure_cost(&mut self, first: usize, last: usize, distance: isize) -> usize {
-        let n = distance.unsigned_abs();
-        let exposed = if distance > 0 {
-            last + 1..last + 1 + n
-        } else {
-            first - n..first
-        };
         let w = self.w();
         let mut cost = 0;
-        for y in exposed {
+        for y in exposed(first, last, distance) {
             let drawn = Cells::of(self.next, y * w..(y + 1) * w)
                 .drawn_bytes(Glyph::SPACE.0, Pen::DEFAULT.0);
             cost += (drawn + MOVE).saturating_sub(self.cached_repaint_cost(y));
         }
         cost
+    }
+
+    /// Whether scrolling `block` by `distance` blanks a stretch of cells that
+    /// the frame keeps: [`MIN_KEPT`] cells in a row, on a row it exposes,
+    /// that are not default blanks and stay as they are both there and on
+    /// the row the scroll carries that row's old content to, as a label or
+    /// a sidebar beside the scrolling text does. A terminal showing the
+    /// frame as it arrives shows them vanish and return. Text that shares
+    /// a few cells with what it replaces by chance rarely shares them with
+    /// a second row, and only redraws with the rest of its row.
+    fn blanks_kept_cells(&self, block: Block, distance: isize) -> bool {
+        let w = self.w();
+        // A default blank shows nothing to lose.
+        let stays = |i: usize| {
+            self.same(i)
+                && (self.next.glyphs[i] != Glyph::SPACE || self.next.pens[i] != Pen::DEFAULT)
+        };
+        exposed(block.first, block.last, distance).any(|y| {
+            let carried = y.checked_add_signed(-distance).filter(|&r| r < self.h());
+            let mut run = 0;
+            (0..w).any(|x| {
+                let i = y * w + x;
+                let kept = stays(i) && carried.is_none_or(|r| self.same(r * w + x));
+                run = if kept { run + 1 } else { 0 };
+                run == MIN_KEPT
+            })
+        })
     }
 
     /// Move a verified block and invalidate the rows that need repairs.
@@ -437,6 +484,16 @@ struct Block {
     /// Net savings after repairs. A single exact stretch needs no repair
     /// and can usually be accepted without pricing its individual rows.
     gain: Option<usize>,
+}
+
+/// The rows that scrolling painted rows `first..=last` by `distance` opens.
+fn exposed(first: usize, last: usize, distance: isize) -> std::ops::Range<usize> {
+    let n = distance.unsigned_abs();
+    if distance > 0 {
+        last + 1..last + 1 + n
+    } else {
+        first - n..first
+    }
 }
 
 /// The scroll region for moving painted rows `first..=last` that are shown

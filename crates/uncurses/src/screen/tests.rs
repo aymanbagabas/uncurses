@@ -2916,8 +2916,29 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
     screen.render().unwrap();
     screen.flush().unwrap();
     vt.process(screen.writer());
-    for y in 0..H {
-        for x in 0..W {
+    assert_emulated(&screen, &vt);
+    s(screen.writer())
+}
+
+#[test]
+fn scroll_detection_keeps_the_tree_outside_the_scroll_region() {
+    // The rows below the tree land whole, so they scroll with or without
+    // synchronized output: delete three rows starting below the tree, and
+    // repair the four right panes with horizontal edits, leaving every tree
+    // cell untouched.
+    for sync in [false, true] {
+        let out = two_pane_second_frame(true, sync);
+        assert!(out.contains("\x1b[5H\x1b[3M"), "{out:?}");
+        assert_eq!(out.matches("\x1b[15@").count(), 4, "{out:?}");
+        assert!(!out.contains("tree-"), "{out:?}");
+    }
+}
+
+/// Check that an emulator fed what `screen` wrote shows its cells.
+fn assert_emulated(screen: &Screen<Vec<u8>>, vt: &vt100::Parser) {
+    let size = screen.size();
+    for y in 0..size.height {
+        for x in 0..size.width {
             let actual = vt.screen().cell(y, x).unwrap().contents();
             let expected = screen.cell((x, y).into()).unwrap();
             assert_eq!(
@@ -2927,47 +2948,35 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
             );
         }
     }
-    s(screen.writer())
 }
 
-#[test]
-fn scroll_detection_keeps_the_tree_outside_the_scroll_region() {
-    let out = two_pane_second_frame(true, true);
-    // Delete three rows starting below the tree. Repair the four right
-    // panes with horizontal edits, leaving every tree cell untouched.
-    assert!(out.contains("\x1b[5H\x1b[3M"), "{out:?}");
-    assert_eq!(out.matches("\x1b[15@").count(), 4);
-    assert!(!out.contains("tree-"));
-}
-
-/// A full-width scrolling view with no fixed column: every row genuinely
-/// moves, so a scroll is exactly right and nothing needs repainting. Used
-/// to pin that gating on synchronized output does not disable the
-/// optimization for the case it was built for.
-fn plain_scroll_frame(sync_output: bool, shift: i32) -> String {
+/// Render two frames of a 40 by 12 view and return the bytes the second
+/// writes, after checking an emulator shows it. Each row holds `fixed` at
+/// its start, then text that differs a lot from row to row, the way source
+/// or log lines do; frame two scrolls the text by `shift` rows.
+fn pane_scroll_frame(fixed: &str, scroll: bool, sync_output: bool, shift: i32) -> String {
     const W: u16 = 40;
     const H: u16 = 12;
 
-    fn paint(screen: &mut Screen<Vec<u8>>, offset: i32) {
+    let paint = |screen: &mut Screen<Vec<u8>>, offset: i32| {
         for y in 0..H {
+            screen.set_str((0, y), fixed, Style::default());
             let n = (y as i32 + offset).rem_euclid(36) as usize;
             let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
                 .chars()
                 .cycle()
                 .skip(n * 7 % 36)
-                .take(W as usize)
+                .take(usize::from(W) - fixed.len())
                 .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
+            screen.set_str((fixed.len() as u16, y), &body, Style::default());
         }
-    }
+    };
 
     let opts = Optimizations::default()
         .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
     let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
     screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
+    screen.set_scroll_optimize(scroll);
     screen.set_synchronized_output(sync_output);
 
     paint(&mut screen, 0);
@@ -2981,17 +2990,7 @@ fn plain_scroll_frame(sync_output: bool, shift: i32) -> String {
     screen.render().unwrap();
     screen.flush().unwrap();
     vt.process(screen.writer());
-    for y in 0..H {
-        for x in 0..W {
-            let actual = vt.screen().cell(y, x).unwrap().contents();
-            let expected = screen.cell((x, y).into()).unwrap();
-            assert_eq!(
-                if actual.is_empty() { " " } else { &actual },
-                expected.content(),
-                "at ({x}, {y})"
-            );
-        }
-    }
+    assert_emulated(&screen, &vt);
     s(screen.writer())
 }
 
@@ -3045,55 +3044,50 @@ fn scrolled_sees_scrolls_with_and_without_a_count() {
 }
 
 #[test]
-fn plain_scroll_is_still_optimized_under_sync_output() {
-    // The optimization must survive the gate for the case it exists to
-    // serve: a whole view scrolling, where the scroll is exactly right.
-    let out = plain_scroll_frame(true, 3);
-    assert!(scrolled(&out), "expected a scroll: {out:?}");
+fn a_plain_scroll_scrolls_with_or_without_sync_output() {
+    // Every row of a full-width view lands where it belongs, so a scroll
+    // moves nothing that should stay and needs nothing hidden: either way,
+    // and in either direction, the frame writes about the three rows the
+    // scroll opens. Without scrolling, each row shifts sideways instead.
+    let opened = 3 * 40 + 32;
+    let shifted = pane_scroll_frame("", false, false, 3);
+    assert_eq!(shifted.matches("\x1b[15@").count(), 12, "{shifted:?}");
+    assert!(shifted.len() > opened, "{shifted:?}");
+    for shift in [3, -3] {
+        for sync in [false, true] {
+            let out = pane_scroll_frame("", true, sync, shift);
+            assert!(
+                out.len() < opened,
+                "shift {shift}, sync {sync}: {} bytes: {out:?}",
+                out.len()
+            );
+        }
+    }
 }
 
 #[test]
-fn plain_scroll_falls_back_to_redraw_without_sync_output() {
-    // The cost of the gate, pinned: the same frame redraws instead.
-    let scrolls = plain_scroll_frame(true, 3);
-    let out = plain_scroll_frame(false, 3);
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
-    // Without this the test is satisfied by emitting nothing at all, which
-    // is not a fallback -- it is a blank screen.
-    assert!(
-        out.len() > scrolls.len() && out.len() < 300,
-        "the rows must be redrawn instead ({} bytes vs {} scrolled): {out:?}",
-        out.len(),
-        scrolls.len()
-    );
+fn a_scroll_that_would_blank_kept_cells_waits_for_sync_output() {
+    // A label on every row lands whole too, but a scroll blanks the rows it
+    // opens before they are drawn, and the label with them: on screen it
+    // would vanish and come back. Only a frame presented at once hides
+    // that, so without one the text shifts and the label is never written.
+    let unsynced = pane_scroll_frame("[ok]", true, false, 3);
+    assert!(!unsynced.contains("[ok]"), "{unsynced:?}");
+    let synced = pane_scroll_frame("[ok]", true, true, 3);
+    assert!(synced.contains("[ok]"), "{synced:?}");
+    assert!(synced.len() < unsynced.len(), "{synced:?}");
 }
 
-#[test]
-fn downward_scroll_is_gated_too() {
-    // Detection runs in both directions; the gate must cover both. Every
-    // other scroll test here shifts upward.
-    let synced = plain_scroll_frame(true, -3);
-    assert!(scrolled(&synced), "expected a downward scroll: {synced:?}");
-
-    let guarded = plain_scroll_frame(false, -3);
-    assert!(
-        !scrolled(&guarded),
-        "downward scroll must be gated as well: {guarded:?}"
-    );
-    assert!(
-        guarded.len() > synced.len() * 2,
-        "the rows must be redrawn instead: {guarded:?}"
-    );
-}
-
-/// A scrollbar thumb beside a scrolling pane: column 0 holds a space on
-/// every row, and the thumb is a background colour parked at a fixed row.
-/// Every row's *content* is identical, so row hashes cannot tell the thumb
-/// apart from plain track -- only full cell equality can.
-fn thumb_second_frame(sync_output: bool) -> String {
+/// Render frames of a scrolling pane beside a scrollbar thumb, one more
+/// for each entry of `sync_output`, scrolled three rows further each time
+/// with synchronized output as the entry says, and return the bytes each
+/// one after the first writes.
+///
+/// Column 0 holds a space on every row, and the thumb is a background color
+/// parked at a fixed row. Every row's *content* is identical, so row hashes
+/// cannot tell the thumb apart from plain track -- only full cell equality
+/// can.
+fn thumb_frames(sync_output: &[bool]) -> Vec<String> {
     const W: u16 = 40;
     const H: u16 = 12;
     const THUMB_ROW: u16 = 2;
@@ -3113,9 +3107,7 @@ fn thumb_second_frame(sync_output: bool) -> String {
                 .skip(n * 7 % 36)
                 .take((W - 1) as usize)
                 .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((1 + i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
+            screen.set_str((1, y), &body, Style::default());
         }
     }
 
@@ -3129,52 +3121,51 @@ fn thumb_second_frame(sync_output: bool) -> String {
         .with_color_profile(crate::color::Profile::TrueColor);
     screen.set_alt_screen(true);
     screen.set_scroll_optimize(true);
-    screen.set_synchronized_output(sync_output);
 
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
-    screen.writer_mut().clear();
-
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    s(screen.writer())
+    let mut vt = vt100::Parser::new(H, W, 0);
+    vt.process(screen.writer());
+    let mut outs = Vec::new();
+    for (k, &sync) in sync_output.iter().enumerate() {
+        screen.writer_mut().clear();
+        screen.set_synchronized_output(sync);
+        paint(&mut screen, 3 * (k + 1));
+        screen.render().unwrap();
+        screen.flush().unwrap();
+        vt.process(screen.writer());
+        assert_emulated(&screen, &vt);
+        outs.push(s(screen.writer()));
+    }
+    outs
 }
 
 #[test]
 fn styled_thumb_is_left_alone_without_sync_output() {
-    // A fixed column whose meaning is carried entirely by style. Row
-    // hashes cover content only, so this column is invisible to them; the
-    // gate does not depend on hashes and covers it anyway.
-    let out = thumb_second_frame(false);
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
+    // A fixed column whose meaning is carried entirely by style. Without
+    // synchronized output only rows that land whole scroll, which leaves
+    // the thumb's row out of the scroll: the rows below it still scroll.
+    let [out] = &thumb_frames(&[false])[..] else {
+        unreachable!()
+    };
     // The thumb glyph appears nowhere in the pane, so its absence means the
     // fixed column was never touched, in any colour profile.
     assert!(
         !out.contains('\u{2588}'),
         "an unmoved thumb must not be repainted: {out:?}"
     );
-    // ... and the pane behind it must still have been redrawn, or an empty
-    // frame would satisfy the assertion above.
-    assert!(
-        out.len() > 300,
-        "the pane must be redrawn instead ({} bytes): {out:?}",
-        out.len()
-    );
+    assert!(out.contains("\x1b[3M"), "the rows below scroll: {out:?}");
 }
 
 #[test]
 fn styled_thumb_scrolls_and_is_repainted_under_sync_output() {
     // With an atomic frame the cheaper plan is taken: the thumb moves with
-    // the scroll and the repaint that puts it back is hidden.
-    let out = thumb_second_frame(true);
-    assert!(scrolled(&out), "expected a scroll: {out:?}");
-    // The repaint is the whole justification for the gate: the scroll moved
-    // the thumb, so the frame has to put it back.
+    // the scroll and the repaint that puts it back is hidden. The thumb is
+    // written only because the scroll moved it.
+    let [out] = &thumb_frames(&[true])[..] else {
+        unreachable!()
+    };
     assert!(
         out.contains('\u{2588}'),
         "the scroll moved the thumb, so it must be painted back: {out:?}"
@@ -3182,56 +3173,14 @@ fn styled_thumb_scrolls_and_is_repainted_under_sync_output() {
 }
 
 #[test]
-fn turning_sync_output_off_between_frames_stops_scrolling() {
-    // The renderer's copy of this must track the setting rather than latch
-    // on at the first frame that enabled it.
-    const W: u16 = 40;
-    const H: u16 = 12;
-    let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
-        for y in 0..H {
-            let n = y as usize + offset;
-            let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
-                .chars()
-                .cycle()
-                .skip(n * 7 % 36)
-                .take(W as usize)
-                .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
-        }
+fn turning_sync_output_off_between_frames_stops_repaired_scrolls() {
+    // The renderer's copy of the setting must track it rather than latch on
+    // at the first frame that enabled it.
+    let [synced, unsynced] = &thumb_frames(&[true, false])[..] else {
+        unreachable!()
     };
-    let opts = Optimizations::default()
-        .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
-    let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
-    screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
-    screen.set_synchronized_output(true);
-
-    paint(&mut screen, 0);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    screen.writer_mut().clear();
-
-    // Scrolling while synchronized: the optimization is live.
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    assert!(
-        scrolled(&s(screen.writer())),
-        "expected a scroll while synchronized"
-    );
-    screen.writer_mut().clear();
-
-    screen.set_synchronized_output(false);
-    paint(&mut screen, 6);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    let out = s(screen.writer());
-    assert!(
-        !scrolled(&out),
-        "scrolling must stop once synchronized output is off: {out:?}"
-    );
+    assert!(synced.contains('\u{2588}'), "{synced:?}");
+    assert!(!unsynced.contains('\u{2588}'), "{unsynced:?}");
 }
 
 #[test]
@@ -3287,93 +3236,6 @@ fn scroll_detection_stays_off_inline() {
             "row {y}: {out:?}"
         );
     }
-}
-
-#[test]
-fn scroll_detection_is_off_until_synchronized_output_is_enabled() {
-    // The conservative default matters: a `Screen` that never touches
-    // `set_synchronized_output` must not scroll. Asserted through
-    // behaviour rather than the private flag.
-    const W: u16 = 40;
-    const H: u16 = 12;
-    let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
-        for y in 0..H {
-            let n = y as usize + offset;
-            let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
-                .chars()
-                .cycle()
-                .skip(n * 7 % 36)
-                .take(W as usize)
-                .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
-        }
-    };
-    let opts = Optimizations::default()
-        .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
-    let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
-    screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
-    // Deliberately never calls `set_synchronized_output`.
-
-    paint(&mut screen, 0);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    let mut vt = vt100::Parser::new(H, W, 0);
-    vt.process(screen.writer());
-    screen.writer_mut().clear();
-
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    vt.process(screen.writer());
-    for y in 0..H {
-        for x in 0..W {
-            let actual = vt.screen().cell(y, x).unwrap().contents();
-            let expected = screen.cell((x, y).into()).unwrap();
-            assert_eq!(
-                if actual.is_empty() { " " } else { &actual },
-                expected.content(),
-                "at ({x}, {y})"
-            );
-        }
-    }
-    let out = s(screen.writer());
-    assert!(
-        !scrolled(&out),
-        "detection must stay off until synchronized output is enabled: {out:?}"
-    );
-    assert_eq!(
-        out.matches("\x1b[15@").count(),
-        usize::from(H),
-        "one horizontal edit per row: {out:?}"
-    );
-}
-
-#[test]
-fn scroll_detection_requires_synchronized_output() {
-    // A physical scroll is always full width, so any scroll may move cells
-    // that should have stayed put and then repaint them. Presented
-    // atomically that correction is invisible; otherwise it is on screen
-    // for a moment and reads as flicker. So detection does not run at all
-    // without synchronized output, even with the optimization enabled.
-    let out = two_pane_second_frame(true, false);
-
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
-    assert!(
-        !out.contains("tree-"),
-        "an untouched fixed column must not be repainted: {out:?}"
-    );
-    // The pane still has to be redrawn; otherwise an empty frame passes.
-    assert!(
-        out.len() > 300,
-        "the pane must be redrawn instead ({} bytes): {out:?}",
-        out.len()
-    );
 }
 
 #[test]
