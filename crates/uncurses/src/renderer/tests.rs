@@ -27,7 +27,7 @@ impl Harness {
     fn new(width: u16, height: u16) -> Self {
         let canvas = Canvas::new(width, height);
         let mut renderer = Renderer::new();
-        renderer.set_scroll_optimize(true);
+        renderer.set_external_sync(true);
         Self {
             canvas,
             renderer,

@@ -71,6 +71,7 @@ struct Options {
     history: History,
     drift: Drift,
     sync: bool,
+    external_sync: bool,
     scroll: bool,
     cursor_visible: bool,
 }
@@ -140,7 +141,8 @@ impl Renderer {
                 history: History::Retained,
                 drift: Drift::Flow,
                 sync: false,
-                scroll: false,
+                external_sync: false,
+                scroll: true,
                 cursor_visible: false,
             },
             resting: None,
@@ -476,7 +478,8 @@ impl Renderer {
 
     /// Wrap each frame in synchronized-output markers (DEC 2026), so a
     /// terminal that supports them presents it at once. A synchronized frame
-    /// needs no hiding of a visible cursor.
+    /// needs no hiding of a visible cursor, and may scroll rows into place;
+    /// see [`set_scroll_optimize`](Self::set_scroll_optimize).
     pub fn set_synchronized_output(&mut self, enabled: bool) {
         self.options.sync = enabled;
     }
@@ -486,10 +489,18 @@ impl Renderer {
         self.options.sync
     }
 
-    /// Let frames scroll rows that moved instead of repainting them. Off by
-    /// default: a scroll moves every column of its rows, and what it moves
-    /// wrongly is repainted in the same frame, which shows unless the frame
-    /// is presented at once.
+    /// Note that the caller presents output atomically itself, as a backend
+    /// enclosing several frames in one DEC 2026 update does. Writes nothing.
+    pub fn set_external_sync(&mut self, enabled: bool) {
+        self.options.external_sync = enabled;
+    }
+
+    /// Let fullscreen frames scroll rows that moved instead of repainting
+    /// them. On by default, but in effect only when frames are presented at
+    /// once, by [synchronized output](Self::set_synchronized_output) or
+    /// [externally](Self::set_external_sync): a scroll moves every column of
+    /// its rows, and what it moves wrongly is repainted in the same frame,
+    /// which is visible otherwise.
     pub fn set_scroll_optimize(&mut self, enabled: bool) {
         self.options.scroll = enabled;
     }
@@ -513,7 +524,7 @@ impl Renderer {
     }
 
     pub(crate) fn scroll_allowed(&self) -> bool {
-        self.options.scroll
+        self.options.scroll && (self.options.sync || self.options.external_sync)
     }
 
     pub(crate) fn flows(&self) -> bool {
