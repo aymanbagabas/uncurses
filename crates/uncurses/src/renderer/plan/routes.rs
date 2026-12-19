@@ -310,9 +310,11 @@ impl Prefix {
 }
 
 impl Term {
-    /// Placing a caret is an approach with no following stroke and no
-    /// pen change. Read what is on screen, even if the caller has already
-    /// started painting the next frame.
+    /// Move the cursor to `(x, y)`, finishing by printing again what the
+    /// terminal shows before it where that is cheaper: an approach with no
+    /// following stroke and no pen change, as for a caret or an edit. Read
+    /// what is on screen, even if the caller has already started painting
+    /// the next frame.
     pub(crate) fn place(&mut self, out: &mut Out<'_>, x: u16, y: u16) {
         if self.cursor == (Cursor::At { x, y }) {
             return;

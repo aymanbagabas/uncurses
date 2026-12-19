@@ -29,7 +29,7 @@ impl Term {
     /// Erase from column `x` to the end of row `y`, leaving blanks that look
     /// like `blank`, which must be [erasable](Self::erasable).
     pub fn erase_right(&mut self, o: &mut Out<'_>, x: usize, y: u16, blank: Pen) {
-        self.move_to(o, x as u16, y, false);
+        self.place(o, x as u16, y);
         self.use_erase(o, blank);
         o.bytes.emit(El::Right);
         let row = usize::from(y) * self.w();
@@ -40,7 +40,7 @@ impl Term {
     /// Erase `n` cells from column `x` of row `y` in place, leaving blanks
     /// that look like `blank`, which must be [erasable](Self::erasable).
     pub fn erase_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize, blank: Pen) {
-        self.move_to(o, x as u16, y, false);
+        self.place(o, x as u16, y);
         self.use_erase(o, blank);
         o.bytes.emit(Ech::new(n as u16));
         let i = usize::from(y) * self.w() + x;
@@ -78,7 +78,7 @@ impl Term {
     /// Column `x` and column `width - n` must each start a glyph, so no wide
     /// glyph is split.
     pub fn insert_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
-        self.move_to(o, x as u16, y, false);
+        self.place(o, x as u16, y);
         // Terminals give inserted cells the background, or none.
         self.use_erase(o, Pen::DEFAULT);
         o.bytes.emit(Ich::new(n as u16));
@@ -93,7 +93,7 @@ impl Term {
     ///
     /// Columns `x` and `x + n` must each start a glyph.
     pub fn delete_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
-        self.move_to(o, x as u16, y, false);
+        self.place(o, x as u16, y);
         self.use_erase(o, Pen::DEFAULT);
         o.bytes.emit(Dch::new(n as u16));
         let row = usize::from(y) * self.w();

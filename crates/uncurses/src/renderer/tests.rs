@@ -1741,13 +1741,14 @@ fn typing_into_a_line_shifts_the_rest() {
 #[test]
 fn shifts_are_found_past_blanks_and_chance_matches() {
     for (before, after, expected) in [
-        // The first changed cell is a blank in the frame each shift reads.
+        // The first changed cell is a blank in the frame each shift reads;
+        // the cursor returns and prints "ab" again, cheaper than a move.
         (
             "ab cdefghijklmnop",
             "abX cdefghijklmnop",
-            &b"\x1b[3G\x1b[@X"[..],
+            &b"\rab\x1b[@X"[..],
         ),
-        ("abX cdefghijklmnop", "ab cdefghijklmnop ", b"\x1b[3G\x1b[P"),
+        ("abX cdefghijklmnop", "ab cdefghijklmnop ", b"\rab\x1b[P"),
         // "word" takes "lowered_" before it; its "o" matches one by chance.
         (
             "  *counts.entry(word).or_insert(0) += 1;",
