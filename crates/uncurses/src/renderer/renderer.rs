@@ -481,9 +481,12 @@ impl Renderer {
     /// Choose the sequences the terminal supports beyond cursor addressing.
     ///
     /// [`BCE`](Optimizations::BCE) erases colored blanks,
-    /// [`ECH`](Optimizations::ECH) blanks inside a row, and
-    /// [`CSR`](Optimizations::CSR) with [`SU_SD`](Optimizations::SU_SD), or
-    /// [`IL_DL`](Optimizations::IL_DL), scroll.
+    /// [`ECH`](Optimizations::ECH) blanks inside a row,
+    /// [`CHA`](Optimizations::CHA), [`VPA`](Optimizations::VPA) and
+    /// [`BS`](Optimizations::BS) move, and [`CSR`](Optimizations::CSR) with
+    /// [`SU_SD`](Optimizations::SU_SD), or [`IL_DL`](Optimizations::IL_DL),
+    /// scroll. With [`ONLCR`](Optimizations::ONLCR) a line feed also returns
+    /// the carriage, as in cooked mode.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
         self.term.set_optimizations(optimizations);
     }

@@ -548,7 +548,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         (
             Optimizations::default(),
             &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
-            &b"\x1b[m\x1b[11H\x1b[M\x1b[H\x1b[L"[..],
+            &b"\x1b[m\x1b[A\r\x1b[M\x1b[H\x1b[L"[..],
         ),
         (
             Optimizations::default().difference(Optimizations::IL_DL),
@@ -569,7 +569,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         // is left alone.
         let text = String::from_utf8_lossy(&bytes);
         assert!(bytes.starts_with(up), "{text:?}");
-        assert!(bytes.len() < 110, "{} bytes: {text:?}", bytes.len());
+        assert!(bytes.len() < 90, "{} bytes: {text:?}", bytes.len());
 
         // Moving back down scrolls the other way.
         log_frame(&mut h.canvas, 0, status);
@@ -617,6 +617,26 @@ fn repeating_rows_scroll_by_the_shortest_distance() {
     let text = String::from_utf8_lossy(&bytes);
     // One line deleted at the top moves every row up by one.
     assert!(text.starts_with("\x1b[H\x1b[M"), "{text:?}");
+}
+
+#[test]
+fn short_moves_use_backspace_and_line_feed_where_they_keep_their_meaning() {
+    let mut h = Harness::new(20, 4);
+    h.renderer
+        .set_optimizations(Optimizations::xterm() | Optimizations::BS);
+    h.onlcr = false;
+    h.canvas.put_str(0, 0, "abcdef", Pen::DEFAULT);
+    h.render();
+    let mut caret = Vec::new();
+    h.renderer.place_cursor(&h.canvas, &mut caret, 4, 0);
+    h.vt.process(&caret);
+    h.canvas.put_str(2, 0, "X", Pen::DEFAULT);
+    // Two backspaces, not `CSI 2 D`.
+    assert_eq!(h.render(), b"\x08\x08X");
+    h.canvas.put_str(3, 1, "Y", Pen::DEFAULT);
+    // Without ONLCR a line feed keeps the column.
+    assert_eq!(h.render(), b"\nY");
+    h.assert_shown("short moves");
 }
 
 #[test]
@@ -738,7 +758,7 @@ fn a_blank_tail_is_erased_instead_of_written() {
     h.canvas.fill(10, 0, 70, Glyph::SPACE, blue);
     // The cursor waits past the last column, so a carriage return and a
     // forward move beat an absolute one.
-    assert_eq!(h.render(), b"\x1b[1;11H\x1b[44m\x1b[K");
+    assert_eq!(h.render(), b"\r\x1b[10C\x1b[44m\x1b[K");
     h.assert_shown("blank tail");
 }
 
@@ -777,7 +797,7 @@ fn a_long_blank_run_inside_a_row_is_erased_in_place() {
     h.render();
     h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
     // From past the full row: a carriage return and a forward move.
-    assert_eq!(h.render(), b"\x1b[1;11H\x1b[30X");
+    assert_eq!(h.render(), b"\r\x1b[10C\x1b[30X");
     h.assert_shown("interior blanks");
 }
 
@@ -1163,7 +1183,7 @@ fn an_erase_pays_only_against_what_changed() {
         .put_str(1, 0, "NORMAL  19  19,200 cells/frame      ", bar);
     assert_eq!(
         h.render(),
-        &b"\x1b[1;2HNORMAL\x1b[1;10H19\x1b[1;14H19,200 cells/frame \x1b[1;34H    \x1b[m "[..]
+        &b"\x1b[2GNORMAL\x1b[2C19\x1b[2C19,200 cells/frame \x1b[C    \x1b[m "[..]
     );
     h.assert_shown("status");
 }
@@ -1177,7 +1197,7 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.render();
     h.canvas.clear();
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\x1b[Hhello\x1b[K");
+    assert_eq!(h.render(), b"\rhello\x1b[K");
     h.assert_shown("tail");
 }
 
@@ -1191,7 +1211,7 @@ fn blanks_inside_a_row_take_the_cheapest_form() {
     h.render();
     h.canvas
         .put_str(0, 0, &format!("ab{}cd", " ".repeat(20)), Pen::DEFAULT);
-    assert_eq!(h.render(), b"\x1b[Hab\x1b[20X\x1b[1;23Hcd");
+    assert_eq!(h.render(), b"\rab\x1b[20X\x1b[20Ccd");
     h.assert_shown("inner blanks");
 }
 
@@ -1587,7 +1607,7 @@ fn adjacent_rows_can_pay_for_a_scroll_without_a_vote() {
         let bytes = h.render().to_vec();
         h.assert_shown("adjacent selection");
         if frame > 0 {
-            assert!(bytes.len() < label.len() + 60, "{bytes:?}");
+            assert!(bytes.len() < label.len() + 40, "{bytes:?}");
             assert_eq!(h.vt.screen().cursor_position(), (2, label.len() as u16));
         }
     }
@@ -1699,6 +1719,24 @@ fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
     );
     assert!(out.ends_with(b"!"));
     assert!(!out.windows(3).any(|s| s == b"[2J"));
+}
+
+#[test]
+fn caret_skips_foreign_text_styled_text_and_partial_wide_cells() {
+    let mut h = Harness::new(24, 2);
+    h.renderer.set_placement(Placement::Shared);
+    h.canvas.unpaint();
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(3, 0, "a", red);
+    h.canvas.put_str(4, 0, "中文", Pen::DEFAULT);
+    h.render();
+    h.renderer.reset_pen(&mut h.out);
+    for (a, b) in [(0, 1), (3, 4), (4, 5), (5, 6)] {
+        h.renderer.place_cursor(&h.canvas, &mut h.out, a, 0);
+        h.out.clear();
+        h.renderer.place_cursor(&h.canvas, &mut h.out, b, 0);
+        assert_eq!(h.out, b"\x1b[C");
+    }
 }
 
 #[test]

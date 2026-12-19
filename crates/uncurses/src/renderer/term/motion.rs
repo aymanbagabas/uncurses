@@ -4,13 +4,14 @@
 use super::*;
 
 impl Term {
-    /// Move the cursor to `(x, y)`. With `glyph_next`, a glyph follows
-    /// right away, which lets a pending wrap carry the cursor to the next
-    /// row for free.
+    /// Move the cursor to `(x, y)` with the cheapest sequence. With
+    /// `glyph_next`, a glyph follows right away, which lets a pending wrap
+    /// carry the cursor to the next row for free.
     #[inline]
     pub fn move_to(&mut self, o: &mut Out<'_>, x: u16, y: u16, glyph_next: bool) {
-        match self.cursor {
+        let (cr, from) = match self.cursor {
             Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return,
+            Cursor::At { x: cx, y: cy } => (false, (cx, cy)),
             Cursor::PendingWrap { y: cy }
                 if self.caps.autowrap && glyph_next && (x, y) == (0, cy + 1) =>
             {
@@ -18,9 +19,16 @@ impl Term {
                 self.cursor = Cursor::At { x, y };
                 return;
             }
-            _ => {}
-        }
-        o.bytes.emit(Cup::new(y, x));
+            Cursor::PendingWrap { y: cy } => (true, (self.width - 1, cy)),
+            Cursor::Adrift { y: cy } => (true, (0, cy)),
+            Cursor::Unknown => {
+                o.bytes.emit(Cup::new(y, x));
+                self.cursor = Cursor::At { x, y };
+                return;
+            }
+        };
+        o.bytes
+            .emit(self.caps.moves.step(cr, from, (x, y), self.width).1);
         self.cursor = Cursor::At { x, y };
     }
     /// The cursor after drawing up to column `end` of row `y`.

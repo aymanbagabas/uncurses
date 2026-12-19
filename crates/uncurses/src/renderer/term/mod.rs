@@ -23,9 +23,11 @@ use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
 use crate::style::{Link, StyleDiff};
+use moves::Moves;
 
 mod edits;
 mod motion;
+pub(crate) mod moves;
 mod text;
 mod wire;
 
@@ -43,7 +45,8 @@ pub(crate) enum Cursor {
     /// last column and wraps before the next glyph.
     PendingWrap { y: u16 },
     /// On row `y`, in a column only the terminal knows, as after a cluster
-    /// it may draw wider or narrower than measured.
+    /// it may draw wider or narrower than measured. A carriage return
+    /// settles it.
     Adrift { y: u16 },
 }
 
@@ -64,6 +67,7 @@ pub(crate) struct Caps {
     pub optimizations: Optimizations,
     pub profile: Profile,
     pub autowrap: bool,
+    pub moves: Moves,
 }
 
 impl Caps {
@@ -72,6 +76,7 @@ impl Caps {
             optimizations,
             profile,
             autowrap,
+            moves: Moves::new(optimizations),
         }
     }
 

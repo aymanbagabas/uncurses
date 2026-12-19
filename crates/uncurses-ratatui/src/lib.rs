@@ -1178,10 +1178,7 @@ mod pty_tests {
         let Some(bytes) = drawn(&previous.diff(&current)) else {
             return;
         };
-        assert_eq!(
-            bytes,
-            "\x1b[8H界語!\x1b[8;8H界\x1b[8;11H語\x1b[9H語".as_bytes()
-        );
+        assert_eq!(bytes, "\x1b[8H界語!\x1b[2C界\x1b[C語\r\n語".as_bytes());
     }
 
     #[test]
@@ -1839,7 +1836,7 @@ mod pty_tests {
         let text = String::from_utf8_lossy(&bytes);
         // One line deleted at the top moves the list up.
         assert!(text.contains("\x1b[H\x1b[M"), "{text:?}");
-        assert!(bytes.len() < 110, "{} bytes: {text:?}", bytes.len());
+        assert!(bytes.len() < 80, "{} bytes: {text:?}", bytes.len());
     }
 }
 

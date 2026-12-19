@@ -13,7 +13,6 @@ use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
 use super::term::{Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
-use crate::ansi::cursor::Cup;
 use crate::ansi::screen::Ech;
 use crate::renderer::Optimizations;
 use crate::renderer::{Plane, RowDamage};
@@ -435,7 +434,10 @@ impl Pass<'_> {
             return None;
         }
         let follow = if x + n < hi {
-            Cup::new((row / w) as u16, (x + n) as u16).encoded_len()
+            let moves = self.term.caps.moves;
+            moves
+                .horizontal(x as u16, (x + n) as u16, self.term.width)
+                .0
         } else {
             0
         };
