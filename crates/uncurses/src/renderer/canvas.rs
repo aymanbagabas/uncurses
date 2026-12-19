@@ -285,7 +285,8 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// cells count as painted. On a size mismatch nothing changes.
     ///
     /// A producer can paint the returned planes while these are rendered.
-    /// Use inline glyphs and pens, or handles from this canvas.
+    /// Use inline glyphs and pens, or handles from this canvas; after a
+    /// [compaction](Self::compact) handles in planes away from it are stale.
     ///
     /// ```
     /// use uncurses::renderer::{Canvas, Glyph, Pen, Renderer};
@@ -374,6 +375,26 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// Measure East Asian Ambiguous characters as two columns.
     pub fn set_ambiguous_wide(&mut self, wide: bool) {
         self.set_width_policy(WidthPolicy::new(self.width_policy().mode, wide));
+    }
+
+    /// How many styled pens and clusters are interned, which
+    /// [`compact`](Self::compact) brings back down to what the canvas uses.
+    pub fn interned(&self) -> usize {
+        self.atlas.interned()
+    }
+
+    /// Drop the interned pens and clusters the canvas no longer uses.
+    ///
+    /// Interning keeps everything it hands out, so in a long session that
+    /// draws many links, underline colors, or clusters, call this now and
+    /// then. Handles made before it that the canvas does not hold are stale
+    /// afterward: a stale pen draws the default look, and a stale cluster a
+    /// replacement character. A renderer compares every cell after a
+    /// compaction it was not part of; [`Renderer::compact`](crate::renderer::Renderer::compact)
+    /// keeps what it knows.
+    pub fn compact(&mut self) {
+        self.atlas
+            .compact(&mut [(&mut self.planes.glyphs, &mut self.planes.pens)]);
     }
 
     /// The pen that draws `style`. Styles with an underline color are

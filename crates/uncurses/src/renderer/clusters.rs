@@ -10,9 +10,12 @@ use super::Glyph;
 /// emoji, or a letter with combining marks, each with the width it takes.
 ///
 /// Each distinct cluster and width gets one index, so two cluster glyphs
-/// are equal exactly when they draw the same.
+/// are equal exactly when they draw the same. The pool holds indices
+/// `base..base + len`; a compaction moves the survivors above every index
+/// handed out before, so an old index names no cluster rather than another.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Clusters {
+    base: u32,
     /// Every cluster's text, back to back. Growing it never moves an index.
     text: String,
     entries: Vec<Entry>,
@@ -44,14 +47,14 @@ impl Clusters {
             Some(&slot) => slot,
             None => {
                 let slot = u32::try_from(self.entries.len()).ok()?;
-                if slot > Glyph::MAX_CLUSTER {
+                if self.base.checked_add(slot)? > Glyph::MAX_CLUSTER {
                     return None;
                 }
                 self.push(cluster, width, width_is_uncertain(cluster, width, eaw_wide));
                 slot
             }
         };
-        Some(Glyph::cluster(slot, width))
+        Some(Glyph::cluster(self.base + slot, width))
     }
 
     fn key(&self, slot: u32) -> (&str, u8) {
@@ -79,7 +82,7 @@ impl Clusters {
     }
 
     fn entry(&self, index: u32) -> Option<&Entry> {
-        self.entries.get(index as usize)
+        self.entries.get(index.checked_sub(self.base)? as usize)
     }
 
     /// Whether any cluster here is one a terminal may draw at another width.
@@ -88,8 +91,8 @@ impl Clusters {
         self.uncertain > 0
     }
 
-    /// Whether a terminal may draw cluster `index` at another width. An
-    /// index from elsewhere may be anything, so it counts as uncertain.
+    /// Whether a terminal may draw cluster `index` at another width. A
+    /// stale index may be anything, so it counts as uncertain.
     #[inline]
     pub fn uncertain(&self, index: u32) -> bool {
         self.entry(index).is_none_or(|entry| entry.uncertain)
@@ -101,6 +104,43 @@ impl Clusters {
     pub fn get(&self, index: u32) -> &str {
         self.entry(index)
             .map_or("\u{fffd}", |entry| &self.text[entry.start..entry.end])
+    }
+
+    pub fn base(&self) -> u32 {
+        self.base
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Move the survivors into a fresh generation and return each old
+    /// slot's new index. Old handles name no cluster until the whole index
+    /// space wraps.
+    pub fn retain(&mut self, live: &[bool]) -> Vec<u32> {
+        let old = std::mem::take(self);
+        let next = old.base.saturating_add(old.len() as u32);
+        let survivors = live.iter().filter(|&&keep| keep).count();
+        if next.saturating_add(survivors as u32) <= Glyph::MAX_CLUSTER {
+            self.base = next;
+        }
+        self.entries.reserve(survivors);
+        self.index = HashTable::with_capacity(survivors);
+        let mut remap = vec![u32::MAX; old.len()];
+        for (slot, entry) in old
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|&(slot, _)| live[slot])
+        {
+            remap[slot] = self.base + self.len() as u32;
+            self.push(
+                &old.text[entry.start..entry.end],
+                entry.width,
+                entry.uncertain,
+            );
+        }
+        remap
     }
 }
 

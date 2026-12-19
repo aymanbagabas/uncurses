@@ -905,6 +905,35 @@ fn kept_pens_and_glyphs_stay_valid_across_renders() {
     assert_eq!(&*h.canvas.text(cluster), "o\u{308}\u{301}");
 }
 
+/// Compacting keeps what the frames and the terminal use, and a pen made
+/// before it, or by another canvas, draws with the default look rather than
+/// another entry's link.
+#[test]
+fn compacting_keeps_live_pens_and_retires_the_rest() {
+    let mut h = Harness::new(4, 1);
+    let stale = h
+        .canvas
+        .linked_pen(&Style::new(), &link("https://bank.example"));
+    let live = h.canvas.linked_pen(
+        &Style::new().underline_color(Color::Red),
+        &link("https://live.example"),
+    );
+    h.canvas.put_str(0, 0, "x", live);
+    h.render();
+    h.canvas.compact();
+    let (_, url) = h.canvas.pen_style(stale);
+    assert!(url.is_none(), "a retired pen resolved to {url:?}");
+    // The terminal still draws with the live pen; changing it closes the link.
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    h.canvas.put_str(0, 0, "y", red);
+    let bytes = String::from_utf8_lossy(h.render()).into_owned();
+    assert!(bytes.contains("\x1b]8;;\x1b\\"), "{bytes:?}");
+    h.assert_shown("after compacting");
+
+    let other = Canvas::new(1, 1).linked_pen(&Style::new(), &link("https://other.example"));
+    assert!(h.canvas.pen_style(other).1.is_none());
+}
+
 /// Controls never reach the terminal through a glyph or a link: a terminal
 /// would act on them.
 #[test]
@@ -1036,6 +1065,28 @@ fn a_kept_pen_is_set_again_after_an_outside_erase() {
     h.renderer.assume_blank();
     h.render();
     h.assert_shown("after an outside erase");
+}
+
+/// A cluster glyph kept from before a compaction never names another
+/// cluster; it draws a replacement in the columns it claims.
+#[test]
+fn a_kept_cluster_glyph_never_names_another_after_compacting() {
+    let mut canvas = Canvas::new(4, 1);
+    let mut renderer = Renderer::new();
+    let kept = canvas.glyph("e\u{301}").unwrap();
+    let live = canvas.glyph("o\u{308}").unwrap();
+    canvas.put(0, 0, live, Pen::DEFAULT);
+    renderer.render(&mut canvas, &mut Vec::new());
+    canvas.compact();
+    assert_eq!(&*canvas.text(kept), "\u{fffd}");
+    assert_eq!(&*canvas.text(canvas.get(0, 0).unwrap().0), "o\u{308}");
+    assert_eq!(
+        canvas
+            .glyph("e\u{301}")
+            .map(|g| canvas.text(g).to_string())
+            .as_deref(),
+        Some("e\u{301}")
+    );
 }
 
 #[test]
@@ -1409,6 +1460,11 @@ fn paint_stretches(canvas: &mut Canvas, pens: &[Pen], state: &mut u64, shared: b
         5 if !shared => shift_rows(canvas, state),
         4 | 5 => {
             canvas.put(x, y, Glyph::scalar('\u{ff21}', 2).unwrap(), pen(state));
+        }
+        6 => {
+            if next(state).is_multiple_of(4) {
+                canvas.compact();
+            }
         }
         _ if !shared => paint_randomly(canvas, pens, state),
         _ => {
@@ -1821,6 +1877,8 @@ fn a_repeated_link_has_one_table_owner() {
         assert_eq!(grid.linked_pen(&Style::new(), &url), pen);
     }
     assert_eq!(Arc::strong_count(&url), 2);
+    grid.compact();
+    assert_eq!(Arc::strong_count(&url), 1);
 }
 
 #[test]

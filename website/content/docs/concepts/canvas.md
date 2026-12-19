@@ -106,7 +106,8 @@ else did write to the terminal, call `forget_pen` and
 them between exclusive borrows, so scoped threads can paint disjoint bands
 without a lock. The borrow ends before the canvas can be rendered. A producer
 can also paint a second pair of arrays while the first renders, then trade
-them with `swap_planes`. Make interned pens and glyphs before lending rows.
+them with `swap_planes`. Make interned pens and glyphs before lending rows,
+and after `compact` make again any handle held outside the canvas.
 
 See the [raw output guide]({{< relref "../guides/raw-output.md" >}}) for
 painting rows and placing the cursor.

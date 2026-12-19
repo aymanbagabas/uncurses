@@ -32,8 +32,9 @@ use crate::style::{AttrFlags, Link, Style, UnderlineStyle};
 /// distinct style, so two pens are equal exactly when they look the same,
 /// and a canvas compares two columns' looks with one integer comparison.
 ///
-/// A table pen stays valid for the life of its canvas. A pen from another
-/// canvas draws with the default look.
+/// A table pen stays valid for the life of its canvas, until
+/// [`Canvas::compact`](super::Canvas::compact). A pen from another canvas, or
+/// from before a compaction, draws with the default look.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
 pub struct Pen(pub(crate) u64);
@@ -492,7 +493,8 @@ fn color_params(w: &mut Writer<'_>, bits: u64, base: u8) {
 /// style and link.
 #[derive(Debug, Clone)]
 pub(crate) struct PenTable {
-    /// The name this table's pens carry; another table has another.
+    /// The name this table's pens carry; another table, or this one after a
+    /// compaction, has another.
     name: u32,
     entries: Vec<Entry>,
     index: HashTable<u32>,
@@ -581,6 +583,54 @@ impl PenTable {
             _ => (Style::default(), None),
         }
     }
+
+    /// Whether a table pen is one of this table's.
+    #[inline]
+    pub fn owns(&self, pen: Pen) -> bool {
+        pen.table() == self.name
+            && pen
+                .table_index()
+                .is_some_and(|i| (i as usize) < self.entries.len())
+    }
+
+    /// The entry a pen of this table names.
+    #[inline]
+    pub fn index_of(&self, pen: Pen) -> Option<u32> {
+        pen.table_index().filter(|_| self.owns(pen))
+    }
+
+    /// The name this table's pens carry.
+    pub fn name(&self) -> u32 {
+        self.name
+    }
+
+    /// The pen for entry `index`.
+    #[inline]
+    pub fn pen_at(&self, index: u32) -> Pen {
+        Pen::from_table(self.name, index)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Keep only the entries `live` reports, renumbered in order, under the
+    /// new `name`, and return the map from old index to new. Pens from
+    /// before belong to no table.
+    pub fn retain(&mut self, live: &[bool], name: u32) -> Vec<u32> {
+        self.name = name;
+        let mut remap = vec![u32::MAX; self.entries.len()];
+        let survivors = live.iter().filter(|&&keep| keep).count();
+        self.index = HashTable::with_capacity(survivors);
+        let old = std::mem::replace(&mut self.entries, Vec::with_capacity(survivors));
+        for (i, entry) in old.into_iter().enumerate() {
+            if live[i] {
+                let hash = FxBuildHasher.hash_one((entry.style, entry.link.as_ref()));
+                remap[i] = self.append(hash, entry);
+            }
+        }
+        remap
+    }
 }
 
 #[cfg(test)]
@@ -641,6 +691,7 @@ mod tests {
         let b = table.pen(&Style::new(), Some(&link));
         assert_eq!(table.pen(&Style::new(), Some(&same_link)), b);
         assert_ne!(a, b);
+        assert_eq!(table.len(), 2);
         assert_eq!(table.resolve(a).0, underlined);
         assert_eq!(table.resolve(b).1, Some(&link));
         // An empty URL is no link, so the style fits inline.

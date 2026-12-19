@@ -201,6 +201,11 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         })
     }
 
+    #[cfg(test)]
+    fn canvas_interned(&self) -> usize {
+        self.canvas.interned()
+    }
+
     /// Enable synchronized output for non-empty [`Backend::draw`] updates.
     ///
     /// Off by default. When enabled, the backend wraps cell changes in DEC mode
@@ -579,6 +584,12 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             renderer.render(canvas, frame);
             if frame.len() == start {
                 return Ok(());
+            }
+            // Pens and glyphs are made afresh each draw, so none is held
+            // across one and the tables can shrink to what the frames use.
+            let cells = usize::from(canvas.width()) * usize::from(canvas.height());
+            if canvas.interned() > 4 * cells + 1024 {
+                renderer.compact(canvas);
             }
             if sync_output {
                 Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
@@ -1762,6 +1773,28 @@ mod pty_tests {
             "{:?}",
             String::from_utf8_lossy(&bytes)
         );
+    }
+
+    /// Distinct clusters in every draw do not grow the canvas's tables
+    /// without bound.
+    #[test]
+    fn a_canvas_compacts_what_draws_no_longer_use() {
+        let Some((mut terminal, out, mut vt)) = canvas_terminal(4, 1) else {
+            return;
+        };
+        for i in 0..3000u32 {
+            let cluster = format!("{}\u{301}", char::from_u32(0x4e00 + i).unwrap());
+            let drawn = terminal
+                .draw(|f| {
+                    f.buffer_mut()[(0, 0)].set_symbol(&cluster);
+                })
+                .unwrap()
+                .buffer
+                .clone();
+            vt.process(&out.take());
+            assert_matches_buffer(&drawn, &vt);
+        }
+        assert!(terminal.backend().canvas_interned() < 2048);
     }
 
     #[test]

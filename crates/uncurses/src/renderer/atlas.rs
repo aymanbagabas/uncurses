@@ -4,7 +4,8 @@
 //! here: a cluster of several scalars, or a style with an underline color or
 //! a link. The atlas also measures text, since a glyph's width is part of
 //! it. Handles are meaningful only against the atlas that made them, so an
-//! atlas has an [`id`](Atlas::id) of its own.
+//! atlas has an [`id`](Atlas::id) that changes whenever an old handle could
+//! come to mean something else.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -59,6 +60,11 @@ impl Atlas {
 
     pub fn set_policy(&mut self, policy: WidthPolicy) {
         self.policy = policy;
+    }
+
+    /// How many styled pens and clusters are interned.
+    pub fn interned(&self) -> usize {
+        self.pens.len() + self.clusters.len()
     }
 
     /// The pen that draws `style`: the style itself when it fits in a pen,
@@ -117,6 +123,49 @@ impl Atlas {
                     bytes: word.to_le_bytes(),
                     len: len as u8,
                 }
+            }
+        }
+    }
+
+    /// Keep only the entries the `planes` use, renumbering them in place.
+    /// The atlas takes a new id, so every other handle it made names
+    /// nothing now.
+    pub fn compact(&mut self, planes: &mut [(&mut [Glyph], &mut [Pen])]) {
+        self.id = AtlasId::fresh();
+        let name = self.pens.name();
+        let mut live = vec![false; self.pens.len()];
+        for (_, pens) in planes.iter() {
+            for index in pens.iter().filter_map(|&pen| self.pens.index_of(pen)) {
+                live[index as usize] = true;
+            }
+        }
+        let remap = self.pens.retain(&live, self.id.0);
+        for pen in planes.iter_mut().flat_map(|(_, pens)| pens.iter_mut()) {
+            if let Some(index) = pen.table_index().filter(|_| pen.table() == name)
+                && let Some(&new) = remap.get(index as usize)
+            {
+                *pen = self.pens.pen_at(new);
+            }
+        }
+
+        let base = self.clusters.base();
+        let slot = |glyph: Glyph| {
+            glyph
+                .cluster_index()
+                .filter(|_| glyph != Glyph::UNKNOWN)
+                .and_then(|i| i.checked_sub(base))
+                .map(|i| i as usize)
+        };
+        let mut live = vec![false; self.clusters.len()];
+        for &glyph in planes.iter().flat_map(|(glyphs, _)| glyphs.iter()) {
+            if let Some(bit) = slot(glyph).and_then(|i| live.get_mut(i)) {
+                *bit = true;
+            }
+        }
+        let remap = self.clusters.retain(&live);
+        for glyph in planes.iter_mut().flat_map(|(glyphs, _)| glyphs.iter_mut()) {
+            if let Some(&new) = slot(*glyph).and_then(|i| remap.get(i)) {
+                *glyph = Glyph::cluster(new, glyph.width());
             }
         }
     }

@@ -426,6 +426,30 @@ impl Renderer {
 
     // --- What the terminal shows -----------------------------------------
 
+    /// [Compact](Canvas::compact) the canvas's interned pens and clusters,
+    /// renumbering what the renderer knows along with it, so nothing needs
+    /// drawing again.
+    pub fn compact<G, P, D>(&mut self, canvas: &mut Canvas<G, P, D>)
+    where
+        G: Plane<Glyph>,
+        P: Plane<Pen>,
+    {
+        let current = self.drawn == Some(Drawn::of(canvas.width, canvas.height, &canvas.atlas));
+        let mut wire = [self.term.pen.unwrap_or_default()];
+        canvas.atlas.compact(&mut [
+            (&mut canvas.planes.glyphs, &mut canvas.planes.pens),
+            (&mut self.term.shown.glyphs, &mut self.term.shown.pens),
+            (&mut [], &mut self.projected),
+            (&mut [], &mut wire),
+        ]);
+        if self.term.pen.is_some() {
+            self.term.pen = Some(wire[0]);
+        }
+        if current {
+            self.drawn = Some(Drawn::of(canvas.width, canvas.height, &canvas.atlas));
+        }
+    }
+
     /// Forget what the terminal shows, as after something else wrote to it.
     /// The next frame clears it, unless it is shared, and draws everything.
     /// A screen forgets the cursor too; a band keeps it, since the cursor is

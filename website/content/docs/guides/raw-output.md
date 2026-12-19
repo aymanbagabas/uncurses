@@ -121,7 +121,10 @@ rendering left the cursor with the shortest sequence. If something else
 writes to the terminal, call `forget_pen` and `invalidate_tracked_cursor`, or
 `invalidate` to draw everything again.
 
-Pens and glyphs stay valid for the life of the canvas.
+Pens and glyphs stay valid for the life of the canvas. A long session that
+makes many links, underline colors, or clusters can call `Renderer::compact`
+to free the ones no frame uses, keeping what the renderer knows, and then
+makes again any it kept elsewhere.
 
 ## Keeping the terminal clean
 
