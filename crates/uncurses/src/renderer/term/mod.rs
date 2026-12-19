@@ -22,6 +22,7 @@ use crate::ansi::screen::{Dch, Dl, Ech, Ed, El, Ich, Il, Rep, ScrollRegion, Sd, 
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
+use crate::style::sgr::SGR_LEN;
 use crate::style::{Link, StyleDiff};
 use moves::{Moves, Step};
 

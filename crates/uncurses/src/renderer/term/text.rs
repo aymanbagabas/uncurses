@@ -19,6 +19,7 @@ pub(in crate::renderer) enum Text {
     Ascii,
     Scalars,
     Cluster(u32),
+    Styled,
     /// A glyph cut by the right edge, which shows as blanks.
     Clipped,
 }
@@ -160,6 +161,34 @@ unsafe impl Emit for ClusterText<'_> {
     }
 }
 
+/// Narrow scalar glyphs, each after the change to the pen it needs, from
+/// the terminal's pen in `wire`, which is left holding the last one.
+struct Styled<'a> {
+    glyphs: &'a [Glyph],
+    pens: &'a [Pen],
+    wire: &'a std::cell::Cell<Pen>,
+}
+
+// SAFETY: at most a pen change and a scalar per glyph.
+unsafe impl Emit for Styled<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        self.glyphs.len() * (SGR_LEN + 4)
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let mut wire = self.wire.get();
+        for (&glyph, &pen) in self.glyphs.iter().zip(self.pens) {
+            let to = wire.for_cell(glyph, pen);
+            PenSgr::between(wire, to).emit(w);
+            wire = to;
+            Scalar(glyph).emit(w);
+        }
+        self.wire.set(wire);
+    }
+}
+
 impl Term {
     /// Every write, scheduled or immediate, commits exactly the
     /// same span and postcondition. A scheduled approach already includes
@@ -229,6 +258,18 @@ impl Term {
         match text {
             Text::Ascii => write_text(o.bytes, prefix, glyphs, repeatable, Ascii, MIN_REPEAT),
             Text::Scalars => write_text(o.bytes, prefix, glyphs, repeatable, Scalars, 3),
+            Text::Styled => {
+                let wire = std::cell::Cell::new(pen);
+                o.bytes.emit((
+                    prefix,
+                    Styled {
+                        glyphs,
+                        pens,
+                        wire: &wire,
+                    },
+                ));
+                self.pen = Some(wire.get());
+            }
             Text::Clipped => {
                 o.bytes.emit(prefix);
                 o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));

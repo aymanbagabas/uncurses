@@ -29,6 +29,10 @@ use diff::{Cells, MOVE, change_cost, first_difference, first_settled};
 /// three bytes, so fewer never pay.
 pub(super) const MIN_ERASE: usize = 4;
 
+/// The most cells a stretch of per-cell pens writes at once, which bounds
+/// the space one write reserves for its pen changes.
+const MAX_STRETCH: usize = 256;
+
 /// What the next stretch of a changed row becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
@@ -38,6 +42,8 @@ enum Run {
     EraseRest(usize, Pen),
     /// An erase in place of this many blanks, which look like the pen.
     Erase(usize, Pen),
+    /// This many cells whose pen changes at every one.
+    Styled(usize),
     /// This many one-byte glyphs drawn with the pen.
     Ascii(usize, Pen),
     /// This many scalar glyphs, with their continuations, in the pen.
@@ -462,6 +468,10 @@ impl Pass<'_> {
                     self.term.erase_chars(&mut self.o, x, y, n, blank);
                     x + n
                 }
+                Run::Styled(n) => {
+                    self.paint_styled(x, y, row + x, n);
+                    x + n
+                }
                 Run::Ascii(n, pen) => {
                     self.paint(x, y, n, pen, Text::Ascii);
                     x + n
@@ -508,6 +518,9 @@ impl Pass<'_> {
             Some((from, _)) if x < from => end.min(from),
             _ => end,
         };
+        if let Some(n) = self.styled_stretch(i, row + stop) {
+            return Run::Styled(n);
+        }
         if glyph.is_ascii() {
             let (n, pen) = self.ascii_run(i, row + stop);
             return Run::Ascii(self.blank_break(i, n), pen);
@@ -685,6 +698,59 @@ impl Pass<'_> {
             at += len - (MIN_ERASE - 1);
         }
         n
+    }
+
+    /// When the first pen recurs, expose each cell to the scheduler.
+    /// Otherwise leave the stretch as one operation (e.g. a gradient).
+    fn paint_styled(&mut self, x: usize, y: u16, i: usize, n: usize) {
+        let pens = &self.next.pens[i..i + n];
+        let mut wire = self
+            .wire()
+            .expect("styled stretches start with a known pen");
+        if pens[1..].contains(&pens[0]) {
+            for (k, &pen) in pens.iter().enumerate() {
+                wire = wire.for_cell(self.next.glyphs[i + k], pen);
+                self.paint(x + k, y, 1, wire, Text::Scalars);
+            }
+        } else {
+            let first = wire.for_cell(self.next.glyphs[i], pens[0]);
+            self.paint(x, y, n, first, Text::Styled);
+        }
+    }
+
+    /// How many cells from `i`, short of `end`, are narrow scalars whose
+    /// pen differs from the one before. A pair can still belong to the
+    /// runs on either side, so only three or more count. All pens, the
+    /// terminal's too, must fit in a word.
+    ///
+    /// A blank joins only when the cell after it neither continues its run,
+    /// which an erase or a repeat may take whole, nor is a glyph whose pen
+    /// has its look, which draws the two with one pen change.
+    #[inline]
+    fn styled_stretch(&self, i: usize, end: usize) -> Option<usize> {
+        let (glyphs, pens) = (&self.next.glyphs, &self.next.pens);
+        if i + 1 >= end || pens[i + 1] == pens[i] || !self.wire().is_some_and(|p| !p.in_table()) {
+            return None;
+        }
+        let fits = |x: usize| {
+            let glyph = glyphs[x];
+            glyph.width() == 1
+                && glyph.cluster_index().is_none()
+                && !pens[x].in_table()
+                && (glyph != Glyph::SPACE
+                    || x + 1 >= end
+                    || (pens[x + 1] != pens[x]
+                        && (glyphs[x + 1] == Glyph::SPACE || pens[x + 1].on_blank() != pens[x])))
+        };
+        if !fits(i) {
+            return None;
+        }
+        let mut n = 1;
+        let stop = end.min(i + MAX_STRETCH);
+        while i + n < stop && fits(i + n) && pens[i + n] != pens[i + n - 1] {
+            n += 1;
+        }
+        (n >= 3).then_some(n)
     }
 
     /// Draw the glyph at column `x` and return the column after it.

@@ -146,6 +146,19 @@ impl Pen {
         self == pen || (glyph == Glyph::SPACE && self.on_blank() == pen)
     }
 
+    /// Resolve the next pen identically when emitting a stretch at once
+    /// and when scheduling its cells independently.
+    #[inline(always)]
+    pub(super) fn for_cell(self, glyph: Glyph, pen: Pen) -> Pen {
+        if glyph != Glyph::SPACE {
+            pen
+        } else if self.draws(glyph, pen) {
+            self
+        } else {
+            self.toward_blank(pen)
+        }
+    }
+
     /// The pen nearest this one, as the terminal's, that draws a blank
     /// painted with `blank`: this pen's fields that a blank does not show,
     /// with the rest of `blank`.
