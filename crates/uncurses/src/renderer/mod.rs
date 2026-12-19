@@ -75,8 +75,8 @@ pub(crate) mod cursor;
 mod cursor_planner_tests;
 pub(crate) mod frame;
 pub(crate) mod hash;
-pub(crate) mod pen;
 pub(crate) mod scroll;
+pub(crate) mod sgr;
 pub(crate) mod state;
 pub(crate) mod sync;
 pub(crate) mod tabstops;
@@ -102,4 +102,4 @@ mod optimizations_golden;
 
 pub(crate) use buffer::RenderBuffer;
 pub use caps::Optimizations;
-pub(crate) use state::Renderer;
+pub(crate) use state::CellEncoder;

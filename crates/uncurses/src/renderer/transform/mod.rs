@@ -21,12 +21,12 @@ mod tests {
     use super::predicates::can_clear_with;
     use crate::cell::Cell;
     use crate::color::Color;
-    use crate::renderer::{RenderBuffer, Renderer};
+    use crate::renderer::{CellEncoder, RenderBuffer};
     use crate::style::{AttrFlags, Style, UnderlineStyle};
 
     #[test]
     fn uncertainty_fast_path_preserves_cluster_classification() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         for mode in [crate::text::WidthMode::Wc, crate::text::WidthMode::Grapheme] {
             renderer.set_width_mode(mode);
             for (text, uncertain) in [
@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn uncertainty_uses_the_earliest_cluster_on_either_row() {
-        let renderer = Renderer::new();
+        let renderer = CellEncoder::new();
         for (old_at, new_at, expected) in [
             (Some(2), Some(12), 2),
             (Some(12), Some(2), 2),
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn uncertainty_with_a_known_difference_matches_full_row_scans() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         for mode in [crate::text::WidthMode::Wc, crate::text::WidthMode::Grapheme] {
             renderer.set_width_mode(mode);
             for old_at in [None, Some(0), Some(4), Some(12)] {
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn test_transform_single_cell() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         r.cur_buf = Some(RenderBuffer::new(10, 1));
 
         let mut new_buf = RenderBuffer::new(10, 1);
@@ -228,7 +228,7 @@ mod tests {
                     old.set_cell((x, 0), &old_cell);
                     new.set_cell((x, 0), &old_cell);
                     new.set_cell((x + offset, 0), &new_cell);
-                    let mut renderer = Renderer::new();
+                    let mut renderer = CellEncoder::new();
                     renderer.cur_buf = Some(old);
                     let mut out = Vec::new();
                     renderer.transform_line(&mut out, &new, 0, 0, 39).unwrap();
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn test_transform_no_changes() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         r.cur_buf = Some(RenderBuffer::new(10, 1));
 
         let new_buf = RenderBuffer::new(10, 1);
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn test_transform_erase_to_eol() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
 
         // Old buffer has content across the full line
         let mut old_buf = RenderBuffer::new(10, 1);
@@ -298,7 +298,7 @@ mod tests {
         // outside the touched span — not only the cells inside it.
         let width: u16 = 20;
         let height: u16 = 1;
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         // Seed cur_buf with content that doesn't match the upcoming
         // new_buf row, simulating cur_buf state diverging from
         // new_buf at cells outside the touched span (e.g. after a
@@ -338,7 +338,7 @@ mod tests {
         // EL-1 from col 5 (6 - 1) wipes cols 0..=5 in one sequence,
         // beating six space writes.
         let width: u16 = 20;
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut cur = RenderBuffer::new(width, 1);
         for (x, ch) in "Hello world!".chars().enumerate() {
             cur.buffer.set((x as u16, 0), &Cell::new(ch.to_string(), 1));
@@ -370,7 +370,7 @@ mod tests {
         // Old line had content, new line is fully blank → \x1b[K at
         // col 0 reproduces the whole line in one shot.
         let width: u16 = 20;
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut cur = RenderBuffer::new(width, 1);
         for (x, ch) in "Hello there".chars().enumerate() {
             cur.buffer.set((x as u16, 0), &Cell::new(ch.to_string(), 1));
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn test_transform_styled_cells() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         r.cur_buf = Some(RenderBuffer::new(10, 1));
 
         let mut new_buf = RenderBuffer::new(10, 1);
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn test_clear_bottom() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
 
         // Old buffer has content on all 5 lines
         let mut old_buf = RenderBuffer::new(10, 5);
@@ -439,7 +439,7 @@ mod tests {
         // them to the terminal's background color and lose the bg
         // styling, so clear_bottom must NOT fire when the row's
         // "blank" doesn't match the current pen.
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
 
         let mut old_buf = RenderBuffer::new(10, 4);
         old_buf.set_cell((0, 3), &Cell::new("X", 1));
@@ -469,7 +469,7 @@ mod tests {
     fn test_transform_uses_overwrite_advance_in_middle_of_row() {
         // The transform reaches the first change by writing the matching
         // prefix, then uses CUF across the longer gap to the last change.
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         r.cur.x = Some(0);
         r.cur.y = Some(0);
         let mut old_buf = RenderBuffer::new(10, 1);

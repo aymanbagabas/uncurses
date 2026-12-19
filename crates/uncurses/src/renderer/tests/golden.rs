@@ -4,24 +4,24 @@ use crate::color::Color;
 use crate::renderer::RenderBuffer;
 use crate::style::Style;
 
-fn renderer() -> Renderer {
+fn renderer() -> CellEncoder {
     renderer_with(Optimizations::none())
 }
 
 /// `TABS` and `BS` come from the host's line discipline, granted by
 /// `Screen::init`, never by a `$TERM` baseline. Tests that exercise
 /// either one ask for it here and pin the fallback separately.
-fn renderer_with_line_discipline() -> Renderer {
+fn renderer_with_line_discipline() -> CellEncoder {
     renderer_with(Optimizations::none().with_tabs(true).with_bs(true))
 }
 
-fn renderer_with(opts: Optimizations) -> Renderer {
-    let mut renderer = Renderer::new();
+fn renderer_with(opts: Optimizations) -> CellEncoder {
+    let mut renderer = CellEncoder::new();
     renderer.set_optimizations(opts);
     renderer
 }
 
-fn render_to_vec(renderer: &mut Renderer, buf: &mut RenderBuffer) -> Vec<u8> {
+fn render_to_vec(renderer: &mut CellEncoder, buf: &mut RenderBuffer) -> Vec<u8> {
     let mut out = Vec::new();
     renderer.render(&mut out, buf).unwrap();
     out
@@ -85,7 +85,7 @@ fn golden_single_cell_change_at_middle() {
     assert_golden(actual, b"\x1b[11A\x1b[40CX");
 }
 
-fn scroll_up_by_1_full_width(renderer: &mut Renderer) -> Vec<u8> {
+fn scroll_up_by_1_full_width(renderer: &mut CellEncoder) -> Vec<u8> {
     let mut first = RenderBuffer::new(80, 24);
     fill_distinct_rows(&mut first);
     let _ = render_to_vec(renderer, &mut first);

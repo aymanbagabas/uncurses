@@ -1,11 +1,11 @@
 //! Independent SGR and OSC 8 pen transitions.
 
 use crate::cell::Cell;
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::style::Style;
 use crate::style::diff::{push_link_diff, push_style_diff};
 
-impl Renderer {
+impl CellEncoder {
     /// Apply the cell's presentation. `None` resets both pen states.
     pub(crate) fn update_pen(&mut self, out: &mut Vec<u8>, cell: Option<&Cell>) {
         // Compare raw state before color conversion or shared-handle copies.
@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn link_transitions_are_independent_from_visual_style() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         renderer.set_color_profile(Profile::TrueColor);
         let mut cell = Cell::new("x", 1);
         let mut out = Vec::new();
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn disabled_profile_suppresses_link_deltas_and_closure() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         renderer.set_color_profile(Profile::Disabled);
         let mut cell = Cell::new("x", 1).with_style(Style::new().bold());
         cell.set_link(Some(test_link("https://x", "")));

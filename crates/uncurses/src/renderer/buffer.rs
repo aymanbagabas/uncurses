@@ -390,7 +390,7 @@ impl RenderBuffer {
     ///
     /// Unlike [`Self::set_cell`], this does not compare against the
     /// existing cell — the touched span is extended unconditionally and
-    /// `Renderer::sync_front` filters unchanged
+    /// `CellEncoder::sync_front` filters unchanged
     /// cells by value equality. Callers must not change
     /// [`Cell::width`] through this handle; use [`Self::set_cell`] for
     /// wide-cell writes that need continuation-column accounting.

@@ -8,7 +8,7 @@ use std::io;
 
 use crate::ansi;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{CellEncoder, RenderBuffer};
 
 /// Try to emit a single scroll-up byte sequence covering rows
 /// `[top, bot]`, given that the operation must work within the
@@ -31,7 +31,7 @@ use crate::renderer::{RenderBuffer, Renderer};
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scroll_up(
     out: &mut Vec<u8>,
-    renderer: &mut Renderer,
+    renderer: &mut CellEncoder,
     new_buf: &RenderBuffer,
     n: u16,
     top: usize,
@@ -74,7 +74,7 @@ pub(super) fn scroll_up(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scroll_down(
     out: &mut Vec<u8>,
-    renderer: &mut Renderer,
+    renderer: &mut CellEncoder,
     new_buf: &RenderBuffer,
     n: u16,
     top: usize,
@@ -115,7 +115,7 @@ pub(super) fn scroll_down(
 /// outside the intended region land back where they started.
 pub(super) fn scroll_idl(
     out: &mut Vec<u8>,
-    renderer: &mut Renderer,
+    renderer: &mut CellEncoder,
     new_buf: &RenderBuffer,
     n: u16,
     del: usize,
