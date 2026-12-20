@@ -287,16 +287,17 @@ impl Term {
             }
         }
         let w = self.w();
-        let rows: Box<dyn Iterator<Item = usize>> = if distance > 0 {
-            Box::new(top..=bottom - n)
-        } else {
-            Box::new((top + n..=bottom).rev())
-        };
-        for to in rows {
+        // Each row lands before the one it came from is overwritten.
+        let mut land = |to: usize| {
             let from = to.checked_add_signed(distance).expect("inside the region");
             let src = from * w + left..from * w + right + 1;
             self.shown.glyphs.copy_within(src.clone(), to * w + left);
             self.shown.pens.copy_within(src, to * w + left);
+        };
+        if distance > 0 {
+            (top..=bottom - n).for_each(&mut land);
+        } else {
+            (top + n..=bottom).rev().for_each(&mut land);
         }
         if form == PaneForm::Margins {
             let opened = if distance > 0 {
@@ -310,6 +311,68 @@ impl Term {
         }
         if !self.row_hashes.is_empty() {
             self.row_hashes[top..=bottom].fill(0);
+        }
+    }
+
+    /// About the bytes [`copy_rect`](Self::copy_rect) writes.
+    pub fn copy_cost(
+        &self,
+        top: usize,
+        left: usize,
+        bottom: usize,
+        right: usize,
+        to_top: usize,
+        to_left: usize,
+    ) -> usize {
+        CopyRect {
+            top: top as u16,
+            left: left as u16,
+            bottom: bottom as u16,
+            right: right as u16,
+            to_top: to_top as u16,
+            to_left: to_left as u16,
+        }
+        .encoded_len()
+    }
+
+    /// Copy the cells from `(top, left)` to `(bottom, right)`, inclusive,
+    /// so the first lands at `(to_top, to_left)`, with `DECCRA`, which
+    /// leaves the cursor and the pen as they are.
+    ///
+    /// No wide glyph may cross an edge of the source or the target.
+    pub fn copy_rect(
+        &mut self,
+        o: &mut Out<'_>,
+        (top, left): (usize, usize),
+        (bottom, right): (usize, usize),
+        (to_top, to_left): (usize, usize),
+    ) {
+        o.bytes.emit(CopyRect {
+            top: top as u16,
+            left: left as u16,
+            bottom: bottom as u16,
+            right: right as u16,
+            to_top: to_top as u16,
+            to_left: to_left as u16,
+        });
+        let w = self.w();
+        let (rows, cols) = (bottom + 1 - top, right + 1 - left);
+        // As if through a buffer: rows copy away from the side the target
+        // overlaps, and each row's copy takes care of its own overlap.
+        let mut land = |k: usize| {
+            let (from, at) = ((top + k) * w + left, (to_top + k) * w + to_left);
+            self.shown.glyphs.copy_within(from..from + cols, at);
+            self.shown.pens.copy_within(from..from + cols, at);
+        };
+        if to_top <= top {
+            (0..rows).for_each(&mut land);
+        } else {
+            (0..rows).rev().for_each(&mut land);
+        }
+        for y in to_top..to_top + rows {
+            if let Some(hash) = self.row_hashes.get_mut(y) {
+                *hash = 0;
+            }
         }
     }
 

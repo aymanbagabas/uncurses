@@ -210,6 +210,9 @@ impl Term {
 
     /// Change the sequences the terminal supports.
     pub fn set_optimizations(&mut self, optimizations: Optimizations) {
+        if optimizations == self.caps.optimizations {
+            return;
+        }
         self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
         self.caps.moves = Moves::new(optimizations, self.band());
     }

@@ -116,6 +116,8 @@ pub(crate) struct Scratch {
     pub pane_hashes: Vec<(u64, u64)>,
     /// The rows whose cells in a pane changed.
     pub pane_rows: Vec<usize>,
+    /// Shown and painted hashes of each row, for finding rows to copy.
+    pub copy_hashes: Vec<(u64, u64)>,
 }
 
 /// The canvas's pens as the color profile draws them, laid out as the

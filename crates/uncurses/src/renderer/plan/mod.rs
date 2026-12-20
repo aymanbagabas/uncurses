@@ -7,6 +7,7 @@
 
 use std::ops::Range;
 
+mod copy;
 mod damage;
 mod diff;
 mod path;
@@ -131,10 +132,21 @@ impl Pass<'_> {
             }
             self.erase_blank_bottom();
         }
+        let copies = changed > 1 && self.prepare_copies();
         for y in 0..self.term.height {
-            let span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
+            let mut span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
+            if span.changed() && copies {
+                match self.copy_rows(usize::from(y), span) {
+                    Some(left) if !left.changed() => continue,
+                    Some(left) => span = left,
+                    None => {}
+                }
+            }
             if span.changed() {
                 self.render_row(y, span);
+                if copies {
+                    self.copied_or_drawn(usize::from(y));
+                }
             }
         }
         self.flush();

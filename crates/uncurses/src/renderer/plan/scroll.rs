@@ -685,7 +685,7 @@ impl Pass<'_> {
     }
 
     /// Whether painted row `y` equals shown row `from`.
-    fn row_equal(&self, y: usize, from: usize) -> bool {
+    pub(super) fn row_equal(&self, y: usize, from: usize) -> bool {
         let w = self.w();
         let (next, shown) = (y * w..(y + 1) * w, from * w..(from + 1) * w);
         let term = &self.term.shown;
@@ -712,7 +712,7 @@ impl Pass<'_> {
 
     /// About the bytes repainting row `y` takes: a byte per changed cell
     /// and a cursor move per stretch of them.
-    fn repaint_cost(&self, y: usize) -> usize {
+    pub(super) fn repaint_cost(&self, y: usize) -> usize {
         let w = self.w();
         MOVE + change_cost(
             self.next,
@@ -762,7 +762,7 @@ impl Pass<'_> {
 const MIN_PANE: usize = 4;
 
 /// A hash of the cells in `range` of `planes`.
-fn band_hash(planes: &View<'_>, range: std::ops::Range<usize>) -> u64 {
+pub(super) fn band_hash(planes: &View<'_>, range: std::ops::Range<usize>) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
     let glyphs = planes.glyph_words(range.clone());
     let pens = planes.pen_words(range);

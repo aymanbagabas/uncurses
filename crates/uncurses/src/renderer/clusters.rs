@@ -62,7 +62,8 @@ impl Clusters {
                 if self.base.checked_add(slot)? > Glyph::MAX_CLUSTER {
                     return None;
                 }
-                self.push(cluster, width, width_is_uncertain(cluster, width, eaw_wide));
+                let uncertain = width_is_uncertain(cluster, width, eaw_wide);
+                self.push(cluster, width, uncertain, hash);
                 slot
             }
         };
@@ -75,7 +76,8 @@ impl Clusters {
         (&self.text[entry.start..entry.end], entry.width)
     }
 
-    fn push(&mut self, cluster: &str, width: u8, uncertain: bool) {
+    /// Intern `cluster`, whose key hashes to `hash`.
+    fn push(&mut self, cluster: &str, width: u8, uncertain: bool, hash: u64) {
         let start = self.text.len();
         self.text.push_str(cluster);
         let slot = self.entries.len() as u32;
@@ -87,11 +89,10 @@ impl Clusters {
         });
         self.uncertain += usize::from(uncertain);
         let (text, entries) = (&self.text, &self.entries);
-        self.index
-            .insert_unique(FxBuildHasher.hash_one((cluster, width)), slot, |&slot| {
-                let entry = entries[slot as usize];
-                FxBuildHasher.hash_one((&text[entry.start..entry.end], entry.width))
-            });
+        self.index.insert_unique(hash, slot, |&slot| {
+            let entry = entries[slot as usize];
+            FxBuildHasher.hash_one((&text[entry.start..entry.end], entry.width))
+        });
     }
 
     fn entry(&self, index: u32) -> Option<&Entry> {
@@ -158,11 +159,9 @@ impl Clusters {
             .filter(|&(slot, _)| live[slot])
         {
             remap[slot] = self.base + self.len() as u32;
-            self.push(
-                &old.text[entry.start..entry.end],
-                entry.width,
-                entry.uncertain,
-            );
+            let text = &old.text[entry.start..entry.end];
+            let hash = FxBuildHasher.hash_one((text, entry.width));
+            self.push(text, entry.width, entry.uncertain, hash);
         }
         remap
     }
