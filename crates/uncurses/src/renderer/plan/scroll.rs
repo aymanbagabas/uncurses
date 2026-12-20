@@ -277,7 +277,65 @@ impl Pass<'_> {
             }
             suffix = next;
         }
+        if joined {
+            best = self.extend_block(best, distance);
+        }
         Some(best)
+    }
+
+    /// Grow `block` by the rows beside it that its scroll leaves cheaper
+    /// to repair than they are to repaint, as rows of text that move beside
+    /// a list that stays are: the text comes along and only the list is
+    /// redrawn. Each side grows as far as the rows it takes in save the
+    /// most bytes together.
+    fn extend_block(&mut self, mut block: Block, distance: isize) -> Block {
+        let (w, h) = (self.w() as isize, self.h() as isize);
+        let mut gain = self.block_gain(block);
+        let mut grown = false;
+        for step in [-1isize, 1] {
+            let edge = if step < 0 { block.first } else { block.last } as isize;
+            let (mut net, mut best, mut reach) = (0isize, 0isize, edge);
+            let mut y = edge + step;
+            while (0..h).contains(&y) && (0..h).contains(&(y + distance)) {
+                let (row, from) = (y as usize, (y + distance) as usize);
+                let before = self.cached_repaint_cost(row);
+                let after = if self.row_equal(row, from) {
+                    0
+                } else {
+                    let w = w as usize;
+                    MOVE + cost_between(
+                        Cells::of(self.next, row * w..(row + 1) * w),
+                        Cells::of(&self.term.shown, from * w..(from + 1) * w),
+                        MOVE,
+                        before + MOVE * 8,
+                    )
+                };
+                net += before as isize - after as isize;
+                if net > best {
+                    (best, reach) = (net, y);
+                }
+                y += step;
+            }
+            if reach != edge {
+                let rows = if step < 0 {
+                    reach..edge
+                } else {
+                    edge + 1..reach + 1
+                };
+                block.changed += rows.filter(|&r| self.damage[r as usize].changed()).count();
+                if step < 0 {
+                    block.first = reach as usize;
+                } else {
+                    block.last = reach as usize;
+                }
+                gain += best as usize;
+                grown = true;
+            }
+        }
+        if grown {
+            block.gain = Some(gain);
+        }
+        block
     }
 
     fn block_gain(&mut self, block: Block) -> usize {

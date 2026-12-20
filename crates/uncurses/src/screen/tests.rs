@@ -2945,16 +2945,18 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
 
 #[test]
 fn scroll_detection_keeps_the_tree_outside_the_scroll_region() {
-    // The rows below the tree land whole, so they scroll with or without
-    // synchronized output: delete three rows starting below the tree, and
-    // repair the four right panes with horizontal edits, leaving every tree
-    // cell untouched.
-    for sync in [false, true] {
-        let out = two_pane_second_frame(true, sync);
-        assert!(out.contains("\x1b[5H\x1b[3M"), "{out:?}");
-        assert_eq!(out.matches("\x1b[15@").count(), 4, "{out:?}");
-        assert!(!out.contains("tree-"), "{out:?}");
-    }
+    // Without synchronized output only rows that land whole scroll: delete
+    // three rows starting below the tree, and repair the four right panes
+    // with horizontal edits, leaving every tree cell untouched.
+    let out = two_pane_second_frame(true, false);
+    assert!(out.contains("\x1b[5H\x1b[3M"), "{out:?}");
+    assert_eq!(out.matches("\x1b[15@").count(), 4, "{out:?}");
+    assert!(!out.contains("tree-"), "{out:?}");
+    // A frame presented at once may carry the tree along with the panes
+    // and redraw its few cells, which costs less than shifting each pane.
+    let synced = two_pane_second_frame(true, true);
+    assert!(synced.contains("tree-"), "{synced:?}");
+    assert!(synced.len() < out.len(), "{synced:?} against {out:?}");
 }
 
 /// Check that an emulator fed what `screen` wrote shows its cells.
