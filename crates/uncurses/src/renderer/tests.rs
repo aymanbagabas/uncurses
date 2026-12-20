@@ -1154,6 +1154,136 @@ fn resizing_keeps_what_fits_and_repaints() {
     assert_eq!(h.canvas.get(7, 1).unwrap().0.width(), 2);
 }
 
+/// Pens reduced to a palette follow the canvas as it grows, and as an
+/// inline band releases rows, whose colors leave with them.
+#[test]
+fn reduced_pens_follow_the_canvas_through_resizes_and_released_rows() {
+    let mut h = Harness::new(1, 1);
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(Profile::Ansi256);
+    let red = h.canvas.pen(&Style::new().fg(Color::Rgb(200, 40, 40)));
+    h.canvas.put_str(0, 0, "a", red);
+    h.render();
+    for (width, height) in [(1, 2), (3, 2)] {
+        h.canvas.resize(width, height);
+        h.vt.set_size(height, width);
+        h.canvas.put_str(0, height - 1, "bcd", red);
+        h.render();
+        h.assert_shown(&format!("grown to {width}x{height}"));
+    }
+    // A band of a red row over a blue one gives up the red row; a sparse
+    // change to the blue row leaves the rest of it blue.
+    let mut h = Harness::new(8, 2);
+    h.profile = Profile::Ansi256;
+    h.renderer.set_color_profile(Profile::Ansi256);
+    h.renderer.set_placement(Placement::Inline);
+    h.renderer
+        .set_optimizations(Optimizations::xterm() | Optimizations::BCE);
+    let on = |h: &mut Harness, (r, g, b)| h.canvas.pen(&Style::new().bg(Color::Rgb(r, g, b)));
+    let (red, blue) = (on(&mut h, (200, 30, 30)), on(&mut h, (30, 30, 200)));
+    h.canvas.put_str(0, 0, "        ", red);
+    h.canvas.put_str(0, 1, "        ", blue);
+    h.render();
+    h.canvas.drop_rows(1);
+    h.renderer.release_rows(1);
+    h.canvas.put_str(0, 0, "     ", red);
+    h.out.clear();
+    h.renderer.render(&mut h.canvas, &mut h.out);
+    let blue = h.canvas.get(7, 0).unwrap().1.reduced(Profile::Ansi256);
+    assert_eq!(
+        h.renderer.projection.pens.get(7).copied().unwrap_or(blue),
+        blue
+    );
+    assert!(
+        !h.out.windows(3).any(|w| w == b"\x1b[K"),
+        "{:?}",
+        h.out.escape_ascii().to_string()
+    );
+}
+
+/// A band that gives up rows without keeping an image, and one that waits
+/// to wrap when its width goes to zero, render without panicking.
+#[test]
+fn a_band_shrinks_to_nothing_without_an_image() {
+    let mut h = Harness::new(8, 3);
+    h.renderer.set_placement(Placement::Inline);
+    h.renderer.set_history(crate::renderer::History::Damage);
+    for y in 0..3 {
+        h.canvas.put_str(0, y, "abcdefgh", Pen::DEFAULT);
+    }
+    h.render();
+    h.canvas.resize(8, 2);
+    h.render();
+    h.canvas.resize(0, 2);
+    h.render();
+    h.canvas.resize(4, 1);
+    h.canvas.put_str(0, 0, "wxyz", Pen::DEFAULT);
+    h.render();
+}
+
+/// Without autowrap the last column holds the cursor: it waits for no
+/// wrap.
+#[test]
+fn without_autowrap_the_last_column_holds_the_cursor() {
+    let mut h = Harness::new(10, 2);
+    h.vt.process(b"\x1b[?7l");
+    h.renderer.set_autowrap(false);
+    h.canvas.put_str(0, 0, "abcdefghij", Pen::DEFAULT);
+    h.render();
+    assert_eq!(
+        h.renderer.tracked_cursor(),
+        Some(crate::layout::Position::new(9, 0))
+    );
+    h.canvas.put_str(0, 1, "k", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("after the last column");
+}
+
+/// Forgetting cells another writer drew over draws them again, though the
+/// canvas did not change.
+#[test]
+fn forgotten_cells_are_drawn_again_from_the_image() {
+    let mut h = Harness::new(10, 2);
+    h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
+    h.render();
+    h.vt.process(b"\x1b[1;2HX");
+    h.renderer.forget_cells(1, 0, 1);
+    h.render();
+    h.assert_shown("forgotten cell");
+    assert_eq!(h.render(), b"");
+}
+
+/// Rows a screen gains show what the terminal had there, which the
+/// renderer never erased: blanks painted there are drawn.
+#[test]
+fn rows_a_shared_screen_gains_are_drawn() {
+    let mut h = Harness::new(4, 2);
+    h.renderer.set_placement(Placement::Shared);
+    h.vt.process(b"\x1b[2;1H####");
+    h.canvas.resize(4, 1);
+    h.canvas.put_str(0, 0, "ab", Pen::DEFAULT);
+    h.render();
+    h.canvas.resize(4, 2);
+    h.canvas.put_str(0, 1, "    ", Pen::DEFAULT);
+    h.render();
+    assert_eq!(h.vt.screen().contents_between(1, 0, 1, 4).trim_end(), "");
+}
+
+/// Compacting a canvas this renderer did not draw last leaves what it
+/// knows of the one it did.
+#[test]
+fn compacting_another_canvas_keeps_the_drawn_one_exact() {
+    let mut h = Harness::new(8, 1);
+    h.canvas.put_str(0, 0, "e\u{301}", Pen::DEFAULT);
+    h.render();
+    let mut other = Canvas::new(8, 1);
+    other.put_str(0, 0, "o\u{308}a\u{301}", Pen::DEFAULT);
+    h.renderer.compact(&mut other);
+    h.canvas.put_str(2, 0, "u\u{308}", Pen::DEFAULT);
+    h.render();
+    h.assert_shown("after compacting another canvas");
+}
+
 #[test]
 #[ignore = "long fuzz; run with --ignored"]
 fn fuzz_random_frames_with_resizes() {

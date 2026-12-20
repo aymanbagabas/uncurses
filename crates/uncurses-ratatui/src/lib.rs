@@ -345,9 +345,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.write_frame_buffer()?;
         // The alternate screen starts blank and is the application's.
         self.renderer.set_placement(Placement::Fullscreen);
-        self.renderer.assume_blank();
-        self.renderer.assume_default_pen();
-        self.canvas.claim_unpainted();
+        self.blank_screen();
         Ok(())
     }
 
@@ -374,9 +372,12 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.write_frame_buffer()?;
         // Forget the mode only after the write, so restore() can retry it.
         self.state.alt_screen = false;
-        // The main screen holds what was there before; share it.
+        // The main screen holds what was there before; share it, with
+        // nothing of the canvas's on it. Both switches went out with the
+        // default pen, which the return brings back.
         self.renderer.set_placement(Placement::Shared);
-        self.forget_screen();
+        self.renderer.assume_default_pen();
+        self.canvas.unpaint();
         Ok(())
     }
 
@@ -452,6 +453,11 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
             self.state = modes::State::default();
             self.cursor_visible = true;
             self.paused = false;
+            // The shell has the main screen again, after a reset; a later
+            // session shares it from scratch.
+            self.renderer.set_placement(Placement::Shared);
+            self.renderer.assume_default_pen();
+            self.canvas.unpaint();
         }
         output.and(terminal)
     }
@@ -497,10 +503,13 @@ impl<I: Input + Copy, O: Output> Drop for UncursesBackend<I, O> {
 
 impl<I: Input + Copy, O: Output> Write for UncursesBackend<I, O> {
     /// Close the active pen before an application writes its own bytes.
+    /// They may change any cell, so the next draw puts back every cell the
+    /// canvas holds.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.frame.clear();
         self.push_canvas_pen_reset();
         self.writer.write_all(&self.frame)?;
+        self.forget_screen();
         self.renderer.forget_pen();
         self.writer.write(buf)
     }
@@ -516,16 +525,25 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
         self.writer.flush()
     }
 
-    /// Note that output outside the canvas moved what the screen shows:
-    /// forget both what was painted and what is shown, and draw what Ratatui
-    /// sends next, over a screen this backend shares or one it owns blank.
+    /// Note that output outside the canvas may have changed what the screen
+    /// shows. Ratatui still holds what it drew and sends only what changes
+    /// from that, so the canvas keeps it, and the next draw puts back every
+    /// cell it paints. Nothing is cleared: a cell the canvas leaves alone
+    /// stays as the output left it.
     fn forget_screen(&mut self) {
-        match self.renderer.placement() {
-            Placement::Shared => self.canvas.unpaint(),
-            _ => self.canvas.clear(),
+        let width = self.canvas.width();
+        for y in 0..self.canvas.height() {
+            self.renderer.forget_cells(0, y, width);
         }
-        self.renderer.invalidate();
+    }
+
+    /// Note that the screen was just erased to default blanks: Ratatui drew
+    /// nothing on it yet, and neither has the canvas.
+    fn blank_screen(&mut self) {
+        self.renderer.assume_blank();
         self.renderer.assume_default_pen();
+        self.canvas.claim_unpainted();
+        self.canvas.clear();
     }
 
     /// Build sequences in the frame buffer, then write and flush them once.
@@ -596,7 +614,11 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             } else if bracket_cursor {
                 Mode::CURSOR_VISIBLE.push_set(frame);
             }
-            writer.write_all(frame)
+            // The renderer counts the frame as shown; what failed to go out
+            // goes out with the next one.
+            writer
+                .write_all(frame)
+                .inspect_err(|_| renderer.invalidate())
         }
     }
 
@@ -702,9 +724,7 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             if let Ok(size) = self.terminal.get_window_size() {
                 self.canvas.resize(size.col, size.row);
             }
-            self.renderer.assume_blank();
-            self.renderer.assume_default_pen();
-            self.canvas.claim_unpainted();
+            self.blank_screen();
         } else {
             self.forget_screen();
         }
@@ -729,15 +749,15 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.write_frame(|frame| frame.extend(std::iter::repeat_n(b'\n', usize::from(n))))?;
         self.forget_screen();
-        self.write_frame(|frame| frame.resize(usize::from(n), b'\n'))
+        Ok(())
     }
 
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
-        self.forget_screen();
         self.write_frame(|frame| {
             cursor::push_save_cursor(frame);
             if region.end - region.start == 1 {
@@ -760,14 +780,15 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 screen::push_reset_scroll_region(frame);
             }
             cursor::push_restore_cursor(frame);
-        })
+        })?;
+        self.forget_screen();
+        Ok(())
     }
 
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
         if region.is_empty() || amount == 0 {
             return Ok(());
         }
-        self.forget_screen();
         self.write_frame(|frame| {
             cursor::push_save_cursor(frame);
             if region.end - region.start == 1 {
@@ -779,7 +800,9 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
                 screen::push_reset_scroll_region(frame);
             }
             cursor::push_restore_cursor(frame);
-        })
+        })?;
+        self.forget_screen();
+        Ok(())
     }
 }
 
@@ -1382,6 +1405,47 @@ mod pty_tests {
             out.take(),
             b"\x1b7\x1b[4;8r\x1b[2S\x1b[r\x1b8\x1b7\x1b[4;8r\x1b[T\x1b[r\x1b8"
         );
+    }
+
+    /// What Ratatui drew before a clear stays cleared, and what a partial
+    /// clear or a scroll took from rows Ratatui still holds comes back; the
+    /// pen goes back to the default before either.
+    #[test]
+    fn clears_and_scrolls_leave_the_screen_as_ratatui_holds_it() {
+        let Some((mut backend, out)) = backend() else {
+            return;
+        };
+        backend.enter_alt_screen().unwrap();
+        out.take();
+        let mut vt = vt100::Parser::new(24, 80, 0);
+        let cell = |symbol: &str| {
+            let mut cell = Cell::default();
+            cell.set_symbol(symbol).set_bg(Color::Blue);
+            cell
+        };
+        let (a, b, x, y) = (cell("a"), cell("b"), cell("x"), cell("y"));
+        backend.draw([(0, 0, &x)].into_iter()).unwrap();
+        backend.clear().unwrap();
+        backend
+            .draw([(1, 0, &y), (0, 2, &a), (0, 3, &b)].into_iter())
+            .unwrap();
+        Backend::flush(&mut backend).unwrap();
+        vt.process(&out.take());
+        assert_eq!(vt.screen().contents_between(0, 0, 0, 2), " y");
+        // The scroll goes out with the default pen, not the blue one.
+        backend.scroll_region_up(2..4, 1).unwrap();
+        let scrolled = out.take();
+        assert!(!scrolled.windows(3).any(|w| w == b"44m"), "{scrolled:?}");
+        vt.process(&scrolled);
+        backend.clear_region(ClearType::CurrentLine).unwrap();
+        vt.process(&out.take());
+        backend.draw([(5, 3, &x)].into_iter()).unwrap();
+        Backend::flush(&mut backend).unwrap();
+        vt.process(&out.take());
+        let screen = vt.screen();
+        assert_eq!(screen.contents_between(0, 0, 0, 2), " y");
+        assert_eq!(screen.contents_between(2, 0, 2, 1), "a");
+        assert_eq!(screen.contents_between(3, 0, 3, 6), "b    x");
     }
 
     #[test]

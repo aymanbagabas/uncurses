@@ -146,6 +146,13 @@ impl Term {
 
     /// Take a new size, keeping the rows that remain when only the height
     /// changed. With `image`, keep an image of what each cell shows.
+    ///
+    /// The rows a band gains were erased below it; a screen's are not known.
+    /// A cursor the new size may have moved is known no longer: past a
+    /// narrower width, below a screen that lost rows, which the terminal
+    /// clamps, or waiting to wrap, which a terminal may forget as it
+    /// resizes. A band keeps the row its cursor is on, since the band is
+    /// found from it.
     pub fn reshape(&mut self, width: u16, height: u16, image: bool) {
         let cells = usize::from(width) * usize::from(height);
         let kept = self.shown.glyphs.len() == self.w() * usize::from(self.height);
@@ -154,14 +161,44 @@ impl Term {
         } else if width != self.width || !kept {
             self.shown = Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT);
         } else {
-            // Rows a band gains were erased below it.
-            self.shown.glyphs.resize(cells, Glyph::SPACE);
+            let gained = if self.band() {
+                Glyph::SPACE
+            } else {
+                Glyph::UNKNOWN
+            };
+            self.shown.glyphs.resize(cells, gained);
             self.shown.pens.resize(cells, Pen::DEFAULT);
         }
+        let moved = |x: u16, y: u16| {
+            width != self.width && x >= width
+                || !self.band() && height != self.height && y >= height
+        };
+        self.cursor = match self.cursor {
+            Cursor::At { x, y } if moved(x, y) => self.lost_column(y),
+            Cursor::PendingWrap { y } if (width, height) != (self.width, self.height) => {
+                if moved(0, y) {
+                    Cursor::Unknown
+                } else {
+                    self.lost_column(y)
+                }
+            }
+            Cursor::Adrift { y } if moved(0, y) => Cursor::Unknown,
+            cursor => cursor,
+        };
         (self.width, self.height) = (width, height);
         self.row_hashes.clear();
         if image {
             self.row_hashes.resize(usize::from(height), 0);
+        }
+    }
+
+    /// The cursor once the column it is on on row `y` is no longer known:
+    /// a band keeps the row, which a carriage return settles.
+    fn lost_column(&self, y: u16) -> Cursor {
+        if self.band() {
+            Cursor::Adrift { y }
+        } else {
+            Cursor::Unknown
         }
     }
 
@@ -266,6 +303,10 @@ impl Term {
     /// Blank cells `from..to` of the shown frame with the look `blank`.
     #[inline(always)]
     fn blank_shown(&mut self, from: usize, to: usize, blank: Pen) {
+        // Without an image there is nothing to blank.
+        if self.shown.glyphs.is_empty() {
+            return;
+        }
         self.shown.glyphs[from..to].fill(Glyph::SPACE);
         self.shown.pens[from..to].fill(blank);
         if from < to && !self.row_hashes.is_empty() {

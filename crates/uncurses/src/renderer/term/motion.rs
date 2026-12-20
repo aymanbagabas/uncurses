@@ -118,13 +118,19 @@ impl Term {
             .all(|(&g, &p)| g.is_ascii() && pen.draws(g, p))
             .then_some(glyphs)
     }
-    /// The cursor after drawing up to column `end` of row `y`.
+    /// The cursor after drawing up to column `end` of row `y`: past the
+    /// last column it waits to wrap, or without autowrap stays on it.
     #[inline(always)]
     pub(super) fn advance(&mut self, end: usize, y: u16) {
-        self.cursor = if end == self.w() {
+        self.cursor = if end < self.w() {
+            Cursor::At { x: end as u16, y }
+        } else if self.caps.autowrap {
             Cursor::PendingWrap { y }
         } else {
-            Cursor::At { x: end as u16, y }
+            Cursor::At {
+                x: self.width - 1,
+                y,
+            }
         };
     }
     /// The first column left of `x` on row `y` that holds a cluster the

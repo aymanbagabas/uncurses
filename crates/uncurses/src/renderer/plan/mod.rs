@@ -81,37 +81,17 @@ impl Renderer {
         D: Plane<RowDamage>,
     {
         let (scrolls, flow, level) = (self.scrolls(), self.flows(), self.level());
-        let profile = self.term.caps.profile;
-        let projected = &mut self.projected;
+        let width = usize::from(canvas.width);
+        let damage = canvas
+            .damage
+            .iter()
+            .enumerate()
+            .filter(|(_, span)| span.changed())
+            .map(|(y, span)| y * width + usize::from(span.lo)..y * width + usize::from(span.hi));
         let mut next = canvas.planes.view();
-        if profile != crate::color::Profile::TrueColor {
-            // Most negotiated palettes never need conversion. Start a
-            // cache on the first lossy pen and keep only dirty spans hot.
-            let mut cached = (Pen::DEFAULT, Pen::DEFAULT);
-            for (y, span) in canvas
-                .damage
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.changed())
-            {
-                let row = y * usize::from(canvas.width);
-                for i in row + usize::from(span.lo)..row + usize::from(span.hi) {
-                    let pen = next.pens[i];
-                    if cached.0 != pen {
-                        cached = (pen, pen.reduced(profile));
-                    }
-                    if cached.1 != pen && projected.is_empty() {
-                        projected.extend_from_slice(next.pens);
-                    }
-                    if let Some(p) = projected.get_mut(i) {
-                        *p = cached.1;
-                    }
-                }
-            }
-            if !projected.is_empty() {
-                next.pens = projected;
-            }
-        }
+        next.pens = self
+            .projection
+            .of(next.pens, damage, self.term.caps.profile);
         let mut pass = Pass {
             next: &next,
             term: &mut self.term,
