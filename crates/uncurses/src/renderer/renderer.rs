@@ -110,6 +110,12 @@ pub(crate) struct Scratch {
     pub hashed: bool,
     /// The bytes repainting each row would take, once computed this frame.
     pub repaint: Vec<u32>,
+    /// Which columns changed on some row, for finding panes.
+    pub columns: Vec<bool>,
+    /// Shown and painted hashes of one pane's cells on each changed row.
+    pub pane_hashes: Vec<(u64, u64)>,
+    /// The rows whose cells in a pane changed.
+    pub pane_rows: Vec<usize>,
 }
 
 /// Brings a terminal to what a [`Canvas`] shows, writing the fewest bytes

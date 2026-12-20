@@ -147,6 +147,7 @@ impl Pass<'_> {
         if changed > 1 {
             if scrolls != Scrolls::None {
                 self.scroll_moved_rows(changed, scrolls);
+                self.scroll_panes();
             }
             self.erase_blank_bottom();
         }

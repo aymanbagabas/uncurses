@@ -17,7 +17,8 @@
 //! then verified by comparing planes, so a hash collision costs a wasted
 //! comparison and never a wrong frame.
 
-use super::super::canvas::Span;
+use super::super::canvas::{Span, View};
+use super::super::term::PaneForm;
 use super::super::{Glyph, Pen};
 use super::Pass;
 use super::diff::{Cells, MOVE, change_cost, cost_between, last_difference};
@@ -143,6 +144,211 @@ impl Pass<'_> {
                 self.term.shown.glyphs[i] = Glyph::UNKNOWN;
             }
         }
+    }
+
+    /// Scroll the columns of each pane whose rows moved, where the terminal
+    /// confines a scroll to columns: a file tree beside an editor, a
+    /// message list beside its channels, one side of a split.
+    ///
+    /// Panes are found as bands of columns that changed on some row, with
+    /// unchanged columns between them, such as a border. Each band that is
+    /// not the whole width votes for the distance its rows moved, by the
+    /// hashes of their cells in the band, and the best-voted distance is
+    /// verified by comparing those cells, so the scroll moves exactly the
+    /// rows that land where they belong, as one that goes out without
+    /// synchronized output must.
+    pub(super) fn scroll_panes(&mut self) {
+        let caps = self.term.caps;
+        if !caps.has(Optimizations::RECT)
+            && !caps.has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD)
+        {
+            return;
+        }
+        let w = self.w();
+        let mut columns = std::mem::take(&mut self.scratch.columns);
+        columns.clear();
+        columns.resize(w, false);
+        for (y, span) in self.damage.iter().enumerate() {
+            if span.changed() {
+                let (lo, hi) = (usize::from(span.lo), usize::from(span.hi));
+                for (x, column) in columns.iter_mut().enumerate().take(hi).skip(lo) {
+                    *column |= !self.same(y * w + x);
+                }
+            }
+        }
+        let mut x = 0;
+        while x < w {
+            let Some(start) = (x..w).find(|&c| columns[c]) else {
+                break;
+            };
+            let end = (start..w).find(|&c| !columns[c]).unwrap_or(w);
+            x = end;
+            if end - start >= MIN_PANE && end - start < w {
+                self.scroll_pane(start, end);
+            }
+        }
+        self.scratch.columns = columns;
+    }
+
+    /// Scroll columns `left..right` of the rows that moved together, when
+    /// that saves bytes.
+    fn scroll_pane(&mut self, left: usize, right: usize) {
+        let (w, h) = (self.w(), self.h());
+        let mut hashes = std::mem::take(&mut self.scratch.pane_hashes);
+        hashes.clear();
+        hashes.resize(h, (0, 0));
+        let mut moved = std::mem::take(&mut self.scratch.pane_rows);
+        moved.clear();
+        for (y, entry) in hashes.iter_mut().enumerate() {
+            if self.damage[y].changed() && !self.band_equal(y, y, left, right) {
+                *entry = (
+                    band_hash(&self.term.shown.view(), y * w + left..y * w + right),
+                    band_hash(self.next, y * w + left..y * w + right),
+                );
+                moved.push(y);
+            }
+        }
+        // votes[h - 1 + d] counts distance d.
+        let mut votes = std::mem::take(&mut self.scratch.votes);
+        votes.clear();
+        votes.resize(2 * h - 1, 0);
+        for &y in &moved {
+            for &from in &moved {
+                if from != y && hashes[y].1 == hashes[from].0 {
+                    votes[h - 1 + from - y] += 1;
+                }
+            }
+        }
+        let best = votes
+            .iter()
+            .enumerate()
+            .filter(|&(_, &count)| count >= 2)
+            .max_by_key(|&(i, &count)| {
+                (
+                    count,
+                    std::cmp::Reverse((i as isize - (h as isize - 1)).abs()),
+                )
+            })
+            .map(|(i, _)| i as isize - (h as isize - 1));
+        self.scratch.votes = votes;
+        self.scratch.pane_hashes = hashes;
+        let Some(distance) = best else {
+            self.scratch.pane_rows = moved;
+            return;
+        };
+        self.scroll_pane_block(left, right, distance, &moved);
+        self.scratch.pane_rows = moved;
+    }
+
+    /// Scroll columns `left..right` of the longest stretch of rows that
+    /// moved `distance` rows, among the changed rows `moved`, when that
+    /// saves bytes.
+    fn scroll_pane_block(&mut self, left: usize, right: usize, distance: isize, moved: &[usize]) {
+        let (w, h) = (self.w(), self.h());
+        // The longest stretch of rows whose cells in the band are those
+        // shown `distance` rows away, seeded on a changed row.
+        let lands = |y: usize| {
+            y.checked_add_signed(distance)
+                .is_some_and(|from| from < h && self.band_equal(y, from, left, right))
+        };
+        let mut block: Option<(usize, usize)> = None;
+        let mut y = 0;
+        while y < h {
+            if !(moved.binary_search(&y).is_ok() && lands(y)) {
+                y += 1;
+                continue;
+            }
+            let (first, mut last) = (y, y);
+            while last + 1 < h && lands(last + 1) {
+                last += 1;
+            }
+            let mut first = first;
+            while first > 0 && lands(first - 1) {
+                first -= 1;
+            }
+            if block.is_none_or(|(a, b)| last - first > b - a) {
+                block = Some((first, last));
+            }
+            y = last + 1;
+        }
+        let Some((first, last)) = block else {
+            return;
+        };
+        let (top, bottom) = region(first, last, distance);
+        // Neither edge of the band may split a wide glyph, in what is shown
+        // or in what is painted.
+        let splits = |planes: &View<'_>, y: usize| {
+            planes.glyphs[y * w + left].is_continuation()
+                || (right < w && planes.glyphs[y * w + right].is_continuation())
+        };
+        let shown = self.term.shown.view();
+        if (top..=bottom).any(|y| {
+            splits(&shown, y)
+                || splits(self.next, y)
+                || !self.term.known(y * w + left..y * w + right)
+        }) {
+            return;
+        }
+        let Some((cost, form)) = self
+            .term
+            .pane_scroll_plan(top, bottom, left, right - 1, distance)
+        else {
+            return;
+        };
+        let band = |y: usize| y * w + left..y * w + right;
+        let saved: usize = (first..=last)
+            .filter(|&y| moved.binary_search(&y).is_ok())
+            .map(|y| MOVE + change_cost(self.next, &self.term.shown, band(y), MOVE, usize::MAX))
+            .sum();
+        // Blank opened rows draw every cell that is not blank; copied rows
+        // keep what they showed, and draw what changed either way.
+        let exposure: usize = if form == PaneForm::Margins {
+            exposed(first, last, distance)
+                .map(|y| {
+                    let drawn =
+                        Cells::of(self.next, band(y)).drawn_bytes(Glyph::SPACE.0, Pen::DEFAULT.0);
+                    let before =
+                        MOVE + change_cost(self.next, &self.term.shown, band(y), MOVE, usize::MAX);
+                    (drawn + MOVE).saturating_sub(before)
+                })
+                .sum()
+        } else {
+            0
+        };
+        if saved <= cost + exposure {
+            return;
+        }
+        self.flush();
+        self.term.scroll_pane(
+            &mut self.o,
+            (top, bottom),
+            (left, right - 1),
+            distance,
+            form,
+        );
+        for y in top..=bottom {
+            if self.damage[y].changed() || !self.band_equal(y, y, left, right) {
+                let span = &mut self.damage[y];
+                (span.lo, span.hi) = if span.changed() {
+                    (span.lo.min(left as u16), span.hi.max(right as u16))
+                } else {
+                    (left as u16, right as u16)
+                };
+            }
+        }
+    }
+
+    /// Whether columns `left..right` of painted row `y` equal those of
+    /// shown row `from`.
+    fn band_equal(&self, y: usize, from: usize, left: usize, right: usize) -> bool {
+        let w = self.w();
+        let (next, shown) = (
+            y * w + left..y * w + right,
+            from * w + left..from * w + right,
+        );
+        let term = &self.term.shown;
+        self.next.glyph_words(next.clone()) == term.glyph_words(shown.clone())
+            && self.next.pen_words(next) == term.pen_words(shown)
     }
 
     /// The distances most changed rows moved by, positive when content
@@ -550,6 +756,19 @@ impl Pass<'_> {
         }
         u64::from(hash.wrapping_mul(K)) | (u64::from(glyphs.first().copied().unwrap_or(0)) << 32)
     }
+}
+
+/// The narrowest band of columns worth scrolling as a pane.
+const MIN_PANE: usize = 4;
+
+/// A hash of the cells in `range` of `planes`.
+fn band_hash(planes: &View<'_>, range: std::ops::Range<usize>) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let glyphs = planes.glyph_words(range.clone());
+    let pens = planes.pen_words(range);
+    glyphs.iter().zip(pens).fold(0u64, |hash, (&glyph, &pen)| {
+        (hash.rotate_left(5) ^ u64::from(glyph) ^ pen.rotate_left(17)).wrapping_mul(K)
+    })
 }
 
 /// An interval with `changed` exact matches that save a repaint.

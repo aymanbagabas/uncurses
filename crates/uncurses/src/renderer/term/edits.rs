@@ -18,6 +18,18 @@ enum ScrollForm {
     Whole,
 }
 
+/// How a scroll of one pane's columns goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneForm {
+    /// `DECCRA`: the rows that stay in the pane are copied to where they
+    /// land, the rows it opens keep what they showed, and the cursor stays.
+    Copy,
+    /// Left and right margins (`DECLRMM` and `DECSLRM`) and a region around
+    /// `SU` or `SD`, then both reset: the rows it opens are blank, and the
+    /// cursor ends at the top.
+    Margins,
+}
+
 /// Lines deleted or inserted at the start of a row.
 #[derive(Debug, Clone, Copy)]
 struct LineEdit {
@@ -185,6 +197,122 @@ impl Term {
         }
         best.expect("a scroll is planned only with a way to write it")
     }
+    /// The cheapest way to move columns `left..=right` of rows
+    /// `top..=bottom` by `distance` rows, priced with the move to the first
+    /// row it opens, or `None` when the terminal cannot confine a scroll to
+    /// columns.
+    pub fn pane_scroll_plan(
+        &self,
+        top: usize,
+        bottom: usize,
+        left: usize,
+        right: usize,
+        distance: isize,
+    ) -> Option<(usize, PaneForm)> {
+        let n = distance.unsigned_abs();
+        let opened = (if distance > 0 { bottom + 1 - n } else { top }) as u16;
+        let mut best: Option<(usize, PaneForm)> = None;
+        if self.caps.has(Optimizations::RECT) {
+            let copy = copy_rect(top, bottom, left, right, distance);
+            best = Some((
+                copy.encoded_len() + self.move_cost(left as u16, opened),
+                PaneForm::Copy,
+            ));
+        }
+        if self
+            .caps
+            .has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD)
+        {
+            let margins = Margins {
+                left: left as u16,
+                right: right as u16,
+            };
+            let region = ScrollRegion {
+                top: top as u16,
+                bottom: bottom as u16,
+            };
+            let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
+            let reach = self
+                .caps
+                .moves
+                .step(false, (0, 0), (left as u16, opened), self.width)
+                .0;
+            // Mode 69 set and reset, the margins, the region, the scroll,
+            // and the region reset.
+            let cost = 2 * 6 + margins.encoded_len() + region.encoded_len() + scroll + 3 + reach;
+            if best.is_none_or(|(least, _)| cost < least) {
+                best = Some((cost, PaneForm::Margins));
+            }
+        }
+        best
+    }
+
+    /// Move columns `left..=right` of rows `top..=bottom` by `distance`
+    /// rows, up for a positive one, in the planned `form`.
+    ///
+    /// No wide glyph may cross either edge of the columns, in what is shown
+    /// or in what moves there.
+    pub fn scroll_pane(
+        &mut self,
+        o: &mut Out<'_>,
+        (top, bottom): (usize, usize),
+        (left, right): (usize, usize),
+        distance: isize,
+        form: PaneForm,
+    ) {
+        let n = distance.unsigned_abs();
+        match form {
+            PaneForm::Copy => o.bytes.emit(copy_rect(top, bottom, left, right, distance)),
+            PaneForm::Margins => {
+                // Opened cells take the background, or none.
+                self.use_erase(o, Pen::DEFAULT);
+                let margins = Margins {
+                    left: left as u16,
+                    right: right as u16,
+                };
+                let region = ScrollRegion {
+                    top: top as u16,
+                    bottom: bottom as u16,
+                };
+                let set: &[u8] = b"\x1b[?69h";
+                if distance > 0 {
+                    o.bytes.emit((set, margins, region, Su::new(n as u16)));
+                } else {
+                    o.bytes.emit((set, margins, region, Sd::new(n as u16)));
+                }
+                // Resetting mode 69 resets the margins; the region reset
+                // homes the cursor.
+                o.bytes.emit(*b"\x1b[?69l\x1b[r");
+                self.cursor = Cursor::At { x: 0, y: 0 };
+            }
+        }
+        let w = self.w();
+        let rows: Box<dyn Iterator<Item = usize>> = if distance > 0 {
+            Box::new(top..=bottom - n)
+        } else {
+            Box::new((top + n..=bottom).rev())
+        };
+        for to in rows {
+            let from = to.checked_add_signed(distance).expect("inside the region");
+            let src = from * w + left..from * w + right + 1;
+            self.shown.glyphs.copy_within(src.clone(), to * w + left);
+            self.shown.pens.copy_within(src, to * w + left);
+        }
+        if form == PaneForm::Margins {
+            let opened = if distance > 0 {
+                bottom + 1 - n..bottom + 1
+            } else {
+                top..top + n
+            };
+            for y in opened {
+                self.blank_shown(y * w + left, y * w + right + 1, Pen::DEFAULT);
+            }
+        }
+        if !self.row_hashes.is_empty() {
+            self.row_hashes[top..=bottom].fill(0);
+        }
+    }
+
     /// Move rows `top..=bottom` up by `distance` rows, or down for a
     /// negative one; the rows it opens are default blanks.
     ///
@@ -262,5 +390,24 @@ impl Term {
             .copy_within(moved.start / w..moved.end / w, dest / w);
         self.shown.pens.copy_within(moved, dest);
         self.blank_shown(exposed.start * w, exposed.end * w, Pen::DEFAULT);
+    }
+}
+
+/// The copy that moves columns `left..=right` of rows `top..=bottom` by
+/// `distance` rows: the rows that stay in the block, to where they land.
+fn copy_rect(top: usize, bottom: usize, left: usize, right: usize, distance: isize) -> CopyRect {
+    let n = distance.unsigned_abs();
+    let (from, to) = if distance > 0 {
+        (top + n, top)
+    } else {
+        (top, top + n)
+    };
+    CopyRect {
+        top: from as u16,
+        left: left as u16,
+        bottom: (from + bottom - top - n) as u16,
+        right: right as u16,
+        to_top: to as u16,
+        to_left: left as u16,
     }
 }

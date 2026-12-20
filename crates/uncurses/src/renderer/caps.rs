@@ -116,6 +116,16 @@ bitflags! {
         /// (termios ONLCR). In raw mode this is unset and `\n` only
         /// moves the cursor down without resetting the column.
         const ONLCR  = 1 << 15;
+        /// Terminal supports left and right margins: DECLRMM (DEC
+        /// private mode 69) and DECSLRM (`CSI Pl ; Pr s`), which confine
+        /// a scroll to the columns of one pane. VT420 and up; probe it
+        /// with DECRQM.
+        const SLRM   = 1 << 16;
+        /// Terminal supports VT420 rectangular editing, such as DECCRA
+        /// (Copy Rectangular Area, `CSI Pt ; Pl ; Pb ; Pr ; Pp ; Pt ;
+        /// Pl ; Pp $ v`), which moves one pane's cells without moving
+        /// the cursor. Primary DA reports it as `28`.
+        const RECT   = 1 << 17;
     }
 }
 
@@ -213,6 +223,37 @@ impl Optimizations {
             .union(Self::HPA)
             .union(Self::VPA)
             .union(Self::CBT)
+    }
+
+    /// Return `self` with the VT420 editing that a terminal's answers to
+    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
+    /// report added: left and right margins when DECRQM recognizes mode
+    /// 69, and rectangular editing when Primary DA lists `28` for a
+    /// terminal that carries it out.
+    #[must_use]
+    pub fn with_probed(self, capabilities: &crate::probe::Capabilities) -> Self {
+        use crate::ansi::mode::Mode;
+        self.with_flag(Self::SLRM, capabilities.supports(Mode::LEFT_RIGHT_MARGIN))
+            .with_flag(Self::RECT, Self::edits_rectangles(capabilities))
+    }
+
+    /// Whether Primary DA lists rectangular editing (`28`) and the terminal
+    /// carries it out.
+    ///
+    /// A terminal of class 64, a VT420, or above does. Below that, xterm
+    /// lists `28` and ignores the sequences, and iTerm2 up to 3.6 copies to
+    /// the wrong place. Windows Terminal, whose class is 61, and foot, which
+    /// XTVERSION names, take them.
+    fn edits_rectangles(capabilities: &crate::probe::Capabilities) -> bool {
+        let Some([Some(class), listed @ ..]) = capabilities.primary_device_attributes() else {
+            return false;
+        };
+        let foot = || {
+            capabilities
+                .terminal_name()
+                .is_some_and(|name| name.starts_with("foot("))
+        };
+        listed.contains(&Some(28)) && (matches!(class, 61 | 64..) || foot())
     }
 
     /// Return `self` with hardware tab support (`TABS`) toggled.
@@ -495,6 +536,33 @@ mod tests {
     }
 
     #[test]
+    fn rectangular_editing_takes_a_terminal_that_carries_it_out() {
+        use crate::event::Event;
+        use crate::probe::Capabilities;
+
+        for (name, class, taken) in [
+            (None, 64, true),
+            (None, 65, true),
+            (Some("XTerm(390)"), 64, true),
+            (Some("XTerm(390)"), 63, false),
+            (Some("iTerm2 3.6.0"), 62, false),
+            (None, 62, false),
+            (None, 61, true),
+            (Some("foot(1.22.3)"), 62, true),
+            (None, 1, false),
+        ] {
+            let mut caps = Capabilities::default();
+            if let Some(name) = name {
+                caps.record(&Event::TerminalName(name.into()));
+            }
+            caps.record(&Event::PrimaryDeviceAttributes(vec![Some(class), Some(28)]));
+            let flags = Optimizations::none().with_probed(&caps);
+            let rect = flags.contains(Optimizations::RECT);
+            assert_eq!(rect, taken, "{name:?} class {class}");
+        }
+    }
+
+    #[test]
     fn supports_decst8c_matches_allowlisted_terms() {
         for term in [
             "alacritty",
@@ -607,8 +675,10 @@ mod tests {
 
     #[test]
     fn modern_enables_every_escape_cap() {
+        // VT420 editing is left to probing: many modern terminals lack it.
+        let vt420 = Optimizations::SLRM | Optimizations::RECT;
         let o = Optimizations::modern();
-        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE));
+        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | vt420));
     }
 
     #[test]
