@@ -134,7 +134,96 @@ unsafe impl Emit for ScrollRegion {
     }
 }
 
-emit::display_via_emit!(El, Ed, ScrollRegion);
+/// Set the left and right margins with DECSLRM, `ESC [ <l> ; <r> s`.
+///
+/// `left` and `right` are zero-based, inclusive columns. Only a terminal
+/// with [`Mode::LEFT_RIGHT_MARGIN`](crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN)
+/// set reads it as margins; otherwise it saves the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Margins {
+    /// Zero-based left column.
+    pub left: u16,
+    /// Zero-based right column, inclusive.
+    pub right: u16,
+}
+
+impl Margins {
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        4 + emit::decimal_len(self.left as u32 + 1) + emit::decimal_len(self.right as u32 + 1)
+    }
+}
+
+// SAFETY: `Writer::csi_pair` writes at most `CSI2_LEN` bytes.
+unsafe impl Emit for Margins {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI2_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi_pair(u32::from(self.left) + 1, u32::from(self.right) + 1, b's');
+    }
+}
+
+/// Copy a rectangle of cells, glyphs and renditions alike, with DECCRA,
+/// `ESC [ <t> ; <l> ; <b> ; <r> ; ; <t'> ; <l'> $ v`, as if through a
+/// buffer, so the source and target may overlap. The page parameters are
+/// left out. VT420 and up: Primary DA reports `28`.
+///
+/// All coordinates are zero-based and the corners inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CopyRect {
+    /// Zero-based top row of the source.
+    pub top: u16,
+    /// Zero-based left column of the source.
+    pub left: u16,
+    /// Zero-based bottom row of the source, inclusive.
+    pub bottom: u16,
+    /// Zero-based right column of the source, inclusive.
+    pub right: u16,
+    /// Zero-based row the source's top lands on.
+    pub to_top: u16,
+    /// Zero-based column the source's left lands on.
+    pub to_left: u16,
+}
+
+impl CopyRect {
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        10 + emit::decimal_len(self.top as u32 + 1)
+            + emit::decimal_len(self.left as u32 + 1)
+            + emit::decimal_len(self.bottom as u32 + 1)
+            + emit::decimal_len(self.right as u32 + 1)
+            + emit::decimal_len(self.to_top as u32 + 1)
+            + emit::decimal_len(self.to_left as u32 + 1)
+    }
+}
+
+// SAFETY: writes `CSI`, six numbers below 100 000 with their separators,
+// and `$v`: at most 2 + 6 * 6 + 1 + 2 bytes.
+unsafe impl Emit for CopyRect {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        2 + 6 * 6 + 1 + 2
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.bytes(b"\x1b[");
+        w.decimal_then(u32::from(self.top) + 1, b';');
+        w.decimal_then(u32::from(self.left) + 1, b';');
+        w.decimal_then(u32::from(self.bottom) + 1, b';');
+        w.decimal_then(u32::from(self.right) + 1, b';');
+        w.byte(b';');
+        w.decimal_then(u32::from(self.to_top) + 1, b';');
+        w.decimal_then(u32::from(self.to_left) + 1, b'$');
+        w.byte(b'v');
+    }
+}
+
+emit::display_via_emit!(El, Ed, ScrollRegion, Margins, CopyRect);
 
 /// Erase `n` character cells at the cursor with ECH.
 ///
