@@ -116,33 +116,50 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> SurfaceMut for Canvas<
     }
     #[inline]
     fn set_cell(&mut self, pos: Position, cell: &Cell) {
-        if cell.is_continuation() || !self.contains(pos) {
+        let width = cell.width();
+        let Some(i) = self.index(pos.x, pos.y).filter(|_| width > 0) else {
             return;
-        }
+        };
         let text = cell.content();
-        let held =
-            self.planes.glyphs[usize::from(pos.y) * usize::from(self.width) + usize::from(pos.x)];
-        // A cell takes the cluster it holds when a frame is drawn again:
-        // comparing the text finds it without a lookup.
-        let glyph = if held.cluster_index().is_some()
-            && held != Glyph::UNKNOWN
-            && held.width() == cell.width()
-            && !text.is_empty()
-            && *self.atlas.text(held) == *text
-        {
-            held
-        } else {
-            // A cell with no text still claims its columns.
-            let Some(glyph) = (match text {
-                "" => self.atlas.blank_of_width(cell.width()),
-                text => self.atlas.glyph_of_width(text, cell.width()),
-            }) else {
-                return;
-            };
-            glyph
+        let glyph = match Glyph::encoding(text, width) {
+            Some(Some(glyph)) => glyph,
+            Some(None) => return,
+            None => {
+                let held = self.planes.glyphs[i];
+                // A cell takes the cluster it holds when a frame is drawn
+                // again: comparing the text finds it without a lookup.
+                match held.cluster_index() {
+                    Some(index)
+                        if held != Glyph::UNKNOWN
+                            && held.width() == width
+                            && !text.is_empty()
+                            && self.atlas.clusters.holds(index, text) =>
+                    {
+                        held
+                    }
+                    // A cell with no text still claims its columns.
+                    _ => match match text {
+                        "" => self.atlas.blank_of_width(width),
+                        text => self.atlas.glyph_of_width(text, width),
+                    } {
+                        Some(glyph) => glyph,
+                        None => return,
+                    },
+                }
+            }
         };
         let pen = self.cell_pen(cell);
-        self.put(pos.x, pos.y, glyph, pen);
+        // Most cells of a frame drawn again are what they were.
+        let pens = &self.planes.pens;
+        if self.planes.glyphs[i] == glyph
+            && glyph != Glyph::SPACE
+            && usize::from(pos.x) + usize::from(width) <= usize::from(self.width)
+            && pens[i] == pen
+            && (width == 1 || pens.get(i + 1) == Some(&pen))
+        {
+            return;
+        }
+        self.put_at(i, pos.x, pos.y, glyph, pen);
     }
 }
 

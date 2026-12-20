@@ -88,6 +88,34 @@ impl Glyph {
         Some(Self(if width == 2 { word | WIDE } else { word }))
     }
 
+    /// The glyph for `text` when it is one scalar, which is its own
+    /// encoding: `Some` of the glyph, or of `None` for a control character
+    /// or a width the scalar cannot take; `None` when `text` holds more or
+    /// less than one scalar.
+    #[inline(always)]
+    pub(crate) const fn encoding(text: &str, width: u8) -> Option<Option<Self>> {
+        let (word, len) = match *text.as_bytes() {
+            [a] => (a as u32, 1),
+            [a, b] => (a as u32 | (b as u32) << 8, 2),
+            [a, b, c] => (a as u32 | (b as u32) << 8 | (c as u32) << 16, 3),
+            [a, b, c, d] => (u32::from_le_bytes([a, b, c, d]), 4),
+            _ => return None,
+        };
+        // Its lead byte says how long the first scalar is.
+        if (UTF8_LEN >> ((word as u8 >> 4) * 4)) & 0xF != len {
+            return None;
+        }
+        Some(match (len, width) {
+            (1, 1) => Self::ascii(word as u8),
+            (1, _) | (_, 0) | (_, 3..) => None,
+            // C1 controls, `C2 80` to `C2 9F`, act like their escaped forms
+            // on many terminals.
+            _ if word & 0xE0FF == 0x80C2 => None,
+            (_, 1) => Some(Self(word)),
+            _ => Some(Self(word | WIDE)),
+        })
+    }
+
     /// A cluster stored at `index` that takes `width` columns.
     #[inline(always)]
     pub(crate) const fn cluster(index: u32, width: u8) -> Self {

@@ -538,15 +538,24 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
     /// use that count without rescanning the old row.
     #[inline]
     pub fn put(&mut self, x: u16, y: u16, glyph: Glyph, pen: Pen) -> u16 {
+        match self.index(x, y) {
+            Some(i) => self.put_at(i, x, y, glyph, pen),
+            None => self.put_outside(x, y, glyph, pen),
+        }
+    }
+
+    /// [`put`](Self::put) at cell `i`, which is column `x` of row `y`.
+    #[inline]
+    pub(crate) fn put_at(&mut self, i: usize, x: u16, y: u16, glyph: Glyph, pen: Pen) -> u16 {
         if glyph.is_continuation() {
             return 0;
         }
         // A glyph over one as wide that starts in the same column: nothing
         // to unhook, and its continuations are in place.
         let w = usize::from(glyph.width());
-        if let Some(i) = self.index(x, y)
-            && self.planes.glyphs[i] != Glyph::UNKNOWN
-            && usize::from(self.planes.glyphs[i].width()) == w
+        let held = self.planes.glyphs[i];
+        if held != Glyph::UNKNOWN
+            && usize::from(held.width()) == w
             && usize::from(x) + w <= usize::from(self.width)
         {
             let pen = if glyph == Glyph::SPACE {
@@ -555,12 +564,21 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
                 pen
             };
             let pens = &mut self.planes.pens[i..i + w];
-            if self.planes.glyphs[i] == glyph && pens.iter().all(|&p| p == pen) {
+            if held == glyph && pens.iter().all(|&p| p == pen) {
                 return 0;
             }
             self.planes.glyphs[i] = glyph;
             pens.fill(pen);
             self.touch(y, usize::from(x), usize::from(x) + w);
+            return 0;
+        }
+        self.put_outside(x, y, glyph, pen)
+    }
+
+    /// [`put`](Self::put) where the fast path does not apply.
+    #[inline(never)]
+    fn put_outside(&mut self, x: u16, y: u16, glyph: Glyph, pen: Pen) -> u16 {
+        if glyph.is_continuation() {
             return 0;
         }
         let w = glyph.width();
