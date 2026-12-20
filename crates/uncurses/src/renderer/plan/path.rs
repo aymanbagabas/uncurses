@@ -134,22 +134,58 @@ const EXACT: usize = 10;
 
 #[inline(never)]
 fn finish(edges: &[[u16; SMALL]; SMALL], order: &mut [usize], bound: u16) {
+    use fearless_simd::{Level, dispatch};
+    TABLE.with_borrow_mut(|table| {
+        dispatch!(Level::baseline(), s => finish_lanes(s, edges, order, bound, table));
+    });
+}
+
+/// Lanes per row of the table: the vertices, padded to a vector.
+const LANES: usize = 16;
+
+/// Larger than any path that matters, with room to add an edge.
+const INF: u16 = 0x7FFF;
+
+thread_local! {
+    /// The table of [`finish`], kept between searches: it writes every row
+    /// it reads, so it never needs clearing.
+    static TABLE: std::cell::RefCell<Vec<[u16; LANES]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[inline(always)]
+fn finish_lanes<S: fearless_simd::Simd>(
+    s: S,
+    edges: &[[u16; SMALL]; SMALL],
+    order: &mut [usize],
+    bound: u16,
+    dp: &mut Vec<[u16; LANES]>,
+) {
+    use fearless_simd::{SimdBase, u16x16};
+    let bound = bound.min(INF);
     let last = order.len() - 1;
     let full = (1u32 << last) - 1;
-    let mut dp = [[u16::MAX; SMALL]; 1 << EXACT];
-    dp[0] = edges[last];
+    let mut rows = [[INF; LANES]; SMALL];
+    for (row, edges) in rows.iter_mut().zip(edges) {
+        for (lane, &edge) in row.iter_mut().zip(edges) {
+            *lane = edge.min(INF);
+        }
+    }
+    if dp.len() <= full as usize {
+        dp.resize(full as usize + 1, [INF; LANES]);
+    }
+    dp[0] = rows[last];
     for mask in 1..=full {
-        let mut row = [u16::MAX; SMALL];
+        let mut row = s.splat_u16x16(INF);
         for i in indices(mask) {
             let cost = dp[(mask ^ (1 << i)) as usize][i];
             if cost >= bound {
                 continue;
             }
-            for (slot, &edge) in row.iter_mut().zip(&edges[i]) {
-                *slot = (*slot).min(cost.saturating_add(edge));
-            }
+            // Both terms stay below `INF`, so the sum cannot wrap.
+            let through = s.add_u16x16(u16x16::from_slice(s, &rows[i]), s.splat_u16x16(cost));
+            row = s.min_u16x16(row, through);
         }
-        dp[mask as usize] = row;
+        row.store_slice(&mut dp[mask as usize]);
     }
     if dp[full as usize][last] >= bound {
         return;
@@ -159,7 +195,7 @@ fn finish(edges: &[[u16; SMALL]; SMALL], order: &mut [usize], bound: u16) {
     for slot in order[..last].iter_mut().rev() {
         let best = dp[mask as usize][target];
         let i = indices(mask)
-            .find(|&i| dp[(mask ^ (1 << i)) as usize][i].saturating_add(edges[i][target]) == best)
+            .find(|&i| dp[(mask ^ (1 << i)) as usize][i].saturating_add(rows[i][target]) == best)
             .unwrap();
         *slot = i;
         mask ^= 1 << i;
