@@ -123,10 +123,9 @@ for unreleased APIs.
 Runs on Linux, macOS, Windows, and the BSDs. Uses the 2024 edition and tracks
 the latest stable Rust (currently 1.88 or newer).
 
-Features: `unicode-rs` *(default)* for width and segmentation, `icu` for
-ICU4X-backed correctness, and `async` for runtime-agnostic `event_stream()`,
-an owned `futures_core::Stream` over the program's input decoder with no
-executor dependency.
+Width and grapheme segmentation use ICU4X data. Feature: `async` for
+runtime-agnostic `event_stream()`, an owned `futures_core::Stream` over the
+program's input decoder with no executor dependency.
 
 ## Credits
 

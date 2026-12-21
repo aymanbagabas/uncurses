@@ -15,7 +15,7 @@
 //! * [`WidthMode::Wc`] measures each cluster by summing its code points.
 //! * [`WidthMode::Grapheme`] measures the whole cluster with
 //!   [`grapheme_width`], including variation selectors, regional indicators,
-//!   zero-width joiners, and pictographic presentation.
+//!   emoji modifiers, zero-width joiners, conjuncts, and spacing marks.
 //! * [`char_width`] measures a single code point and is useful for code that
 //!   already has its own segmentation.
 //!
@@ -61,13 +61,11 @@
 //! keeps higher-level widgets generic over `&mut impl TextSurface` instead of
 //! depending on a concrete buffer type.
 //!
-//! ## Feature backends
+//! ## Width rules
 //!
-//! The default `unicode-rs` feature uses compact built-in tables for code-point
-//! width plus a conservative pictographic/default-ignorable subset. Enabling
-//! the `icu` feature uses property data with broader Unicode coverage. The
-//! public API is identical for both backends; select the backend that matches
-//! your binary-size and Unicode-coverage needs.
+//! [`char_width`] follows `wcwidth()` of the Python wcwidth library.
+//! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
+//! DEC mode 2027 counts it. Both read Unicode properties from ICU4X data.
 
 mod display;
 mod mode;

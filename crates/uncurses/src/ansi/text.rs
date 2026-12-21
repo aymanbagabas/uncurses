@@ -1176,9 +1176,10 @@ mod fast_path {
                 );
                 // A variation selector and a keycap sequence both extend an
                 // ASCII base from bytes at 0x80 and above.
+                let keycap = if mode == WidthMode::Grapheme { 2 } else { 1 };
                 assert_eq!(
                     toks("1\u{fe0f}\u{20e3}z"),
-                    vec![("1\u{fe0f}\u{20e3}".into(), 1), ("z".into(), 1)],
+                    vec![("1\u{fe0f}\u{20e3}".into(), keycap), ("z".into(), 1)],
                     "a keycap keeps its ASCII digit"
                 );
                 // A zero-width joiner cannot follow ASCII in any real text,

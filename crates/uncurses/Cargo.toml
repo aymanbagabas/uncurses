@@ -15,19 +15,10 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["unicode-rs"]
 # Asynchronous event streaming. Adds `EventStream`, a `futures_core::Stream`
 # of decoded events backed by a reader thread. Runtime-agnostic: depends
 # only on `futures-core`, no executor or reactor.
 async = ["dep:futures-core"]
-# Pure-Rust Unicode tables. Small build, conservative coverage on
-# emoji/ZWJ edge cases. Enabled by default.
-unicode-rs = ["dep:unicode-segmentation", "dep:unicode-width"]
-# ICU4X-backed segmentation and Unicode properties. Strictly more
-# correct on emoji/property edge cases at the cost of a larger
-# binary (segmentation/property tables are baked in). Takes
-# precedence over `unicode-rs` when both are enabled.
-icu = ["dep:icu_segmenter", "dep:icu_properties"]
 
 [dependencies]
 base64.workspace = true
@@ -37,10 +28,8 @@ rustc-hash.workspace = true
 sha2.workspace = true
 futures-core = { workspace = true, optional = true }
 memchr.workspace = true
-unicode-segmentation = { workspace = true, optional = true }
-unicode-width = { workspace = true, optional = true }
-icu_segmenter = { workspace = true, optional = true }
-icu_properties = { workspace = true, optional = true }
+icu_segmenter.workspace = true
+icu_properties.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

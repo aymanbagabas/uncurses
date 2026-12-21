@@ -1,16 +1,32 @@
 //! Code-point and grapheme-cluster display width helpers.
 //!
-//! The public functions in this module return terminal-cell widths. The
-//! implementation is selected at compile time: the default feature uses compact
-//! code-point width data with conservative property helpers, while the `icu`
-//! feature uses property data with broader Unicode coverage.
+//! [`char_width`] follows `wcwidth()` of the Python wcwidth library: the width
+//! a terminal without grapheme clustering advances for one code point.
+//! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
+//! DEC mode 2027 counts it. Both read their Unicode properties from ICU4X.
+
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, EastAsianWidth, Emoji, EmojiModifier, EmojiModifierBase,
+    EmojiPresentation, GeneralCategory, IndicSyllabicCategory, PrependedConcatenationMark,
+    RegionalIndicator,
+};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
+const ZWJ: char = '\u{200d}';
+const VS15: char = '\u{fe0e}';
+const VS16: char = '\u{fe0f}';
 
 /// Display width, in terminal cells, of a single code point.
 ///
-/// This function is cluster-blind. It reports width for `c` alone: `0` for
-/// controls and zero-width formatting/mark code points, `2` for code points
-/// whose East-Asian-Width property is `Wide` or `Fullwidth`, and `1` for most
-/// other printable code points.
+/// This function is cluster-blind and follows wcwidth's `wcwidth()`:
+///
+/// * `0` for controls, default-ignorable code points, nonspacing,
+///   enclosing, and spacing marks, format characters other than prepended
+///   concatenation marks, the line and paragraph separators, and Hangul
+///   medial and final jamo.
+/// * `2` for East Asian Wide and Fullwidth code points, regional indicators,
+///   and U+115F HANGUL CHOSEONG FILLER.
+/// * `1` for other printable code points, including U+00AD SOFT HYPHEN.
 ///
 /// `eaw_wide` selects the East-Asian Ambiguous policy: when `true`, ambiguous
 /// code points, including many Greek, Cyrillic, and box-drawing characters, are
@@ -29,16 +45,43 @@
 ///
 /// This function does not fail or intentionally panic.
 pub fn char_width(c: char, eaw_wide: bool) -> u8 {
-    cp_width(c, eaw_wide)
+    match c as u32 {
+        0x20..=0x7e | 0xad => return 1,
+        0x115f => return 2,
+        0..=0x1f | 0x7f..=0x9f | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
+        _ => {}
+    }
+    if has::<DefaultIgnorableCodePoint>(c) || is_mark(c) {
+        return 0;
+    }
+    if CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
+        && !has::<PrependedConcatenationMark>(c)
+    {
+        return 0;
+    }
+    if has::<RegionalIndicator>(c) {
+        return 2;
+    }
+    east_asian_width(c, eaw_wide)
 }
 
 /// Display width, in terminal cells, of one extended grapheme cluster.
 ///
-/// This function is cluster-aware for the cases that affect terminal layout:
-/// it honors text/emoji variation selectors, regional indicators, zero-width
-/// joiner sequences, and pictographic default presentation. Non-pictographic
-/// clusters use the width of their base code point; combining marks,
-/// joiners, and variation selectors in the tail do not add cells.
+/// This measures the cluster the way a terminal in DEC mode 2027 counts it.
+/// Each code point gets its [`char_width`], and then these sequence rules
+/// apply inside the cluster:
+///
+/// * The second regional indicator of a pair adds no width.
+/// * An emoji modifier after an emoji modifier base adds no width.
+/// * VS16 makes a narrow emoji with text default presentation `2` wide.
+/// * VS15 makes a wide emoji `1` wide.
+/// * A zero-width joiner adds no width, and neither does the code point it
+///   joins, except after a virama.
+/// * A consonant after a virama, or a spacing mark after a base, makes the
+///   cluster `2` wide.
+/// * Other code points with width add their width.
+///
+/// The result is at most `2`.
 ///
 /// # Parameters
 ///
@@ -47,86 +90,119 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///
 /// # Returns
 ///
-/// The cluster width in terminal cells.
+/// The cluster width in terminal cells, `0`, `1`, or `2`.
 ///
 /// # Errors and panics
 ///
 /// This function does not fail or intentionally panic.
 pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
     let mut chars = g.chars();
-    let Some(first) = chars.next() else {
-        return 0;
-    };
-    let cp = first as u32;
-
-    // ASCII printable fast path.
-    if (0x20..0x7f).contains(&cp) {
-        return 1;
+    match (chars.next(), chars.next()) {
+        (None, _) => return 0,
+        (Some(c), _) if c.is_control() => return 0,
+        (Some(c), None) => return char_width(c, eaw_wide),
+        _ => {}
     }
-    // C0 / DEL / C1 controls.
-    if cp < 0x20 || (0x7f..=0x9f).contains(&cp) {
-        return 0;
-    }
-    // Flag emoji: a Regional Indicator forms a width-2 cluster (RI+RI
-    // or even a lone RI — the latter is what most terminals render).
-    if is_regional_indicator(cp) {
-        return 2;
-    }
-    // Default-ignorable lone code points render as zero cells.
-    if is_default_ignorable(first) {
-        return 0;
-    }
-    // Extended_Pictographic: honour explicit VS overrides, otherwise
-    // fall back to the code point's default Emoji_Presentation.
-    if is_extended_pictographic(first) {
-        if g.contains('\u{fe0f}') {
-            return 2;
+    let mut total: i16 = 0;
+    // The width of the open run, and the last code point that took width
+    // while a variation selector can still apply to it.
+    let mut run: i16 = 0;
+    let mut last: Option<(char, u8)> = None;
+    let mut last_cp = None;
+    let mut after_virama = false;
+    let mut ri_open = false;
+    let mut chars = g.chars();
+    while let Some(c) = chars.next() {
+        let ri_before = core::mem::take(&mut ri_open);
+        match c {
+            ZWJ => {
+                if !after_virama && chars.next().is_some() {
+                    last = last.map(|(b, _)| (b, 0));
+                }
+                continue;
+            }
+            VS16 => {
+                // Every listed VS16 base is exactly a narrow emoji with text
+                // default presentation, so the properties give the list.
+                if let Some((b, _)) = last
+                    && has::<Emoji>(b)
+                    && !has::<EmojiPresentation>(b)
+                    && east_asian_width(b, false) == 1
+                {
+                    run = 2;
+                }
+                last = None;
+                continue;
+            }
+            VS15 => {
+                // shortcut: any wide emoji counts as a listed VS15 base, so an
+                // unlisted pair such as U+1F600 U+FE0E also narrows. ICU has no
+                // property for emoji-variation-sequences.txt.
+                if let Some((b, 2)) = last
+                    && has::<Emoji>(b)
+                    && east_asian_width(b, false) == 2
+                {
+                    total -= 1;
+                }
+                last = None;
+                continue;
+            }
+            _ => {}
         }
-        if g.contains('\u{fe0e}') {
-            return 1;
+        if has::<RegionalIndicator>(c) {
+            ri_open = !ri_before;
+            if ri_before {
+                last_cp = Some(c);
+                continue;
+            }
+        } else if has::<EmojiModifier>(c) && last_cp.is_some_and(has::<EmojiModifierBase>) {
+            continue;
         }
-        return if is_emoji_presentation(first) { 2 } else { 1 };
+        let w = char_width(c, eaw_wide);
+        if w > 0 {
+            if after_virama {
+                run = 2;
+            } else {
+                total += run;
+                run = i16::from(w);
+            }
+            last = Some((c, w));
+            last_cp = Some(c);
+            after_virama = false;
+        } else if is_virama(c) {
+            after_virama = true;
+        } else if last.is_some() && is_spacing_mark(c) {
+            run = 2;
+            last = None;
+            after_virama = false;
+        } else {
+            after_virama = false;
+        }
     }
-    // Non-pictographic base: use the per-codepoint width of the base
-    // character. Combining marks / ZWJs / VSes in the tail are 0-width
-    // and don't change the cluster's cell count.
-    cp_width(first, eaw_wide)
+    (total + run).clamp(0, 2) as u8
 }
 
-// ---------------------------------------------------------------------------
-// Code-point width — backend-specific
-// ---------------------------------------------------------------------------
-
-#[cfg(all(not(feature = "icu"), feature = "unicode-rs"))]
-fn cp_width(c: char, eaw_wide: bool) -> u8 {
-    use unicode_width::UnicodeWidthChar;
-    let raw = if eaw_wide {
-        UnicodeWidthChar::width_cjk(c)
-    } else {
-        UnicodeWidthChar::width(c)
-    };
-    raw.unwrap_or(0).min(2) as u8
+fn is_virama(c: char) -> bool {
+    matches!(
+        CodePointMapData::<IndicSyllabicCategory>::new().get(c),
+        IndicSyllabicCategory::Virama | IndicSyllabicCategory::InvisibleStacker
+    )
 }
 
-#[cfg(feature = "icu")]
-fn cp_width(c: char, eaw_wide: bool) -> u8 {
-    use icu_properties::CodePointMapData;
-    use icu_properties::props::{EastAsianWidth, GeneralCategory};
+fn is_spacing_mark(c: char) -> bool {
+    CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpacingMark
+}
 
-    let cp = c as u32;
-    if cp < 0x20 || (0x7f..=0x9f).contains(&cp) {
-        return 0;
-    }
-    if is_default_ignorable(c) {
-        return 0;
-    }
-    let gc = CodePointMapData::<GeneralCategory>::new().get(c);
-    if matches!(
-        gc,
-        GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark | GeneralCategory::Format
-    ) {
-        return 0;
-    }
+fn is_mark(c: char) -> bool {
+    matches!(
+        CodePointMapData::<GeneralCategory>::new().get(c),
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::EnclosingMark
+            | GeneralCategory::SpacingMark
+    )
+}
+
+fn east_asian_width(c: char, eaw_wide: bool) -> u8 {
     match CodePointMapData::<EastAsianWidth>::new().get(c) {
         EastAsianWidth::Wide | EastAsianWidth::Fullwidth => 2,
         EastAsianWidth::Ambiguous if eaw_wide => 2,
@@ -134,222 +210,113 @@ fn cp_width(c: char, eaw_wide: bool) -> u8 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Property helpers
-// ---------------------------------------------------------------------------
-
-#[inline]
-fn is_regional_indicator(cp: u32) -> bool {
-    (0x1f1e6..=0x1f1ff).contains(&cp)
-}
-
-#[cfg(feature = "icu")]
-fn is_default_ignorable(c: char) -> bool {
-    use icu_properties::CodePointSetData;
-    use icu_properties::props::DefaultIgnorableCodePoint;
-    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
-}
-
-#[cfg(all(not(feature = "icu"), feature = "unicode-rs"))]
-fn is_default_ignorable(c: char) -> bool {
-    // Conservative subset that matters for terminal rendering: format
-    // controls and the variation-selector blocks. Full coverage would
-    // need a property table; callers wanting strict UAX behaviour
-    // should enable `--features icu`.
-    matches!(
-        c as u32,
-        0x00ad           // SOFT HYPHEN
-        | 0x034f         // COMBINING GRAPHEME JOINER
-        | 0x061c         // ARABIC LETTER MARK
-        | 0x115f..=0x1160// HANGUL CHOSEONG/JUNGSEONG FILLER
-        | 0x17b4..=0x17b5
-        | 0x180b..=0x180f
-        | 0x200b..=0x200f// ZWSP..RLM
-        | 0x202a..=0x202e
-        | 0x2060..=0x206f
-        | 0x3164
-        | 0xfe00..=0xfe0f// VS1..VS16
-        | 0xfeff
-        | 0xffa0
-        | 0xfff0..=0xfff8
-        | 0x1bca0..=0x1bca3
-        | 0x1d173..=0x1d17a
-        | 0xe0000..=0xe0fff
-    )
-}
-
-#[cfg(feature = "icu")]
-fn is_extended_pictographic(c: char) -> bool {
-    use icu_properties::CodePointSetData;
-    use icu_properties::props::ExtendedPictographic;
-    CodePointSetData::new::<ExtendedPictographic>().contains(c)
-}
-
-#[cfg(all(not(feature = "icu"), feature = "unicode-rs"))]
-fn is_extended_pictographic(c: char) -> bool {
-    // Best-effort coverage of the main Extended_Pictographic ranges
-    // (UTS #51 emoji-data). For UAX-strict behaviour use `--features icu`.
-    let cp = c as u32;
-    matches!(
-        cp,
-        0x00a9 | 0x00ae
-        | 0x203c | 0x2049
-        | 0x2122 | 0x2139
-        | 0x2194..=0x2199
-        | 0x21a9..=0x21aa
-        | 0x231a..=0x231b
-        | 0x2328
-        | 0x2388
-        | 0x23cf
-        | 0x23e9..=0x23f3
-        | 0x23f8..=0x23fa
-        | 0x24c2
-        | 0x25aa..=0x25ab
-        | 0x25b6
-        | 0x25c0
-        | 0x25fb..=0x25fe
-        | 0x2600..=0x27bf
-        | 0x2934..=0x2935
-        | 0x2b00..=0x2bff
-        | 0x3030
-        | 0x303d
-        | 0x3297
-        | 0x3299
-        | 0x1f000..=0x1ffff
-    )
-}
-
-#[cfg(feature = "icu")]
-fn is_emoji_presentation(c: char) -> bool {
-    use icu_properties::CodePointSetData;
-    use icu_properties::props::EmojiPresentation;
-    CodePointSetData::new::<EmojiPresentation>().contains(c)
-}
-
-#[cfg(all(not(feature = "icu"), feature = "unicode-rs"))]
-fn is_emoji_presentation(c: char) -> bool {
-    // Best-effort: code points whose default presentation is emoji
-    // (UTS #51 Emoji_Presentation = Yes). Coarse subset; for the full
-    // property use `--features icu`.
-    let cp = c as u32;
-    matches!(
-        cp,
-        0x231a..=0x231b
-        | 0x23e9..=0x23ec
-        | 0x23f0
-        | 0x23f3
-        | 0x25fd..=0x25fe
-        | 0x2614..=0x2615
-        | 0x2648..=0x2653
-        | 0x267f
-        | 0x2693
-        | 0x26a1
-        | 0x26aa..=0x26ab
-        | 0x26bd..=0x26be
-        | 0x26c4..=0x26c5
-        | 0x26ce
-        | 0x26d4
-        | 0x26ea
-        | 0x26f2..=0x26f3
-        | 0x26f5
-        | 0x26fa
-        | 0x26fd
-        | 0x2705
-        | 0x270a..=0x270b
-        | 0x2728
-        | 0x274c
-        | 0x274e
-        | 0x2753..=0x2755
-        | 0x2757
-        | 0x2795..=0x2797
-        | 0x27b0
-        | 0x27bf
-        | 0x2b1b..=0x2b1c
-        | 0x2b50
-        | 0x2b55
-        | 0x1f300..=0x1ffff
-    )
+fn has<P: icu_properties::props::BinaryProperty>(c: char) -> bool {
+    CodePointSetData::new::<P>().contains(c)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // ----- char_width -----
+    fn s(cps: &[u32]) -> String {
+        cps.iter().map(|&cp| char::from_u32(cp).unwrap()).collect()
+    }
 
     #[test]
-    fn ascii_is_one() {
-        for c in [' ', 'a', 'Z', '0', '~'] {
-            assert_eq!(char_width(c, false), 1);
-            assert_eq!(char_width(c, true), 1);
+    fn char_width_follows_wcwidth() {
+        // (code point, narrow ambiguous, wide ambiguous)
+        let cases: &[(u32, u8, u8)] = &[
+            (0x41, 1, 1),
+            (0x09, 0, 0),
+            (0x7f, 0, 0),
+            (0x4e2d, 2, 2),
+            (0x2026, 1, 2),
+            (0x0301, 0, 0),
+            (0x093e, 0, 0),  // spacing mark
+            (0x20e3, 0, 0),  // enclosing mark
+            (0x200b, 0, 0),  // format
+            (0x0600, 1, 1),  // prepended concatenation mark
+            (0x00ad, 1, 1),  // soft hyphen
+            (0x115f, 2, 2),  // Hangul choseong filler
+            (0x1161, 0, 0),  // Hangul jungseong
+            (0xd7b0, 0, 0),  // Hangul jamo extended-B
+            (0x2028, 0, 0),  // line separator
+            (0x1f1fa, 2, 2), // regional indicator
+            (0x1f3fb, 2, 2), // lone skin-tone modifier
+            (0xfe0f, 0, 0),
+            (0x200d, 0, 0),
+        ];
+        for &(cp, narrow, wide) in cases {
+            let c = char::from_u32(cp).unwrap();
+            assert_eq!(char_width(c, false), narrow, "U+{cp:04X}");
+            assert_eq!(char_width(c, true), wide, "U+{cp:04X} ambiguous wide");
         }
     }
 
     #[test]
-    fn controls_are_zero() {
-        for c in ['\t', '\n', '\r', '\0', '\x1b', '\x7f'] {
-            assert_eq!(char_width(c, false), 0);
+    fn grapheme_width_measures_whole_clusters() {
+        // (code points, narrow ambiguous, wide ambiguous)
+        let cases: &[(&[u32], u8, u8)] = &[
+            (&[0x41], 1, 1),
+            (&[0x4e2d], 2, 2),
+            (&[0x65, 0x301], 1, 1),
+            (&[0x915, 0x94d, 0x937], 2, 2),
+            (&[0x915, 0x94d, 0x200d, 0x937], 2, 2),
+            (&[0x1100, 0x1161, 0x11a8], 2, 2),
+            (&[0x115f], 2, 2),
+            (&[0x1161], 0, 0),
+            (&[0x3164], 0, 0),
+            (&[0x600, 0x31], 2, 2),
+            (&[0x16d63, 0x16d68], 2, 2),
+            (&[0x915, 0x93e], 2, 2),
+            (&[0x915, 0x93c, 0x93e], 2, 2),
+            (&[0xe01, 0xe33], 2, 2),
+            (&[0x200b], 0, 0),
+            (&[0xad], 1, 1),
+            (&[0x2028], 0, 0),
+            (&[0x2026], 1, 2),
+            (&[0xae], 1, 2),
+            (&[0xae, 0xfe0e], 1, 2),
+            (&[0xae, 0xfe0f], 2, 2),
+            (&[0x3030], 2, 2),
+            (&[0x2764], 1, 1),
+            (&[0x2764, 0xfe0f], 2, 2),
+            (&[0x2764, 0xfe0e], 1, 1),
+            (&[0x270b], 2, 2),
+            (&[0x270b, 0xfe0e], 1, 1),
+            (&[0x231a, 0xfe0e], 1, 1),
+            (&[0x23, 0xfe0f, 0x20e3], 2, 2),
+            (&[0x31, 0xfe0f], 2, 2),
+            (&[0x30, 0x20e3], 1, 1),
+            (&[0x61, 0xfe0f], 1, 1),
+            (&[0x61, 0xfe0e], 1, 1),
+            (&[0x13446, 0xfe00], 1, 1),
+            (&[0x1f1fa, 0x1f1f8], 2, 2),
+            (&[0x1f1fa], 2, 2),
+            (&[0x1f3fd], 2, 2),
+            (&[0x1f44b, 0x1f3fd], 2, 2),
+            (&[0x261d, 0x1f3fb], 1, 1),
+            (&[0x2764, 0x200d, 0x1f525], 1, 1),
+            (&[0x2764, 0xfe0e, 0x200d, 0x1f525], 1, 1),
+            (&[0x1f525, 0x200d, 0x2764, 0xfe0e], 2, 2),
+            (&[0x1f468, 0x200d, 0x1f680], 2, 2),
+            (&[0x1f468, 0x200d, 0x1f468], 2, 2),
+            (&[0x1f3f4, 0x200d, 0x2620, 0xfe0f], 2, 2),
+            (&[0x644, 0x200d], 1, 1),
+            // Width is capped at two cells for each cluster.
+            (&[0x600, 0x4e2d], 2, 2),
+        ];
+        for &(cps, narrow, wide) in cases {
+            let g = s(cps);
+            assert_eq!(grapheme_width(&g, false), narrow, "{cps:04X?}");
+            assert_eq!(grapheme_width(&g, true), wide, "{cps:04X?} ambiguous wide");
         }
     }
 
     #[test]
-    fn cjk_wide_is_two() {
-        assert_eq!(char_width('中', false), 2);
-        assert_eq!(char_width('中', true), 2);
-        assert_eq!(char_width('日', false), 2);
-    }
-
-    #[test]
-    fn east_asian_ambiguous_flag_flips_width() {
-        // U+2026 HORIZONTAL ELLIPSIS — EAW=Ambiguous.
-        assert_eq!(char_width('…', false), 1);
-        assert_eq!(char_width('…', true), 2);
-        // Box drawing (Ambiguous in EAW).
-        assert_eq!(char_width('─', false), 1);
-        assert_eq!(char_width('─', true), 2);
-    }
-
-    // ----- grapheme_width -----
-
-    #[test]
-    fn grapheme_ascii_is_one() {
-        assert_eq!(grapheme_width("A", false), 1);
-    }
-
-    #[test]
-    fn grapheme_cjk_is_two() {
-        assert_eq!(grapheme_width("中", false), 2);
-    }
-
-    #[test]
-    fn flag_emoji_is_two() {
-        // 🇺🇸 — Regional Indicator pair.
-        assert_eq!(grapheme_width("\u{1f1fa}\u{1f1f8}", false), 2);
-    }
-
-    #[test]
-    fn vs16_promotes_text_glyph_to_emoji() {
-        // ❤ defaults to text presentation; VS16 selects emoji presentation.
-        assert_eq!(grapheme_width("\u{2764}", false), 1);
-        assert_eq!(grapheme_width("\u{2764}\u{fe0f}", false), 2);
-    }
-
-    #[test]
-    fn vs15_demotes_emoji_to_text() {
-        // ✋ + VS15 → text presentation, width 1.
-        assert_eq!(grapheme_width("\u{270b}\u{fe0e}", false), 1);
-    }
-
-    #[test]
-    fn grapheme_ambiguous_respects_eaw() {
-        assert_eq!(grapheme_width("…", false), 1);
-        assert_eq!(grapheme_width("…", true), 2);
-        assert_eq!(grapheme_width("─", true), 2);
-    }
-
-    #[test]
-    fn combining_mark_does_not_change_base_width() {
-        // e + COMBINING ACUTE ACCENT (é) — one cell.
-        assert_eq!(grapheme_width("e\u{0301}", false), 1);
+    fn controls_empty_and_mark_based_clusters_are_zero() {
+        for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}", "\u{93e}"] {
+            assert_eq!(grapheme_width(g, false), 0, "{g:?}");
+        }
     }
 }

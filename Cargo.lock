@@ -1923,8 +1923,6 @@ dependencies = [
  "memchr",
  "rustc-hash",
  "sha2 0.11.3",
- "unicode-segmentation",
- "unicode-width",
  "windows-sys",
 ]
 

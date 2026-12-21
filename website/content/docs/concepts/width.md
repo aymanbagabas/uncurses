@@ -45,8 +45,10 @@ open question, and the next section is about the two answers.
 How a cluster is measured is a policy, captured by
 [`WidthMode`](/api/uncurses/text/enum.WidthMode.html):
 
-- **`Wc`** measures a cluster by its parts, adding up what each one claims. It
-  is the default, and it matches a terminal that measures as it reads.
+- **`Wc`** measures a cluster by its parts, adding up what each one claims, as
+  the `wcwidth()` function of the Python
+  [wcwidth](https://github.com/jquast/wcwidth) library counts each code point.
+  It is the default, and it matches a terminal that measures as it reads.
 - **`Grapheme`** measures the cluster as a whole. Pair it with terminal
   [Unicode Core](https://contour-terminal.org/vt-extensions/unicode-core/) mode,
   in which the terminal measures that way too.

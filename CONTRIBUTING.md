@@ -109,8 +109,6 @@ CI also builds the workspace and runs platform-specific jobs.
 
 ### Feature coverage
 
-The core and adapter crates each require a Unicode backend.
-`unicode-rs` is the default. `icu` takes precedence when both are enabled.
 The `async` feature adds an executor-independent event stream.
 
 Workspace feature unification can enable features through the examples package.
@@ -118,20 +116,17 @@ Use isolated package checks when a change affects feature boundaries:
 
 ```sh
 cargo test -p uncurses --locked
-cargo test -p uncurses --locked --no-default-features --features icu
 cargo test -p uncurses-ratatui --locked
-cargo test -p uncurses-ratatui --locked --no-default-features --features icu
 ```
 
 Check synchronous examples separately:
 
 ```sh
-cargo check -p examples --examples --locked --no-default-features --features unicode-rs
-cargo check -p examples --examples --locked --no-default-features --features icu
+cargo check -p examples --examples --locked --no-default-features
 ```
 
 Cargo skips the three async examples when `async` is disabled.
-The Linux feature-isolation job covers both library and example configurations.
+The Linux feature-isolation job covers the library and example configurations.
 
 Use the [crate manifests](crates/) for exact dependency and feature choices.
 The [installation guide](website/content/docs/getting-started/installation.md)

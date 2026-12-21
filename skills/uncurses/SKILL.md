@@ -262,13 +262,9 @@ See `examples/examples/ratatui_hello_world.rs` for setup, drawing, and teardown.
 
 ## Cargo features
 
-- `unicode-rs` *(default)*: `unicode-segmentation` and `unicode-width` for width
-  and grapheme segmentation.
-- `icu`: ICU4X segmentation and Unicode properties. Takes precedence when both
-  Unicode backends are enabled.
 - `async`: runtime-independent `EventStream` support.
 
-Enable at least one Unicode backend. The feature name is `unicode-rs`.
+Width and grapheme segmentation always use ICU4X data.
 
 ## Protocol-specific tasks
 

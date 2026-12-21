@@ -23,11 +23,12 @@ pub enum WidthMode {
     ///
     /// This models a terminal that has no grapheme segmentation and advances
     /// the cursor once per code point, which is what POSIX `wcswidth`
-    /// describes: the sum of `wcwidth` over the string. Combining marks,
-    /// joiners, and variation selectors are themselves zero-width, so they
-    /// add nothing and a cluster like `e` + combining acute still measures
-    /// one cell. A code point that owns cells does add, which is why a
-    /// regional-indicator pair measures two.
+    /// describes: the sum of [`char_width`], wcwidth's `wcwidth()`, over the
+    /// string. Combining marks, joiners, and variation selectors are
+    /// themselves zero-width, so they add nothing and a cluster like `e` +
+    /// combining acute still measures one cell. A code point that owns cells
+    /// does add, which is why a regional-indicator pair measures four: each
+    /// indicator is two.
     ///
     /// A long joined sequence measures the sum of its parts, so a
     /// four-person family emoji is eight columns and a skin-toned thumbs-up
@@ -37,9 +38,11 @@ pub enum WidthMode {
     Wc,
     /// Measure the whole grapheme cluster.
     ///
-    /// This mode accounts for variation selectors, regional indicators,
-    /// zero-width-joiner sequences, and pictographic presentation when
-    /// deciding whether a cluster occupies zero, one, or two cells. Use it for
+    /// This mode counts clusters the way a terminal in DEC mode 2027 does;
+    /// see [`grapheme_width`]. It accounts for variation selectors, regional
+    /// indicators, emoji modifiers, zero-width-joiner sequences, conjuncts,
+    /// and spacing marks when deciding whether a cluster occupies zero, one,
+    /// or two cells. Use it for
     /// modern terminal rendering that treats emoji and joined clusters as a
     /// single displayed unit.
     Grapheme,
@@ -165,13 +168,10 @@ mod tests {
 
     #[test]
     fn wc_mode_counts_codepoints_past_the_first() {
-        // A regional-indicator pair is two code points of one cell each, and
-        // a terminal without grapheme segmentation advances two columns for
-        // it. Measuring only the first code point would report one and leave
-        // every later column on the row off by one.
-        assert_eq!(WidthMode::Wc.grapheme_width("\u{1f1fa}\u{1f1f8}", false), 2);
-        // A lone regional indicator is genuinely one column.
-        assert_eq!(WidthMode::Wc.grapheme_width("\u{1f1ef}", false), 1);
+        // wcwidth gives each regional indicator two columns, so a flag pair
+        // sums to four. Measuring only the first would report two.
+        assert_eq!(WidthMode::Wc.grapheme_width("\u{1f1fa}\u{1f1f8}", false), 4);
+        assert_eq!(WidthMode::Wc.grapheme_width("\u{1f1ef}", false), 2);
         // A zero-width code point followed by a printable one: the cluster
         // occupies the printable one's cell, not zero.
         assert_eq!(WidthMode::Wc.grapheme_width("\u{200d}a", false), 1);
@@ -188,15 +188,14 @@ mod tests {
 
     #[test]
     fn grapheme_mode_uses_cluster_width() {
-        // ✋ + VS15: Grapheme honours VS15 → text presentation, width 1.
+        // ❤ + VS16: Grapheme honours VS16 → emoji presentation, width 2.
         assert_eq!(
-            WidthMode::Grapheme.grapheme_width("\u{270b}\u{fe0e}", false),
-            1
+            WidthMode::Grapheme.grapheme_width("\u{2764}\u{fe0f}", false),
+            2
         );
-        // Wc reads no presentation meaning in VS15; it is a zero-width code
-        // point, so the sum is '✋' alone (width 2 under the default
-        // emoji-presentation tables).
-        assert_eq!(WidthMode::Wc.grapheme_width("\u{270b}\u{fe0e}", false), 2);
+        // Wc reads no presentation meaning in VS16; it is a zero-width code
+        // point, so the sum is the text-default '❤' alone.
+        assert_eq!(WidthMode::Wc.grapheme_width("\u{2764}\u{fe0f}", false), 1);
     }
 
     #[test]

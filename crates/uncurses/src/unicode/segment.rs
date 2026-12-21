@@ -1,7 +1,4 @@
-//! Grapheme-cluster segmentation, backed by `unicode-rs` or `icu`.
-//!
-//! See the [`unicode`](super) module docs for backend selection. Both
-//! implementations honour Unicode extended grapheme clusters.
+//! Grapheme-cluster segmentation, backed by ICU4X.
 
 /// Iterate over the extended grapheme clusters in a string.
 ///
@@ -22,32 +19,6 @@
 ///
 /// The returned slices borrow from `s`; no cell-width classification is
 /// performed here.
-#[cfg(all(not(feature = "icu"), feature = "unicode-rs"))]
-pub fn graphemes(s: &str) -> impl Iterator<Item = &str> {
-    use unicode_segmentation::UnicodeSegmentation;
-    s.graphemes(true)
-}
-
-/// Iterate over the extended grapheme clusters in a string.
-///
-/// # Parameters
-///
-/// - `s`: UTF-8 string slice to segment.
-///
-/// # Returns
-///
-/// An iterator of `&str` slices, each covering one extended grapheme
-/// cluster from `s` in order.
-///
-/// # Panics
-///
-/// Never panics.
-///
-/// # Usage notes
-///
-/// The returned slices borrow from `s`; no cell-width classification is
-/// performed here.
-#[cfg(feature = "icu")]
 pub fn graphemes(s: &str) -> impl Iterator<Item = &str> {
     use icu_segmenter::GraphemeClusterSegmenter;
 

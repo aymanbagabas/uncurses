@@ -14,8 +14,6 @@ bitflags = "2"
 compact_str = "0.8"
 rustc-hash = "2"
 sha2 = { version = "0.11", default-features = false }
-unicode-segmentation = "1"
-unicode-width = "0.2"
 icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # 0.2.176 is the first release to derive `Debug` unconditionally rather than
