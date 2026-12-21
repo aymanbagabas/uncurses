@@ -116,8 +116,10 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
         let ri_before = core::mem::take(&mut ri_open);
         match c {
             ZWJ => {
-                if !after_virama && chars.next().is_some() {
+                if !after_virama && let Some(joined) = chars.next() {
                     last = last.map(|(b, _)| (b, 0));
+                    // A modifier after the joined code point applies to it.
+                    last_cp = Some(joined);
                 }
                 continue;
             }
@@ -163,7 +165,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             if after_virama {
                 run = 2;
             } else {
-                total += run;
+                total = total.saturating_add(run);
                 run = i16::from(w);
             }
             last = Some((c, w));
@@ -179,7 +181,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             after_virama = false;
         }
     }
-    (total + run).clamp(0, 2) as u8
+    total.saturating_add(run).clamp(0, 2) as u8
 }
 
 fn is_virama(c: char) -> bool {
@@ -298,6 +300,7 @@ mod tests {
             (&[0x261d, 0x1f3fb], 1, 1),
             (&[0x2764, 0x200d, 0x1f525], 1, 1),
             (&[0x2764, 0xfe0e, 0x200d, 0x1f525], 1, 1),
+            (&[0x2764, 0x200d, 0x261d, 0x1f3fb], 1, 1),
             (&[0x1f525, 0x200d, 0x2764, 0xfe0e], 2, 2),
             (&[0x1f468, 0x200d, 0x1f680], 2, 2),
             (&[0x1f468, 0x200d, 0x1f468], 2, 2),
@@ -311,6 +314,12 @@ mod tests {
             assert_eq!(grapheme_width(&g, false), narrow, "{cps:04X?}");
             assert_eq!(grapheme_width(&g, true), wide, "{cps:04X?} ambiguous wide");
         }
+        let long = format!("{}a", "\u{600}".repeat(usize::from(u16::MAX)));
+        assert_eq!(
+            crate::text::grapheme_cells(&long, crate::text::WidthMode::Grapheme, false).count(),
+            1
+        );
+        assert_eq!(grapheme_width(&long, false), 2);
     }
 
     #[test]
