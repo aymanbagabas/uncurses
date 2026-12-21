@@ -8,17 +8,27 @@
 //! rows copies as one block, so rows that repeat double with each copy:
 //! one row drawn, then two, four and eight copied.
 
+use std::ops::Range;
+
+use super::diff::{MOVE, glyph_bytes};
 use super::scroll::band_hash;
 use super::{Pass, View};
 use crate::renderer::canvas::Span;
+use crate::renderer::pen::PenSgr;
 use crate::renderer::term::Addressing;
-use crate::renderer::{Glyph, Optimizations};
+use crate::renderer::{Glyph, Optimizations, Pen};
 
 /// The widest sideways move a row is copied with.
 const MAX_OFFSET: usize = 8;
 
 /// The longest period a repeating row is copied across with.
 const MAX_PERIOD: usize = 16;
+
+/// About the bytes that repeat a glyph with `REP`, or erase a run of blanks.
+const REPEAT: usize = 5;
+
+/// About the bytes a change to or from a pen kept in a table takes.
+const PEN: usize = 12;
 
 impl Pass<'_> {
     /// Whether this frame copies rows, and the hashes it finds them by. A
@@ -78,6 +88,67 @@ impl Pass<'_> {
             && self.next.pen_words(to) == shown.pen_words(from)
     }
 
+    /// About the bytes drawing the changed cells of row `y` within `cols`
+    /// takes: a move, each run of one look at what repeating or erasing it
+    /// would cost, a pen per change of look, and the shorter way over each
+    /// gap.
+    ///
+    /// A row found to copy is priced once, so this counts more closely than
+    /// [`repaint_cost`](Self::repaint_cost), which prices every row that
+    /// may scroll.
+    fn redraw_cost(&self, y: usize, cols: Range<usize>) -> usize {
+        let (row, end) = (y * self.w(), y * self.w() + cols.end);
+        let (glyphs, pens) = (self.next.glyphs, self.next.pens);
+        let rep = self.term.caps.has(Optimizations::REP);
+        let (mut cost, mut gap, mut pen) = (0, MOVE, self.term.pen.unwrap_or_default());
+        let mut at = row + cols.start;
+        while at < end {
+            let (glyph, look) = (glyphs[at], pens[at]);
+            if self.same(at) {
+                gap += self.glyph_len(glyph);
+                at += 1;
+                continue;
+            }
+            let run = (at..end)
+                .take_while(|&i| glyphs[i] == glyph && pens[i] == look && !self.same(i))
+                .count();
+            let once = self.glyph_len(glyph);
+            let repeats = glyph == Glyph::SPACE || rep && glyph.cluster_index().is_none();
+            cost += gap.min(MOVE)
+                + if repeats {
+                    (once * run).min(once + REPEAT)
+                } else {
+                    once * run
+                };
+            // A blank is drawn with any pen that looks like it there.
+            if pen != look && !(glyph == Glyph::SPACE && pen.on_blank() == look) {
+                cost += self.pen_cost(pen, look);
+                pen = look;
+            }
+            gap = 0;
+            at += run;
+        }
+        cost
+    }
+
+    /// The bytes `glyph` takes.
+    #[inline]
+    fn glyph_len(&self, glyph: Glyph) -> usize {
+        match glyph.cluster_index() {
+            Some(index) => self.o.clusters.get(index).len(),
+            None => glyph_bytes(glyph.0),
+        }
+    }
+
+    /// About the bytes the change from pen `from` to `to` takes.
+    fn pen_cost(&self, from: Pen, to: Pen) -> usize {
+        if from.in_table() || to.in_table() {
+            return PEN;
+        }
+        let profile = self.term.caps.profile;
+        PenSgr::between(from.reduced(profile), to.reduced(profile)).map_or(0, PenSgr::encoded_len)
+    }
+
     /// Copy row `y`, and the rows after it that the same block carries,
     /// from rows the terminal shows, when that costs less than drawing
     /// them. Returns the columns of row `y` still to draw, `None` when it
@@ -106,13 +177,15 @@ impl Pass<'_> {
         if let Some((from, rows)) = best {
             let saved: usize = (y..y + rows)
                 .filter(|&r| self.damage[r].changed() || r == y)
-                .map(|r| self.repaint_cost(r))
+                .map(|r| self.redraw_cost(r, 0..w))
                 .sum();
             let copy = self
                 .term
                 .copy((from, 0), (from + rows - 1, w - 1), (y, 0))
                 .encoded_len();
-            if saved > copy {
+            // A row right below the last one drawn is hardly a move away, and
+            // a copy leaves the cursor above it, so the move is not saved.
+            if saved > copy + MOVE {
                 self.flush();
                 self.term
                     .copy_rect(&mut self.o, (from, 0), (from + rows - 1, w - 1), (y, 0));
@@ -157,8 +230,8 @@ impl Pass<'_> {
             lo: 0,
             hi: p as u16,
         };
-        let drawn = super::diff::MOVE + p * 4;
-        if drawn + copies >= self.repaint_cost(y) {
+        let drawn = self.redraw_cost(y, 0..p);
+        if drawn + copies >= self.redraw_cost(y, 0..w) {
             return None;
         }
         self.render_row(y as u16, period);
@@ -198,8 +271,9 @@ impl Pass<'_> {
             } else {
                 (row + lo + n..row + hi, src + lo..src + hi - n)
             };
-            let starts =
-                |planes: &[Glyph], i: usize, end: usize| i == end || !planes[i].is_continuation();
+            let starts = |planes: &[crate::renderer::Glyph], i: usize, end: usize| {
+                i == end || !planes[i].is_continuation()
+            };
             starts(shown.glyphs, from.start, src + w)
                 && starts(shown.glyphs, from.end, src + w)
                 && starts(self.next.glyphs, to.start, row + w)
@@ -245,15 +319,8 @@ impl Pass<'_> {
             )
             .encoded_len();
         // The copy, and a move and the cells it leaves on each row.
-        let after = copy + rows * (super::diff::MOVE + 4 * n);
-        // Drawing may instead erase a row's blanks and draw only the rest.
-        let before: usize = (y..y + rows)
-            .map(|r| {
-                let drawn = super::diff::Cells::of(self.next, r * w + lo..r * w + hi)
-                    .drawn_bytes(Glyph::SPACE.0, crate::renderer::Pen::DEFAULT.0);
-                self.repaint_cost(r).min(super::diff::MOVE + 4 + drawn)
-            })
-            .sum();
+        let after = copy + rows * (MOVE + 4 * n);
+        let before: usize = (y..y + rows).map(|r| self.redraw_cost(r, 0..w)).sum();
         if after >= before {
             return None;
         }

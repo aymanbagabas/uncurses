@@ -1,5 +1,6 @@
 //! VT420 editing: a pane beside a sidebar scrolls by copying its cells, or
-//! inside left and right margins, and the terminal shows every frame.
+//! inside left and right margins, rows that repeat are copied, and the
+//! terminal shows every frame.
 
 #[path = "support/emu.rs"]
 mod emu;
@@ -23,9 +24,9 @@ fn row(y: u16, offset: usize) -> String {
     format!("{:<10}│{line}", format!("file-{y:02}"))
 }
 
-/// The bytes of the second frame, after the pane scrolls a line, and the
-/// terminal both frames left.
-fn scroll_pane(optimizations: Optimizations) -> (Vec<u8>, emu::Emu) {
+/// The bytes of the last of `frames`, each checked on the terminal it
+/// leaves, row by row.
+fn last_frame(optimizations: Optimizations, frames: &[Vec<String>]) -> Vec<u8> {
     let mut canvas = Canvas::new(W, H);
     let mut renderer = Renderer::new();
     renderer.set_placement(Placement::Fullscreen);
@@ -33,29 +34,43 @@ fn scroll_pane(optimizations: Optimizations) -> (Vec<u8>, emu::Emu) {
     let mut term = emu::Emu::new(usize::from(W), usize::from(H), false);
     let pen = canvas.pen(&Style::new());
     let mut out = Vec::new();
-    for offset in 0..2 {
-        for y in 0..H {
-            canvas.put_str(0, y, &row(y, offset), pen);
+    for rows in frames {
+        for (y, row) in (0..).zip(rows) {
+            canvas.put_str(0, y, row, pen);
         }
         out.clear();
         renderer.render(&mut canvas, &mut out);
         term.feed(&out);
-        for y in 0..H {
+        for (y, row) in rows.iter().enumerate() {
             assert_eq!(
-                term.row_text(usize::from(y)),
-                row(y, offset),
+                term.row_text(y),
+                *row,
                 "row {y}: {:?}",
                 out.escape_ascii().to_string()
             );
         }
     }
     assert!(term.unknown.is_empty(), "{:?}", term.unknown);
-    (out, term)
+    out
+}
+
+/// The bytes that scroll the pane by a line.
+fn scroll_pane(optimizations: Optimizations) -> Vec<u8> {
+    let frame = |offset| (0..H).map(|y| row(y, offset)).collect();
+    last_frame(optimizations, &[frame(0), frame(1)])
+}
+
+/// The bytes that turn a screen of dots into `rows`, with rectangle copies
+/// and without.
+fn draw_over_dots(rows: Vec<String>) -> (Vec<u8>, Vec<u8>) {
+    let frames = [vec![".".repeat(usize::from(W)); usize::from(H)], rows];
+    let with = |more| last_frame(Optimizations::modern() | more, &frames);
+    (with(Optimizations::RECT), with(Optimizations::empty()))
 }
 
 #[test]
 fn a_pane_scrolls_by_copying_its_cells() {
-    let (out, _) = scroll_pane(Optimizations::modern() | Optimizations::RECT);
+    let out = scroll_pane(Optimizations::modern() | Optimizations::RECT);
     let out = out.escape_ascii().to_string();
     assert!(out.contains("$v"), "{out}");
     assert!(!out.contains("file-"), "the sidebar stays: {out}");
@@ -63,7 +78,7 @@ fn a_pane_scrolls_by_copying_its_cells() {
 
 #[test]
 fn a_pane_scrolls_inside_left_and_right_margins() {
-    let (out, _) = scroll_pane(Optimizations::modern() | Optimizations::SLRM);
+    let out = scroll_pane(Optimizations::modern() | Optimizations::SLRM);
     let out = out.escape_ascii().to_string();
     assert!(
         out.contains("\\x1b[?69h") && out.contains("\\x1b[?69l"),
@@ -74,14 +89,131 @@ fn a_pane_scrolls_inside_left_and_right_margins() {
 
 #[test]
 fn without_vt420_editing_the_pane_is_redrawn() {
-    let (plain, _) = scroll_pane(Optimizations::modern());
+    let plain = scroll_pane(Optimizations::modern());
     let text = plain.escape_ascii().to_string();
     assert!(!text.contains("$v") && !text.contains("?69h"), "{text}");
-    let (copied, _) = scroll_pane(Optimizations::modern() | Optimizations::RECT);
+    let copied = scroll_pane(Optimizations::modern() | Optimizations::RECT);
     assert!(
         copied.len() * 4 < plain.len(),
         "{} against {}",
         copied.len(),
         plain.len()
     );
+}
+
+fn count(out: &[u8], text: &str) -> usize {
+    out.windows(text.len())
+        .filter(|w| *w == text.as_bytes())
+        .count()
+}
+
+/// Text that never repeats within `W` columns, from letter `start` on.
+fn letters(start: usize) -> String {
+    (0..usize::from(W))
+        .map(|x| char::from(b'0' + ((x + start) % 60) as u8))
+        .collect()
+}
+
+#[test]
+fn repeated_rows_are_drawn_once_and_doubled() {
+    let (copied, plain) = draw_over_dots(vec![letters(0); usize::from(H)]);
+    // Twelve rows from one: 1, 2, 4 and the last 4.
+    assert_eq!(count(&copied, "$v"), 4);
+    assert_eq!(count(&copied, "0123456789"), 1);
+    assert!(copied.len() * 4 < plain.len());
+}
+
+#[test]
+fn a_slanted_pattern_copies_from_the_row_above() {
+    let rows = (0..usize::from(H)).map(letters).collect();
+    let (copied, plain) = draw_over_dots(rows);
+    assert_eq!(count(&copied, "$v"), usize::from(H) - 1);
+    assert!(copied.len() < plain.len());
+}
+
+#[test]
+fn a_row_is_copied_as_this_frame_leaves_it() {
+    // Two bytes a letter, so that copying a row pays.
+    let accented = |start: u32| -> String {
+        (start..start + u32::from(W))
+            .map(|letter| char::from_u32(0xc0 + letter).unwrap())
+            .collect()
+    };
+    let mut before = vec![".".repeat(usize::from(W)); usize::from(H)];
+    before[5] = accented(0);
+    // Leaves the cursor clear of the margin, where strokes queue.
+    let mut between = before.clone();
+    between[0].replace_range(..1, "#");
+    let mut after = between.clone();
+    // Row 6 slants on from row 5 as it was, before this frame changes it.
+    after[5] = before[5].replace(['\u{d4}', '\u{d5}'], "#");
+    after[6] = accented(1);
+    last_frame(
+        Optimizations::modern() | Optimizations::RECT,
+        &[before, between, after],
+    );
+}
+
+#[test]
+fn cells_left_to_other_writers_are_not_copied() {
+    let mut canvas = Canvas::new(W, H);
+    canvas.unpaint();
+    let mut renderer = Renderer::new();
+    renderer.set_placement(Placement::Shared);
+    renderer.set_optimizations(Optimizations::modern() | Optimizations::RECT);
+    let mut term = emu::Emu::new(usize::from(W), usize::from(H), false);
+    for y in 1..=H {
+        term.feed(format!("\x1b[{y};31Hother {y:02}").as_bytes());
+    }
+    let pen = canvas.pen(&Style::new());
+    for y in 0..H {
+        canvas.put_str(0, y, &letters(0)[..30], pen);
+    }
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    term.feed(&out);
+    for y in 0..H {
+        assert_eq!(
+            term.row_text(usize::from(y)).trim_end(),
+            format!("{}other {:02}", &letters(0)[..30], y + 1)
+        );
+    }
+}
+
+#[test]
+fn a_row_that_repeats_draws_one_period() {
+    let period = "e\u{301}\u{323}o\u{308}\u{304}";
+    let mut rows = vec![".".repeat(usize::from(W)); usize::from(H)];
+    rows[5] = period.repeat(usize::from(W) / 2);
+    rows[7] = letters(0);
+    let (copied, plain) = draw_over_dots(rows);
+    assert_eq!(count(&copied, period), 1);
+    assert_eq!(count(&plain, period), usize::from(W) / 2);
+    assert!(copied.len() < plain.len());
+}
+
+#[test]
+fn a_band_below_other_output_stays_in_its_rows() {
+    let mut canvas = Canvas::new(W, 4);
+    let mut renderer = Renderer::new();
+    renderer.set_placement(Placement::Inline);
+    renderer.set_optimizations(Optimizations::modern() | Optimizations::RECT | Optimizations::SLRM);
+    let mut term = emu::Emu::new(usize::from(W), usize::from(H), false);
+    term.feed(b"prompt\r\nmore\r\n");
+    let pen = canvas.pen(&Style::new());
+    for start in [0, 7] {
+        for y in 0..4 {
+            canvas.put_str(0, y, &letters(start), pen);
+        }
+        let mut out = Vec::new();
+        renderer.render(&mut canvas, &mut out);
+        term.feed(&out);
+        assert_eq!(
+            (term.row_text(0), term.row_text(1)),
+            ("prompt".into(), "more".into())
+        );
+        for y in 2..6 {
+            assert_eq!(term.row_text(y), letters(start), "row {y}");
+        }
+    }
 }

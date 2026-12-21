@@ -564,7 +564,7 @@ const CLUSTER_BYTES: usize = 4;
 /// bytes, none for a continuation, which its glyph draws, and
 /// [`CLUSTER_BYTES`] for a cluster.
 #[inline]
-fn glyph_bytes(glyph: u32) -> usize {
+pub(super) fn glyph_bytes(glyph: u32) -> usize {
     let glyph = super::super::Glyph(glyph);
     match glyph.cluster_index() {
         Some(_) => CLUSTER_BYTES,
