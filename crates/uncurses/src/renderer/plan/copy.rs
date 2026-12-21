@@ -108,7 +108,10 @@ impl Pass<'_> {
                 .filter(|&r| self.damage[r].changed() || r == y)
                 .map(|r| self.repaint_cost(r))
                 .sum();
-            let copy = self.term.copy_cost(from, 0, from + rows - 1, w - 1, y, 0);
+            let copy = self
+                .term
+                .copy((from, 0), (from + rows - 1, w - 1), (y, 0))
+                .encoded_len();
             if saved > copy {
                 self.flush();
                 self.term
@@ -147,7 +150,7 @@ impl Pass<'_> {
         let mut have = p;
         while have < whole {
             let n = have.min(whole - have);
-            copies += self.term.copy_cost(y, 0, y, n - 1, y, have);
+            copies += self.term.copy((y, 0), (y, n - 1), (y, have)).encoded_len();
             have += n;
         }
         let period = Span {
@@ -233,14 +236,14 @@ impl Pass<'_> {
             )
         };
         let width = hi - lo - n;
-        let copy = self.term.copy_cost(
-            y - up,
-            from_left,
-            y - up + rows - 1,
-            from_left + width - 1,
-            y,
-            to_left,
-        );
+        let copy = self
+            .term
+            .copy(
+                (y - up, from_left),
+                (y - up + rows - 1, from_left + width - 1),
+                (y, to_left),
+            )
+            .encoded_len();
         // The copy, and a move and the cells it leaves on each row.
         let after = copy + rows * (super::diff::MOVE + 4 * n);
         // Drawing may instead erase a row's blanks and draw only the rest.

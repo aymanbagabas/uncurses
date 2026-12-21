@@ -134,28 +134,44 @@ unsafe impl Emit for ScrollRegion {
     }
 }
 
+/// The length of a last row or column, which is left out for the screen's.
+#[inline(always)]
+const fn last_len(last: Option<u16>) -> usize {
+    match last {
+        Some(n) => emit::decimal_len(n as u32 + 1),
+        None => 0,
+    }
+}
+
 /// Set the left and right margins with DECSLRM, `ESC [ <l> ; <r> s`.
 ///
-/// `left` and `right` are zero-based, inclusive columns. Only a terminal
-/// with [`Mode::LEFT_RIGHT_MARGIN`](crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN)
+/// Columns are zero-based and inclusive; the screen's first and last are
+/// left out, though never both, since a bare `ESC [ s` saves the cursor.
+/// Only a terminal with
+/// [`Mode::LEFT_RIGHT_MARGIN`](crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN)
 /// set reads it as margins; otherwise it saves the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Margins {
     /// Zero-based left column.
     pub left: u16,
-    /// Zero-based right column, inclusive.
-    pub right: u16,
+    /// Zero-based right column, inclusive, or `None` for the last.
+    pub right: Option<u16>,
 }
 
 impl Margins {
     /// The number of bytes the sequence takes.
     #[inline(always)]
     pub const fn encoded_len(self) -> usize {
-        4 + emit::decimal_len(self.left as u32 + 1) + emit::decimal_len(self.right as u32 + 1)
+        let left = self.left as u32 + 1;
+        match self.right {
+            Some(_) => 4 + emit::param_len(left) + last_len(self.right),
+            None => 3 + emit::decimal_len(left),
+        }
     }
 }
 
-// SAFETY: `Writer::csi_pair` writes at most `CSI2_LEN` bytes.
+// SAFETY: writes `CSI` and two numbers below 100 000 with a separator and
+// a final byte.
 unsafe impl Emit for Margins {
     #[inline(always)]
     fn max_len(&self) -> usize {
@@ -163,14 +179,24 @@ unsafe impl Emit for Margins {
     }
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
-        w.csi_pair(u32::from(self.left) + 1, u32::from(self.right) + 1, b's');
+        w.bytes(b"\x1b[");
+        let left = u32::from(self.left) + 1;
+        match self.right {
+            Some(right) => {
+                w.param_then(left, b';');
+                w.decimal_then(u32::from(right) + 1, b's');
+            }
+            None => w.decimal_then(left, b's'),
+        }
     }
 }
 
 /// Copy a rectangle of cells, glyphs and renditions alike, with DECCRA,
 /// `ESC [ <t> ; <l> ; <b> ; <r> ; ; <t'> ; <l'> $ v`, as if through a
 /// buffer, so the source and target may overlap. The page parameters are
-/// left out. VT420 and up: Primary DA reports `28`.
+/// left out, and so is every other parameter that is its default: the
+/// screen's first row and column, and its last. VT420 and up: Primary DA
+/// reports `28`.
 ///
 /// All coordinates are zero-based and the corners inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,10 +205,12 @@ pub struct CopyRect {
     pub top: u16,
     /// Zero-based left column of the source.
     pub left: u16,
-    /// Zero-based bottom row of the source, inclusive.
-    pub bottom: u16,
-    /// Zero-based right column of the source, inclusive.
-    pub right: u16,
+    /// Zero-based bottom row of the source, inclusive, or `None` for the
+    /// screen's last.
+    pub bottom: Option<u16>,
+    /// Zero-based right column of the source, inclusive, or `None` for the
+    /// screen's last.
+    pub right: Option<u16>,
     /// Zero-based row the source's top lands on.
     pub to_top: u16,
     /// Zero-based column the source's left lands on.
@@ -193,12 +221,16 @@ impl CopyRect {
     /// The number of bytes the sequence takes.
     #[inline(always)]
     pub const fn encoded_len(self) -> usize {
-        10 + emit::decimal_len(self.top as u32 + 1)
-            + emit::decimal_len(self.left as u32 + 1)
-            + emit::decimal_len(self.bottom as u32 + 1)
-            + emit::decimal_len(self.right as u32 + 1)
-            + emit::decimal_len(self.to_top as u32 + 1)
-            + emit::decimal_len(self.to_left as u32 + 1)
+        9 + emit::param_len(self.top as u32 + 1)
+            + emit::param_len(self.left as u32 + 1)
+            + last_len(self.bottom)
+            + last_len(self.right)
+            + emit::param_len(self.to_top as u32 + 1)
+            // The last parameter goes with its separator.
+            + match self.to_left {
+                0 => 0,
+                left => 1 + emit::decimal_len(left as u32 + 1),
+            }
     }
 }
 
@@ -212,13 +244,21 @@ unsafe impl Emit for CopyRect {
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         w.bytes(b"\x1b[");
-        w.decimal_then(u32::from(self.top) + 1, b';');
-        w.decimal_then(u32::from(self.left) + 1, b';');
-        w.decimal_then(u32::from(self.bottom) + 1, b';');
-        w.decimal_then(u32::from(self.right) + 1, b';');
+        w.param_then(u32::from(self.top) + 1, b';');
+        w.param_then(u32::from(self.left) + 1, b';');
+        for last in [self.bottom, self.right] {
+            match last {
+                Some(n) => w.decimal_then(u32::from(n) + 1, b';'),
+                None => w.byte(b';'),
+            }
+        }
         w.byte(b';');
-        w.decimal_then(u32::from(self.to_top) + 1, b';');
-        w.decimal_then(u32::from(self.to_left) + 1, b'$');
+        if self.to_left == 0 {
+            w.param_then(u32::from(self.to_top) + 1, b'$');
+        } else {
+            w.param_then(u32::from(self.to_top) + 1, b';');
+            w.decimal_then(u32::from(self.to_left) + 1, b'$');
+        }
         w.byte(b'v');
     }
 }
@@ -504,6 +544,40 @@ pub fn write_reset_tab_stops_every_8<W: Write>(w: &mut W, width: u16) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangles_and_margins_leave_out_what_is_the_default() {
+        let rows = CopyRect {
+            top: 0,
+            left: 0,
+            bottom: Some(3),
+            right: None,
+            to_top: 8,
+            to_left: 0,
+        };
+        let part = CopyRect {
+            top: 4,
+            left: 10,
+            bottom: None,
+            right: Some(39),
+            to_top: 0,
+            to_left: 20,
+        };
+        for (copy, bytes) in [(rows, "\x1b[;;4;;;9$v"), (part, "\x1b[5;11;;40;;;21$v")] {
+            assert_eq!(copy.to_string(), bytes);
+            assert_eq!(copy.encoded_len(), bytes.len());
+        }
+        for (left, right, bytes) in [
+            (0, Some(9), "\x1b[;10s"),
+            (0, None, "\x1b[1s"),
+            (10, None, "\x1b[11s"),
+            (10, Some(39), "\x1b[11;40s"),
+        ] {
+            let margins = Margins { left, right };
+            assert_eq!(margins.to_string(), bytes);
+            assert_eq!(margins.encoded_len(), bytes.len());
+        }
+    }
 
     #[test]
     fn test_erase_to_eol() {

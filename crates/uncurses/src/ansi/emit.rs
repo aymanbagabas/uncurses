@@ -318,6 +318,17 @@ impl Writer<'_> {
         self.word(word | ((then as u64) << (8 * len)), len + 1);
     }
 
+    /// Write a parameter whose default is `1`, left out when it is `1`,
+    /// followed by `then`. `n` must be below 100 000.
+    #[inline(always)]
+    pub fn param_then(&mut self, n: u32, then: u8) {
+        if n == 1 {
+            self.byte(then);
+        } else {
+            self.decimal_then(n, then);
+        }
+    }
+
     /// Write the decimal digits of a byte followed by `then`, in one store.
     #[inline(always)]
     pub fn decimal_u8_then(&mut self, n: u8, then: u8) {
@@ -406,6 +417,13 @@ const CSI: u64 = 0x5B1B;
 #[inline(always)]
 pub const fn decimal_len(n: u32) -> usize {
     1 + (n >= 10) as usize + (n >= 100) as usize + (n >= 1_000) as usize + (n >= 10_000) as usize
+}
+
+/// The length of a parameter as [`Writer::param_then`] writes it, which
+/// leaves out `1`.
+#[inline(always)]
+pub(crate) const fn param_len(n: u32) -> usize {
+    if n == 1 { 0 } else { decimal_len(n) }
 }
 
 /// The length of `CSI [n] final` as [`Writer::csi`] writes it, which leaves

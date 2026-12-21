@@ -213,7 +213,7 @@ impl Term {
         let opened = (if distance > 0 { bottom + 1 - n } else { top }) as u16;
         let mut best: Option<(usize, PaneForm)> = None;
         if self.caps.has(Optimizations::RECT) {
-            let copy = copy_rect(top, bottom, left, right, distance);
+            let copy = self.pane_copy(top, bottom, left, right, distance);
             best = Some((
                 copy.encoded_len() + self.move_cost(left as u16, opened),
                 PaneForm::Copy,
@@ -225,7 +225,7 @@ impl Term {
         {
             let margins = Margins {
                 left: left as u16,
-                right: right as u16,
+                right: self.last_column(right),
             };
             let region = ScrollRegion {
                 top: top as u16,
@@ -262,13 +262,15 @@ impl Term {
     ) {
         let n = distance.unsigned_abs();
         match form {
-            PaneForm::Copy => o.bytes.emit(copy_rect(top, bottom, left, right, distance)),
+            PaneForm::Copy => o
+                .bytes
+                .emit(self.pane_copy(top, bottom, left, right, distance)),
             PaneForm::Margins => {
                 // Opened cells take the background, or none.
                 self.use_erase(o, Pen::DEFAULT);
                 let margins = Margins {
                     left: left as u16,
-                    right: right as u16,
+                    right: self.last_column(right),
                 };
                 let region = ScrollRegion {
                     top: top as u16,
@@ -314,25 +316,46 @@ impl Term {
         }
     }
 
-    /// About the bytes [`copy_rect`](Self::copy_rect) writes.
-    pub fn copy_cost(
+    /// The copy that moves columns `left..=right` of rows `top..=bottom` by
+    /// `distance` rows: the rows that stay in the block, to where they land.
+    fn pane_copy(
         &self,
         top: usize,
-        left: usize,
         bottom: usize,
+        left: usize,
         right: usize,
-        to_top: usize,
-        to_left: usize,
-    ) -> usize {
+        distance: isize,
+    ) -> CopyRect {
+        let n = distance.unsigned_abs();
+        let (from, to) = if distance > 0 {
+            (top + n, top)
+        } else {
+            (top, top + n)
+        };
+        self.copy((from, left), (from + bottom - top - n, right), (to, left))
+    }
+
+    /// `right` as the last column of a rectangle, `None` for the screen's.
+    fn last_column(&self, right: usize) -> Option<u16> {
+        (right + 1 < self.w()).then_some(right as u16)
+    }
+
+    /// The copy of the cells from `(top, left)` to `(bottom, right)`,
+    /// inclusive, whose first lands at `(to_top, to_left)`.
+    pub fn copy(
+        &self,
+        (top, left): (usize, usize),
+        (bottom, right): (usize, usize),
+        (to_top, to_left): (usize, usize),
+    ) -> CopyRect {
         CopyRect {
             top: top as u16,
             left: left as u16,
-            bottom: bottom as u16,
-            right: right as u16,
+            bottom: (bottom + 1 < usize::from(self.height)).then_some(bottom as u16),
+            right: self.last_column(right),
             to_top: to_top as u16,
             to_left: to_left as u16,
         }
-        .encoded_len()
     }
 
     /// Copy the cells from `(top, left)` to `(bottom, right)`, inclusive,
@@ -347,14 +370,8 @@ impl Term {
         (bottom, right): (usize, usize),
         (to_top, to_left): (usize, usize),
     ) {
-        o.bytes.emit(CopyRect {
-            top: top as u16,
-            left: left as u16,
-            bottom: bottom as u16,
-            right: right as u16,
-            to_top: to_top as u16,
-            to_left: to_left as u16,
-        });
+        o.bytes
+            .emit(self.copy((top, left), (bottom, right), (to_top, to_left)));
         let w = self.w();
         let (rows, cols) = (bottom + 1 - top, right + 1 - left);
         // As if through a buffer: rows copy away from the side the target
@@ -453,24 +470,5 @@ impl Term {
             .copy_within(moved.start / w..moved.end / w, dest / w);
         self.shown.pens.copy_within(moved, dest);
         self.blank_shown(exposed.start * w, exposed.end * w, Pen::DEFAULT);
-    }
-}
-
-/// The copy that moves columns `left..=right` of rows `top..=bottom` by
-/// `distance` rows: the rows that stay in the block, to where they land.
-fn copy_rect(top: usize, bottom: usize, left: usize, right: usize, distance: isize) -> CopyRect {
-    let n = distance.unsigned_abs();
-    let (from, to) = if distance > 0 {
-        (top + n, top)
-    } else {
-        (top, top + n)
-    };
-    CopyRect {
-        top: from as u16,
-        left: left as u16,
-        bottom: (from + bottom - top - n) as u16,
-        right: right as u16,
-        to_top: to as u16,
-        to_left: left as u16,
     }
 }
