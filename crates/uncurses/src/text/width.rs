@@ -7,8 +7,8 @@
 
 use icu_properties::props::{
     DefaultIgnorableCodePoint, EastAsianWidth, Emoji, EmojiModifier, EmojiModifierBase,
-    EmojiPresentation, ExtendedPictographic, GeneralCategory, IndicSyllabicCategory,
-    PrependedConcatenationMark, RegionalIndicator,
+    EmojiPresentation, GeneralCategory, IndicSyllabicCategory, PrependedConcatenationMark,
+    RegionalIndicator,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -25,8 +25,7 @@ const VS16: char = '\u{fe0f}';
 ///   concatenation marks, the line and paragraph separators, and Hangul
 ///   medial and final jamo.
 /// * `2` for East Asian Wide and Fullwidth code points, regional indicators,
-///   U+115F HANGUL CHOSEONG FILLER, and unassigned code points that Unicode
-///   reserves for future emoji.
+///   and U+115F HANGUL CHOSEONG FILLER.
 /// * `1` for other printable code points. U+00AD SOFT HYPHEN is East Asian
 ///   Ambiguous, so it follows `eaw_wide`.
 ///
@@ -63,13 +62,6 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
         return 0;
     }
     if has::<RegionalIndicator>(c) {
-        return 2;
-    }
-    // Unicode reserves these for emoji, which are wide, so they stay wide
-    // when a newer Unicode version than the ICU data assigns them.
-    if has::<ExtendedPictographic>(c)
-        && CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Unassigned
-    {
         return 2;
     }
     east_asian_width(c, eaw_wide)
@@ -255,7 +247,8 @@ mod tests {
             (0x2028, 0, 0),  // line separator
             (0x1f1fa, 2, 2), // regional indicator
             (0x1f3fb, 2, 2), // lone skin-tone modifier
-            (0x1fc00, 2, 2), // reserved for emoji
+            (0x1fa8b, 2, 2), // Unicode 18 emoji
+            (0x1f7db, 1, 1), // Unicode 18 narrow symbol
             (0xfe0f, 0, 0),
             (0x200d, 0, 0),
         ];
