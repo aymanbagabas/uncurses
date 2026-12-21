@@ -105,20 +105,25 @@ unsafe impl Emit for Ed {
 /// Set the top and bottom scroll margins with DECSTBM,
 /// `ESC [ <top+1> ; <bottom+1> r`.
 ///
-/// `top` and `bottom` are zero-based, inclusive rows.
+/// Rows are zero-based and inclusive; the screen's first and last are left
+/// out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScrollRegion {
     /// Zero-based top row.
     pub top: u16,
-    /// Zero-based bottom row, inclusive.
-    pub bottom: u16,
+    /// Zero-based bottom row, inclusive, or `None` for the last.
+    pub bottom: Option<u16>,
 }
 
 impl ScrollRegion {
     /// The number of bytes the sequence takes.
     #[inline(always)]
     pub const fn encoded_len(self) -> usize {
-        4 + emit::decimal_len(self.top as u32 + 1) + emit::decimal_len(self.bottom as u32 + 1)
+        let top = emit::param_len(self.top as u32 + 1);
+        match self.bottom {
+            Some(_) => 4 + top + last_len(self.bottom),
+            None => 3 + top,
+        }
     }
 }
 
@@ -130,7 +135,11 @@ unsafe impl Emit for ScrollRegion {
     }
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
-        w.csi_pair(u32::from(self.top) + 1, u32::from(self.bottom) + 1, b'r');
+        let top = u32::from(self.top) + 1;
+        match self.bottom {
+            Some(bottom) => w.csi_pair(top, u32::from(bottom) + 1, b'r'),
+            None => w.csi(top, b'r'),
+        }
     }
 }
 
@@ -458,12 +467,14 @@ pub fn push_scroll_down(buf: &mut Vec<u8>, n: u16) {
 ///
 /// `top` and `bottom` are zero-based API row indices; the terminal parameters are one-based.
 pub fn write_scroll_region<W: Write>(w: &mut W, top: u16, bottom: u16) -> io::Result<()> {
+    let bottom = Some(bottom);
     emit::write_to(w, &ScrollRegion { top, bottom })
 }
 
 /// Push the DECSTBM bytes of [`write_scroll_region`] onto the end of `buf`.
 #[inline]
 pub fn push_scroll_region(buf: &mut Vec<u8>, top: u16, bottom: u16) {
+    let bottom = Some(bottom);
     buf.emit(ScrollRegion { top, bottom });
 }
 
@@ -576,6 +587,14 @@ mod tests {
             let margins = Margins { left, right };
             assert_eq!(margins.to_string(), bytes);
             assert_eq!(margins.encoded_len(), bytes.len());
+        }
+        for (top, bottom, bytes) in [
+            (0, Some(9), "\x1b[;10r"),
+            (4, None, "\x1b[5r"),
+            (4, Some(9), "\x1b[5;10r"),
+            (0, None, "\x1b[r"),
+        ] {
+            assert_eq!(ScrollRegion { top, bottom }.to_string(), bytes);
         }
     }
 

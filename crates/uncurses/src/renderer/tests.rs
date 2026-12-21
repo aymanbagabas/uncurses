@@ -541,19 +541,20 @@ fn log_frame(canvas: &mut Canvas, first_line: usize, status: Pen) {
 
 #[test]
 fn a_log_that_grows_by_a_line_scrolls_its_region() {
-    // With line edits, a delete at the top and an insert above the status
-    // bar move the lines; without them, a scroll region does. Either opens
+    // Line edits and a scroll region both move the lines, and the cursor's
+    // place decides which is shorter: a delete at the top and an insert
+    // above the status bar going up, the region coming back. Either opens
     // a default blank row, so the status bar's reverse pen is reset first.
     for (optimizations, up, down) in [
         (
             Optimizations::default(),
             &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
-            &b"\x1b[m\x1bM\r\x1b[M\x1b[H\x1b[L"[..],
+            &b"\x1b[m\x1b[;11r\x1b[T\x1b[r"[..],
         ),
         (
             Optimizations::default().difference(Optimizations::IL_DL),
-            b"\x1b[m\x1b[1;11r\x1b[S\x1b[r",
-            b"\x1b[m\x1b[1;11r\x1b[T\x1b[r",
+            b"\x1b[m\x1b[;11r\x1b[S\x1b[r",
+            b"\x1b[m\x1b[;11r\x1b[T\x1b[r",
         ),
     ] {
         let mut h = Harness::new(60, 12);
@@ -687,7 +688,7 @@ fn the_pen_carries_over_between_renders() {
     h.vt.process(b"\x1b[1;4m");
     h.renderer.forget_pen();
     h.canvas.put_str(3, 0, "d", red);
-    assert_eq!(h.render(), b"\x1b[0;31md");
+    assert_eq!(h.render(), b"\x1b[;31md");
     h.assert_shown("after someone else's pen");
 }
 
@@ -793,9 +794,9 @@ fn a_blank_tail_is_erased_instead_of_written() {
     h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
     h.render();
     h.canvas.fill(10, 0, 70, Glyph::SPACE, blue);
-    // The cursor waits past the last column, so a carriage return and a
-    // forward move beat an absolute one.
-    assert_eq!(h.render(), b"\r\x1b[10C\x1b[44m\x1b[K");
+    // The cursor waits past the last column, and an absolute move to the
+    // first row leaves its row out.
+    assert_eq!(h.render(), b"\x1b[;11H\x1b[44m\x1b[K");
     h.assert_shown("blank tail");
 }
 
@@ -833,8 +834,8 @@ fn a_long_blank_run_inside_a_row_is_erased_in_place() {
     h.canvas.put_str(0, 0, &row, Pen::DEFAULT);
     h.render();
     h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
-    // From past the full row: a carriage return and a forward move.
-    assert_eq!(h.render(), b"\r\x1b[10C\x1b[30X");
+    // From past the full row: an absolute move, its first row left out.
+    assert_eq!(h.render(), b"\x1b[;11H\x1b[30X");
     h.assert_shown("interior blanks");
 }
 

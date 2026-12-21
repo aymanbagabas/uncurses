@@ -439,14 +439,15 @@ unsafe impl Emit for PenSgr {
         // Starting over can be shorter, but only when the delta clears
         // something: one that clears nothing sets a subset of the target.
         let clears = removed != 0 || (from_ul != 0 && to_ul == 0) || cleared_color;
-        if clears && w.written() - start > 4 + params_len(to) {
+        if clears && w.written() - start > 3 + params_len(to) {
             w.rewind(start);
             reset_to(w, to);
         }
     }
 }
 
-/// `CSI 0 ; <to> m`, or `CSI m` for the default pen.
+/// `CSI ; <to> m`, whose empty parameter resets, or `CSI m` for the default
+/// pen.
 #[inline]
 fn reset_to(w: &mut Writer<'_>, to: u64) {
     if to == 0 {
@@ -454,7 +455,7 @@ fn reset_to(w: &mut Writer<'_>, to: u64) {
         return;
     }
     let mut p = Params::open(w);
-    p.code(0);
+    p.reset();
     params(&mut p, to);
     p.close();
 }
@@ -827,7 +828,7 @@ mod tests {
                 assert_eq!(bytes, to_vec(&diff), "{from:?} -> {to:?}");
                 assert_eq!(sgr.encoded_len(), bytes.len(), "{from:?} -> {to:?}");
             }
-            let mut reset = b"\x1b[0;".to_vec();
+            let mut reset = b"\x1b[;".to_vec();
             let opener = to_vec(&from.style().unwrap());
             if opener.is_empty() {
                 reset = b"\x1b[m".to_vec();

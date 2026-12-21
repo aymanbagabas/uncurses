@@ -146,7 +146,7 @@ pub fn to_vec<E: Emit + ?Sized>(value: &E) -> Vec<u8> {
 /// use uncurses::ansi::cursor::Cup;
 /// use uncurses::ansi::emit::display;
 ///
-/// assert_eq!(format!("{}", display(&Cup::new(0, 4))), "\x1b[1;5H");
+/// assert_eq!(format!("{}", display(&Cup::new(0, 4))), "\x1b[;5H");
 /// ```
 pub fn display<E: Emit + ?Sized>(value: &E) -> Display<'_, E> {
     Display(value)
@@ -371,8 +371,8 @@ impl Writer<'_> {
         self.word(CSI | (body << 16), len + 3);
     }
 
-    /// Write `CSI a ; b final`, or `CSI [a] final` when `b` equals the
-    /// default of `1`. Both must be below 100 000.
+    /// Write `CSI [a] ; b final`, or `CSI [a] final` when `b` equals the
+    /// default of `1`, which `a` leaves out too. Both must be below 100 000.
     #[inline(always)]
     pub fn csi2(&mut self, a: u32, b: u32, final_byte: u8) {
         if b == 1 {
@@ -382,15 +382,14 @@ impl Writer<'_> {
         }
     }
 
-    /// Write `CSI a ; b final` with both parameters. Both must be below
-    /// 100 000.
+    /// Write `CSI [a] ; b final`, omitting `a` when it equals the default of
+    /// `1`. Both must be below 100 000.
     #[inline(always)]
     pub fn csi_pair(&mut self, a: u32, b: u32, final_byte: u8) {
         let (word, len) = digits(a);
-        self.word(
-            CSI | (word << 16) | ((b';' as u64) << (16 + 8 * len)),
-            len + 3,
-        );
+        let len = if a == 1 { 0 } else { len };
+        let body = (word & low_bytes(len)) | ((b';' as u64) << (8 * len));
+        self.word(CSI | (body << 16), len + 3);
         self.decimal_then(b, final_byte);
     }
 }
@@ -766,17 +765,19 @@ mod tests {
     fn encoded_lengths_match_what_is_written() {
         use crate::ansi::cursor::{Cha, Cub, Cup};
         use crate::ansi::screen::{Rep, ScrollRegion};
-        for n in [1u16, 2, 9, 10, 99, 100, 999, 1000, 9999, 10000, 65534] {
+        for n in [0u16, 1, 2, 9, 10, 99, 100, 999, 1000, 9999, 10000, 65534] {
             for m in [0u16, 1, 9, 10, 99, 100, 65534] {
                 let cup = Cup::new(n, m);
                 assert_eq!(cup.encoded_len(), to_vec(&cup).len(), "{n} {m}");
-                let region = ScrollRegion { top: n, bottom: m };
-                assert_eq!(region.encoded_len(), to_vec(&region).len());
+                for bottom in [Some(m), None] {
+                    let region = ScrollRegion { top: n, bottom };
+                    assert_eq!(region.encoded_len(), to_vec(&region).len());
+                }
             }
-            let rep = Rep::new(n).unwrap();
-            assert_eq!(rep.encoded_len(), to_vec(&rep).len(), "{n}");
-            let cub = Cub::new(n).unwrap();
-            assert_eq!(cub.encoded_len(), to_vec(&cub).len(), "{n}");
+            if let (Some(rep), Some(cub)) = (Rep::new(n), Cub::new(n)) {
+                assert_eq!(rep.encoded_len(), to_vec(&rep).len(), "{n}");
+                assert_eq!(cub.encoded_len(), to_vec(&cub).len(), "{n}");
+            }
             assert_eq!(Cha(n).encoded_len(), to_vec(&Cha(n)).len(), "{n}");
         }
     }

@@ -1456,7 +1456,7 @@ mod pty_tests {
         backend.scroll_region_up(0..1, 2).unwrap();
         assert_eq!(
             out.take(),
-            b"\x1b7\x1b[1;2r\x1b[S\x1b[T\x1b[S\x1b[T\x1b[r\x1b8"
+            b"\x1b7\x1b[;2r\x1b[S\x1b[T\x1b[S\x1b[T\x1b[r\x1b8"
         );
         backend.scroll_region_up(3..4, 1).unwrap();
         backend.scroll_region_down(0..1, 1).unwrap();

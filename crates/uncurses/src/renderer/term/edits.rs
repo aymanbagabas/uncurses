@@ -143,7 +143,7 @@ impl Term {
             // which leaves the cursor at the top.
             let region = ScrollRegion {
                 top: top as u16,
-                bottom: bottom as u16,
+                bottom: self.last_row(bottom),
             };
             let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
             offer(
@@ -229,7 +229,7 @@ impl Term {
             };
             let region = ScrollRegion {
                 top: top as u16,
-                bottom: bottom as u16,
+                bottom: self.last_row(bottom),
             };
             let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
             let reach = self
@@ -274,7 +274,7 @@ impl Term {
                 };
                 let region = ScrollRegion {
                     top: top as u16,
-                    bottom: bottom as u16,
+                    bottom: self.last_row(bottom),
                 };
                 let set: &[u8] = b"\x1b[?69h";
                 if distance > 0 {
@@ -335,6 +335,11 @@ impl Term {
         self.copy((from, left), (from + bottom - top - n, right), (to, left))
     }
 
+    /// `bottom` as the last row of a region, `None` for the screen's.
+    fn last_row(&self, bottom: usize) -> Option<u16> {
+        (bottom + 1 < usize::from(self.height)).then_some(bottom as u16)
+    }
+
     /// `right` as the last column of a rectangle, `None` for the screen's.
     fn last_column(&self, right: usize) -> Option<u16> {
         (right + 1 < self.w()).then_some(right as u16)
@@ -351,7 +356,7 @@ impl Term {
         CopyRect {
             top: top as u16,
             left: left as u16,
-            bottom: (bottom + 1 < usize::from(self.height)).then_some(bottom as u16),
+            bottom: self.last_row(bottom),
             right: self.last_column(right),
             to_top: to_top as u16,
             to_left: to_left as u16,
@@ -444,7 +449,7 @@ impl Term {
             ScrollForm::Region => {
                 let region = ScrollRegion {
                     top: top as u16,
-                    bottom: bottom as u16,
+                    bottom: self.last_row(bottom),
                 };
                 if distance > 0 {
                     o.bytes.emit((region, Su::new(n as u16), *b"\x1b[r"));

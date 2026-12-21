@@ -76,6 +76,13 @@ impl<'w, 'a> Params<'w, 'a> {
         self.w.decimal_u8_then(n, b';');
     }
 
+    /// The parameter that resets every attribute, left empty: its default
+    /// is `0`.
+    #[inline(always)]
+    pub(crate) fn reset(&mut self) {
+        self.w.byte(b';');
+    }
+
     /// The parameters that set every attribute in `attrs`, in bit order.
     #[inline(always)]
     pub(crate) fn set_attrs(&mut self, attrs: u16) {

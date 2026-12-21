@@ -48,7 +48,7 @@ pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -
 /// // Starting over is shorter than clearing three colors.
 /// let from = Style::default().italic().fg(Color::Red).bg(Color::Blue).underline_color(Color::Green);
 /// let to = Style::default().italic();
-/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[0;3m");
+/// assert_eq!(to_vec(&StyleDiff { from, to }), b"\x1b[;3m");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StyleDiff {
@@ -125,19 +125,19 @@ unsafe impl Emit for StyleDiff {
         // When most of the source goes away, resetting and setting the whole
         // target can be shorter. A delta that clears nothing sets a subset of
         // the target's parameters, so only a clearing delta can lose, and
-        // the shortest reset, `CSI 0 ; 1 m`, takes six bytes.
+        // the shortest reset, `CSI ; 1 m`, takes five bytes.
         let clears = removed != 0
             || (from.underline != UnderlineStyle::None && to.underline == UnderlineStyle::None)
             || (from.fg.is_some() && to.fg.is_none())
             || (from.bg.is_some() && to.bg.is_none())
             || (from.underline_color.is_some() && to.underline_color.is_none());
         let delta = w.written() - start;
-        if clears && delta > 6 {
+        if clears && delta > 5 {
             let mut opener = SmallSeq::<{ SGR_LEN + SLACK }>::new();
             opener.emit(*to);
-            if opener.len() + 2 < delta {
+            if opener.len() + 1 < delta {
                 w.rewind(start);
-                w.array(*b"\x1b[0;");
+                w.array(*b"\x1b[;");
                 w.bytes(&opener.as_bytes()[2..]);
             }
         }
@@ -264,7 +264,7 @@ mod tests {
         // is longer than starting over.
         let from = Style::default().bold().faint();
         let to = Style::default().faint();
-        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[0;2m");
+        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[;2m");
         // Clearing three colors to keep two attributes.
         let from = Style::default()
             .italic()
@@ -273,7 +273,7 @@ mod tests {
             .bg(Color::Blue)
             .underline_color(Color::Green);
         let to = Style::default().italic().underline();
-        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[0;3;4m");
+        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[;3;4m");
     }
 
     #[test]

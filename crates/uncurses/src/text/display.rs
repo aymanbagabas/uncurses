@@ -509,7 +509,7 @@ mod tests {
         ] {
             assert_eq!(
                 buf.display_with(profile).to_string(),
-                format!("{start}{open}{run}\x1b[0;3;4m{close}e\x1b[mf"),
+                format!("{start}{open}{run}\x1b[;3;4m{close}e\x1b[mf"),
                 "{profile:?}"
             );
         }

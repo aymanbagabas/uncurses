@@ -66,7 +66,7 @@ impl Cup {
         if self.col == 0 {
             emit::csi_len(row)
         } else {
-            4 + emit::decimal_len(row) + emit::decimal_len(self.col as u32 + 1)
+            4 + emit::param_len(row) + emit::decimal_len(self.col as u32 + 1)
         }
     }
 }
