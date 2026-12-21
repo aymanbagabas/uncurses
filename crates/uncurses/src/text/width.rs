@@ -7,8 +7,8 @@
 
 use icu_properties::props::{
     DefaultIgnorableCodePoint, EastAsianWidth, Emoji, EmojiModifier, EmojiModifierBase,
-    EmojiPresentation, GeneralCategory, IndicSyllabicCategory, PrependedConcatenationMark,
-    RegionalIndicator,
+    EmojiPresentation, ExtendedPictographic, GeneralCategory, IndicSyllabicCategory,
+    PrependedConcatenationMark, RegionalIndicator,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -25,8 +25,10 @@ const VS16: char = '\u{fe0f}';
 ///   concatenation marks, the line and paragraph separators, and Hangul
 ///   medial and final jamo.
 /// * `2` for East Asian Wide and Fullwidth code points, regional indicators,
-///   and U+115F HANGUL CHOSEONG FILLER.
-/// * `1` for other printable code points, including U+00AD SOFT HYPHEN.
+///   U+115F HANGUL CHOSEONG FILLER, and unassigned code points that Unicode
+///   reserves for future emoji.
+/// * `1` for other printable code points. U+00AD SOFT HYPHEN is East Asian
+///   Ambiguous, so it follows `eaw_wide`.
 ///
 /// `eaw_wide` selects the East-Asian Ambiguous policy: when `true`, ambiguous
 /// code points, including many Greek, Cyrillic, and box-drawing characters, are
@@ -46,7 +48,8 @@ const VS16: char = '\u{fe0f}';
 /// This function does not fail or intentionally panic.
 pub fn char_width(c: char, eaw_wide: bool) -> u8 {
     match c as u32 {
-        0x20..=0x7e | 0xad => return 1,
+        0x20..=0x7e => return 1,
+        0xad => return 1 + u8::from(eaw_wide),
         0x115f => return 2,
         0..=0x1f | 0x7f..=0x9f | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
         _ => {}
@@ -60,6 +63,13 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
         return 0;
     }
     if has::<RegionalIndicator>(c) {
+        return 2;
+    }
+    // Unicode reserves these for emoji, which are wide, so they stay wide
+    // when a newer Unicode version than the ICU data assigns them.
+    if has::<ExtendedPictographic>(c)
+        && CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Unassigned
+    {
         return 2;
     }
     east_asian_width(c, eaw_wide)
@@ -238,13 +248,14 @@ mod tests {
             (0x20e3, 0, 0),  // enclosing mark
             (0x200b, 0, 0),  // format
             (0x0600, 1, 1),  // prepended concatenation mark
-            (0x00ad, 1, 1),  // soft hyphen
+            (0x00ad, 1, 2),  // soft hyphen
             (0x115f, 2, 2),  // Hangul choseong filler
             (0x1161, 0, 0),  // Hangul jungseong
             (0xd7b0, 0, 0),  // Hangul jamo extended-B
             (0x2028, 0, 0),  // line separator
             (0x1f1fa, 2, 2), // regional indicator
             (0x1f3fb, 2, 2), // lone skin-tone modifier
+            (0x1fc00, 2, 2), // reserved for emoji
             (0xfe0f, 0, 0),
             (0x200d, 0, 0),
         ];
@@ -274,7 +285,7 @@ mod tests {
             (&[0x915, 0x93c, 0x93e], 2, 2),
             (&[0xe01, 0xe33], 2, 2),
             (&[0x200b], 0, 0),
-            (&[0xad], 1, 1),
+            (&[0xad], 1, 2),
             (&[0x2028], 0, 0),
             (&[0x2026], 1, 2),
             (&[0xae], 1, 2),
