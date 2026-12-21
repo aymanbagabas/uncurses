@@ -1,0 +1,49 @@
+name: ucs-detect
+
+# Compare WidthMode::Grapheme with the ucs-detect probe strings. Their expected
+# widths come from wcwidth.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/uncurses/src/text/**
+      - examples/examples/ucs_detect.rs
+      - .github/scripts/ucs_detect_probes.py
+      - .github/workflows/ucs-detect.yml
+      - Cargo.lock
+  pull_request:
+    paths:
+      - crates/uncurses/src/text/**
+      - examples/examples/ucs_detect.rs
+      - .github/scripts/ucs_detect_probes.py
+      - .github/workflows/ucs-detect.yml
+      - Cargo.lock
+  workflow_dispatch:
+
+concurrency:
+  group: ucs-detect-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Change this commit on purpose, and read the new results.
+  UCS_DETECT_REF: 954451e21c496bc17e5b97aeaa6b46285fb14a2a
+
+jobs:
+  compat:
+    name: ucs-detect compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jquast/ucs-detect
+          ref: ${{ env.UCS_DETECT_REF }}
+          path: ucs-detect
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate probes
+        run: python3 .github/scripts/ucs_detect_probes.py ucs-detect > probes.tsv
+      - name: Compare widths
+        run: cargo run -p examples --example ucs_detect --locked --no-default-features < probes.tsv

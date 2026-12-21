@@ -37,6 +37,7 @@ svg = ["uncurses-glyph/svg"]
 
 [dependencies]
 base64.workspace = true
+icu_properties.workspace = true
 uncurses = { path = "../crates/uncurses", default-features = false }
 uncurses-ratatui = { path = "../crates/uncurses-ratatui", default-features = false }
 uncurses-glyph = { path = "../crates/uncurses-glyph", default-features = false }
