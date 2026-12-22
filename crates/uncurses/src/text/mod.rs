@@ -88,4 +88,5 @@ pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;
 pub(crate) use surface::literal_width;
+pub(crate) use width::is_spacing_mark;
 pub use width::{char_width, grapheme_width, wcwidth};

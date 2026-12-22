@@ -171,7 +171,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
                     && has_variation_sequence(b)
                     && east_asian_width(b, false) == 2
                 {
-                    total -= 1;
+                    total = total.saturating_sub(1);
                 }
                 last = None;
                 continue;
@@ -236,7 +236,7 @@ fn is_virama(c: char) -> bool {
     )
 }
 
-fn is_spacing_mark(c: char) -> bool {
+pub(crate) fn is_spacing_mark(c: char) -> bool {
     CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpacingMark
 }
 
@@ -370,6 +370,10 @@ mod tests {
             1
         );
         assert_eq!(grapheme_width(&long, false), u8::MAX);
+        // Each VS15 narrows its base, while the virama keeps the run open.
+        let narrowed = "\u{270b}\u{fe0e}\u{94d}\u{200d}".repeat(usize::from(u16::MAX));
+        assert_eq!(crate::unicode::graphemes(&narrowed).count(), 1);
+        assert_eq!(grapheme_width(&narrowed, false), 0);
     }
 
     #[test]
