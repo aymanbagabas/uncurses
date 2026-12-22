@@ -41,8 +41,8 @@ pub enum WidthMode {
     /// This mode counts clusters the way a terminal in DEC mode 2027 does;
     /// see [`grapheme_width`]. It accounts for variation selectors, regional
     /// indicators, emoji modifiers, zero-width-joiner sequences, conjuncts,
-    /// and spacing marks when deciding whether a cluster occupies zero, one,
-    /// or two cells. Use it for
+    /// and spacing marks when deciding how many cells a cluster occupies. Use
+    /// it for
     /// modern terminal rendering that treats emoji and joined clusters as a
     /// single displayed unit.
     Grapheme,
@@ -65,9 +65,9 @@ impl WidthMode {
     ///
     /// # Returns
     ///
-    /// The cluster width in terminal cells. [`WidthMode::Grapheme`] returns
-    /// `0`, `1`, or `2`; [`WidthMode::Wc`] sums code points and can return
-    /// more, saturating at [`u8::MAX`].
+    /// The cluster width in terminal cells, saturating at [`u8::MAX`]. It is
+    /// usually `0`, `1`, or `2` in [`WidthMode::Grapheme`], and [`WidthMode::Wc`]
+    /// sums code points, so it can return more.
     ///
     /// # Errors and panics
     ///

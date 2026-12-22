@@ -83,8 +83,6 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///   cluster `2` wide.
 /// * Other code points with width add their width.
 ///
-/// The result is at most `2`.
-///
 /// # Parameters
 ///
 /// * `g` — one extended grapheme cluster. An empty string has width `0`.
@@ -92,7 +90,9 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///
 /// # Returns
 ///
-/// The cluster width in terminal cells, `0`, `1`, or `2`.
+/// The cluster width in terminal cells. It is usually `0`, `1`, or `2`. A
+/// cluster such as U+0600 U+4E2D is wider, and the result saturates at
+/// [`u8::MAX`].
 ///
 /// # Errors and panics
 ///
@@ -177,7 +177,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             after_virama = false;
         }
     }
-    total.saturating_add(run).clamp(0, 2) as u8
+    total.saturating_add(run).clamp(0, u8::MAX.into()) as u8
 }
 
 /// Whether `c` is listed in emoji-variation-sequences.txt.
@@ -324,8 +324,9 @@ mod tests {
             (&[0x1f468, 0x200d, 0x1f468], 2, 2),
             (&[0x1f3f4, 0x200d, 0x2620, 0xfe0f], 2, 2),
             (&[0x644, 0x200d], 1, 1),
-            // Width is capped at two cells for each cluster.
-            (&[0x600, 0x4e2d], 2, 2),
+            // A prepended mark joins the next character into one cluster, and
+            // their widths add up.
+            (&[0x600, 0x4e2d], 3, 3),
         ];
         for &(cps, narrow, wide) in cases {
             let g = s(cps);
@@ -337,7 +338,7 @@ mod tests {
             crate::text::grapheme_cells(&long, crate::text::WidthMode::Grapheme, false).count(),
             1
         );
-        assert_eq!(grapheme_width(&long, false), 2);
+        assert_eq!(grapheme_width(&long, false), u8::MAX);
     }
 
     #[test]
