@@ -153,10 +153,10 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
         (Some(c), None) => return char_width(c, eaw_wide),
         _ => {}
     }
-    let mut total: i16 = 0;
+    let mut total: isize = 0;
     // The width of the open run, and the last code point that took width
     // while a variation selector can still apply to it.
-    let mut run: i16 = 0;
+    let mut run: isize = 0;
     let mut last: Option<(char, u8)> = None;
     let mut last_cp = None;
     let mut after_virama = false;
@@ -188,7 +188,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
                     && has_variation_sequence(b)
                     && east_asian_width(b, false) == 2
                 {
-                    total = total.saturating_sub(1);
+                    total -= 1;
                 }
                 last = None;
                 continue;
@@ -225,8 +225,8 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             if after_virama {
                 run = 2;
             } else {
-                total = total.saturating_add(run);
-                run = i16::from(w);
+                total += run;
+                run = isize::from(w);
             }
             last = Some((c, w));
             last_cp = Some(c);
@@ -245,7 +245,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             after_virama = false;
         }
     }
-    total.saturating_add(run).clamp(0, u8::MAX.into()) as u8
+    (total + run).clamp(0, u8::MAX.into()) as u8
 }
 
 /// Whether `c` is listed in emoji-variation-sequences.txt.
@@ -411,6 +411,15 @@ mod tests {
         let narrowed = "\u{270b}\u{fe0e}\u{94d}\u{200d}".repeat(usize::from(u16::MAX));
         assert_eq!(crate::unicode::graphemes(&narrowed).count(), 1);
         assert_eq!(grapheme_width(&narrowed, false), 0);
+        // The sum stays exact until the final clamp, so later narrowing
+        // still cancels earlier width.
+        let mixed = format!(
+            "{}{}",
+            "\u{600}".repeat(33_000),
+            "\u{270b}\u{fe0e}\u{94d}\u{200d}".repeat(32_770)
+        );
+        assert_eq!(crate::unicode::graphemes(&mixed).count(), 1);
+        assert_eq!(grapheme_width(&mixed, false), 232);
     }
 
     #[test]
