@@ -29,7 +29,7 @@ use crate::style::{Link, StyleDiff};
 use moves::{Moves, Step};
 
 mod edits;
-pub(crate) use edits::PaneForm;
+pub(crate) use edits::{PaneForm, Region, Shape};
 mod motion;
 pub(crate) mod moves;
 mod text;

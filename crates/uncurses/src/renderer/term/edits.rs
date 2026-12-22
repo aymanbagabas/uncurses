@@ -2,6 +2,7 @@
 //! rest of a row, and scrolls.
 
 use super::*;
+use crate::renderer::pen::{Restyle, RestyleRect};
 
 /// How a scroll goes out.
 #[derive(Debug, Clone, Copy)]
@@ -16,6 +17,65 @@ enum ScrollForm {
     /// `SU` or `SD` with no region, which scroll the whole screen and leave
     /// the cursor where it is.
     Whole,
+}
+
+/// The cells `DECCARA` changes: a rectangle, or, as text is selected, the
+/// cells from the first corner to the last through whole rows.
+#[derive(Debug, Clone)]
+pub(crate) struct Region {
+    pub rows: std::ops::Range<usize>,
+    /// The first column and the end of the last; for text these are of the
+    /// first row and of the last, in any order.
+    cols: std::ops::Range<usize>,
+    text: bool,
+}
+
+/// How the terminal has to take the corners of a [`Region`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// Both ways name the same cells.
+    Either,
+    Rectangle,
+    Text,
+}
+
+impl Region {
+    pub fn rectangle(rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) -> Self {
+        Self {
+            rows,
+            cols,
+            text: false,
+        }
+    }
+
+    /// The text from column `cols.start` of the first row until `cols.end`
+    /// of the last.
+    pub fn text(rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) -> Self {
+        Self {
+            rows,
+            cols,
+            text: true,
+        }
+    }
+
+    pub fn shape(&self, width: usize) -> Shape {
+        if self.rows.len() == 1 || self.cols == (0..width) {
+            Shape::Either
+        } else if self.text {
+            Shape::Text
+        } else {
+            Shape::Rectangle
+        }
+    }
+
+    /// The columns of row `y` it holds.
+    pub fn cols(&self, y: usize, width: usize) -> std::ops::Range<usize> {
+        let inner = |on_edge: bool, edge: usize, open: usize| {
+            if self.text && !on_edge { open } else { edge }
+        };
+        inner(y == self.rows.start, self.cols.start, 0)
+            ..inner(y + 1 == self.rows.end, self.cols.end, width)
+    }
 }
 
 /// How a scroll of one pane's columns goes out.
@@ -392,6 +452,38 @@ impl Term {
             (0..rows).rev().for_each(&mut land);
         }
         for y in to_top..to_top + rows {
+            if let Some(hash) = self.row_hashes.get_mut(y) {
+                *hash = 0;
+            }
+        }
+    }
+
+    /// The sequence that changes the look of `region` with `change`, as the
+    /// profile draws it.
+    pub fn restyle_of(&self, region: &Region, change: Restyle) -> RestyleRect {
+        RestyleRect {
+            top: region.rows.start as u16,
+            left: region.cols.start as u16,
+            bottom: self.last_row(region.rows.end - 1),
+            right: self.last_column(region.cols.end - 1),
+            change: change.reduced(self.caps.profile),
+        }
+    }
+
+    /// Change the look of the cells of `region` with `DECCARA`, which leaves
+    /// the glyphs, the cursor and the pen as they are. The terminal is to
+    /// take the region in its shape, as `DECSACE` says.
+    pub fn restyle_region(&mut self, o: &mut Out<'_>, region: &Region, change: Restyle) {
+        o.bytes.emit(self.restyle_of(region, change));
+        let w = self.w();
+        for y in region.rows.clone() {
+            let cols = region.cols(y, w);
+            for i in y * w + cols.start..y * w + cols.end {
+                match change.apply(self.shown.glyphs[i], self.shown.pens[i]) {
+                    Some(pen) => self.shown.pens[i] = pen,
+                    None => self.shown.glyphs[i] = Glyph::UNKNOWN,
+                }
+            }
             if let Some(hash) = self.row_hashes.get_mut(y) {
                 *hash = 0;
             }

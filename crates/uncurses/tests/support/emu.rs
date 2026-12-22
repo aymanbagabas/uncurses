@@ -378,7 +378,11 @@ impl Emu {
             self.last = None;
         }
         match (private, inter, fin) {
-            (None, "", b'm') => self.sgr(&raw),
+            (None, "", b'm') => {
+                let mut pen = self.pen;
+                self.sgr(&mut pen, &raw);
+                self.pen = pen;
+            }
             (None, "", b'H' | b'f') => {
                 let (row, col) = (p(0, 1) - 1, p(1, 1) - 1);
                 self.goto(col, row);
@@ -617,15 +621,12 @@ impl Emu {
                 let rect = self.rect(&params);
                 self.fill_rect(rect, Cell::blank(self.pen.erased()));
             }
-            (None, "$", b'r' | b't') => {
+            // As kitty takes it: every rendition, on every cell, blank or
+            // not, and nothing when none is named.
+            (None, "$", b'r') => {
                 let (t, l, b, r) = self.rect(&params);
-                let ops: Vec<usize> = if params.len() <= 4 {
-                    vec![0]
-                } else {
-                    (4..params.len()).map(p0).collect()
-                };
                 for y in t..=b.min(self.h - 1) {
-                    let (from, to) = if self.rect_extent || t == b {
+                    let (from, to) = if self.rect_extent {
                         (l, r)
                     } else {
                         (
@@ -634,32 +635,9 @@ impl Emu {
                         )
                     };
                     for x in from..=to.min(self.w - 1) {
-                        let a = &mut self.cells[y * self.w + x].attrs;
-                        for &op in &ops {
-                            let toggle = fin == b't';
-                            let set = |flag: &mut bool, on: bool| {
-                                *flag = if toggle { !*flag } else { on }
-                            };
-                            match op {
-                                0 => {
-                                    set(&mut a.bold, false);
-                                    set(&mut a.underline, false);
-                                    set(&mut a.blink, false);
-                                    set(&mut a.reverse, false);
-                                }
-                                1 => set(&mut a.bold, true),
-                                4 => set(&mut a.underline, true),
-                                5 => set(&mut a.blink, true),
-                                7 => set(&mut a.reverse, true),
-                                8 => set(&mut a.invisible, true),
-                                22 if !toggle => a.bold = false,
-                                24 if !toggle => a.underline = false,
-                                25 if !toggle => a.blink = false,
-                                27 if !toggle => a.reverse = false,
-                                28 if !toggle => a.invisible = false,
-                                _ => {}
-                            }
-                        }
+                        let mut attrs = self.cells[y * self.w + x].attrs;
+                        self.sgr(&mut attrs, &raw[4.min(raw.len())..]);
+                        self.cells[y * self.w + x].attrs = attrs;
                     }
                 }
             }
@@ -720,7 +698,7 @@ impl Emu {
         }
     }
 
-    fn sgr(&mut self, raw: &[&str]) {
+    fn sgr(&mut self, a: &mut Attrs, raw: &[&str]) {
         let mut i = 0;
         let num = |s: &str| {
             s.split(':')
@@ -736,7 +714,6 @@ impl Emu {
                 .skip(1)
                 .map(|s| s.parse().unwrap_or(0))
                 .collect();
-            let a = &mut self.pen;
             match code {
                 0 => *a = Attrs::default(),
                 1 => a.bold = true,

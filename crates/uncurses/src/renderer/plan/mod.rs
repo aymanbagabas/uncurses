@@ -11,6 +11,7 @@ mod copy;
 mod damage;
 mod diff;
 mod path;
+pub(super) mod restyle;
 pub(super) mod routes;
 mod scroll;
 mod shift;
@@ -132,6 +133,7 @@ impl Pass<'_> {
             }
             self.erase_blank_bottom();
         }
+        self.restyle_cells();
         let copies = changed > 1 && self.prepare_copies();
         for y in 0..self.term.height {
             let mut span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);

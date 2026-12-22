@@ -525,6 +525,231 @@ fn color_params(w: &mut Writer<'_>, bits: u64, base: u8) {
     }
 }
 
+/// The attributes of a pen, as its bits.
+const ATTR_BITS: u64 = 0xFF << ATTRS;
+
+/// Every field of an inline pen a bit of `bits` lies in, whole; each
+/// attribute is a field.
+#[inline(always)]
+const fn fields(bits: u64) -> u64 {
+    let mut whole = bits & ATTR_BITS;
+    let groups = [FG_BITS, BG_BITS, UNDERLINE_BITS];
+    let mut i = 0;
+    while i < groups.len() {
+        if bits & groups[i] != 0 {
+            whole |= groups[i];
+        }
+        i += 1;
+    }
+    whole
+}
+
+/// What takes a set of cells from the pens they show to the pens painted
+/// over the same glyphs, as one change of rendition for them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Restyle {
+    /// The fields that change in some cell.
+    changed: u64,
+    /// The fields some cell shows, and the values painted.
+    wanted: u64,
+    value: u64,
+    /// The fields for which two cells want different values.
+    torn: u64,
+    /// The attributes some cell loses.
+    removed: u64,
+    /// Whether the change resets each cell first.
+    resets: bool,
+}
+
+impl Restyle {
+    /// The change of one cell that shows `glyph` with `shown` and is painted
+    /// with `next`, neither kept in a table.
+    #[inline]
+    pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen) -> Self {
+        const VISIBLE: u64 = BG_BITS | MARKS_BLANK;
+        let blank = glyph == Glyph::SPACE && next.on_blank() == next;
+        let wanted = match (blank, next.0 & REVERSE != 0) {
+            (false, _) => !TABLE,
+            (true, true) => !(TABLE | ITALIC),
+            (true, false) => VISIBLE,
+        };
+        // A blank out of reverse video keeps no record of the fields it does
+        // not show, so they may hold anything when reverse shows them.
+        let hidden = if blank && shown.0 & REVERSE == 0 {
+            wanted & !VISIBLE
+        } else {
+            0
+        };
+        Self {
+            changed: fields((shown.0 ^ next.0) & wanted) | hidden,
+            wanted,
+            value: next.0 & wanted,
+            torn: 0,
+            removed: (shown.0 | hidden) & !next.0 & wanted & ATTR_BITS,
+            resets: false,
+        }
+    }
+
+    /// Whether both set the same fields, to the same values.
+    #[inline]
+    pub(super) fn alike(self, other: Self) -> bool {
+        self.set() == other.set()
+            && (self.value ^ other.value) & self.set() == 0
+            && self.removed == other.removed
+    }
+
+    /// The change of the cells of both.
+    #[inline]
+    pub(super) fn and(self, other: Self) -> Self {
+        let shared = self.wanted & other.wanted;
+        Self {
+            changed: self.changed | other.changed,
+            wanted: self.wanted | other.wanted,
+            value: self.value | other.value & !self.wanted,
+            torn: self.torn | other.torn | fields((self.value ^ other.value) & shared),
+            removed: self.removed | other.removed,
+            resets: false,
+        }
+    }
+
+    /// The fields the change sets: those that change in some cell, and the
+    /// other attribute of a pair that clears as one.
+    #[inline(always)]
+    fn set(self) -> u64 {
+        [INTENSITY, BLINK].iter().fold(self.changed, |set, &pair| {
+            let pair = u64::from(pair) << ATTRS;
+            if self.removed & pair != 0 {
+                set | pair
+            } else {
+                set
+            }
+        })
+    }
+
+    /// Whether one change takes every cell to its own pen: no field it sets
+    /// is wanted at two values.
+    #[inline(always)]
+    pub(super) fn fits(self) -> bool {
+        self.set() & self.torn == 0
+    }
+
+    /// Whether any cell changes.
+    #[inline(always)]
+    pub(super) fn changes(self) -> bool {
+        self.changed != 0
+    }
+
+    /// The same change by way of a reset, where every cell wants the same
+    /// value of each field it shows.
+    #[inline]
+    pub(super) fn resetting(self) -> Option<Self> {
+        (self.torn == 0).then_some(Self {
+            changed: !TABLE,
+            resets: true,
+            ..self
+        })
+    }
+
+    /// The change as `profile` draws it.
+    #[inline]
+    pub(super) fn reduced(self, profile: Profile) -> Self {
+        Self {
+            value: Pen(self.value).reduced(profile).0,
+            ..self
+        }
+    }
+
+    /// What a cell that shows `glyph` with `pen` shows once restyled, or
+    /// `None` where that is not known. Holds for any cell the change
+    /// reaches, whether it was one of those it was made from or not.
+    #[inline]
+    pub(super) fn apply(self, glyph: Glyph, pen: Pen) -> Option<Pen> {
+        if pen.in_table() {
+            return None;
+        }
+        let known = self.set();
+        let set = Pen(pen.0 & !known | self.value & known);
+        if glyph != Glyph::SPACE {
+            return Some(set);
+        }
+        let hidden = !(TABLE | ITALIC | BG_BITS | MARKS_BLANK);
+        let uncovered = (set.0 & !pen.0) & REVERSE != 0 && hidden & !known != 0;
+        (!uncovered).then_some(set.on_blank())
+    }
+
+    /// Write the parameters of the change, each followed by `;`.
+    fn params(self, p: &mut Params<'_, '_>) {
+        if self.resets {
+            if self.value == 0 {
+                p.code(0);
+            } else {
+                p.reset();
+                params(p, self.value);
+            }
+            return;
+        }
+        change_params(
+            p,
+            self.changed,
+            (self.removed >> ATTRS) as u16,
+            ((self.value & self.changed) >> ATTRS) as u16 & 0xFF,
+            self.value,
+        );
+    }
+}
+
+/// A [`Restyle`] of a rectangle of cells with `DECCARA`, zero-based and
+/// inclusive, `None` for the screen's last row or column.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RestyleRect {
+    pub top: u16,
+    pub left: u16,
+    pub bottom: Option<u16>,
+    pub right: Option<u16>,
+    pub change: Restyle,
+}
+
+impl RestyleRect {
+    /// The number of bytes the sequence takes.
+    pub(super) fn encoded_len(self) -> usize {
+        let mut bytes = SmallSeq::<{ RESTYLE_LEN + SLACK }>::new();
+        bytes.emit(self);
+        bytes.len()
+    }
+}
+
+/// `CSI`, four numbers of at most five digits with their separators, the
+/// parameters of one SGR, and `$r` for its final byte.
+const RESTYLE_LEN: usize = 4 * 6 + SGR_LEN + 1;
+
+// SAFETY: at most `RESTYLE_LEN` bytes, as counted there: the change writes
+// at most the parameters one SGR transition does.
+unsafe impl Emit for RestyleRect {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        RESTYLE_LEN
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let mut p = Params::open(w);
+        for first in [self.top, self.left] {
+            p.writer().param_then(u32::from(first) + 1, b';');
+        }
+        for last in [self.bottom, self.right] {
+            match last {
+                Some(n) => p.writer().decimal_then(u32::from(n) + 1, b';'),
+                None => p.writer().byte(b';'),
+            }
+        }
+        self.change.params(&mut p);
+        p.close();
+        let end = w.written();
+        w.rewind(end - 1);
+        w.array(*b"$r");
+    }
+}
+
 /// The styles of pens that do not fit in a word, one entry per distinct
 /// style and link.
 #[derive(Debug, Clone)]
@@ -711,6 +936,78 @@ mod tests {
         let indexed = inline(Style::new().fg(Color::Indexed(1)));
         assert_ne!(named, indexed);
         assert_eq!(Pen::inline(&Style::new()), Some(Pen::DEFAULT));
+    }
+
+    #[test]
+    fn a_restyle_takes_each_cell_to_the_pen_painted() {
+        let pens: Vec<Pen> = [None, Some(Color::Red), Some(Color::Rgb(1, 2, 3))]
+            .into_iter()
+            .flat_map(|color| (0..=255).step_by(3).map(move |attrs| (color, attrs)))
+            .map(|(color, attrs)| {
+                inline(Style {
+                    fg: color.filter(|_| attrs & 1 == 0),
+                    bg: color,
+                    underline: [UnderlineStyle::None, UnderlineStyle::Curly]
+                        [usize::from(attrs % 5 == 0)],
+                    attrs: AttrFlags::from_bits_retain(attrs),
+                    ..Style::default()
+                })
+            })
+            .collect();
+        for glyph in [Glyph::SPACE, Glyph::ascii(b'a').unwrap()] {
+            let pen = |i: usize| match glyph {
+                Glyph::SPACE => pens[i % pens.len()].on_blank(),
+                _ => pens[i % pens.len()],
+            };
+            for i in 0..pens.len() {
+                for j in 0..pens.len() {
+                    let (shown, next) = (pen(i), pen(j));
+                    let one = Restyle::of(glyph, shown, next);
+                    assert!(one.fits());
+                    assert_eq!(one.changes(), shown != next);
+                    for change in [Some(one), one.resetting()].into_iter().flatten() {
+                        assert_eq!(change.apply(glyph, shown), Some(next));
+                    }
+                    let (shown2, next2) = (pen(i + 7), pen(j + 1));
+                    let both = one.and(Restyle::of(glyph, shown2, next2));
+                    if both.fits() {
+                        assert_eq!(both.apply(glyph, shown), Some(next));
+                        assert_eq!(both.apply(glyph, shown2), Some(next2));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_restyle_is_priced_as_it_is_written() {
+        let written = |shown: Style, next: Style, right: Option<u16>| {
+            let rect = RestyleRect {
+                top: 0,
+                left: 4,
+                bottom: Some(9),
+                right,
+                change: Restyle::of(Glyph::ascii(b'a').unwrap(), inline(shown), inline(next)),
+            };
+            let bytes = to_vec(&rect);
+            assert_eq!(rect.encoded_len(), bytes.len());
+            bytes.escape_ascii().to_string()
+        };
+        let plain = Style::new;
+        assert_eq!(written(plain(), plain().faint(), None), r"\x1b[;5;10;;2$r");
+        // Bold and faint clear as one, so the one that stays is set again.
+        assert_eq!(
+            written(plain().bold().faint(), plain().bold(), Some(19)),
+            r"\x1b[;5;10;20;22;1$r"
+        );
+        assert_eq!(
+            written(
+                plain().bg(Color::Blue).underline(),
+                plain().fg(Color::Red),
+                None
+            ),
+            r"\x1b[;5;10;;24;31;49$r"
+        );
     }
 
     #[test]

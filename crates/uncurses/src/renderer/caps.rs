@@ -126,6 +126,12 @@ bitflags! {
         /// Pl ; Pp $ v`), which moves one pane's cells without moving
         /// the cursor. Primary DA reports it as `28`.
         const RECT   = 1 << 17;
+        /// Terminal changes the look of a rectangle of cells in place with
+        /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; <SGR> $ r`), taking every SGR
+        /// parameter, colors and underline shapes among them. The VT420
+        /// takes only four attributes, so rectangular editing does not
+        /// imply it: kitty does, and names itself.
+        const RESTYLE = 1 << 18;
     }
 }
 
@@ -675,10 +681,10 @@ mod tests {
 
     #[test]
     fn modern_enables_every_escape_cap() {
-        // VT420 editing is left to probing: many modern terminals lack it.
-        let vt420 = Optimizations::SLRM | Optimizations::RECT;
+        // What many modern terminals lack is left to probing.
+        let probed = Optimizations::SLRM | Optimizations::RECT | Optimizations::RESTYLE;
         let o = Optimizations::modern();
-        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | vt420));
+        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }
 
     #[test]

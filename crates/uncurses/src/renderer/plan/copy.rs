@@ -25,7 +25,7 @@ const MAX_OFFSET: usize = 8;
 const MAX_PERIOD: usize = 16;
 
 /// About the bytes that repeat a glyph with `REP`, or erase a run of blanks.
-const REPEAT: usize = 5;
+pub(super) const REPEAT: usize = 5;
 
 /// About the bytes a change to or from a pen kept in a table takes.
 const PEN: usize = 12;
@@ -133,7 +133,7 @@ impl Pass<'_> {
 
     /// The bytes `glyph` takes.
     #[inline]
-    fn glyph_len(&self, glyph: Glyph) -> usize {
+    pub(super) fn glyph_len(&self, glyph: Glyph) -> usize {
         match glyph.cluster_index() {
             Some(index) => self.o.clusters.get(index).len(),
             None => glyph_bytes(glyph.0),
@@ -141,7 +141,7 @@ impl Pass<'_> {
     }
 
     /// About the bytes the change from pen `from` to `to` takes.
-    fn pen_cost(&self, from: Pen, to: Pen) -> usize {
+    pub(super) fn pen_cost(&self, from: Pen, to: Pen) -> usize {
         if from.in_table() || to.in_table() {
             return PEN;
         }
