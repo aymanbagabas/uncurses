@@ -8,7 +8,8 @@ use rustc_hash::FxBuildHasher;
 use std::hash::BuildHasher;
 
 use super::Glyph;
-use crate::ansi::emit::{Emit, Writer};
+use crate::ansi::emit::{Emit, SLACK, Sink, Writer};
+use crate::ansi::seq::SmallSeq;
 use crate::color::convert::{
     ANSI16_OF_INDEX, ANSI256_OF_INDEX, rgb_to_ansi16_index, rgb_to_ansi256_index,
 };
@@ -341,8 +342,6 @@ impl PenSgr {
     /// Price the exact spelling chosen by the encoder, including a reset
     /// when it beats removing attributes individually.
     pub(super) fn encoded_len(self) -> usize {
-        use crate::ansi::emit::{SLACK, Sink};
-        use crate::ansi::seq::SmallSeq;
         if let Some(from) = self.from {
             let diff = from.0 ^ self.to.0;
             let fg = self.to.0 & FG_BITS;
@@ -405,43 +404,49 @@ unsafe impl Emit for PenSgr {
         let start = w.written();
         let (from_attrs, to_attrs) = ((from >> ATTRS) as u16 & 0xFF, (to >> ATTRS) as u16 & 0xFF);
         let removed = from_attrs & !to_attrs;
-        let mut added = to_attrs & !from_attrs;
+        let diff = from ^ to;
         let mut p = Params::open(w);
-        for (pair, clear) in [(INTENSITY, 22), (BLINK, 25)] {
-            if removed & pair != 0 {
-                p.code(clear);
-                p.set_attrs(to_attrs & pair);
-                added &= !pair;
-            }
-        }
-        p.clear_attrs(removed & !(INTENSITY | BLINK));
-        p.set_attrs(added);
-        let (from_ul, to_ul) = (from & UNDERLINE_BITS, to & UNDERLINE_BITS);
-        if from_ul != to_ul {
-            match to_ul {
-                0 => p.code(24),
-                _ => p.underline(underline_from_bits((to_ul >> UNDERLINE) as u8)),
-            }
-        }
-        let mut cleared_color = false;
-        for (shift, base) in [(FG, 30), (BG, 40)] {
-            let (f, t) = ((from >> shift) & COLOR, (to >> shift) & COLOR);
-            if f != t {
-                if t == 0 {
-                    p.code(base + 9);
-                    cleared_color = true;
-                } else {
-                    color_params(p.writer(), t, base);
-                }
-            }
-        }
+        change_params(&mut p, diff, removed, to_attrs & !from_attrs, to);
         p.close();
         // Starting over can be shorter, but only when the delta clears
         // something: one that clears nothing sets a subset of the target.
-        let clears = removed != 0 || (from_ul != 0 && to_ul == 0) || cleared_color;
+        let cleared = |field: u64| diff & field != 0 && to & field == 0;
+        let clears =
+            removed != 0 || cleared(UNDERLINE_BITS) || cleared(FG_BITS) || cleared(BG_BITS);
         if clears && w.written() - start > 3 + params_len(to) {
             w.rewind(start);
             reset_to(w, to);
+        }
+    }
+}
+
+/// The parameters that take the attributes `removed` away, set those `added`,
+/// and give the underline and the colors with a bit in `fields` the values
+/// they have in `to`, clearing what `to` leaves unset.
+#[inline(always)]
+fn change_params(p: &mut Params<'_, '_>, fields: u64, removed: u16, mut added: u16, to: u64) {
+    let to_attrs = (to >> ATTRS) as u16 & 0xFF;
+    for (pair, clear) in [(INTENSITY, 22), (BLINK, 25)] {
+        if removed & pair != 0 {
+            p.code(clear);
+            p.set_attrs(to_attrs & pair);
+            added &= !pair;
+        }
+    }
+    p.clear_attrs(removed & !(INTENSITY | BLINK));
+    p.set_attrs(added);
+    if fields & UNDERLINE_BITS != 0 {
+        match to & UNDERLINE_BITS {
+            0 => p.code(24),
+            ul => p.underline(underline_from_bits((ul >> UNDERLINE) as u8)),
+        }
+    }
+    for (shift, base) in [(FG, 30), (BG, 40)] {
+        if fields >> shift & COLOR != 0 {
+            match to >> shift & COLOR {
+                0 => p.code(base + 9),
+                color => color_params(p.writer(), color, base),
+            }
         }
     }
 }
