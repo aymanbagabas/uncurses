@@ -6,10 +6,10 @@
 //! elsewhere.
 //! Each terminal's answers to a `Probe` go through
 //! [`Optimizations::with_probed`], and the table shows the bytes each frame
-//! takes: xterm lists horizontal scrolling and moves the text with it, and
-//! repeats the rule from the patch that taught it to, kitty changes the look of
-//! the text in place, and all three save the caret and restore it. The answers
-//! are written here, so no terminal is needed; `Program::apply_defaults` does
+//! takes: xterm lists horizontal scrolling and moves the text with it, puts the
+//! selection into reverse video in place, and repeats the rule from the patch
+//! that taught it to, kitty changes any look of the text in place, and all three
+//! save the caret and restore it. The answers are written here, so no terminal is needed; `Program::apply_defaults` does
 //! the same with real ones.
 
 use uncurses::event::Event;
@@ -22,8 +22,8 @@ const H: u16 = 24;
 
 const TEXT: &str = "The quick brown fox jumps over the lazy dog while the band plays on.";
 
-/// Paint the page scrolled `aside` columns, with the rows `selected` in reverse video, dimmed behind a
-/// dialog when `dialog`, with a rule for its last row when `ruled`, and with
+/// Paint the page scrolled `aside` columns, with the rows `selected` in reverse
+/// video, dimmed behind a dialog when `dialog`, with a rule for its last row when `ruled`, and with
 /// `count` in the corner above it.
 fn paint(
     canvas: &mut Canvas,

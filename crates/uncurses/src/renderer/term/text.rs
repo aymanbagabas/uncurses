@@ -244,6 +244,9 @@ impl Term {
         stroke: Stroke,
         approach: Option<Approach>,
     ) {
+        if self.restyles_as_vt420() {
+            self.note_stroke(next, &stroke, approach.as_ref());
+        }
         let Stroke {
             x,
             y,
@@ -376,6 +379,7 @@ impl Term {
             if let Some(blank) = blank {
                 self.blank_shown(cells.end, row + self.w(), blank);
             }
+            self.bare[usize::from(y)] = false;
         }
     }
     /// Write `cells` one glyph after another from where the cursor is,

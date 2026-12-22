@@ -29,16 +29,6 @@ pub struct Attrs {
     pub bg: Col,
 }
 
-impl Attrs {
-    /// What an erase leaves: the background only.
-    fn erased(self) -> Self {
-        Self {
-            bg: self.bg,
-            ..Self::default()
-        }
-    }
-}
-
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cell {
     pub text: String,
@@ -83,6 +73,9 @@ pub struct Emu {
     origin: bool,
     insert: bool,
     rect_extent: bool,
+    /// Whether rectangles take a VT420's four renditions only, and a cell
+    /// that was erased keeps the pen's foreground, as xterm has it.
+    pub vt420: bool,
     tabs: Vec<bool>,
     saved: Option<Saved>,
     sgr_stack: Vec<Attrs>,
@@ -113,6 +106,7 @@ impl Emu {
             origin: false,
             insert: false,
             rect_extent: false,
+            vt420: false,
             tabs: (0..w).map(|x| x % 8 == 0 && x > 0).collect(),
             saved: None,
             sgr_stack: Vec::new(),
@@ -146,6 +140,7 @@ impl Emu {
             y: self.y.min(h - 1),
             pen: self.pen,
             onlcr: self.onlcr,
+            vt420: self.vt420,
             unknown: std::mem::take(&mut self.unknown),
             ..Self::new(w, h, self.onlcr)
         };
@@ -619,12 +614,16 @@ impl Emu {
             }
             (None, "$", b'z' | b'{') => {
                 let rect = self.rect(&params);
-                self.fill_rect(rect, Cell::blank(self.pen.erased()));
+                self.fill_rect(rect, self.erased());
             }
             // As kitty takes it: every rendition, on every cell, blank or
             // not, and nothing when none is named.
             (None, "$", b'r') => {
                 let (t, l, b, r) = self.rect(&params);
+                // Text extent passes over cells that were never written.
+                if self.vt420 && !self.rect_extent {
+                    self.unknown.push(format!("DECCARA as text: {body}"));
+                }
                 for y in t..=b.min(self.h - 1) {
                     let (from, to) = if self.rect_extent {
                         (l, r)
@@ -636,7 +635,12 @@ impl Emu {
                     };
                     for x in from..=to.min(self.w - 1) {
                         let mut attrs = self.cells[y * self.w + x].attrs;
-                        self.sgr(&mut attrs, &raw[4.min(raw.len())..]);
+                        let change = &raw[4.min(raw.len())..];
+                        if self.vt420 {
+                            self.renditions(&mut attrs, change);
+                        } else {
+                            self.sgr(&mut attrs, change);
+                        }
                         self.cells[y * self.w + x].attrs = attrs;
                     }
                 }
@@ -694,6 +698,24 @@ impl Emu {
             self.unhook(y, r + 1);
             for x in l..=r {
                 self.cells[y * self.w + x] = cell.clone();
+            }
+        }
+    }
+
+    /// The changes a VT420 makes to a rectangle, on which xterm and foot
+    /// agree. Of bold and faint, 22 clears only bold in one of them.
+    fn renditions(&mut self, a: &mut Attrs, raw: &[&str]) {
+        for &code in raw {
+            match code {
+                "1" => a.bold = true,
+                "4" => a.underline = true,
+                "5" => a.blink = true,
+                "7" => a.reverse = true,
+                "22" => a.bold = false,
+                "24" => a.underline = false,
+                "25" => a.blink = false,
+                "27" => a.reverse = false,
+                other => self.unknown.push(format!("DECCARA {other}")),
             }
         }
     }
@@ -868,11 +890,26 @@ impl Emu {
         }
     }
 
+    /// What an erase leaves: a blank with the pen's background, and with
+    /// its foreground where the terminal keeps it.
+    fn erased(&self) -> Cell {
+        let fg = if self.vt420 {
+            self.pen.fg
+        } else {
+            Col::Default
+        };
+        Cell::blank(Attrs {
+            fg,
+            bg: self.pen.bg,
+            ..Attrs::default()
+        })
+    }
+
     fn erase_cells(&mut self, from: usize, to: usize) {
         if from >= to {
             return;
         }
-        let blank = Cell::blank(self.pen.erased());
+        let blank = self.erased();
         let (fy, fx) = (from / self.w, from % self.w);
         self.unhook(fy, fx);
         if to < self.w * self.h {
@@ -890,7 +927,7 @@ impl Emu {
         let row = y * self.w;
         self.unhook(y, x);
         self.unhook(y, right + 1);
-        let blank = Cell::blank(self.pen.erased());
+        let blank = self.erased();
         let span = &mut self.cells[row + x..=row + right];
         let n = n.min(span.len());
         if delete {
@@ -916,7 +953,7 @@ impl Emu {
     fn scroll_rows(&mut self, top: usize, bottom: usize, n: usize, up: bool) {
         let (l, r) = (self.left, self.right);
         let n = n.min(bottom + 1 - top);
-        let blank = Cell::blank(self.pen.erased());
+        let blank = self.erased();
         let rows: Vec<usize> = if up {
             (top..=bottom).collect()
         } else {
@@ -996,7 +1033,7 @@ impl Emu {
                 // A wide glyph that does not fit wraps whole.
                 for x in self.x..=right {
                     self.unhook(self.y, x);
-                    self.cells[self.y * self.w + x] = Cell::blank(self.pen.erased());
+                    self.cells[self.y * self.w + x] = self.erased();
                 }
                 self.carriage_return();
                 self.index();

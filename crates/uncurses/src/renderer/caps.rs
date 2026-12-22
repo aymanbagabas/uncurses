@@ -124,13 +124,15 @@ bitflags! {
         /// Terminal supports VT420 rectangular editing, such as DECCRA
         /// (Copy Rectangular Area, `CSI Pt ; Pl ; Pb ; Pr ; Pp ; Pt ;
         /// Pl ; Pp $ v`), which moves one pane's cells without moving
-        /// the cursor. Primary DA reports it as `28`.
+        /// the cursor, and DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps $ r`),
+        /// which sets and clears bold, underline, blink and reverse video
+        /// in place. Primary DA reports it as `28`.
         const RECT   = 1 << 17;
         /// Terminal changes the look of a rectangle of cells in place with
         /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; <SGR> $ r`), taking every SGR
-        /// parameter, colors and underline shapes among them. The VT420
-        /// takes only four attributes, so rectangular editing does not
-        /// imply it: kitty does, and names itself.
+        /// parameter, colors and underline shapes among them, where
+        /// [`RECT`](Self::RECT) alone promises a VT420's four attributes.
+        /// kitty takes them all, and names itself.
         const RESTYLE = 1 << 18;
         /// Terminal saves and restores the cursor and its pen with DECSC
         /// and DECRC (`ESC 7`, `ESC 8`; terminfo `sc` and `rc`), and keeps

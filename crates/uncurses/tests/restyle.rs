@@ -7,7 +7,7 @@ mod emu;
 
 use emu::{Attrs, Cell, Emu};
 use uncurses::color::{Color, Profile};
-use uncurses::renderer::{Canvas, Optimizations, Pen, Placement, Renderer};
+use uncurses::renderer::{Canvas, Glyph, Optimizations, Pen, Placement, Renderer};
 use uncurses::style::{Link, Style};
 
 const W: u16 = 40;
@@ -26,9 +26,11 @@ impl Shown {
         renderer.set_placement(Placement::Fullscreen);
         renderer.set_optimizations(optimizations);
         renderer.set_color_profile(profile);
+        let mut term = Emu::new(usize::from(W), usize::from(H), false);
+        term.vt420 = !optimizations.contains(Optimizations::RESTYLE);
         Self {
             renderer,
-            term: Emu::new(usize::from(W), usize::from(H), false),
+            term,
             out: Vec::new(),
         }
     }
@@ -77,6 +79,11 @@ fn visible(cell: &Cell) -> (&str, u8, Attrs) {
 
 fn restyling() -> Optimizations {
     Optimizations::modern() | Optimizations::RESTYLE
+}
+
+/// A terminal that edits rectangles and restyles them as a VT420 does.
+fn vt420() -> Optimizations {
+    Optimizations::modern() | Optimizations::RECT
 }
 
 /// Paint words in a few colors, each cell's style as `look` gives it.
@@ -162,6 +169,57 @@ fn a_box_changes_as_a_rectangle() {
 }
 
 #[test]
+fn a_vt420_changes_attributes_in_place() {
+    let on = |x: u16, y: u16, style: Style| {
+        if (4..30).contains(&x) && (2..9).contains(&y) {
+            style.underline()
+        } else {
+            style
+        }
+    };
+    let [there, back] = change(vt420(), Profile::TrueColor, on);
+    assert_eq!(there, r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x");
+    assert_eq!(back, r"\x1b[2*x\x1b[3;;9;;24$r\x1b[*x");
+    // It takes no color, and terminals differ on what clears faint.
+    for look in [
+        |_, _, style: Style| style.bg(Color::Indexed(4)),
+        |_, _, style: Style| style.faint(),
+    ] {
+        let [there, back] = change(vt420(), Profile::TrueColor, look);
+        assert!(!there.contains("$r") && !back.contains("$r"));
+    }
+}
+
+#[test]
+fn a_blank_that_hides_a_color_is_drawn_into_reverse_video() {
+    // Words go into reverse video, and their spaces without their color.
+    let reversed = |first: Style, second: Style| {
+        let mut canvas = Canvas::new(W, H);
+        let mut shown = Shown::new(vt420(), Profile::TrueColor);
+        shown.render(&mut canvas);
+        for reverse in [false, true] {
+            for (x, ch) in (0..).zip("one two three four five six seven".chars()) {
+                let mut style = if x < 1 { first } else { second };
+                if reverse && ch == ' ' {
+                    style = Style::new();
+                }
+                let pen = canvas.pen(&if reverse { style.reverse() } else { style });
+                canvas.put_str(x, 0, ch.encode_utf8(&mut [0; 4]), pen);
+            }
+            shown.render(&mut canvas);
+        }
+        shown.out.escape_ascii().to_string()
+    };
+    let (plain, red) = (Style::new(), Style::new().fg(Color::Indexed(1)));
+    let out = reversed(plain, plain);
+    assert!(out.contains(";7$r"), "{out}");
+    // Where the spaces are not drawn, they would come out red.
+    for (first, second) in [(red, red), (plain, red)] {
+        assert_ne!(reversed(first, second), out);
+    }
+}
+
+#[test]
 fn only_a_terminal_that_restyles_is_sent_the_sequence() {
     let faint = |_, _, style: Style| style.faint();
     let [redrawn, _] = change(Optimizations::modern(), Profile::TrueColor, faint);
@@ -203,14 +261,18 @@ fn frames_that_change_at_random_show_as_painted() {
         (state % n as u64) as usize
     };
     let (mut sequences, mut slides) = (0, 0);
-    for round in 0..60 {
+    for round in 0..120 {
         let profile = [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][round % 3];
-        let mut optimizations = restyling();
-        if round % 2 == 0 {
-            optimizations |= Optimizations::RECT | Optimizations::SLRM | Optimizations::HSCROLL;
-        }
+        let editing = Optimizations::RECT | Optimizations::SLRM | Optimizations::HSCROLL;
+        let optimizations = match round % 4 {
+            0 => restyling(),
+            1 => restyling() | editing,
+            2 => vt420(),
+            _ => vt420() | editing,
+        };
+        let plain = round % 4 > 1 && round % 8 > 3;
         let mut shown = Shown::new(optimizations, profile);
-        shown.renderer.set_external_sync(round % 4 < 2);
+        shown.renderer.set_external_sync(round % 16 < 8);
         let mut canvas = Canvas::new(W, H);
         let mut pens: Vec<Pen> = (0..12)
             .map(|_| {
@@ -219,7 +281,11 @@ fn frames_that_change_at_random_show_as_painted() {
                     1 => Some(Color::Indexed(4)),
                     _ => None,
                 };
-                let mut style = Style::new().fg(color(below(4))).bg(color(below(4)));
+                // A VT420 restyles only where few colors and marks meet.
+                let colors = if plain { 12 } else { 4 };
+                let mut style = Style::new()
+                    .fg(color(below(colors)))
+                    .bg(color(below(colors)));
                 let marks = [
                     Style::bold,
                     Style::faint,
@@ -229,8 +295,8 @@ fn frames_that_change_at_random_show_as_painted() {
                     Style::reverse,
                     Style::strikethrough,
                 ];
-                for mark in marks {
-                    if below(5) == 0 {
+                for (k, mark) in marks.into_iter().enumerate() {
+                    if below(5) == 0 && (!plain || matches!(k, 0 | 3 | 4 | 5)) {
                         style = mark(style);
                     }
                 }
@@ -257,6 +323,26 @@ fn frames_that_change_at_random_show_as_painted() {
                         for (to, (glyph, pen)) in cells {
                             if to >= x as i32 && !glyph.is_continuation() {
                                 canvas.put(to as u16, row as u16, glyph, pen);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if below(8) == 0 {
+                    // Rows that go blank, or show what others do, all of
+                    // each or only its right part.
+                    let from = below(usize::from(H) + 1 - h);
+                    let (blank, x) = (below(3) == 0, x * below(2));
+                    let cell = |x: usize, row: usize| canvas.get(x as u16, row as u16).unwrap();
+                    let rows: Vec<Vec<_>> = (from..from + h)
+                        .map(|row| (x..usize::from(W)).map(|x| cell(x, row)).collect())
+                        .collect();
+                    for (row, cells) in (y..).zip(rows) {
+                        for (x, (glyph, pen)) in (x..).zip(cells) {
+                            if blank {
+                                canvas.put(x as u16, row as u16, Glyph::SPACE, Pen::DEFAULT);
+                            } else if !glyph.is_continuation() {
+                                canvas.put(x as u16, row as u16, glyph, pen);
                             }
                         }
                     }

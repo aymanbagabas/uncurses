@@ -172,6 +172,20 @@ impl Pen {
         Self(self.0 & !(BG_BITS | MARKS_BLANK) | blank.0)
     }
 
+    /// Whether a blank drawn or erased with this pen holds more than it
+    /// shows, such as a foreground: what reverse video would bring out.
+    #[inline(always)]
+    pub(super) const fn hides(self) -> bool {
+        self.0 & TABLE != 0 || self.0 & REVERSE == 0 && self.0 & HIDDEN != 0
+    }
+
+    /// Whether only renditions a VT420 changes in place tell `self` from
+    /// `other`.
+    #[inline(always)]
+    pub(super) const fn differs_as_vt420(self, other: Self) -> bool {
+        (self.0 ^ other.0) & !VT420 == 0
+    }
+
     /// Whether every terminal erases to a blank that looks like `self`: a
     /// background color and nothing else, and no color at all without
     /// background color erase.
@@ -559,13 +573,26 @@ pub(crate) struct Restyle {
     removed: u64,
     /// Whether the change resets each cell first.
     resets: bool,
+    /// Whether the terminal takes only the renditions of a VT420.
+    vt420: bool,
 }
+
+/// The fields a VT420 changes in place: bold, underline, blink and reverse
+/// video, each set and cleared on its own.
+const VT420: u64 = attr(AttrFlags::BOLD.union(AttrFlags::SLOW_BLINK)) | REVERSE | UNDERLINE_BITS;
+const SINGLE: u64 = (UnderlineStyle::Single as u64) << UNDERLINE;
+
+/// The fields a blank drawn with a pen has and does not show, which come
+/// out when it goes into reverse video.
+const HIDDEN: u64 = !(TABLE | ITALIC | BG_BITS | MARKS_BLANK);
 
 impl Restyle {
     /// The change of one cell that shows `glyph` with `shown` and is painted
-    /// with `next`, neither kept in a table.
+    /// with `next`, neither kept in a table, on a terminal that takes only
+    /// the renditions of a VT420 if `vt420`. A blank is `bare` when it is
+    /// known to hold nothing it does not show.
     #[inline]
-    pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen) -> Self {
+    pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen, bare: bool, vt420: bool) -> Self {
         const VISIBLE: u64 = BG_BITS | MARKS_BLANK;
         let blank = glyph == Glyph::SPACE && next.on_blank() == next;
         let wanted = match (blank, next.0 & REVERSE != 0) {
@@ -575,7 +602,7 @@ impl Restyle {
         };
         // A blank out of reverse video keeps no record of the fields it does
         // not show, so they may hold anything when reverse shows them.
-        let hidden = if blank && shown.0 & REVERSE == 0 {
+        let hidden = if blank && !bare && shown.0 & REVERSE == 0 {
             wanted & !VISIBLE
         } else {
             0
@@ -587,6 +614,7 @@ impl Restyle {
             torn: 0,
             removed: (shown.0 | hidden) & !next.0 & wanted & ATTR_BITS,
             resets: false,
+            vt420,
         }
     }
 
@@ -609,6 +637,7 @@ impl Restyle {
             torn: self.torn | other.torn | fields((self.value ^ other.value) & shared),
             removed: self.removed | other.removed,
             resets: false,
+            vt420: self.vt420 || other.vt420,
         }
     }
 
@@ -627,10 +656,30 @@ impl Restyle {
     }
 
     /// Whether one change takes every cell to its own pen: no field it sets
-    /// is wanted at two values.
+    /// is wanted at two values, and the terminal takes each.
     #[inline(always)]
     pub(super) fn fits(self) -> bool {
-        self.set() & self.torn == 0
+        self.set() & self.torn == 0 && (!self.vt420 || self.is_vt420())
+    }
+
+    /// Whether the change is made of a VT420's renditions: no other field
+    /// changes, or is set again beside one that does.
+    #[inline(always)]
+    fn is_vt420(self) -> bool {
+        let underline = self.value & self.changed & UNDERLINE_BITS;
+        self.changed & !VT420 == 0
+            && self.value & self.set() & !VT420 == 0
+            && (underline == 0 || underline == SINGLE)
+    }
+
+    /// Whether terminals agree what a cell with `pen` shows after a change
+    /// made of a VT420's renditions: some clear bold and leave faint, and
+    /// some know one shape of underline.
+    #[inline(always)]
+    fn is_settled(self, pen: Pen) -> bool {
+        let underline = pen.0 & UNDERLINE_BITS;
+        (self.set() & pen.0 & !VT420) == 0
+            && (self.changed & UNDERLINE_BITS == 0 || underline == 0 || underline == SINGLE)
     }
 
     /// Whether any cell changes.
@@ -643,7 +692,7 @@ impl Restyle {
     /// value of each field it shows.
     #[inline]
     pub(super) fn resetting(self) -> Option<Self> {
-        (self.torn == 0).then_some(Self {
+        (self.torn == 0 && !self.vt420).then_some(Self {
             changed: !TABLE,
             resets: true,
             ..self
@@ -660,21 +709,30 @@ impl Restyle {
     }
 
     /// What a cell that shows `glyph` with `pen` shows once restyled, or
-    /// `None` where that is not known. Holds for any cell the change
-    /// reaches, whether it was one of those it was made from or not.
+    /// `None` where that is not known; a blank is `bare` as in
+    /// [`of`](Self::of). Holds for any cell the change reaches, whether it
+    /// was one of those it was made from or not.
     #[inline]
-    pub(super) fn apply(self, glyph: Glyph, pen: Pen) -> Option<Pen> {
-        if pen.in_table() {
+    pub(super) fn apply(self, glyph: Glyph, pen: Pen, bare: bool) -> Option<Pen> {
+        let pen = self.held(glyph, pen, bare)?;
+        Some(if glyph == Glyph::SPACE {
+            pen.on_blank()
+        } else {
+            pen
+        })
+    }
+
+    /// The pen such a cell holds, with what a blank does not show.
+    #[inline]
+    pub(super) fn held(self, glyph: Glyph, pen: Pen, bare: bool) -> Option<Pen> {
+        if pen.in_table() || self.vt420 && !self.is_settled(pen) {
             return None;
         }
         let known = self.set();
         let set = Pen(pen.0 & !known | self.value & known);
-        if glyph != Glyph::SPACE {
-            return Some(set);
-        }
-        let hidden = !(TABLE | ITALIC | BG_BITS | MARKS_BLANK);
-        let uncovered = (set.0 & !pen.0) & REVERSE != 0 && hidden & !known != 0;
-        (!uncovered).then_some(set.on_blank())
+        let uncovers =
+            glyph == Glyph::SPACE && !bare && set.0 & !pen.0 & REVERSE != 0 && HIDDEN & !known != 0;
+        (!uncovers).then_some(set)
     }
 
     /// Write the parameters of the change, each followed by `;`.
@@ -962,17 +1020,17 @@ mod tests {
             for i in 0..pens.len() {
                 for j in 0..pens.len() {
                     let (shown, next) = (pen(i), pen(j));
-                    let one = Restyle::of(glyph, shown, next);
+                    let one = Restyle::of(glyph, shown, next, false, false);
                     assert!(one.fits());
                     assert_eq!(one.changes(), shown != next);
                     for change in [Some(one), one.resetting()].into_iter().flatten() {
-                        assert_eq!(change.apply(glyph, shown), Some(next));
+                        assert_eq!(change.apply(glyph, shown, false), Some(next));
                     }
                     let (shown2, next2) = (pen(i + 7), pen(j + 1));
-                    let both = one.and(Restyle::of(glyph, shown2, next2));
+                    let both = one.and(Restyle::of(glyph, shown2, next2, false, false));
                     if both.fits() {
-                        assert_eq!(both.apply(glyph, shown), Some(next));
-                        assert_eq!(both.apply(glyph, shown2), Some(next2));
+                        assert_eq!(both.apply(glyph, shown, false), Some(next));
+                        assert_eq!(both.apply(glyph, shown2, false), Some(next2));
                     }
                 }
             }
@@ -987,7 +1045,13 @@ mod tests {
                 left: 4,
                 bottom: Some(9),
                 right,
-                change: Restyle::of(Glyph::ascii(b'a').unwrap(), inline(shown), inline(next)),
+                change: Restyle::of(
+                    Glyph::ascii(b'a').unwrap(),
+                    inline(shown),
+                    inline(next),
+                    false,
+                    false,
+                ),
             };
             let bytes = to_vec(&rect);
             assert_eq!(rect.encoded_len(), bytes.len());

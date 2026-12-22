@@ -116,6 +116,10 @@ pub(crate) struct Term {
     /// frame to compare with. A write forgets its row's; a scroll moves
     /// them with their rows.
     pub row_hashes: Vec<u64>,
+    /// Whether the blanks of each row are known to hold nothing they do not
+    /// show, such as the foreground they were drawn with, which reverse
+    /// video would bring out. Kept where the terminal restyles as a VT420.
+    bare: Vec<bool>,
     pub cursor: Cursor,
     /// The terminal's pen as the profile draws it, when known.
     pub pen: Option<Pen>,
@@ -135,6 +139,7 @@ impl Term {
             height: 0,
             shown: Planes::default(),
             row_hashes: Vec::new(),
+            bare: Vec::new(),
             cursor: Cursor::Unknown,
             pen: None,
             linked: false,
@@ -187,8 +192,10 @@ impl Term {
         };
         (self.width, self.height) = (width, height);
         self.row_hashes.clear();
+        self.bare.clear();
         if image {
             self.row_hashes.resize(usize::from(height), 0);
+            self.bare.resize(usize::from(height), false);
         }
     }
 
@@ -205,6 +212,7 @@ impl Term {
     /// Change how cells are addressed.
     pub fn set_addressing(&mut self, addressing: Addressing) {
         self.addressing = addressing;
+        self.bare.fill(false);
         self.caps.moves = Moves::new(self.caps.optimizations, self.band());
     }
 
@@ -215,6 +223,7 @@ impl Term {
         }
         self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
         self.caps.moves = Moves::new(optimizations, self.band());
+        self.bare.fill(false);
     }
 
     #[inline(always)]
@@ -232,11 +241,27 @@ impl Term {
         }
     }
 
+    /// Whether no blank of row `y` holds more than it shows.
+    #[inline(always)]
+    pub fn bare(&self, y: usize) -> bool {
+        self.bare.get(y).is_some_and(|&bare| bare)
+    }
+
+    /// Whether the terminal changes only bold, underline, blink and reverse
+    /// video in place, so what its blanks hold matters.
+    #[inline(always)]
+    pub fn restyles_as_vt420(&self) -> bool {
+        self.caps.has(Optimizations::RECT) && !self.caps.has(Optimizations::RESTYLE)
+    }
+
     /// Note that every cell shows a default blank.
     pub(crate) fn assume_blank(&mut self) {
         self.shown.glyphs.fill(Glyph::SPACE);
         self.shown.pens.fill(Pen::DEFAULT);
         self.row_hashes.fill(0);
+        // The default pen erased it.
+        let bare = self.restyles_as_vt420();
+        self.bare.fill(bare);
     }
 
     /// Forget what `len` cells from `(x, y)` show, widened to whole glyphs.
@@ -315,7 +340,40 @@ impl Term {
         if from < to && !self.row_hashes.is_empty() {
             let w = self.w();
             self.row_hashes[from / w..=(to - 1) / w].fill(0);
+            if self.restyles_as_vt420() {
+                self.note_blanks(from, to);
+            }
         }
+    }
+
+    /// Note that cells `from..to` were erased with the terminal's pen.
+    fn note_blanks(&mut self, from: usize, to: usize) {
+        let w = self.w();
+        let bare = self.pen.is_some_and(|pen| !pen.hides());
+        let first = from / w;
+        for (y, held) in (first..).zip(&mut self.bare[first..=(to - 1) / w]) {
+            let whole = from <= y * w && (y + 1) * w <= to;
+            *held = bare && (whole || *held);
+        }
+    }
+
+    /// Note that `stroke` is about to be drawn: a blank keeps the fields of
+    /// the pen that writes it, and any pen of the stroke may.
+    fn note_stroke(&mut self, next: &View<'_>, stroke: &Stroke, approach: Option<&Approach>) {
+        let y = usize::from(stroke.y);
+        let from = approach.map_or(stroke.x, |approach| approach.start);
+        let whole = from == 0 && stroke.end == self.width;
+        let Some(bare) = self.bare.get(y).map(|&bare| bare || whole) else {
+            return;
+        };
+        let row = y * self.w();
+        let cells = |from| row + usize::from(from)..row + usize::from(stroke.end);
+        let hides = |pen: Pen| pen.hides();
+        self.bare[y] = bare
+            && !(next.glyphs[cells(from)].contains(&Glyph::SPACE)
+                && (hides(stroke.pen)
+                    || approach.is_some() && self.pen.is_none_or(hides)
+                    || next.pens[cells(stroke.x)].iter().copied().any(hides)));
     }
 
     /// Hand the band's top `count` rows to the scrollback, so the band
@@ -334,6 +392,7 @@ impl Term {
             self.shown.glyphs.drain(..cells);
             self.shown.pens.drain(..cells);
             self.row_hashes.drain(..usize::from(count));
+            self.bare.drain(..usize::from(count));
         }
         self.cursor = match self.cursor {
             Cursor::At { x, y } if y >= count => Cursor::At { x, y: y - count },

@@ -7,6 +7,14 @@
 //! of each cell, the cursor and the pen as they are. So text of many colors
 //! goes into reverse video, or onto another background, at once.
 //!
+//! A terminal with a VT420's rectangles takes four renditions there: bold,
+//! underline, blink and reverse video. Those go out the same way, each
+//! region as a rectangle, and what a blank hides matters more: no color can
+//! be named, so a blank goes into reverse video only on a row where every
+//! blank is known to hold the default foreground ([`Term::bare`]).
+//!
+//! [`Term::bare`]: crate::renderer::term::Term::bare
+//!
 //! A region may take in cells the change is wrong for, when drawing those
 //! costs less than the change saves: a screen dims whole, and the popup
 //! over it is drawn. Every region is priced by what the rows it touches
@@ -38,6 +46,8 @@ struct Run {
     cols: Range<usize>,
     /// The first glyph; blanks and text are runs of their own.
     glyph: Glyph,
+    /// Whether blanks here hold nothing they do not show.
+    bare: bool,
     /// The pen the cells show, `None` where their glyphs change.
     shown: Option<Pen>,
     next: Pen,
@@ -66,7 +76,7 @@ impl Run {
         };
         let within = cols.start <= self.cols.start && self.cols.end <= cols.end;
         let without = cols.end <= self.cols.start || self.cols.end <= cols.start;
-        !without && change.apply(self.glyph, shown) != Some(self.next)
+        !without && change.apply(self.glyph, shown, self.bare) != Some(self.next)
             || !within && shown != self.next
     }
 }
@@ -114,10 +124,8 @@ impl Pass<'_> {
     /// A region's corners are the screen's, so a band is left alone.
     pub(super) fn restyle_cells(&mut self) {
         let caps = self.term.caps;
-        if !caps.has(Optimizations::RESTYLE)
-            || caps.profile == Profile::Disabled
-            || self.term.band()
-        {
+        let restyles = caps.has(Optimizations::RESTYLE) || caps.has(Optimizations::RECT);
+        if !restyles || caps.profile == Profile::Disabled || self.term.band() {
             return;
         }
         let mut restyled = (0..self.h()).filter(|&y| !self.restyled(y).is_empty());
@@ -135,7 +143,7 @@ impl Pass<'_> {
             while !rows[y].cols.is_empty()
                 && let Some(block) = self.best_block(y, top, &rows[..end], rectangles)
             {
-                match block.region.shape(self.w()) {
+                match self.shape(&block.region) {
                     Shape::Rectangle if !rectangles => {
                         self.o.bytes.extend_from_slice(RECTANGLE);
                         rectangles = true;
@@ -160,6 +168,21 @@ impl Pass<'_> {
         self.scratch.restyled = rows;
     }
 
+    /// Whether the terminal takes only the four renditions of a VT420.
+    #[inline(always)]
+    fn vt420(&self) -> bool {
+        !self.term.caps.has(Optimizations::RESTYLE)
+    }
+
+    /// How the terminal has to take the corners of `region`. Run on as
+    /// text, a VT420 passes over cells that were erased and never written.
+    fn shape(&self, region: &Region) -> Shape {
+        match region.shape(self.w()) {
+            Shape::Either if self.vt420() => Shape::Rectangle,
+            shape => shape,
+        }
+    }
+
     /// Set the damage of row `y` to the cells that differ, any of which a
     /// region may have changed.
     fn find_damage(&mut self, y: usize) {
@@ -176,13 +199,16 @@ impl Pass<'_> {
         };
     }
 
-    /// Whether cell `i` keeps its glyph and changes its pen.
+    /// Whether cell `i` keeps its glyph and changes its pen, in a way the
+    /// terminal may take in place.
     #[inline(always)]
     fn restyles(&self, i: usize) -> bool {
-        let glyph = self.next.glyphs[i];
-        self.next.pens[i] != self.term.shown.pens[i]
+        let (glyph, next) = (self.next.glyphs[i], self.next.pens[i]);
+        let shown = self.term.shown.pens[i];
+        next != shown
             && self.term.shown.glyphs[i] == glyph
             && !glyph.is_continuation()
+            && (!self.vt420() || next.differs_as_vt420(shown))
     }
 
     /// The changed columns of row `y`.
@@ -214,6 +240,7 @@ impl Pass<'_> {
         looks.cols = self.restyled(y);
         looks.runs.clear();
         let rep = self.term.caps.has(Optimizations::REP);
+        let (vt420, bare) = (self.vt420(), self.term.bare(y));
         let (mut key, mut pen, mut repeated) = (None, Pen::DEFAULT, 0);
         for x in 0..w {
             let i = row + x;
@@ -244,7 +271,8 @@ impl Pass<'_> {
             let (mut change, mut cost) = (Some(Restyle::default()), 0);
             if let Some(shown) = shown {
                 change = (!shown.in_table() && !next.in_table())
-                    .then(|| Restyle::of(glyph, shown, next));
+                    .then(|| Restyle::of(glyph, shown, next, bare, vt420))
+                    .filter(|change| change.fits());
                 if shown != next {
                     cost = MOVE + self.pen_cost(pen, next) + len;
                     pen = next;
@@ -253,6 +281,7 @@ impl Pass<'_> {
             looks.runs.push(Run {
                 cols: x..end,
                 glyph,
+                bare,
                 shown,
                 next,
                 change,
@@ -438,8 +467,10 @@ impl Pass<'_> {
                 (change, bytes) = (reset, len);
             }
         }
-        if region.shape(w) == Shape::Rectangle && !best.rectangles {
-            bytes += RECTANGLE.len() + TEXT.len();
+        match self.shape(&region) {
+            Shape::Rectangle if !best.rectangles => bytes += RECTANGLE.len() + TEXT.len(),
+            Shape::Text if self.vt420() => return,
+            _ => {}
         }
         let least = bytes + best.block.as_ref().map_or(0, |b| b.saved);
         if worth <= least || !self.may_restyle(&region) {

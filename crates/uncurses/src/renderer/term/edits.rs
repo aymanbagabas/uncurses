@@ -375,6 +375,10 @@ impl Term {
         }
         if !self.row_hashes.is_empty() {
             self.row_hashes[top..=bottom].fill(0);
+            // What moved in keeps what it held.
+            if self.bare[top..=bottom].contains(&false) {
+                self.bare[top..=bottom].fill(false);
+            }
         }
     }
 
@@ -534,6 +538,7 @@ impl Term {
             .emit(self.copy((top, left), (bottom, right), (to_top, to_left)));
         let w = self.w();
         let (rows, cols) = (bottom + 1 - top, right + 1 - left);
+        let bare = !self.bare.is_empty() && !self.bare[top..=bottom].contains(&false);
         // As if through a buffer: rows copy away from the side the target
         // overlaps, and each row's copy takes care of its own overlap.
         let mut land = |k: usize| {
@@ -549,6 +554,7 @@ impl Term {
         for y in to_top..to_top + rows {
             if let Some(hash) = self.row_hashes.get_mut(y) {
                 *hash = 0;
+                self.bare[y] = bare && (cols == w || self.bare[y]);
             }
         }
     }
@@ -573,14 +579,20 @@ impl Term {
         let w = self.w();
         for y in region.rows.clone() {
             let cols = region.cols(y, w);
+            let bare = self.bare(y);
+            let mut hides = false;
             for i in y * w + cols.start..y * w + cols.end {
-                match change.apply(self.shown.glyphs[i], self.shown.pens[i]) {
+                let (glyph, pen) = (self.shown.glyphs[i], self.shown.pens[i]);
+                hides |=
+                    glyph == Glyph::SPACE && change.held(glyph, pen, bare).is_none_or(Pen::hides);
+                match change.apply(glyph, pen, bare) {
                     Some(pen) => self.shown.pens[i] = pen,
                     None => self.shown.glyphs[i] = Glyph::UNKNOWN,
                 }
             }
             if let Some(hash) = self.row_hashes.get_mut(y) {
                 *hash = 0;
+                self.bare[y] &= !hides;
             }
         }
     }
@@ -659,6 +671,8 @@ impl Term {
         let dest = if distance > 0 { top * w } else { (top + n) * w };
         self.shown.glyphs.copy_within(moved.clone(), dest);
         self.row_hashes
+            .copy_within(moved.start / w..moved.end / w, dest / w);
+        self.bare
             .copy_within(moved.start / w..moved.end / w, dest / w);
         self.shown.pens.copy_within(moved, dest);
         self.blank_shown(exposed.start * w, exposed.end * w, Pen::DEFAULT);
