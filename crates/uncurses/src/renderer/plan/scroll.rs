@@ -17,6 +17,8 @@
 //! then verified by comparing planes, so a hash collision costs a wasted
 //! comparison and never a wrong frame.
 
+use std::ops::Range;
+
 use super::super::canvas::{Span, View};
 use super::super::term::PaneForm;
 use super::super::{Glyph, Pen};
@@ -326,13 +328,20 @@ impl Pass<'_> {
             distance,
             form,
         );
-        for y in top..=bottom {
-            if self.damage[y].changed() || !self.band_equal(y, y, left, right) {
+        self.moved_under(top..bottom + 1, left..right);
+    }
+
+    /// Note that the terminal moved the cells in `cols` of rows `rows`:
+    /// each row that changed, or now does, is looked at there.
+    pub(super) fn moved_under(&mut self, rows: Range<usize>, cols: Range<usize>) {
+        for y in rows {
+            if self.damage[y].changed() || !self.band_equal(y, y, cols.start, cols.end) {
                 let span = &mut self.damage[y];
+                let (lo, hi) = (cols.start as u16, cols.end as u16);
                 (span.lo, span.hi) = if span.changed() {
-                    (span.lo.min(left as u16), span.hi.max(right as u16))
+                    (span.lo.min(lo), span.hi.max(hi))
                 } else {
-                    (left as u16, right as u16)
+                    (lo, hi)
                 };
             }
         }

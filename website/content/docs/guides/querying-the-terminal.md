@@ -119,9 +119,10 @@ Explicit program mode choices keep their selected values. The options remain unc
 
 The last one shortens later frames.
 A terminal that names itself, reports left and right margins, or lists
-rectangular editing is drawn with the sequences it is known to take:
+rectangular editing or horizontal scrolling is drawn with the sequences it is known to take:
 kitty changes the look of a selection in place, xterm repeats a character
-instead of sending it many times, and both save the caret before a frame and
+instead of sending it many times and moves a pane that scrolls sideways in
+place, and both save the caret before a frame and
 restore it after.
 The alternate screen's saved cursor (`ESC 7`) is then the renderer's.
 Turn off `Optimizations::SC_RC` if your application saves one across frames.

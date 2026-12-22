@@ -446,9 +446,11 @@ pub const CSI2_LEN: usize = 2 + MAX_DIGITS + 1 + MAX_DIGITS + 1;
 /// `new` returns `None` for zero; an `Option` emits nothing when it is
 /// `None`, so `frame.emit(Cuu::new(n))` moves `n` rows or none.
 ///
+/// A second literal is the final byte, after the first as an intermediate.
+///
 /// [`NonZeroU16`]: core::num::NonZeroU16
 macro_rules! count_csi {
-    ($($(#[$doc:meta])* $name:ident = $final:literal;)+) => {$(
+    ($($(#[$doc:meta])* $name:ident = $final:literal $(, $last:literal)?;)+) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name(::core::num::NonZeroU16);
@@ -475,7 +477,7 @@ macro_rules! count_csi {
             /// The number of bytes the sequence takes.
             #[inline(always)]
             pub const fn encoded_len(self) -> usize {
-                $crate::ansi::emit::csi_len(self.0.get() as u32)
+                $crate::ansi::emit::csi_len(self.0.get() as u32) $(+ [$last].len())?
             }
         }
 
@@ -486,15 +488,17 @@ macro_rules! count_csi {
             }
         }
 
-        // SAFETY: `Writer::csi` writes at most `CSI_LEN` bytes.
+        // SAFETY: `Writer::csi` writes at most `CSI_LEN` bytes, and a final
+        // byte after an intermediate one is one more.
         unsafe impl $crate::ansi::emit::Emit for $name {
             #[inline(always)]
             fn max_len(&self) -> usize {
-                $crate::ansi::emit::CSI_LEN
+                $crate::ansi::emit::CSI_LEN $(+ [$last].len())?
             }
             #[inline(always)]
             fn emit(&self, w: &mut $crate::ansi::emit::Writer<'_>) {
                 w.csi(u32::from(self.0.get()), $final);
+                $(w.byte($last);)?
             }
         }
 

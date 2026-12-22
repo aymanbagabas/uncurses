@@ -253,6 +253,28 @@ impl<'a> Cells<'a> {
         self.changed_and_wide(other).0
     }
 
+    /// The first stretch of more than eight equal cells from column `x` on,
+    /// which a terminal erases or repeats in one sequence.
+    pub fn next_run(self, mut x: usize) -> Option<Range<usize>> {
+        while x + 1 < self.len() {
+            let n = (self.len() - x - 1).min(64);
+            // Bit `i`: cell `x + i` equals the one after it, and then, it
+            // and the seven after it all do.
+            let cells = self.get(x..self.len());
+            let mut same = !cells.changed(cells.get(1..cells.len())) & below(n);
+            for shift in [1, 2, 4] {
+                same &= same >> shift;
+            }
+            if same != 0 {
+                let start = x + same.trailing_zeros() as usize;
+                let run = self.get(start..self.len());
+                return Some(start..start + run.leading(self.glyph(start), self.pen(start)));
+            }
+            x += (n - 1).clamp(1, 57);
+        }
+        None
+    }
+
     /// [`changed`](Self::changed), and from the same reads, a bit for each
     /// cell whose glyph is not one byte of printable ASCII: a scalar of
     /// several bytes, a cluster, or a continuation.
@@ -652,6 +674,14 @@ mod tests {
                 assert_eq!(head.ends(lo..hi), ends);
                 let gaps: usize = marks.windows(2).map(|w| (w[1] - w[0] - 1).min(4)).sum();
                 assert_eq!(head.gaps(lo..hi, 4), gaps);
+            }
+            for x in [0, n / 2] {
+                let same = |i: usize| (next.glyphs[i], next.pens[i]);
+                let run = (x..n).find_map(|lo| {
+                    let len = (lo..n).take_while(|&i| same(i) == same(lo)).count();
+                    (len > 8).then_some(lo..lo + len)
+                });
+                assert_eq!(all.next_run(x), run);
             }
             assert_eq!(
                 all.trailing(space, default),

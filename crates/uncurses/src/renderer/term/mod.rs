@@ -19,7 +19,7 @@ use crate::ansi::cursor::Cup;
 use crate::ansi::emit::{Emit, Sink, Writer};
 use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
 use crate::ansi::screen::{
-    CopyRect, Dch, Dl, Ech, Ed, El, Ich, Il, Margins, Rep, ScrollRegion, Sd, Su,
+    CopyRect, Dch, Decdc, Decic, Dl, Ech, Ed, El, Ich, Il, Margins, Rep, ScrollRegion, Sd, Su,
 };
 use crate::color::Profile;
 use crate::renderer::Optimizations;

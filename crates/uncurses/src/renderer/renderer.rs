@@ -120,6 +120,10 @@ pub(crate) struct Scratch {
     pub copy_hashes: Vec<(u64, u64)>,
     /// What each row holds for restyling.
     pub restyled: Vec<super::plan::restyle::Looks>,
+    /// The sideways slides that line up each changed row.
+    pub slides: Vec<super::plan::slide::RowSlides>,
+    /// What the slide being weighed saves on each row, if it may move.
+    pub slide_gains: Vec<Option<isize>>,
 }
 
 /// The canvas's pens as the color profile draws them, laid out as the

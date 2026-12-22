@@ -32,6 +32,12 @@ count_csi! {
     Ich = b'@';
     /// Delete characters at the cursor with DCH, `ESC [ <n> P`.
     Dch = b'P';
+    /// Insert blank columns at the cursor with DECIC, `ESC [ <n> ' }`, on
+    /// every row of the scroll region.
+    Decic = b'\'', b'}';
+    /// Delete columns at the cursor with DECDC, `ESC [ <n> ' ~`, on every
+    /// row of the scroll region.
+    Decdc = b'\'', b'~';
     /// Insert blank lines at the cursor row with IL, `ESC [ <n> L`.
     Il = b'L';
     /// Delete lines at the cursor row with DL, `ESC [ <n> M`.
@@ -324,6 +330,32 @@ pub fn write_dch<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
 #[inline]
 pub fn push_dch(buf: &mut Vec<u8>, n: u16) {
     buf.emit(Dch::new(n).unwrap_or(Dch::ONE));
+}
+
+/// Insert `n` columns at the cursor's with DECIC.
+///
+/// `n <= 1` emits `ESC [ ' }`; larger counts emit `ESC [ <n> ' }`. On every row of the scroll region, cells from the cursor's column to the right margin shift right and blanks fill the gap. The cursor must be inside the region, and stays where it is.
+pub fn write_decic<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
+    emit::write_to(w, &Decic::new(n).unwrap_or(Decic::ONE))
+}
+
+/// Push the DECIC bytes of [`write_decic`] onto the end of `buf`.
+#[inline]
+pub fn push_decic(buf: &mut Vec<u8>, n: u16) {
+    buf.emit(Decic::new(n).unwrap_or(Decic::ONE));
+}
+
+/// Delete `n` columns at the cursor's with DECDC.
+///
+/// `n <= 1` emits `ESC [ ' ~`; larger counts emit `ESC [ <n> ' ~`. On every row of the scroll region, cells to the right shift left and blanks are inserted at the right margin. The cursor must be inside the region, and stays where it is.
+pub fn write_decdc<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
+    emit::write_to(w, &Decdc::new(n).unwrap_or(Decdc::ONE))
+}
+
+/// Push the DECDC bytes of [`write_decdc`] onto the end of `buf`.
+#[inline]
+pub fn push_decdc(buf: &mut Vec<u8>, n: u16) {
+    buf.emit(Decdc::new(n).unwrap_or(Decdc::ONE));
 }
 
 /// Erase in line with EL, `ESC [ <n> K`.
@@ -665,15 +697,32 @@ mod tests {
     }
 
     #[test]
+    fn columns_are_inserted_and_deleted() {
+        for (n, insert, delete) in [(1, "\x1b['}", "\x1b['~"), (12, "\x1b[12'}", "\x1b[12'~")] {
+            let (decic, decdc) = (Decic::new(n).unwrap(), Decdc::new(n).unwrap());
+            assert_eq!(
+                (decic.to_string(), decdc.to_string()),
+                (insert.into(), delete.into())
+            );
+            assert_eq!(
+                (decic.encoded_len(), decdc.encoded_len()),
+                (insert.len(), delete.len())
+            );
+        }
+    }
+
+    #[test]
     fn push_matches_write() {
         type Write1 = fn(&mut Vec<u8>, u16) -> io::Result<()>;
         type Push1 = fn(&mut Vec<u8>, u16);
-        let one: [(&str, Write1, Push1); 10] = [
+        let one: [(&str, Write1, Push1); 12] = [
             ("ech", write_ech, push_ech),
             ("el", write_el, push_el),
             ("ed", write_ed, push_ed),
             ("ich", write_ich, push_ich),
             ("dch", write_dch, push_dch),
+            ("decic", write_decic, push_decic),
+            ("decdc", write_decdc, push_decdc),
             ("rep", write_rep, push_rep),
             ("insert_lines", write_insert_lines, push_insert_lines),
             ("delete_lines", write_delete_lines, push_delete_lines),

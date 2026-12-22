@@ -194,7 +194,7 @@ fn a_band_below_other_output_is_drawn() {
 }
 
 #[test]
-fn frames_that_change_looks_at_random_show_as_painted() {
+fn frames_that_change_at_random_show_as_painted() {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut below = move |n: usize| {
         state ^= state << 13;
@@ -202,14 +202,15 @@ fn frames_that_change_looks_at_random_show_as_painted() {
         state ^= state << 17;
         (state % n as u64) as usize
     };
-    let mut sequences = 0;
+    let (mut sequences, mut slides) = (0, 0);
     for round in 0..60 {
         let profile = [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][round % 3];
         let mut optimizations = restyling();
         if round % 2 == 0 {
-            optimizations |= Optimizations::RECT | Optimizations::SLRM;
+            optimizations |= Optimizations::RECT | Optimizations::SLRM | Optimizations::HSCROLL;
         }
         let mut shown = Shown::new(optimizations, profile);
+        shown.renderer.set_external_sync(round % 4 < 2);
         let mut canvas = Canvas::new(W, H);
         let mut pens: Vec<Pen> = (0..12)
             .map(|_| {
@@ -247,6 +248,21 @@ fn frames_that_change_looks_at_random_show_as_painted() {
                 let (x, y) = (below(usize::from(W)), below(usize::from(H)));
                 let (w, h) = (1 + below(usize::from(W) - x), 1 + below(usize::from(H) - y));
                 if below(4) == 0 {
+                    // What is right of a column, moved sideways.
+                    let by = below(9) as i32 - 4;
+                    for row in y..y + h {
+                        let cells: Vec<_> = (x..usize::from(W))
+                            .map(|x| (x as i32 + by, canvas.get(x as u16, row as u16).unwrap()))
+                            .collect();
+                        for (to, (glyph, pen)) in cells {
+                            if to >= x as i32 && !glyph.is_continuation() {
+                                canvas.put(to as u16, row as u16, glyph, pen);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if below(4) == 0 {
                     let text = ["word ", "漢字 a", "     ", "─────"][below(4)];
                     canvas.put_str(x as u16, y as u16, &text.repeat(1 + below(4)), pen);
                     continue;
@@ -268,8 +284,10 @@ fn frames_that_change_looks_at_random_show_as_painted() {
                     }
                 }
             }
-            sequences += shown.render(&mut canvas).matches("$r").count();
+            let out = shown.render(&mut canvas);
+            sequences += out.matches("$r").count();
+            slides += out.matches("\\'~").count() + out.matches("\\'}").count();
         }
     }
-    assert!(sequences > 1000, "{sequences}");
+    assert!(sequences > 1000 && slides > 50, "{sequences} {slides}");
 }

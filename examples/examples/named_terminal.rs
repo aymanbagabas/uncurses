@@ -1,14 +1,16 @@
 //! What a frame costs once the terminal has named itself.
 //!
 //! Run with `cargo run -p examples --example named_terminal`.
-//! A page of text is selected, then dimmed behind a dialog, then ruled off,
-//! and then a counter ticks in its corner while the caret waits elsewhere.
+//! A page of text scrolls sideways, is selected, then dimmed behind a dialog,
+//! then ruled off, and then a counter ticks in its corner while the caret waits
+//! elsewhere.
 //! Each terminal's answers to a `Probe` go through
 //! [`Optimizations::with_probed`], and the table shows the bytes each frame
-//! takes: kitty changes the look of the text in place, xterm repeats the rule
-//! from the patch that taught it to, and all three save the caret and restore
-//! it. The answers are written here, so no
-//! terminal is needed; `Program::apply_defaults` does the same with real ones.
+//! takes: xterm lists horizontal scrolling and moves the text with it, and
+//! repeats the rule from the patch that taught it to, kitty changes the look of
+//! the text in place, and all three save the caret and restore it. The answers
+//! are written here, so no terminal is needed; `Program::apply_defaults` does
+//! the same with real ones.
 
 use uncurses::event::Event;
 use uncurses::probe::Capabilities;
@@ -20,11 +22,12 @@ const H: u16 = 24;
 
 const TEXT: &str = "The quick brown fox jumps over the lazy dog while the band plays on.";
 
-/// Paint the page with the rows `selected` in reverse video, dimmed behind a
+/// Paint the page scrolled `aside` columns, with the rows `selected` in reverse video, dimmed behind a
 /// dialog when `dialog`, with a rule for its last row when `ruled`, and with
 /// `count` in the corner above it.
 fn paint(
     canvas: &mut Canvas,
+    aside: usize,
     selected: std::ops::Range<u16>,
     dialog: bool,
     ruled: bool,
@@ -43,7 +46,7 @@ fn paint(
         } else {
             plain
         };
-        canvas.put_str(0, y, TEXT, pen);
+        canvas.put_str(0, y, &TEXT[aside..], pen);
     }
     let border = canvas.pen(&Style::new().bold());
     if dialog {
@@ -60,8 +63,8 @@ fn paint(
 
 fn main() {
     println!(
-        "{:<18}{:>8}{:>8}{:>8}{:>8}",
-        "", "select", "dialog", "rule", "tick"
+        "{:<18}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        "", "aside", "select", "dialog", "rule", "tick"
     );
     for name in [
         "(no answer)",
@@ -73,6 +76,11 @@ fn main() {
         if !name.starts_with('(') {
             caps.record(&Event::TerminalName(name.into()));
         }
+        if name.starts_with("XTerm") {
+            // A VT420 with horizontal scrolling and rectangular editing.
+            let attributes = vec![Some(64), Some(21), Some(28)];
+            caps.record(&Event::PrimaryDeviceAttributes(attributes));
+        }
         let mut canvas = Canvas::new(W, H);
         let mut renderer = Renderer::new();
         renderer.set_placement(Placement::Fullscreen);
@@ -81,17 +89,18 @@ fn main() {
         renderer.set_cursor_position((48, 11));
 
         let mut out = Vec::new();
-        paint(&mut canvas, 0..0, false, false, 0);
+        paint(&mut canvas, 0, 0..0, false, false, 0);
         renderer.render(&mut canvas, &mut out);
         print!("{name:<18}");
         for (selected, dialog, ruled, count) in [
+            (0..0, false, false, 0),
             (3..9, false, false, 0),
             (3..9, true, false, 0),
             (3..9, true, true, 0),
             (3..9, true, true, 1),
         ] {
             out.clear();
-            paint(&mut canvas, selected, dialog, ruled, count);
+            paint(&mut canvas, 4, selected, dialog, ruled, count);
             renderer.render(&mut canvas, &mut out);
             print!("{:>8}", out.len());
         }

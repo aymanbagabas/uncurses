@@ -2739,7 +2739,11 @@ fn identified(name: &str, vt420: bool) -> Capabilities {
             mode: crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN,
             setting: crate::ansi::mode::ModeSetting::Reset,
         });
-        caps.record(&Event::PrimaryDeviceAttributes(vec![Some(64), Some(28)]));
+        caps.record(&Event::PrimaryDeviceAttributes(vec![
+            Some(64),
+            Some(21),
+            Some(28),
+        ]));
     }
     caps
 }
@@ -2756,7 +2760,7 @@ fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
     program.apply_defaults(&Capabilities::default()).unwrap();
     assert_eq!(program.screen().optimizations(), before);
 
-    let vt420 = Optimizations::SLRM | Optimizations::RECT;
+    let vt420 = Optimizations::SLRM | Optimizations::RECT | Optimizations::HSCROLL;
     program
         .apply_defaults(&identified("XTerm(390)", true))
         .unwrap();

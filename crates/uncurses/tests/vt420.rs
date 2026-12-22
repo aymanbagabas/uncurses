@@ -1,6 +1,6 @@
 //! VT420 editing: a pane beside a sidebar scrolls by copying its cells, or
-//! inside left and right margins, rows that repeat are copied, and the
-//! terminal shows every frame.
+//! inside left and right margins, a block of rows slides sideways, rows that
+//! repeat are copied, and the terminal shows every frame.
 
 #[path = "support/emu.rs"]
 mod emu;
@@ -44,7 +44,7 @@ fn last_frame(optimizations: Optimizations, frames: &[Vec<String>]) -> Vec<u8> {
         for (y, row) in rows.iter().enumerate() {
             assert_eq!(
                 term.row_text(y),
-                *row,
+                row.trim_end(),
                 "row {y}: {:?}",
                 out.escape_ascii().to_string()
             );
@@ -85,6 +85,71 @@ fn a_pane_scrolls_inside_left_and_right_margins() {
         "{out}"
     );
     assert!(!out.contains("file-"), "the sidebar stays: {out}");
+}
+
+/// Numbered lines scrolled `offset` columns sideways between a title and a
+/// status line, with a scroll bar at the edge when `bar` and wide glyphs in
+/// them when `wide`.
+fn sideways(offset: usize, bar: bool, wide: bool) -> Vec<String> {
+    let room = usize::from(W) - 3 - usize::from(bar);
+    let line = |y: usize| {
+        let (mut text, mut width) = (format!("{y:>2} "), 0);
+        for x in offset.. {
+            let letter = x * (y + 3) % 23;
+            let glyph = match letter {
+                0 | 7 if wide => '\u{4f60}',
+                5 => ' ',
+                _ => char::from(b'a' + letter as u8),
+            };
+            let n = if glyph == '\u{4f60}' { 2 } else { 1 };
+            if width + n > room {
+                break;
+            }
+            text.push(glyph);
+            width += n;
+        }
+        text + &" ".repeat(room - width) + if bar { "|" } else { "" }
+    };
+    let mut rows: Vec<String> = (0..usize::from(H)).map(line).collect();
+    rows[0] = format!("{:<40}", "title");
+    rows[11] = format!("{:<40}", "status");
+    rows
+}
+
+#[test]
+fn a_block_of_rows_slides_sideways() {
+    let with = |more, frames: &[_]| last_frame(Optimizations::modern() | more, frames);
+    for (from, to, slide) in [(0, 8, "\x1b[8'~"), (8, 0, "\x1b[8'}"), (3, 4, "\x1b['~")] {
+        let frames = [from, to].map(|offset| sideways(offset, false, false));
+        let slid = with(Optimizations::HSCROLL, &frames);
+        let text = slid.escape_ascii().to_string();
+        assert_eq!(count(&slid, slide), 1, "{text}");
+        assert_eq!(count(&slid, "\x1b[2;11r"), 1, "the title stays: {text}");
+        assert!(slid.len() < with(Optimizations::empty(), &frames).len());
+    }
+    // Margins keep the scroll bar where it is.
+    let frames = [0, 8].map(|offset| sideways(offset, true, false));
+    let slid = with(Optimizations::HSCROLL | Optimizations::SLRM, &frames);
+    let text = slid.escape_ascii().to_string();
+    assert_eq!(count(&slid, "\x1b[;39s"), 1, "{text}");
+    assert_eq!(count(&slid, "|"), 0, "{text}");
+    // Rows that all move need no region.
+    let frames = [letters(0), letters(5)].map(|row| vec![row; usize::from(H)]);
+    let slid = with(Optimizations::HSCROLL, &frames);
+    let text = slid.escape_ascii().to_string();
+    assert_eq!(count(&slid, "\x1b[5'~"), 1, "{text}");
+    assert_eq!(count(&slid, "\x1b[r"), 0, "{text}");
+}
+
+#[test]
+fn a_slide_splits_no_wide_glyph() {
+    let slides = Optimizations::HSCROLL | Optimizations::SLRM;
+    for bar in [false, true] {
+        let frames = [0, 1, 4, 3, 9, 2, 0].map(|offset| sideways(offset, bar, true));
+        for n in 2..=frames.len() {
+            last_frame(Optimizations::modern() | slides, &frames[..n]);
+        }
+    }
 }
 
 #[test]

@@ -140,6 +140,11 @@ bitflags! {
         /// the renderer's while this is on: leave it off where the
         /// application saves one of its own across frames.
         const SC_RC  = 1 << 19;
+        /// Terminal scrolls sideways with DECIC and DECDC (Insert and
+        /// Delete Column, `CSI Pn ' }` and `CSI Pn ' ~`), which move
+        /// every row of the scroll region at once. Primary DA reports it
+        /// as `21`.
+        const HSCROLL = 1 << 20;
     }
 }
 
@@ -246,6 +251,7 @@ impl Optimizations {
     /// - left and right margins when DECRQM recognizes mode 69;
     /// - rectangular editing when Primary DA lists `28` for a terminal that
     ///   carries it out;
+    /// - horizontal scrolling when Primary DA lists `21`;
     /// - what the terminal XTVERSION names is known to take, from the
     ///   version that takes it. The terminal itself answers, through SSH as
     ///   well as beside it, and a multiplexer answers for its own panes, so
@@ -257,9 +263,15 @@ impl Optimizations {
     #[must_use]
     pub fn with_probed(self, capabilities: &crate::probe::Capabilities) -> Self {
         use crate::ansi::mode::Mode;
+        // Only a VT220-style reply, class 61 and up, lists capabilities.
+        let listed = match capabilities.primary_device_attributes() {
+            Some([Some(61..), listed @ ..]) => listed,
+            _ => &[],
+        };
         let mut confirmed = Self::none()
             .with_flag(Self::SLRM, capabilities.supports(Mode::LEFT_RIGHT_MARGIN))
-            .with_flag(Self::RECT, Self::edits_rectangles(capabilities));
+            .with_flag(Self::RECT, Self::edits_rectangles(capabilities))
+            .with_flag(Self::HSCROLL, listed.contains(&Some(21)));
         if let Some(name) = capabilities.terminal_name() {
             confirmed |= Self::named(name);
         }
@@ -299,7 +311,9 @@ impl Optimizations {
         let known = Self::modern() | Self::SC_RC;
         match head.to_ascii_lowercase().as_str() {
             "kitty" => known | Self::RESTYLE,
-            "foot" | "ghostty" | "wezterm" | "xterm.js" => known,
+            "foot" | "ghostty" | "wezterm" => known,
+            // Its Primary DA lists nothing.
+            "xterm.js" => known | Self::HSCROLL,
             // Patch 357 taught REP every graphic character.
             "xterm" => known.with_rep(version.next() >= Some(357)),
             // tmux 3.5 taught REP the same.
@@ -631,7 +645,7 @@ mod tests {
             ("ghostty 1.2.0", modern),
             ("foot(1.22.3)", modern),
             ("WezTerm 20240203-110809-5046fc22", modern),
-            ("xterm.js(5.6.0)", modern),
+            ("xterm.js(5.6.0)", modern | Optimizations::HSCROLL),
             ("XTerm(380)", modern),
             ("XTerm(356)", modern.with_rep(false)),
             ("XTerm", modern.with_rep(false)),
@@ -766,7 +780,8 @@ mod tests {
         let probed = Optimizations::SLRM
             | Optimizations::RECT
             | Optimizations::RESTYLE
-            | Optimizations::SC_RC;
+            | Optimizations::SC_RC
+            | Optimizations::HSCROLL;
         let o = Optimizations::modern();
         assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }

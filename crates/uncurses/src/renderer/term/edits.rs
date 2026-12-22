@@ -1,6 +1,8 @@
 //! Edits that change cells without writing glyphs: erases, shifts of the
 //! rest of a row, and scrolls.
 
+use std::ops::Range;
+
 use super::*;
 use crate::renderer::pen::{Restyle, RestyleRect};
 
@@ -23,10 +25,10 @@ enum ScrollForm {
 /// cells from the first corner to the last through whole rows.
 #[derive(Debug, Clone)]
 pub(crate) struct Region {
-    pub rows: std::ops::Range<usize>,
+    pub rows: Range<usize>,
     /// The first column and the end of the last; for text these are of the
     /// first row and of the last, in any order.
-    cols: std::ops::Range<usize>,
+    cols: Range<usize>,
     text: bool,
 }
 
@@ -40,7 +42,7 @@ pub(crate) enum Shape {
 }
 
 impl Region {
-    pub fn rectangle(rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) -> Self {
+    pub fn rectangle(rows: Range<usize>, cols: Range<usize>) -> Self {
         Self {
             rows,
             cols,
@@ -50,7 +52,7 @@ impl Region {
 
     /// The text from column `cols.start` of the first row until `cols.end`
     /// of the last.
-    pub fn text(rows: std::ops::Range<usize>, cols: std::ops::Range<usize>) -> Self {
+    pub fn text(rows: Range<usize>, cols: Range<usize>) -> Self {
         Self {
             rows,
             cols,
@@ -69,7 +71,7 @@ impl Region {
     }
 
     /// The columns of row `y` it holds.
-    pub fn cols(&self, y: usize, width: usize) -> std::ops::Range<usize> {
+    pub fn cols(&self, y: usize, width: usize) -> Range<usize> {
         let inner = |on_edge: bool, edge: usize, open: usize| {
             if self.text && !on_edge { open } else { edge }
         };
@@ -373,6 +375,99 @@ impl Term {
         }
         if !self.row_hashes.is_empty() {
             self.row_hashes[top..=bottom].fill(0);
+        }
+    }
+
+    /// About the bytes [`slide`](Self::slide) writes to move columns `cols`
+    /// of rows `rows` by `by` columns.
+    pub fn slide_cost(&self, rows: &Range<usize>, cols: &Range<usize>, by: isize) -> usize {
+        let n = by.unsigned_abs() as u16;
+        let (margins, region) = self.slide_bounds(rows, cols);
+        // Mode 69 set and reset, and the region reset.
+        margins.map_or(0, |margins| 2 * 6 + margins.encoded_len())
+            + region.map_or(0, |region| region.encoded_len() + 3)
+            + if margins.is_none() && region.is_none() {
+                self.move_cost(cols.start as u16, self.slide_row())
+            } else {
+                Cup::new(rows.start as u16, cols.start as u16).encoded_len()
+            }
+            + Decdc::new(n).map_or(0, Decdc::encoded_len)
+    }
+
+    /// Move columns `cols` of rows `rows` by `by` columns, left for a
+    /// positive one, with `DECDC` or `DECIC`: what leaves the columns is
+    /// lost, and default blanks open at their other edge.
+    ///
+    /// The columns reach the edge of the screen, or lie inside left and
+    /// right margins; the rows are the screen's, or a scroll region. No wide
+    /// glyph may cross an edge of what moves.
+    pub fn slide(&mut self, o: &mut Out<'_>, rows: Range<usize>, cols: Range<usize>, by: isize) {
+        let n = by.unsigned_abs();
+        let (margins, region) = self.slide_bounds(&rows, &cols);
+        // Opened cells take the background, or none.
+        self.use_erase(o, Pen::DEFAULT);
+        if let Some(margins) = margins {
+            o.bytes.emit((*b"\x1b[?69h", margins));
+        }
+        o.bytes.emit(region);
+        let y = if margins.is_some() || region.is_some() {
+            // Both home the cursor, though not every terminal to one place.
+            self.cursor = Cursor::Unknown;
+            rows.start as u16
+        } else {
+            self.slide_row()
+        };
+        self.move_to(o, cols.start as u16, y, false);
+        if by > 0 {
+            o.bytes.emit(Decdc::new(n as u16));
+        } else {
+            o.bytes.emit(Decic::new(n as u16));
+        }
+        if margins.is_some() {
+            o.bytes.extend_from_slice(b"\x1b[?69l");
+            self.cursor = Cursor::Unknown;
+        }
+        if region.is_some() {
+            o.bytes.extend_from_slice(b"\x1b[r");
+            self.cursor = Cursor::At { x: 0, y: 0 };
+        }
+        let w = self.w();
+        for row in rows.map(|y| y * w) {
+            let (start, end) = (row + cols.start, row + cols.end);
+            let (kept, to, opened) = if by > 0 {
+                (start + n..end, start, end - n..end)
+            } else {
+                (start..end - n, start + n, start..start + n)
+            };
+            self.shown.glyphs.copy_within(kept.clone(), to);
+            self.shown.pens.copy_within(kept, to);
+            self.blank_shown(opened.start, opened.end, Pen::DEFAULT);
+        }
+    }
+
+    /// The margins and the region that confine a slide to columns `cols` of
+    /// rows `rows`, where the edges of the screen do not.
+    fn slide_bounds(
+        &self,
+        rows: &Range<usize>,
+        cols: &Range<usize>,
+    ) -> (Option<Margins>, Option<ScrollRegion>) {
+        let right = self.last_column(cols.end - 1);
+        let margins = right.map(|_| Margins { left: 0, right });
+        let bottom = self.last_row(rows.end - 1);
+        let region = (rows.start > 0 || bottom.is_some()).then_some(ScrollRegion {
+            top: rows.start as u16,
+            bottom,
+        });
+        (margins, region)
+    }
+
+    /// The row a slide of the whole screen goes out from: any does, so the
+    /// cursor's.
+    fn slide_row(&self) -> u16 {
+        match self.cursor {
+            Cursor::At { y, .. } | Cursor::PendingWrap { y } | Cursor::Adrift { y } => y,
+            Cursor::Unknown => 0,
         }
     }
 

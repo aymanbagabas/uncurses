@@ -15,6 +15,7 @@ pub(super) mod restyle;
 pub(super) mod routes;
 mod scroll;
 mod shift;
+pub(super) mod slide;
 
 pub(crate) use scroll::Scrolls;
 
@@ -130,6 +131,7 @@ impl Pass<'_> {
             if scrolls != Scrolls::None {
                 self.scroll_moved_rows(changed, scrolls);
                 self.scroll_panes();
+                self.slide_columns(scrolls);
             }
             self.erase_blank_bottom();
         }
