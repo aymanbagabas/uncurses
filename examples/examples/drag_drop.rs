@@ -364,10 +364,9 @@ fn run(program: &mut StdioProgram, demo: &mut Demo) -> io::Result<()> {
     program.screen_mut().flush()?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
+        let Some(event) = program.read_event_timeout(remaining)? else {
             break;
-        }
-        let event = program.read_event()?;
+        };
         caps.record(&event);
         if matches!(event, Event::PrimaryDeviceAttributes(_)) {
             break;

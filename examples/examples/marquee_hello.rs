@@ -53,13 +53,10 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
         program.screen_mut().render()?;
 
         // Block up to one frame for input; any key press exits.
-        if program.poll_event(Some(FRAME_TIME))? {
-            let ev = program.read_event()?;
-            match ev {
-                Event::KeyPress(_) => break,
-                Event::Resize(_) => program.autoresize()?,
-                _ => {}
-            }
+        match program.read_event_timeout(FRAME_TIME)? {
+            Some(Event::KeyPress(_)) => break,
+            Some(Event::Resize(_)) => program.autoresize()?,
+            _ => {}
         }
 
         offset = (offset + 1) % glyphs.len();
