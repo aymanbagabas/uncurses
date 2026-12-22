@@ -53,7 +53,9 @@ jobs:
 
   # Tier-1 platforms with native runners: build and test across the width
   # backends. `default` exercises the pure-Rust backend; `all-features`
-  # exercises the ICU backend plus async.
+  # exercises the ICU backend plus async. macOS runs only `all-features`,
+  # because GitHub often has no free macOS runner, and the default build is
+  # already tested on Linux and Windows.
   test:
     name: test ${{ matrix.os }} (${{ matrix.features.name }})
     runs-on: ${{ matrix.os }}
@@ -64,6 +66,8 @@ jobs:
         features:
           - { name: default, flags: "" }
           - { name: all-features, flags: "--all-features" }
+        exclude:
+          - { os: macos-latest, features: { name: default, flags: "" } }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
