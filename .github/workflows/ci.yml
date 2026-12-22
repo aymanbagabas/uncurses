@@ -25,6 +25,16 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  emoji-vs:
+    name: emoji variation sequence data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Regenerate from the Unicode version of the ICU4X data
+        run: python3 .github/scripts/gen_emoji_vs.py
+      - run: git diff --exit-code -- crates/uncurses/src/text/emoji_vs.rs
+
   clippy:
     name: clippy
     runs-on: ubuntu-latest

@@ -1942,6 +1942,7 @@ dependencies = [
  "compact_str 0.8.2",
  "futures-core",
  "icu_properties",
+ "icu_properties_data",
  "icu_segmenter",
  "libc",
  "memchr",

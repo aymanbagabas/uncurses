@@ -68,6 +68,7 @@
 //! DEC mode 2027 counts it. Both read Unicode properties from ICU4X data.
 
 mod display;
+mod emoji_vs;
 mod mode;
 mod painter;
 mod pen;

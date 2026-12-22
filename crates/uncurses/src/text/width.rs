@@ -5,10 +5,10 @@
 //! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
 //! DEC mode 2027 counts it. Both read their Unicode properties from ICU4X.
 
+use super::emoji_vs;
 use icu_properties::props::{
-    DefaultIgnorableCodePoint, EastAsianWidth, Emoji, EmojiModifier, EmojiModifierBase,
-    EmojiPresentation, GeneralCategory, IndicSyllabicCategory, PrependedConcatenationMark,
-    RegionalIndicator,
+    DefaultIgnorableCodePoint, EastAsianWidth, EmojiModifier, EmojiModifierBase, GeneralCategory,
+    IndicSyllabicCategory, PrependedConcatenationMark, RegionalIndicator,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -75,8 +75,8 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///
 /// * The second regional indicator of a pair adds no width.
 /// * An emoji modifier after an emoji modifier base adds no width.
-/// * VS16 makes a narrow emoji with text default presentation `2` wide.
-/// * VS15 makes a wide emoji `1` wide.
+/// * VS16 makes a narrow base `2` wide, and VS15 makes a wide base `1` wide,
+///   when emoji-variation-sequences.txt lists the base.
 /// * A zero-width joiner adds no width, and neither does the code point it
 ///   joins, except after a virama.
 /// * A consonant after a virama, or a spacing mark after a base, makes the
@@ -126,11 +126,8 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
                 continue;
             }
             VS16 => {
-                // Every listed VS16 base is exactly a narrow emoji with text
-                // default presentation, so the properties give the list.
                 if let Some((b, _)) = last
-                    && has::<Emoji>(b)
-                    && !has::<EmojiPresentation>(b)
+                    && has_variation_sequence(b)
                     && east_asian_width(b, false) == 1
                 {
                     run = 2;
@@ -139,11 +136,8 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
                 continue;
             }
             VS15 => {
-                // shortcut: any wide emoji counts as a listed VS15 base, so an
-                // unlisted pair such as U+1F600 U+FE0E also narrows. ICU has no
-                // property for emoji-variation-sequences.txt.
                 if let Some((b, 2)) = last
-                    && has::<Emoji>(b)
+                    && has_variation_sequence(b)
                     && east_asian_width(b, false) == 2
                 {
                     total -= 1;
@@ -184,6 +178,24 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
         }
     }
     total.saturating_add(run).clamp(0, 2) as u8
+}
+
+/// Whether `c` is listed in emoji-variation-sequences.txt.
+// ICU4X has no data for this file yet:
+// https://github.com/unicode-org/icu4x/issues/9026
+fn has_variation_sequence(c: char) -> bool {
+    let c = c as u32;
+    emoji_vs::BASES
+        .binary_search_by(|&(lo, hi)| {
+            if hi < c {
+                core::cmp::Ordering::Less
+            } else if lo > c {
+                core::cmp::Ordering::Greater
+            } else {
+                core::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 fn is_virama(c: char) -> bool {
@@ -291,6 +303,8 @@ mod tests {
             (&[0x270b], 2, 2),
             (&[0x270b, 0xfe0e], 1, 1),
             (&[0x231a, 0xfe0e], 1, 1),
+            // Not in emoji-variation-sequences.txt, so VS15 has no effect.
+            (&[0x1f600, 0xfe0e], 2, 2),
             (&[0x23, 0xfe0f, 0x20e3], 2, 2),
             (&[0x31, 0xfe0f], 2, 2),
             (&[0x30, 0x20e3], 1, 1),
@@ -331,5 +345,13 @@ mod tests {
         for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}", "\u{93e}"] {
             assert_eq!(grapheme_width(g, false), 0, "{g:?}");
         }
+    }
+
+    #[test]
+    fn variation_sequence_data_matches_icu_unicode_version() {
+        assert_eq!(
+            emoji_vs::UNICODE_VERSION,
+            icu_properties_data::unicode_tag!()
+        );
     }
 }
