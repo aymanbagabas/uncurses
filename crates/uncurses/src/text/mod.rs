@@ -16,10 +16,10 @@
 //! * [`WidthMode::Grapheme`] measures the whole cluster with
 //!   [`grapheme_width`], including variation selectors, regional indicators,
 //!   emoji modifiers, zero-width joiners, conjuncts, and spacing marks.
-//! * [`char_width`] measures a single code point and is useful for code that
-//!   already has its own segmentation.
-//! * [`wcwidth`] is [`char_width`] with `-1` for controls, for callers that
-//!   handle tab, line feed, and other controls themselves.
+//! * [`wcwidth`] measures a single code point and returns `-1` for controls,
+//!   for callers that handle tab, line feed, and other controls themselves.
+//! * [`char_width`] is [`wcwidth`] with controls reported as `0`. It is useful
+//!   for code that already has its own segmentation.
 //!
 //! ```text
 //! bytes/scalars             grapheme cluster              terminal cells

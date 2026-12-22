@@ -1,7 +1,8 @@
 //! Code-point and grapheme-cluster display width helpers.
 //!
-//! [`char_width`] follows `wcwidth()` of the Python wcwidth library: the width
-//! a terminal without grapheme clustering advances for one code point.
+//! [`wcwidth`] follows `wcwidth()` of the Python wcwidth library: the width a
+//! terminal without grapheme clustering advances for one code point.
+//! [`char_width`] is the same, with controls reported as `0`.
 //! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
 //! DEC mode 2027 counts it. Both read their Unicode properties from ICU4X.
 
@@ -18,42 +19,18 @@ const VS16: char = '\u{fe0f}';
 
 /// Width of a single code point, as wcwidth's `wcwidth()` reports it.
 ///
-/// This is [`char_width`] with one difference: C0 controls other than NUL
-/// (U+0001 to U+001F), DEL, and C1 controls (U+007F to U+009F) return `-1`.
-/// A control has no width of its own. It acts on the terminal: tab moves to
-/// the next tab stop, and line feed moves to the next row. The caller decides
-/// what each control does, and how many cells it takes, if any.
+/// This function is cluster-blind: the width a terminal without grapheme
+/// clustering advances for one code point.
 ///
-/// # Parameters
-///
-/// * `c` — Unicode scalar value to measure.
-/// * `eaw_wide` — whether East-Asian Ambiguous code points count as wide.
-///
-/// # Returns
-///
-/// `-1` for a control, otherwise the same value as [`char_width`].
-///
-/// # Errors and panics
-///
-/// This function does not fail or intentionally panic.
-pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
-    match c as u32 {
-        0x01..=0x1f | 0x7f..=0x9f => -1,
-        _ => char_width(c, eaw_wide) as i8,
-    }
-}
-
-/// Display width, in terminal cells, of a single code point.
-///
-/// This function is cluster-blind and follows wcwidth's `wcwidth()`, except
-/// that a control is `0`, not `-1`. Use [`wcwidth`] to tell a control apart
-/// from a zero-width code point. The caller must handle controls such as tab,
-/// carriage return, and line feed itself.
-///
-/// * `0` for controls, default-ignorable code points, nonspacing,
-///   enclosing, and spacing marks, format characters other than prepended
-///   concatenation marks, the line and paragraph separators, and Hangul
-///   medial and final jamo.
+/// * `-1` for C0 controls other than NUL (U+0001 to U+001F), DEL, and C1
+///   controls (U+007F to U+009F). A control has no width of its own. It acts
+///   on the terminal: tab moves to the next tab stop, and line feed moves to
+///   the next row. The caller decides what each control does, and how many
+///   cells it takes, if any.
+/// * `0` for NUL, default-ignorable code points, nonspacing, enclosing, and
+///   spacing marks, format characters other than prepended concatenation
+///   marks, the line and paragraph separators, and Hangul medial and final
+///   jamo.
 /// * `2` for East Asian Wide and Fullwidth code points, regional indicators,
 ///   and U+115F HANGUL CHOSEONG FILLER.
 /// * `1` for other printable code points. U+00AD SOFT HYPHEN is East Asian
@@ -70,17 +47,18 @@ pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
 ///
 /// # Returns
 ///
-/// The display width in terminal cells.
+/// The display width in terminal cells, or `-1` for a control.
 ///
 /// # Errors and panics
 ///
 /// This function does not fail or intentionally panic.
-pub fn char_width(c: char, eaw_wide: bool) -> u8 {
+pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
     match c as u32 {
         0x20..=0x7e => return 1,
-        0xad => return 1 + u8::from(eaw_wide),
+        0xad => return 1 + i8::from(eaw_wide),
         0x115f => return 2,
-        0..=0x1f | 0x7f..=0x9f | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
+        0x01..=0x1f | 0x7f..=0x9f => return -1,
+        0 | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
         _ => {}
     }
     if has::<DefaultIgnorableCodePoint>(c) || is_mark(c) {
@@ -94,7 +72,30 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
     if has::<RegionalIndicator>(c) {
         return 2;
     }
-    east_asian_width(c, eaw_wide)
+    east_asian_width(c, eaw_wide) as i8
+}
+
+/// Display width, in terminal cells, of a single code point.
+///
+/// This is [`wcwidth`] with a control reported as `0`, not `-1`. Use
+/// [`wcwidth`] to tell a control apart from a zero-width code point. The
+/// caller must handle controls such as tab, carriage return, and line feed
+/// itself.
+///
+/// # Parameters
+///
+/// * `c` — Unicode scalar value to measure.
+/// * `eaw_wide` — whether East-Asian Ambiguous code points count as wide.
+///
+/// # Returns
+///
+/// The display width in terminal cells.
+///
+/// # Errors and panics
+///
+/// This function does not fail or intentionally panic.
+pub fn char_width(c: char, eaw_wide: bool) -> u8 {
+    wcwidth(c, eaw_wide).max(0) as u8
 }
 
 /// Display width, in terminal cells, of one extended grapheme cluster.
