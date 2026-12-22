@@ -130,7 +130,7 @@ impl Pass<'_> {
             inserts &= !(1 << bit);
             deletes &= !(1 << bit);
         }
-        if found == 0 || !self.term.known(row + a..row + w) {
+        if found == 0 || !self.owned(row + a..row + w) {
             return None;
         }
         // The cells inserts open are a prefix of the row from `a`, and those
@@ -161,7 +161,7 @@ impl Pass<'_> {
         // drawing what changed in it.
         let tail = self.blank_tail(row).filter(|&(_, pen)| pen == Pen::DEFAULT);
         let plain = match tail.map(|(from, _)| from.max(a)) {
-            Some(t) if t < end && self.term.known(row + t..row + w) => {
+            Some(t) if t < end && self.owned(row + t..row + w) => {
                 let erase = cost_between(next.get(t..end), shown.get(t..end), MOVE, ERASE);
                 Price::new(next.get(a..t), shown.get(a..t), MOVE, erase.min(ERASE))
             }

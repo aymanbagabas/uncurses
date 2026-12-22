@@ -1851,6 +1851,20 @@ fn cursor_addresses_cost_what_they_write() {
     }
 }
 
+/// Unpainted cells stay unpainted when the canvas grows beside them and
+/// when they are only borrowed for editing.
+#[test]
+fn unpainted_cells_stay_unpainted_through_growth_and_borrowing() {
+    use crate::buffer::SurfaceMut;
+    let mut canvas = Canvas::new(1, 1);
+    canvas.unpaint();
+    canvas.resize(2, 1);
+    canvas.put_str(1, 0, "X", Pen::DEFAULT);
+    assert_eq!(canvas.get(0, 0), None);
+    drop(canvas.cell_mut((0, 0).into()).unwrap());
+    assert_eq!(canvas.get(0, 0), None);
+}
+
 #[test]
 fn a_shared_canvas_repaints_after_a_resize() {
     let mut canvas = Canvas::new(10, 2);

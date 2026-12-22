@@ -278,7 +278,63 @@ unsafe impl Emit for CopyRect {
     }
 }
 
-emit::display_via_emit!(El, Ed, ScrollRegion, Margins, CopyRect);
+/// Fill a rectangle with one character, drawn with the active rendition,
+/// with DECFRA, `ESC [ <c> ; <t> ; <l> ; <b> ; <r> $ x`. A corner on the
+/// screen's edge is left out. VT420 and up: Primary DA reports `28`.
+///
+/// All coordinates are zero-based and the corners inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FillRect {
+    /// The character, as its code point.
+    pub glyph: u16,
+    /// Zero-based top row.
+    pub top: u16,
+    /// Zero-based left column.
+    pub left: u16,
+    /// Zero-based bottom row, inclusive, or `None` for the screen's last.
+    pub bottom: Option<u16>,
+    /// Zero-based right column, inclusive, or `None` for the screen's last.
+    pub right: Option<u16>,
+}
+
+impl FillRect {
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        8 + emit::decimal_len(self.glyph as u32)
+            + emit::param_len(self.top as u32 + 1)
+            + emit::param_len(self.left as u32 + 1)
+            + last_len(self.bottom)
+            + last_len(self.right)
+    }
+}
+
+// SAFETY: writes `CSI`, five numbers below 100 000 with their separators,
+// and `$x`: at most 2 + 5 * 6 + 1 bytes.
+unsafe impl Emit for FillRect {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        2 + 5 * 6 + 1
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.bytes(b"\x1b[");
+        w.decimal_then(u32::from(self.glyph), b';');
+        w.param_then(u32::from(self.top) + 1, b';');
+        w.param_then(u32::from(self.left) + 1, b';');
+        match self.bottom {
+            Some(bottom) => w.decimal_then(u32::from(bottom) + 1, b';'),
+            None => w.byte(b';'),
+        }
+        match self.right {
+            Some(right) => w.decimal_then(u32::from(right) + 1, b'$'),
+            None => w.byte(b'$'),
+        }
+        w.byte(b'x');
+    }
+}
+
+emit::display_via_emit!(El, Ed, ScrollRegion, Margins, CopyRect, FillRect);
 
 /// Erase `n` character cells at the cursor with ECH.
 ///

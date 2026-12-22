@@ -179,6 +179,16 @@ impl Pen {
         self.0 & TABLE != 0 || self.0 & REVERSE == 0 && self.0 & HIDDEN != 0
     }
 
+    /// Whether a cell that shows this pen takes `pen` whole though it keeps
+    /// each color `pen` leaves at the default. Under a `blank` the
+    /// foreground does not show, and it is only sure to be the pen's when
+    /// `known`.
+    #[inline(always)]
+    pub(super) const fn keeps_under(self, pen: Self, blank: bool, known: bool) -> bool {
+        (pen.0 & BG_BITS != 0 || self.0 & BG_BITS == 0)
+            && (blank || pen.0 & FG_BITS != 0 || known && self.0 & FG_BITS == 0)
+    }
+
     /// Whether only renditions a VT420 changes in place tell `self` from
     /// `other`.
     #[inline(always)]

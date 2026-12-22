@@ -4,7 +4,9 @@
 use std::ops::Range;
 
 use super::*;
+use crate::ansi::screen::FillRect;
 use crate::renderer::pen::{Restyle, RestyleRect};
+use crate::renderer::plan::fill::Fill;
 
 /// How a scroll goes out.
 #[derive(Debug, Clone, Copy)]
@@ -555,6 +557,73 @@ impl Term {
             if let Some(hash) = self.row_hashes.get_mut(y) {
                 *hash = 0;
                 self.bare[y] = bare && (cols == w || self.bare[y]);
+            }
+        }
+    }
+
+    /// The fill of `fill`'s cells.
+    pub fn fill_of(&self, fill: &Fill) -> FillRect {
+        FillRect {
+            glyph: fill.glyph.scalar_value().map_or(0, u32::from) as u16,
+            top: fill.rows.start as u16,
+            left: fill.cols.start as u16,
+            bottom: self.last_row(fill.rows.end - 1),
+            right: self.last_column(fill.cols.end - 1),
+        }
+    }
+
+    /// The pen [`fill`](Self::fill) leaves.
+    pub fn fill_pen(&self, fill: &Fill) -> Pen {
+        match fill.glyph {
+            Glyph::SPACE => self.erasing(fill.pen),
+            _ => fill.pen,
+        }
+    }
+
+    /// Whether a fill leaves the cells of `fill` as it says.
+    ///
+    /// xterm writes no color where the pen has the default: a cell keeps the
+    /// one it had. So the cells are to show the defaults the pen has.
+    pub fn takes_fill(&self, fill: &Fill) -> bool {
+        let pen = fill.pen;
+        if pen.in_table() || fill.glyph == Glyph::SPACE && !pen.erasable(true) {
+            return false;
+        }
+        let w = self.w();
+        fill.rows.clone().all(|y| {
+            let bare = self.bare(y);
+            (y * w + fill.cols.start..y * w + fill.cols.end).all(|i| {
+                let (glyph, shown) = (self.shown.glyphs[i], self.shown.pens[i]);
+                glyph != Glyph::UNKNOWN
+                    && !shown.in_table()
+                    && shown.keeps_under(
+                        pen,
+                        fill.glyph == Glyph::SPACE,
+                        glyph != Glyph::SPACE || bare,
+                    )
+            })
+        })
+    }
+
+    /// Fill the cells of `fill` with its glyph with `DECFRA`, which draws
+    /// with the terminal's pen and leaves the cursor as it is. The terminal
+    /// [takes](Self::takes_fill) it.
+    pub fn fill(&mut self, o: &mut Out<'_>, fill: &Fill) {
+        let pen = self.fill_pen(fill);
+        self.set_pen(o, pen);
+        o.bytes.emit(self.fill_of(fill));
+        let w = self.w();
+        for y in fill.rows.clone() {
+            let cells = y * w + fill.cols.start..y * w + fill.cols.end;
+            // A blank may keep the foreground of the cell it replaces.
+            let bare = self.bare(y)
+                && !pen.hides()
+                && !self.shown.pens[cells.clone()].iter().any(|pen| pen.hides());
+            self.shown.glyphs[cells.clone()].fill(fill.glyph);
+            self.shown.pens[cells].fill(fill.pen);
+            if let Some(hash) = self.row_hashes.get_mut(y) {
+                *hash = 0;
+                self.bare[y] = bare;
             }
         }
     }

@@ -31,16 +31,19 @@ impl Renderer {
         let next = canvas.planes.view();
         let w = usize::from(canvas.width);
         let profile = self.term.caps.profile;
+        let shared = self.term.addressing == super::super::term::Addressing::Shared;
         // With no image of the screen, a row may still hold a cluster the
         // terminal drew at another width, so touched rows are laid out
-        // whole by the terminal once any such cluster exists.
+        // whole by the terminal once any such cluster exists: rows the
+        // canvas paints whole, as the erase that starts them takes every
+        // cell.
         for (y, damage) in canvas.damage.iter_mut().enumerate() {
             let span = std::mem::replace(damage, Span::CLEAN);
             if !span.changed() {
                 continue;
             }
             let row = y * w;
-            if flow {
+            if flow && !(shared && next.glyphs[row..row + w].contains(&Glyph::UNKNOWN)) {
                 let last = next.glyphs[row..row + w]
                     .iter()
                     .zip(&next.pens[row..row + w])

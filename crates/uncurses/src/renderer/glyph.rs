@@ -42,8 +42,9 @@ impl Glyph {
     pub const SPACE: Self = Self(b' ' as u32);
 
     /// A column whose content is not known, such as every column before the
-    /// first frame. Nothing a writer stores is equal to it.
-    pub(crate) const UNKNOWN: Self = Self(u32::MAX);
+    /// first frame. Nothing a writer stores is equal to it: its lead byte
+    /// never starts UTF-8. It takes one column, so it owns no continuation.
+    pub(crate) const UNKNOWN: Self = Self(0xBFFF_FFFF);
 
     /// The longest cluster index a glyph can hold.
     pub(crate) const MAX_CLUSTER: u32 = (1 << 24) - 1;
@@ -166,6 +167,17 @@ impl Glyph {
         // A continuation's lead nibble claims one byte; it draws none.
         let len = if self.0 == 0 { 0 } else { len as usize };
         (self.0 & !WIDE, len)
+    }
+
+    /// The scalar of a scalar glyph.
+    #[inline]
+    pub(crate) fn scalar_value(self) -> Option<char> {
+        if self.is_ascii() {
+            return Some(char::from(self.0 as u8));
+        }
+        let (word, len) = self.utf8();
+        let bytes = word.to_le_bytes();
+        std::str::from_utf8(bytes.get(..len)?).ok()?.chars().next()
     }
 }
 
@@ -291,6 +303,8 @@ mod tests {
         assert_eq!(Glyph::CONTINUATION.utf8().1, 0);
         assert!(!Glyph::CONTINUATION.is_ascii());
         assert_eq!(Glyph::UNKNOWN.cluster_index(), None);
+        // It owns no continuation that a resize or a paint could rebuild.
+        assert_eq!(Glyph::UNKNOWN.width(), 1);
     }
 }
 

@@ -119,7 +119,7 @@ impl Pass<'_> {
             if saved > cost
                 && best
                     .is_none_or(|(d, b, net)| rank(distance, block, saved - cost) > rank(d, b, net))
-                && self.term.known(top * w..(bottom + 1) * w)
+                && self.owned(top * w..(bottom + 1) * w)
             {
                 best = Some((distance, block, saved - cost));
             }
@@ -278,7 +278,7 @@ impl Pass<'_> {
         let (top, bottom) = region(first, last, distance);
         let cost = self.term.scroll_cost(top, bottom, distance)
             + self.exposure_cost(first, last, distance);
-        if gain as usize > cost && self.term.known(top * w..(bottom + 1) * w) {
+        if gain as usize > cost && self.owned(top * w..(bottom + 1) * w) {
             let block = Block {
                 first,
                 last,
@@ -347,9 +347,7 @@ impl Pass<'_> {
         };
         let shown = self.term.shown.view();
         if (top..=bottom).any(|y| {
-            splits(&shown, y)
-                || splits(self.next, y)
-                || !self.term.known(y * w + left..y * w + right)
+            splits(&shown, y) || splits(self.next, y) || !self.owned(y * w + left..y * w + right)
         }) {
             return;
         }
@@ -746,7 +744,7 @@ impl Pass<'_> {
 
     /// [`repaint_cost`](Self::repaint_cost) of row `y`, remembered for the
     /// frame; an unchanged row costs nothing.
-    fn cached_repaint_cost(&mut self, y: usize) -> usize {
+    pub(super) fn cached_repaint_cost(&mut self, y: usize) -> usize {
         if !self.damage[y].changed() {
             return 0;
         }

@@ -10,6 +10,7 @@ use std::ops::Range;
 mod copy;
 mod damage;
 mod diff;
+pub(super) mod fill;
 mod path;
 pub(super) mod restyle;
 pub(super) mod routes;
@@ -137,6 +138,9 @@ impl Pass<'_> {
         }
         self.restyle_cells();
         let copies = changed > 1 && self.prepare_copies();
+        if changed > 1 {
+            self.fill_rectangles(copies);
+        }
         for y in 0..self.term.height {
             let mut span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);
             if span.changed() && copies {
@@ -210,7 +214,7 @@ impl Pass<'_> {
         // The erase reaches every row below; each must be the canvas's.
         while top > 0
             && self.blank_row(top - 1) == Some(blank)
-            && self.term.known((top - 1) * w..top * w)
+            && self.owned((top - 1) * w..top * w)
         {
             top -= 1;
             changed += usize::from(self.damage[top].changed());
@@ -227,6 +231,21 @@ impl Pass<'_> {
     fn straddles(&self, row: usize, x: usize) -> bool {
         self.next.glyphs[row + x].is_continuation()
             || self.term.shown.glyphs[row + x].is_continuation()
+    }
+
+    /// Which of `cells`, at most 64, differ between the frames, one bit
+    /// each from the first, found with no branch.
+    #[inline]
+    pub(super) fn changed_bits(&self, cells: Range<usize>) -> u64 {
+        let shown = &self.term.shown;
+        let (glyphs, pens) = (
+            &self.next.glyphs[cells.clone()],
+            &self.next.pens[cells.clone()],
+        );
+        let (was, looked) = (&shown.glyphs[cells.clone()], &shown.pens[cells]);
+        (0..glyphs.len()).fold(0, |bits, k| {
+            bits | u64::from((glyphs[k] != was[k]) | (pens[k] != looked[k])) << k
+        })
     }
 
     /// Whether cell `i` is the same in both frames.
@@ -328,17 +347,30 @@ impl Pass<'_> {
     }
 
     /// Repaint row `y` from column `from` and let the terminal lay it out.
+    ///
+    /// The row is erased first where the renderer may: drawn narrower than
+    /// measured, the row would otherwise keep what stood past its new end.
     fn repaint_tail(&mut self, y: u16, from: usize) {
         self.flush();
         let row = usize::from(y) * self.w();
-        let (end, blank) = match self
-            .blank_tail(row)
-            .filter(|_| self.term.known(row + from..row + self.w()))
-        {
-            Some((start, pen)) => (start.max(from), Some(pen)),
-            None => (self.w(), None),
+        let (end, blank) = if !self.owned(row + from..row + self.w()) {
+            (self.w(), None)
+        } else if let Some((start, pen)) = self.blank_tail(row) {
+            (start.max(from), Some(pen))
+        } else {
+            (self.w(), Some(Pen::DEFAULT))
         };
         self.term.flow(&mut self.o, self.next, y, from..end, blank);
+    }
+
+    /// Whether the renderer may erase or move cells `range`: it owns the
+    /// screen, or the terminal shows what it drew there and the next frame
+    /// paints them too, so no writer the canvas left them to loses one.
+    #[inline]
+    pub(super) fn owned(&self, range: Range<usize>) -> bool {
+        self.term.known(range.clone())
+            && (self.term.addressing != super::term::Addressing::Shared
+                || !self.next.glyph_words(range).contains(&Glyph::UNKNOWN.0))
     }
 
     /// Draw what changed in columns `first..hi` of row `y`, the first of
@@ -573,7 +605,7 @@ impl Pass<'_> {
         if self.term.caps.has(Optimizations::REP) && n >= MIN_REPEAT && x + n < w {
             draw = draw.min(1 + Rep::new(n as u16 - 1).map_or(0, Rep::encoded_len));
         }
-        (erase < draw && self.term.known(i..i + n)).then_some(n)
+        (erase < draw && self.owned(i..i + n)).then_some(n)
     }
 
     /// How many cells from `i`, short of `end`, hold two or more glyphs
@@ -792,7 +824,7 @@ impl Pass<'_> {
     /// less than drawing what still changes in `x..hi`: a blank a byte, a
     /// move between stretches, and crossing to `x` from such a cursor.
     fn erase_rest_pays(&self, row: usize, from: usize, x: usize, hi: usize) -> bool {
-        if !self.term.known(row + x..row + self.w()) {
+        if !self.owned(row + x..row + self.w()) {
             return false;
         }
         let y = row / self.w();

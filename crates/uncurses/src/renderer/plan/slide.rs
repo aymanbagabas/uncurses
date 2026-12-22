@@ -277,7 +277,7 @@ impl Pass<'_> {
         if splits(cols.start)
             || splits(gap)
             || splits(cols.end)
-            || !self.term.known(row + cols.start..row + cols.end)
+            || !self.owned(row + cols.start..row + cols.end)
         {
             return None;
         }

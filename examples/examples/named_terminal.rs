@@ -1,18 +1,18 @@
 //! What a frame costs once the terminal has named itself.
 //!
 //! Run with `cargo run -p examples --example named_terminal`.
-//! A page of text scrolls sideways, is selected, then dimmed behind a dialog,
-//! then ruled off, and then a counter ticks in its corner while the caret waits
-//! elsewhere. Beside a list, a log then scrolls a line.
+//! A page of text scrolls sideways, is selected, then dimmed behind a boxed
+//! dialog, then ruled off, and then a counter ticks in its corner while the
+//! caret waits elsewhere. Beside a list, a log then scrolls a line.
 //! Each terminal's answers to a `Probe` go through
 //! [`Optimizations::with_probed`], and the tables show the bytes each frame
 //! takes: xterm lists horizontal scrolling and moves the text with it, puts the
-//! selection into reverse video in place, and repeats the rule from the patch
-//! that taught it to, kitty changes any look of the text in place, and all three
-//! save the caret and restore it. With synchronized output, a terminal without
-//! margins scrolls the log's whole rows and draws the list again. The answers
-//! are written here, so no terminal is needed; `Program::apply_defaults` does
-//! the same with real ones.
+//! selection into reverse video in place, and repeats the rule and fills the
+//! sides of a box from the patch that taught it to, kitty changes any look of
+//! the text in place, and all three save the caret and restore it. With
+//! synchronized output, a terminal without margins scrolls the log's whole rows
+//! and draws the list again. The answers are written here, so no terminal is
+//! needed; `Program::apply_defaults` does the same with real ones.
 
 use uncurses::event::Event;
 use uncurses::probe::Capabilities;
@@ -52,10 +52,12 @@ fn paint(
     }
     let border = canvas.pen(&Style::new().bold());
     if dialog {
-        for y in 9..14 {
-            canvas.put_str(24, y, &format!("{:^32}", ""), border);
+        canvas.put_str(24, 9, &format!("┌{}┐", "─".repeat(30)), border);
+        for y in 10..13 {
+            canvas.put_str(24, y, &format!("│{:^30}│", ""), border);
         }
-        canvas.put_str(32, 11, "Discard changes?", border);
+        canvas.put_str(24, 13, &format!("└{}┘", "─".repeat(30)), border);
+        canvas.put_str(31, 11, "Discard changes?", border);
     }
     if ruled {
         canvas.put_str(0, H - 1, &"─".repeat(usize::from(W)), border);

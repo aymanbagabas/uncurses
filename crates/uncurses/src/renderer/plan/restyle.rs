@@ -568,7 +568,7 @@ impl Pass<'_> {
             let (row, cols) = (y * w, region.cols(y, w));
             !self.straddles(row, cols.start)
                 && (cols.end == w || !self.straddles(row, cols.end))
-                && self.term.known(row + cols.start..row + cols.end)
+                && self.owned(row + cols.start..row + cols.end)
                 && !self.flows_in(row)
         })
     }

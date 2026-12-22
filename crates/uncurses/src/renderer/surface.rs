@@ -45,6 +45,11 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Drop for Edit<'_, G, P
             return;
         };
         let glyph = frame.planes.glyphs[i];
+        // An unpainted cell reads as a blank: left a blank, it stays
+        // unpainted.
+        if glyph == Glyph::UNKNOWN && *cell == Cell::BLANK {
+            return;
+        }
         if cell.width() != glyph.width() || cell.content() != &*frame.text(glyph) {
             frame.set_cell(*pos, cell);
             return;

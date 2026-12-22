@@ -147,6 +147,10 @@ bitflags! {
         /// every row of the scroll region at once. Primary DA reports it
         /// as `21`.
         const HSCROLL = 1 << 20;
+        /// Terminal fills a rectangle (DECFRA, `CSI Pc ; Pt ; Pl ; Pb ; Pr
+        /// $ x`) with any character one column wide, such as a border's,
+        /// where [`RECT`](Self::RECT) alone counts on those of Latin-1.
+        const FILL = 1 << 21;
     }
 }
 
@@ -316,8 +320,11 @@ impl Optimizations {
             "foot" | "ghostty" | "wezterm" => known,
             // Its Primary DA lists nothing.
             "xterm.js" => known | Self::HSCROLL,
-            // Patch 357 taught REP every graphic character.
-            "xterm" => known.with_rep(version.next() >= Some(357)),
+            // Patch 357 taught REP and DECFRA every graphic character.
+            "xterm" => {
+                let any = version.next() >= Some(357);
+                known.with_rep(any).with_flag(Self::FILL, any)
+            }
             // tmux 3.5 taught REP the same.
             "tmux" => {
                 let version = (version.next(), version.next());
@@ -648,7 +655,7 @@ mod tests {
             ("foot(1.22.3)", modern),
             ("WezTerm 20240203-110809-5046fc22", modern),
             ("xterm.js(5.6.0)", modern | Optimizations::HSCROLL),
-            ("XTerm(380)", modern),
+            ("XTerm(380)", modern | Optimizations::FILL),
             ("XTerm(356)", modern.with_rep(false)),
             ("XTerm", modern.with_rep(false)),
             ("tmux 3.5a", tmux),
@@ -783,7 +790,8 @@ mod tests {
             | Optimizations::RECT
             | Optimizations::RESTYLE
             | Optimizations::SC_RC
-            | Optimizations::HSCROLL;
+            | Optimizations::HSCROLL
+            | Optimizations::FILL;
         let o = Optimizations::modern();
         assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }

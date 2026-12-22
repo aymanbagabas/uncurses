@@ -474,9 +474,13 @@ impl Renderer {
             clusters: &atlas.clusters,
         };
         self.walked = None;
+        // Realigned, every cell keeps its column, so none is walked to.
         let walk = match approach {
             Approach::Move => None,
-            Approach::Walk | Approach::Retrace => self.term.uncertain_before(&atlas.clusters, x, y),
+            Approach::Walk | Approach::Retrace if self.flows() => {
+                self.term.uncertain_before(&atlas.clusters, x, y)
+            }
+            Approach::Walk | Approach::Retrace => None,
         };
         if let Some(from) = walk {
             self.term.walk(&mut o, from, x, y);
@@ -710,8 +714,12 @@ impl Renderer {
     }
 
     /// Choose what follows a cluster the terminal may draw at another width.
+    /// A change draws every row again, laid out the new way.
     pub fn set_drift(&mut self, drift: Drift) {
-        self.options.drift = drift;
+        if self.options.drift != drift {
+            self.options.drift = drift;
+            self.doubt();
+        }
     }
 
     /// What follows a cluster the terminal may draw at another width.

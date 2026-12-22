@@ -1,6 +1,7 @@
 //! Changing looks in place: a selection, a dimmed screen and a new
-//! background go out as `DECCARA`, the text stays unwritten, and the
-//! terminal shows every cell as a fresh drawing of the frame would.
+//! background go out as `DECCARA`, the text stays unwritten, a border's side
+//! or a dialog's ground is filled with one `DECFRA`, and the terminal shows
+//! every cell as a fresh drawing of the frame would.
 
 #[path = "support/emu.rs"]
 mod emu;
@@ -264,11 +265,17 @@ fn frames_that_change_at_random_show_as_painted() {
     for round in 0..120 {
         let profile = [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][round % 3];
         let editing = Optimizations::RECT | Optimizations::SLRM | Optimizations::HSCROLL;
+        // xterm's fills.
+        let named = Optimizations::FILL;
         let optimizations = match round % 4 {
             0 => restyling(),
             1 => restyling() | editing,
             2 => vt420(),
             _ => vt420() | editing,
+        } | if round % 3 == 1 {
+            named
+        } else {
+            Optimizations::empty()
         };
         let plain = round % 4 > 1 && round % 8 > 3;
         let mut shown = Shown::new(optimizations, profile);
@@ -376,4 +383,65 @@ fn frames_that_change_at_random_show_as_painted() {
         }
     }
     assert!(sequences > 1000 && slides > 50, "{sequences} {slides}");
+}
+
+/// A box around the screen with its lines in `color`, blank inside.
+fn boxed(canvas: &mut Canvas, color: Color) {
+    let (line, blank) = (
+        canvas.pen(&Style::new().fg(color)),
+        canvas.pen(&Style::new()),
+    );
+    for y in 0..H {
+        for x in 0..W {
+            let glyph = match (x == 0 || x == W - 1, y == 0 || y == H - 1) {
+                (true, true) => "+",
+                (true, false) => "│",
+                (false, true) => "─",
+                (false, false) => " ",
+            };
+            canvas.put_str(x, y, glyph, if glyph == " " { blank } else { line });
+        }
+    }
+}
+
+#[test]
+fn a_border_that_takes_another_color_is_filled() {
+    // Only a terminal that fills with any character takes `│`.
+    for (more, sides) in [(Optimizations::FILL, 2), (Optimizations::empty(), 0)] {
+        let mut canvas = Canvas::new(W, H);
+        let mut shown = Shown::new(vt420() | more, Profile::TrueColor);
+        boxed(&mut canvas, Color::Indexed(4));
+        shown.render(&mut canvas);
+        boxed(&mut canvas, Color::Indexed(8));
+        let out = shown.render(&mut canvas);
+        assert_eq!(out.matches("9474;").count(), sides, "{out}");
+    }
+}
+
+#[test]
+fn a_dialog_fills_its_ground_and_writes_its_text_over_it() {
+    let mut canvas = Canvas::new(W, H);
+    let mut shown = Shown::new(vt420(), Profile::TrueColor);
+    for y in 0..H {
+        let pen = canvas.pen(&Style::new().fg(Color::Indexed(y as u8 % 8)));
+        canvas.put_str(0, y, &"lorem ipsum dolor ".repeat(3)[..usize::from(W)], pen);
+    }
+    shown.render(&mut canvas);
+    let ground = Style::new().bg(Color::Indexed(4));
+    for y in 3..9 {
+        let pen = canvas.pen(&ground);
+        canvas.put_str(10, y, &" ".repeat(20), pen);
+    }
+    let pen = canvas.pen(&ground.fg(Color::Indexed(15)));
+    canvas.put_str(12, 5, "Save changes?", pen);
+    let out = shown.render(&mut canvas);
+    assert_eq!(out.matches("$x").count(), 1, "{out}");
+    // xterm keeps a cell's colors where the pen has the default, so a bar
+    // in the default colors over the ground is drawn instead.
+    for y in 3..9 {
+        let pen = canvas.pen(&Style::new());
+        canvas.put_str(20, y, "|", pen);
+    }
+    let out = shown.render(&mut canvas);
+    assert!(!out.contains("$x"), "{out}");
 }

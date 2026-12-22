@@ -257,6 +257,19 @@ impl Term {
         let row = usize::from(y) * self.w();
         let cells = row + usize::from(x)..row + usize::from(end);
         let glyphs = &next.glyphs[cells.clone()];
+        // A cluster the terminal may draw wider than measured goes out
+        // without autowrap where it could reach the margin: a band cannot
+        // find a row it wrapped onto, and a screen would scroll at its
+        // foot. It cannot ride a pending wrap, which autowrap's end drops.
+        let uncertain = match text {
+            Text::Cluster(index) if self.flow && o.clusters.uncertain(index) => {
+                Some(o.clusters.get(index).chars().count())
+            }
+            _ => None,
+        };
+        let guard = uncertain.is_some_and(|scalars| {
+            self.caps.autowrap && (self.band() || usize::from(x) + 2 * scalars >= self.w())
+        });
         let prefix = if let Some(Approach { step, start, split }) = approach {
             debug_assert!(self.pen.is_some_and(|p| !p.in_table()) && !pen.in_table());
             let before = row + usize::from(start)..row + usize::from(split);
@@ -276,7 +289,7 @@ impl Term {
             if !self.holds(y) && pen.erases_to(Pen::DEFAULT) {
                 self.set_pen(o, pen);
             }
-            self.move_to(o, x, y, true);
+            self.move_to(o, x, y, !guard);
             self.set_pen(o, pen);
             None
         };
@@ -318,17 +331,29 @@ impl Term {
                 o.bytes.emit(prefix);
                 o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));
             }
-            Text::Cluster(index) if self.flow && o.clusters.uncertain(index) => {
-                // The terminal decides how far it advances. A band cannot
-                // find a row it wrapped onto, so it draws with no wrap.
-                let guard = self.band() && self.caps.autowrap;
+            Text::Cluster(index) if uncertain.is_some() => {
+                // The terminal decides how far it advances. Its columns are
+                // erased first, so none drawn narrower keeps what it held.
+                o.bytes.emit(prefix);
+                let width = end - x;
+                // Measured two columns or fewer, it is drawn no narrower.
+                if width > 2 && self.caps.has(Optimizations::ECH) && pen.on_blank().erasable(false)
+                {
+                    o.bytes.emit(Ech::new(width));
+                }
                 if guard {
                     crate::ansi::mode::Mode::AUTO_WRAP.push_reset(o.bytes);
                 }
-                o.bytes
-                    .emit((prefix, ClusterText(o.clusters.get(index), glyphs[0])));
+                o.bytes.emit(ClusterText(o.clusters.get(index), glyphs[0]));
                 if guard {
                     crate::ansi::mode::Mode::AUTO_WRAP.push_set(o.bytes);
+                }
+                // Drawn wider, it covered cells past its own.
+                if RECORD && !self.shown.glyphs.is_empty() {
+                    let past = (usize::from(x) + 2 * uncertain.unwrap_or(0)).min(self.w());
+                    if past > usize::from(end) {
+                        self.shown.glyphs[row + usize::from(end)..row + past].fill(Glyph::UNKNOWN);
+                    }
                 }
                 self.cursor = if self.band() {
                     Cursor::Adrift { y }
