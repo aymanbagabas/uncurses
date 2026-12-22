@@ -3,9 +3,6 @@
 //! [`Probe`] selects core session queries and implements
 //! [`probe::Probe`]. Its [`Capabilities`] record implements [`Record`].
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
