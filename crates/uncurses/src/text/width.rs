@@ -61,15 +61,20 @@ pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
         0 | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
         _ => {}
     }
-    if has::<DefaultIgnorableCodePoint>(c) || is_mark(c) {
-        return 0;
-    }
-    if CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
-        && !has::<PrependedConcatenationMark>(c)
+    let gc = CodePointMapData::<GeneralCategory>::new().get(c);
+    if has::<DefaultIgnorableCodePoint>(c)
+        || matches!(
+            gc,
+            GeneralCategory::NonspacingMark
+                | GeneralCategory::EnclosingMark
+                | GeneralCategory::SpacingMark
+        )
+        || (gc == GeneralCategory::Format && !has::<PrependedConcatenationMark>(c))
     {
         return 0;
     }
-    if has::<RegionalIndicator>(c) {
+    // Regional indicators are So, so other categories skip the lookup.
+    if gc == GeneralCategory::OtherSymbol && has::<RegionalIndicator>(c) {
         return 2;
     }
     east_asian_width(c, eaw_wide) as i8
@@ -129,6 +134,9 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///
 /// This function does not fail or intentionally panic.
 pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
+    if let [b] = g.as_bytes() {
+        return u8::from((0x20..0x7f).contains(b));
+    }
     let mut chars = g.chars();
     match (chars.next(), chars.next()) {
         (None, _) => return 0,
@@ -178,16 +186,20 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             }
             _ => {}
         }
-        if has::<RegionalIndicator>(c) {
-            ri_open = !ri_before;
-            if ri_before {
-                last_cp = Some(c);
+        let w = char_width(c, eaw_wide);
+        // Regional indicators and emoji modifiers are always two wide, so
+        // narrower code points skip both lookups.
+        if w == 2 {
+            if has::<RegionalIndicator>(c) {
+                ri_open = !ri_before;
+                if ri_before {
+                    last_cp = Some(c);
+                    continue;
+                }
+            } else if has::<EmojiModifier>(c) && last_cp.is_some_and(has::<EmojiModifierBase>) {
                 continue;
             }
-        } else if has::<EmojiModifier>(c) && last_cp.is_some_and(has::<EmojiModifierBase>) {
-            continue;
         }
-        let w = char_width(c, eaw_wide);
         if w > 0 {
             if after_virama {
                 run = 2;
@@ -238,15 +250,6 @@ fn is_virama(c: char) -> bool {
 
 pub(crate) fn is_spacing_mark(c: char) -> bool {
     CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpacingMark
-}
-
-fn is_mark(c: char) -> bool {
-    matches!(
-        CodePointMapData::<GeneralCategory>::new().get(c),
-        GeneralCategory::NonspacingMark
-            | GeneralCategory::EnclosingMark
-            | GeneralCategory::SpacingMark
-    )
 }
 
 fn east_asian_width(c: char, eaw_wide: bool) -> u8 {
@@ -393,6 +396,30 @@ mod tests {
         assert_eq!(wcwidth('a', false), 1);
         assert_eq!(wcwidth('\u{4e2d}', false), 2);
         assert_eq!(wcwidth('\u{ad}', true), 2);
+    }
+
+    #[test]
+    fn regional_indicators_and_emoji_modifiers_are_two_wide() {
+        // `wcwidth` and `grapheme_width` skip lookups based on these facts.
+        let sets = [
+            CodePointSetData::new::<RegionalIndicator>(),
+            CodePointSetData::new::<EmojiModifier>(),
+        ];
+        for set in sets {
+            for c in set.iter_ranges().flatten().filter_map(char::from_u32) {
+                assert_eq!(char_width(c, false), 2, "{:04X}", c as u32);
+            }
+        }
+        for c in CodePointSetData::new::<RegionalIndicator>()
+            .iter_ranges()
+            .flatten()
+            .filter_map(char::from_u32)
+        {
+            assert_eq!(
+                CodePointMapData::<GeneralCategory>::new().get(c),
+                GeneralCategory::OtherSymbol
+            );
+        }
     }
 
     #[test]
