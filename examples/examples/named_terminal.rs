@@ -9,10 +9,11 @@
 //! takes: xterm lists horizontal scrolling and moves the text with it, puts the
 //! selection into reverse video in place, and repeats the rule and fills the
 //! sides of a box from the patch that taught it to, kitty changes any look of
-//! the text in place, and all three save the caret and restore it. With
-//! synchronized output, a terminal without margins scrolls the log's whole rows
-//! and draws the list again. The answers are written here, so no terminal is
-//! needed; `Program::apply_defaults` does the same with real ones.
+//! the text in place, and all three save the caret and restore it and draw a
+//! box's lines in DEC Special Graphics. With synchronized output, a terminal
+//! without margins scrolls the log's whole rows and draws the list again. The
+//! answers are written here, so no terminal is needed;
+//! `Program::apply_defaults` does the same with real ones.
 
 use uncurses::event::Event;
 use uncurses::probe::Capabilities;

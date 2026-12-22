@@ -124,6 +124,8 @@ pub(crate) struct Scratch {
     pub slides: Vec<super::plan::slide::RowSlides>,
     /// What the slide being weighed saves on each row, if it may move.
     pub slide_gains: Vec<Option<isize>>,
+    /// Room for writing a frame's line drawing in DEC Special Graphics.
+    pub shifts: super::graphics::Shifts,
 }
 
 /// The canvas's pens as the color profile draws them, laid out as the
@@ -347,6 +349,9 @@ impl Renderer {
             out.truncate(painted);
             out.extend_from_slice(RESTORE);
             out.splice(body..body, SAVE.iter().copied());
+        }
+        if self.term.caps.has(Optimizations::GRAPHICS) {
+            super::graphics::shift(out, body, &mut self.scratch.shifts);
         }
         if frame.close(out, body, resized) {
             self.last = Some(canvas.size());

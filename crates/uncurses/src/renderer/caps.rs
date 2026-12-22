@@ -151,6 +151,11 @@ bitflags! {
         /// $ x`) with any character one column wide, such as a border's,
         /// where [`RECT`](Self::RECT) alone counts on those of Latin-1.
         const FILL = 1 << 21;
+        /// Terminal draws the DEC Special Graphics set, lines and corners
+        /// among it, from G1 once `ESC ) 0` names it there, and brings it in
+        /// and out with SO and SI (`\x0e`, `\x0f`), whatever the encoding.
+        /// A box's glyphs then take one byte each instead of three.
+        const GRAPHICS = 1 << 22;
     }
 }
 
@@ -314,7 +319,7 @@ impl Optimizations {
             .split(|c: char| !c.is_ascii_digit())
             .filter(|number| !number.is_empty())
             .map(|number| number.parse::<u32>().unwrap_or(0));
-        let known = Self::modern() | Self::SC_RC;
+        let known = Self::modern() | Self::SC_RC | Self::GRAPHICS;
         match head.to_ascii_lowercase().as_str() {
             "kitty" => known | Self::RESTYLE,
             "foot" | "ghostty" | "wezterm" => known,
@@ -647,7 +652,7 @@ mod tests {
         use crate::event::Event;
         use crate::probe::Capabilities;
 
-        let modern = Optimizations::modern() | Optimizations::SC_RC;
+        let modern = Optimizations::modern() | Optimizations::SC_RC | Optimizations::GRAPHICS;
         let tmux = modern.with_cht(false);
         for (name, takes) in [
             ("kitty(0.39.0)", modern | Optimizations::RESTYLE),
@@ -791,7 +796,8 @@ mod tests {
             | Optimizations::RESTYLE
             | Optimizations::SC_RC
             | Optimizations::HSCROLL
-            | Optimizations::FILL;
+            | Optimizations::FILL
+            | Optimizations::GRAPHICS;
         let o = Optimizations::modern();
         assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }

@@ -34,6 +34,7 @@ pub(crate) mod canvas;
 pub(crate) mod caps;
 mod clusters;
 mod glyph;
+mod graphics;
 mod lanes;
 mod pen;
 mod plan;

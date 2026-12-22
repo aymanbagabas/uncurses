@@ -265,8 +265,8 @@ fn frames_that_change_at_random_show_as_painted() {
     for round in 0..120 {
         let profile = [Profile::TrueColor, Profile::Ansi256, Profile::Ansi][round % 3];
         let editing = Optimizations::RECT | Optimizations::SLRM | Optimizations::HSCROLL;
-        // xterm's fills.
-        let named = Optimizations::FILL;
+        // Named terminals' shorter ways.
+        let named = Optimizations::FILL | Optimizations::GRAPHICS;
         let optimizations = match round % 4 {
             0 => restyling(),
             1 => restyling() | editing,

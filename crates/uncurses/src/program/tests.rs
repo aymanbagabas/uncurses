@@ -2764,7 +2764,7 @@ fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
     program
         .apply_defaults(&identified("XTerm(390)", true))
         .unwrap();
-    let named = Optimizations::SC_RC | Optimizations::FILL;
+    let named = Optimizations::SC_RC | Optimizations::GRAPHICS | Optimizations::FILL;
     let xterm = Optimizations::modern() | named | vt420 | host;
     assert_eq!(program.screen().optimizations(), xterm);
 

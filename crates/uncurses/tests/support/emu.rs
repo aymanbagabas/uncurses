@@ -54,6 +54,9 @@ struct Saved {
     pen: Attrs,
     pending: bool,
     origin: bool,
+    /// G1 holds DEC Special Graphics, and G1 is in.
+    graphics: bool,
+    shifted: bool,
 }
 
 pub struct Emu {
@@ -78,6 +81,9 @@ pub struct Emu {
     pub vt420: bool,
     tabs: Vec<bool>,
     saved: Option<Saved>,
+    /// G1 holds DEC Special Graphics (`ESC ) 0`), and SO brought it in.
+    graphics: bool,
+    shifted: bool,
     sgr_stack: Vec<Attrs>,
     pub onlcr: bool,
     /// The last graphic written, for REP, and whether a ZWJ is pending.
@@ -109,6 +115,8 @@ impl Emu {
             vt420: false,
             tabs: (0..w).map(|x| x % 8 == 0 && x > 0).collect(),
             saved: None,
+            graphics: false,
+            shifted: false,
             sgr_stack: Vec::new(),
             onlcr,
             last: None,
@@ -210,7 +218,9 @@ impl Emu {
     fn control(&mut self, b: u8) {
         self.joining = false;
         match b {
-            0x07 | 0x0e | 0x0f | 0x00 | 0x7f => {}
+            0x0e => self.shifted = true,
+            0x0f => self.shifted = false,
+            0x07 | 0x00 | 0x7f => {}
             0x08 => {
                 self.pending = false;
                 let floor = if self.x >= self.left { self.left } else { 0 };
@@ -261,6 +271,13 @@ impl Emu {
             }
             b'(' | b')' | b'*' | b'+' | b'#' | b' ' | b'%' => {
                 s.get(2)?;
+                if kind == b')' {
+                    match s[2] {
+                        b'0' => self.graphics = true,
+                        b'B' => self.graphics = false,
+                        c => self.unknown.push(format!("G1 charset {}", c as char)),
+                    }
+                }
                 if kind == b'(' && s[2] != b'B' {
                     self.unknown.push(format!("charset {}", s[2] as char));
                 }
@@ -273,6 +290,8 @@ impl Emu {
                     pen: self.pen,
                     pending: self.pending,
                     origin: self.origin,
+                    graphics: self.graphics,
+                    shifted: self.shifted,
                 });
                 Some(2)
             }
@@ -283,6 +302,8 @@ impl Emu {
                     pen: Attrs::default(),
                     pending: false,
                     origin: false,
+                    graphics: false,
+                    shifted: false,
                 });
                 (self.x, self.y, self.pen, self.pending, self.origin) = (
                     s.x.min(self.w - 1),
@@ -291,6 +312,7 @@ impl Emu {
                     s.pending,
                     s.origin,
                 );
+                (self.graphics, self.shifted) = (s.graphics, s.shifted);
                 self.last = None;
                 Some(2)
             }
@@ -538,6 +560,8 @@ impl Emu {
                     pen: self.pen,
                     pending: false,
                     origin: self.origin,
+                    graphics: self.graphics,
+                    shifted: self.shifted,
                 });
             }
             (Some(b'?'), "", b'h' | b'l') | (None, "", b'h' | b'l') => {
@@ -986,6 +1010,19 @@ impl Emu {
     }
 
     fn print(&mut self, c: char) {
+        let c = if self.shifted && self.graphics {
+            match c {
+                '`'..='~' => DEC_GRAPHICS[c as usize - 0x60],
+                // Terminals disagree on these.
+                '_' | '+' | ',' | '-' | '.' | '0' => {
+                    self.unknown.push(format!("{c:?} in DEC Special Graphics"));
+                    c
+                }
+                _ => c,
+            }
+        } else {
+            c
+        };
         let zwj = c == '\u{200d}';
         let width = usize::from(char_width(c, false));
         if (width == 0 || self.joining) && !zwj || zwj || c == '\u{fe0f}' {
@@ -1070,3 +1107,9 @@ impl Emu {
         }
     }
 }
+
+/// DEC Special Graphics from `` ` `` to `~`.
+const DEC_GRAPHICS: [char; 31] = [
+    '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─', '⎼',
+    '⎽', '├', '┤', '┴', '┬', '│', '≤', '≥', 'π', '≠', '£', '·',
+];
