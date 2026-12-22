@@ -1,0 +1,84 @@
+//! What a frame costs once the terminal has named itself.
+//!
+//! Run with `cargo run -p examples --example named_terminal`.
+//! A page of text is selected, then dimmed behind a dialog, then ruled off.
+//! Each terminal's answers to a `Probe` go through
+//! [`Optimizations::with_probed`], and the table shows the bytes each frame
+//! takes: kitty changes the look of the text in place, and xterm repeats the
+//! rule from the patch that taught it to. The answers are written here, so no
+//! terminal is needed; `Program::apply_defaults` does the same with real ones.
+
+use uncurses::event::Event;
+use uncurses::probe::Capabilities;
+use uncurses::renderer::{Canvas, Optimizations, Placement, Renderer};
+use uncurses::style::Style;
+
+const W: u16 = 80;
+const H: u16 = 24;
+
+const TEXT: &str = "The quick brown fox jumps over the lazy dog while the band plays on.";
+
+/// Paint the page with the rows `selected` in reverse video, dimmed behind a
+/// dialog when `dialog`, and with a rule for its last row when `ruled`.
+fn paint(canvas: &mut Canvas, selected: std::ops::Range<u16>, dialog: bool, ruled: bool) {
+    canvas.clear();
+    let look = if dialog {
+        Style::new().faint()
+    } else {
+        Style::new()
+    };
+    let (plain, reverse) = (canvas.pen(&look), canvas.pen(&look.reverse()));
+    for y in 0..H {
+        let pen = if selected.contains(&y) {
+            reverse
+        } else {
+            plain
+        };
+        canvas.put_str(0, y, TEXT, pen);
+    }
+    let border = canvas.pen(&Style::new().bold());
+    if dialog {
+        for y in 9..14 {
+            canvas.put_str(24, y, &format!("{:^32}", ""), border);
+        }
+        canvas.put_str(32, 11, "Discard changes?", border);
+    }
+    if ruled {
+        canvas.put_str(0, H - 1, &"─".repeat(usize::from(W)), border);
+    }
+}
+
+fn main() {
+    println!("{:<18}{:>8}{:>8}{:>8}", "", "select", "dialog", "rule");
+    for name in [
+        "(no answer)",
+        "XTerm(390)",
+        "ghostty 1.2.0",
+        "kitty(0.39.0)",
+    ] {
+        let mut caps = Capabilities::default();
+        if !name.starts_with('(') {
+            caps.record(&Event::TerminalName(name.into()));
+        }
+        let mut canvas = Canvas::new(W, H);
+        let mut renderer = Renderer::new();
+        renderer.set_placement(Placement::Fullscreen);
+        renderer.set_optimizations(Optimizations::xterm().with_probed(&caps));
+
+        let mut out = Vec::new();
+        paint(&mut canvas, 0..0, false, false);
+        renderer.render(&mut canvas, &mut out);
+        print!("{name:<18}");
+        for (selected, dialog, ruled) in [
+            (3..9, false, false),
+            (3..9, true, false),
+            (3..9, true, true),
+        ] {
+            out.clear();
+            paint(&mut canvas, selected, dialog, ruled);
+            renderer.render(&mut canvas, &mut out);
+            print!("{:>8}", out.len());
+        }
+        println!();
+    }
+}

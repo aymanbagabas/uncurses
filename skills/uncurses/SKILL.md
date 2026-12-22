@@ -144,16 +144,17 @@ request suppresses that F3. A real modified F3 can also match during this interv
   Route multiple CPR replies with an application counter based on selected query order.
   Missing, late, or stray CPR has no request identity.
 - `program.apply_defaults(&caps)?` acts on a core record: it adopts
-  preferred modes, sets Backspace decoding, applies the ambiguous width, and
-  upgrades to true color. Explicit mode and Backspace choices win over the
-  record.
+  preferred modes, sets Backspace decoding, applies the ambiguous width,
+  upgrades to true color, and draws with the shorter sequences the terminal
+  is known to take. Explicit mode, Backspace, and `set_optimizations` choices
+  win over the record.
 - `ProgramOptions` holds initialization settings and adoption preferences.
   Pass custom options to `Program::with_options(terminal, options)`.
   `new(terminal)`, `stdio()`, and `open()` store default options.
   `with_event_source(terminal, source, options)` accepts explicit options.
   `init()` applies the stored startup settings.
   Its adoption fields are `prefer_grapheme_clusters`, `prefer_in_band_resize`,
-  and `prefer_synchronized_output`.
+  `prefer_synchronized_output`, and `prefer_probed_optimizations`.
   The preferences default to true; `ProgramOptions::new()` sets them to false.
   They guide `apply_defaults` after confirmed support, rather than initialization.
   `Probe` holds query choices. Caller configuration stays unchanged.

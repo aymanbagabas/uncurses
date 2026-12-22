@@ -231,16 +231,31 @@ impl Optimizations {
             .union(Self::CBT)
     }
 
-    /// Return `self` with the VT420 editing that a terminal's answers to
+    /// Return `self` with what a terminal's answers to
     /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
-    /// report added: left and right margins when DECRQM recognizes mode
-    /// 69, and rectangular editing when Primary DA lists `28` for a
-    /// terminal that carries it out.
+    /// confirm added:
+    ///
+    /// - left and right margins when DECRQM recognizes mode 69;
+    /// - rectangular editing when Primary DA lists `28` for a terminal that
+    ///   carries it out;
+    /// - what the terminal XTVERSION names is known to take, from the
+    ///   version that takes it. The terminal itself answers, through SSH as
+    ///   well as beside it, and a multiplexer answers for its own panes, so
+    ///   the name stands where the environment is only a hint. This is where
+    ///   [`RESTYLE`](Self::RESTYLE) comes from.
+    ///
+    /// Answers only add. A terminal that has not answered, or whose name is
+    /// not known, leaves `self` as it is.
     #[must_use]
     pub fn with_probed(self, capabilities: &crate::probe::Capabilities) -> Self {
         use crate::ansi::mode::Mode;
-        self.with_flag(Self::SLRM, capabilities.supports(Mode::LEFT_RIGHT_MARGIN))
-            .with_flag(Self::RECT, Self::edits_rectangles(capabilities))
+        let mut confirmed = Self::none()
+            .with_flag(Self::SLRM, capabilities.supports(Mode::LEFT_RIGHT_MARGIN))
+            .with_flag(Self::RECT, Self::edits_rectangles(capabilities));
+        if let Some(name) = capabilities.terminal_name() {
+            confirmed |= Self::named(name);
+        }
+        self | confirmed
     }
 
     /// Whether Primary DA lists rectangular editing (`28`) and the terminal
@@ -260,6 +275,33 @@ impl Optimizations {
                 .is_some_and(|name| name.starts_with("foot("))
         };
         listed.contains(&Some(28)) && (matches!(class, 61 | 64..) || foot())
+    }
+
+    /// What the terminal that XTVERSION calls `name` is known to take, such
+    /// as `kitty(0.39.0)`, `XTerm(380)` or `tmux 3.5a`.
+    ///
+    /// Each entry follows that terminal's source. A terminal joins once its
+    /// own has been read for every sequence granted.
+    fn named(name: &str) -> Self {
+        let head = name.split(['(', ' ']).next().unwrap_or("");
+        let mut version = name[head.len()..]
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|number| !number.is_empty())
+            .map(|number| number.parse::<u32>().unwrap_or(0));
+        match head.to_ascii_lowercase().as_str() {
+            "kitty" => Self::modern() | Self::RESTYLE,
+            "foot" | "ghostty" | "wezterm" | "xterm.js" => Self::modern(),
+            // Patch 357 taught REP every graphic character.
+            "xterm" => Self::modern().with_rep(version.next() >= Some(357)),
+            // tmux 3.5 taught REP the same.
+            "tmux" => {
+                let version = (version.next(), version.next());
+                Self::modern()
+                    .with_cht(false)
+                    .with_rep(version >= (Some(3), Some(5)))
+            }
+            _ => Self::none(),
+        }
     }
 
     /// Return `self` with hardware tab support (`TABS`) toggled.
@@ -565,6 +607,36 @@ mod tests {
             let flags = Optimizations::none().with_probed(&caps);
             let rect = flags.contains(Optimizations::RECT);
             assert_eq!(rect, taken, "{name:?} class {class}");
+        }
+    }
+
+    #[test]
+    fn a_named_terminal_adds_what_its_version_takes() {
+        use crate::event::Event;
+        use crate::probe::Capabilities;
+
+        let modern = Optimizations::modern();
+        let tmux = modern.with_cht(false);
+        for (name, takes) in [
+            ("kitty(0.39.0)", modern | Optimizations::RESTYLE),
+            ("ghostty 1.2.0", modern),
+            ("foot(1.22.3)", modern),
+            ("WezTerm 20240203-110809-5046fc22", modern),
+            ("xterm.js(5.6.0)", modern),
+            ("XTerm(380)", modern),
+            ("XTerm(356)", modern.with_rep(false)),
+            ("XTerm", modern.with_rep(false)),
+            ("tmux 3.5a", tmux),
+            ("tmux next-3.10", tmux),
+            ("tmux 3.4", tmux.with_rep(false)),
+            ("tmux master", tmux.with_rep(false)),
+            ("kittyish 1.0", Optimizations::none()),
+            ("", Optimizations::none()),
+        ] {
+            let mut caps = Capabilities::default();
+            caps.record(&Event::TerminalName(name.into()));
+            let base = Optimizations::none().with_tabs(true);
+            assert_eq!(base.with_probed(&caps), base | takes, "{name}");
         }
     }
 

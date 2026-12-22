@@ -85,8 +85,8 @@ pub struct Probe {
 impl Probe {
     /// Select common session queries using the supplied environment.
     ///
-    /// Selects synchronized output, Unicode core, in-band resize, Kitty
-    /// keyboard, terminal name, and modifyOtherKeys. Selects `RGB`/`Tc` termcap
+    /// Selects synchronized output, Unicode core, in-band resize, left and
+    /// right margins, Kitty keyboard, terminal name, and modifyOtherKeys. Selects `RGB`/`Tc` termcap
     /// queries when [`Profile::detect_from`] with `is_tty = true` reports a
     /// profile below truecolor. Program color overrides do not affect selection.
     /// Set flags to `false`, clear mode lists, or set `termcap` to `Some(vec![])`
@@ -103,6 +103,7 @@ impl Probe {
                 Mode::SYNCHRONIZED_OUTPUT,
                 Mode::UNICODE_CORE,
                 Mode::IN_BAND_RESIZE,
+                Mode::LEFT_RIGHT_MARGIN,
             ],
             kitty_keyboard: true,
             kitty_png: None,

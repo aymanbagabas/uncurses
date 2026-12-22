@@ -127,6 +127,8 @@ where
     /// Interrupts a shared reader without acquiring its source lock.
     source_waker: crate::event::Waker,
     state: state::State,
+    /// What the program last gave the screen to draw with.
+    optimizations: Optimizations,
     options: ProgramOptions,
     /// Physical screen coordinate (0-based, from the terminal's top-left) of
     /// the managed area's top-left cell, set by
@@ -179,6 +181,13 @@ pub struct ProgramOptions {
     /// The first supporting record settles this preference, including an
     /// opt-out. Use this preference for a session-wide choice.
     pub prefer_synchronized_output: bool,
+    /// Draw with the sequences the terminal's answers confirm it takes, as
+    /// [`Optimizations::with_probed`] reads them.
+    ///
+    /// Defaults to `true`. Takes effect through [`Program::apply_defaults`],
+    /// and only shortens later frames. Optimizations the application sets
+    /// with [`Screen::set_optimizations`] take precedence.
+    pub prefer_probed_optimizations: bool,
 }
 
 bitflags! {
@@ -241,6 +250,7 @@ impl Default for ProgramOptions {
             prefer_grapheme_clusters: true,
             prefer_in_band_resize: true,
             prefer_synchronized_output: true,
+            prefer_probed_optimizations: true,
             ..Self::new()
         }
     }
@@ -261,6 +271,7 @@ impl ProgramOptions {
             prefer_grapheme_clusters: false,
             prefer_in_band_resize: false,
             prefer_synchronized_output: false,
+            prefer_probed_optimizations: false,
         }
     }
 }
@@ -527,6 +538,9 @@ where
     ///   Rewrite existing text after a change.
     /// - An `RGB` or `Tc` reply can upgrade detected ANSI colors to truecolor.
     ///   Explicit program options and color-disabled profiles are preserved.
+    /// - Later frames use the shorter sequences the answers confirm, as
+    ///   [`Optimizations::with_probed`] reads them, while the screen still has
+    ///   the optimizations the program gave it.
     ///
     /// Each call applies the available measurements. Call
     /// [`Screen::set_ambiguous_wide`](crate::renderer::Canvas::set_ambiguous_wide)
@@ -586,7 +600,24 @@ where
             self.screen
                 .set_color_profile(crate::color::Profile::TrueColor);
         }
+        if self.options.prefer_probed_optimizations {
+            self.adopt_optimizations(caps);
+        }
         Ok(())
+    }
+
+    /// Give the screen what `caps` confirms, unless the application has given
+    /// it other optimizations than the program did. The flags of the line
+    /// discipline do not tell: raw mode and the caller both set those.
+    fn adopt_optimizations(&mut self, caps: &Capabilities) {
+        const HOST: Optimizations = Optimizations::TABS
+            .union(Optimizations::BS)
+            .union(Optimizations::ONLCR);
+        let current = self.screen.optimizations();
+        if current.difference(HOST) == self.optimizations.difference(HOST) {
+            self.optimizations = current.with_probed(caps);
+            self.screen.set_optimizations(self.optimizations);
+        }
     }
 
     /// Enable [`TABS`](Optimizations::TABS) and [`BS`](Optimizations::BS),
@@ -705,12 +736,14 @@ where
         let mut screen = Screen::new(terminal.output(), size);
         screen.configure_terminal(env, true);
         let source_waker = source.lock().unwrap().waker();
+        let optimizations = screen.optimizations();
         Self {
             terminal,
             screen,
             source,
             source_waker,
             state: state::State::default(),
+            optimizations,
             options,
             origin: Position::ORIGIN,
         }

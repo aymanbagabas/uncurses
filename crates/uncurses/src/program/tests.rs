@@ -89,6 +89,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             source,
             source_waker,
             state: state::State::default(),
+            optimizations,
             options: ProgramOptions::default(),
             origin: Position::ORIGIN,
         }
@@ -2726,6 +2727,68 @@ fn in_band_resize_enables_the_mode_when_the_terminal_reports_it() {
     assert!(caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(program.state.in_band_resize);
     assert!(written(&buf).contains("\x1b[?2048h"));
+}
+
+/// A record of a terminal that names itself `name`, a VT420 that knows left
+/// and right margins when `vt420`.
+fn identified(name: &str, vt420: bool) -> Capabilities {
+    let mut caps = Capabilities::default();
+    caps.record(&Event::TerminalName(name.into()));
+    if vt420 {
+        caps.record(&Event::ModeReport {
+            mode: crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN,
+            setting: crate::ansi::mode::ModeSetting::Reset,
+        });
+        caps.record(&Event::PrimaryDeviceAttributes(vec![Some(64), Some(28)]));
+    }
+    caps
+}
+
+#[test]
+fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    // Raw mode sets its flags beside the program's choice.
+    let host = Optimizations::TABS | Optimizations::BS;
+    let before = program.screen().optimizations() | host;
+    program.screen_mut().set_optimizations(before);
+
+    program.apply_defaults(&Capabilities::default()).unwrap();
+    assert_eq!(program.screen().optimizations(), before);
+
+    let vt420 = Optimizations::SLRM | Optimizations::RECT;
+    program
+        .apply_defaults(&identified("XTerm(390)", true))
+        .unwrap();
+    let xterm = Optimizations::modern() | vt420 | host;
+    assert_eq!(program.screen().optimizations(), xterm);
+
+    // A later record adds to what an earlier one confirmed.
+    program
+        .apply_defaults(&identified("kitty(0.39.0)", false))
+        .unwrap();
+    let both = xterm | Optimizations::RESTYLE;
+    assert_eq!(program.screen().optimizations(), both);
+    program.screen_mut().flush().unwrap();
+    assert!(buf.borrow().is_empty());
+}
+
+#[test]
+fn optimizations_the_application_sets_outlast_the_answers() {
+    let caps = identified("kitty(0.39.0)", true);
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program
+        .screen_mut()
+        .set_optimizations(Optimizations::vt100());
+    program.apply_defaults(&caps).unwrap();
+    assert_eq!(program.screen().optimizations(), Optimizations::vt100());
+
+    let mut program = Program::for_test(&buf, (20, 1));
+    let before = program.screen().optimizations();
+    program.options.prefer_probed_optimizations = false;
+    program.apply_defaults(&caps).unwrap();
+    assert_eq!(program.screen().optimizations(), before);
 }
 
 #[test]

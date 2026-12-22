@@ -78,7 +78,7 @@ fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
             "",
             concat!(
                 "\x1b[?u",
-                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?69$p",
                 "\x1b[>q\x1b[?4m",
                 "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\",
                 "\x1b[c",
@@ -89,7 +89,7 @@ fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
             "truecolor",
             concat!(
                 "\x1b[?u",
-                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?69$p",
                 "\x1b[>q\x1b[?4m",
                 "\x1b[c",
             ),

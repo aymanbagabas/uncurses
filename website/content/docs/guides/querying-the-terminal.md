@@ -109,12 +109,21 @@ Unknown values stay unknown. Boolean helpers mean confirmed support.
 
 Call `program.apply_defaults(&caps)?` after collection.
 It adopts confirmed features according to `ProgramOptions`:
-`prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
+`prefer_grapheme_clusters`, `prefer_in_band_resize`, `prefer_synchronized_output`,
+and `prefer_probed_optimizations`.
 These preferences default to `true` with `ProgramOptions::default()`.
 `ProgramOptions::new()` sets them to `false`.
 They take effect through `apply_defaults` after support replies arrive.
 Initialization applies the immediate settings, such as bracketed paste and mouse tracking.
 Explicit program mode choices keep their selected values. The options remain unchanged.
+
+The last one shortens later frames.
+A terminal that names itself, reports left and right margins, or lists
+rectangular editing is drawn with the sequences it is known to take:
+kitty changes the look of a selection in place, and xterm repeats a character
+instead of sending it many times.
+Without an answer, frames keep the sequences the environment allows.
+Optimizations you set with `Screen::set_optimizations` stay as you set them.
 
 The method also applies measured ambiguous width, Backarrow state, and color evidence.
 Rewrite existing text after a width policy change.

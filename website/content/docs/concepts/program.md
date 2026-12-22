@@ -119,8 +119,9 @@ Some of what `Program` learns is between it and the terminal alone: mouse
 reporting, bracketed paste, and the window title change nothing about how a
 frame is drawn, so the screen is never told. Some of it does reach the screen,
 though never as a mode the screen emits: an environment-derived color profile,
-tab and backspace optimizations after raw mode, and synchronized output once a
-mode report proves the terminal understands it. The [`Program` API
+tab and backspace optimizations after raw mode, and, once the terminal's
+answers prove it understands them, synchronized output and the shorter
+sequences it draws with. The [`Program` API
 reference](/api/uncurses/program/struct.Program.html) has the full set.
 
 ## Reading events
