@@ -53,28 +53,37 @@ const VS16: char = '\u{fe0f}';
 ///
 /// This function does not fail or intentionally panic.
 pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
-    match c as u32 {
-        0x20..=0x7e => return 1,
-        0xad => return 1 + i8::from(eaw_wide),
-        0x115f => return 2,
-        0x01..=0x1f | 0x7f..=0x9f => return -1,
-        0 | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => return 0,
-        _ => {}
+    match fixed_width(c, eaw_wide) {
+        Some(w) => w,
+        None => category_width(c, general_category(c), eaw_wide),
     }
-    let gc = CodePointMapData::<GeneralCategory>::new().get(c);
-    if has::<DefaultIgnorableCodePoint>(c)
-        || matches!(
-            gc,
-            GeneralCategory::NonspacingMark
-                | GeneralCategory::EnclosingMark
-                | GeneralCategory::SpacingMark
-        )
+}
+
+/// The width of a code point that needs no Unicode property lookup.
+fn fixed_width(c: char, eaw_wide: bool) -> Option<i8> {
+    Some(match c as u32 {
+        0x20..=0x7e => 1,
+        0xad => 1 + i8::from(eaw_wide),
+        0x115f => 2,
+        0x01..=0x1f | 0x7f..=0x9f => -1,
+        0 | 0x1160..=0x11ff | 0xd7b0..=0xd7ff | 0x2028 | 0x2029 => 0,
+        _ => return None,
+    })
+}
+
+/// The width of a code point that [`fixed_width`] does not cover.
+fn category_width(c: char, gc: GeneralCategory, eaw_wide: bool) -> i8 {
+    if matches!(
+        gc,
+        GeneralCategory::NonspacingMark
+            | GeneralCategory::EnclosingMark
+            | GeneralCategory::SpacingMark
+    ) || has::<DefaultIgnorableCodePoint>(c)
         || (gc == GeneralCategory::Format && !has::<PrependedConcatenationMark>(c))
     {
         return 0;
     }
-    // Regional indicators are So, so other categories skip the lookup.
-    if gc == GeneralCategory::OtherSymbol && has::<RegionalIndicator>(c) {
+    if is_regional_indicator(c, gc) {
         return 2;
     }
     east_asian_width(c, eaw_wide) as i8
@@ -186,17 +195,29 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             }
             _ => {}
         }
-        let w = char_width(c, eaw_wide);
-        // Regional indicators and emoji modifiers are always two wide, so
-        // narrower code points skip both lookups.
-        if w == 2 {
-            if has::<RegionalIndicator>(c) {
+        // Code points with a fixed width have no category that the rules
+        // below test, so they skip the lookup.
+        let (w, gc) = match fixed_width(c, eaw_wide) {
+            Some(w) => (w, None),
+            None => {
+                let gc = general_category(c);
+                (category_width(c, gc, eaw_wide), Some(gc))
+            }
+        };
+        let w = w.max(0) as u8;
+        if let Some(gc) = gc
+            && w == 2
+        {
+            if is_regional_indicator(c, gc) {
                 ri_open = !ri_before;
                 if ri_before {
                     last_cp = Some(c);
                     continue;
                 }
-            } else if has::<EmojiModifier>(c) && last_cp.is_some_and(has::<EmojiModifierBase>) {
+            } else if gc == GeneralCategory::ModifierSymbol
+                && has::<EmojiModifier>(c)
+                && last_cp.is_some_and(has::<EmojiModifierBase>)
+            {
                 continue;
             }
         }
@@ -210,9 +231,13 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             last = Some((c, w));
             last_cp = Some(c);
             after_virama = false;
-        } else if is_virama(c) {
+        } else if matches!(
+            gc,
+            Some(GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark)
+        ) && is_virama(c)
+        {
             after_virama = true;
-        } else if last.is_some() && is_spacing_mark(c) {
+        } else if last.is_some() && gc == Some(GeneralCategory::SpacingMark) {
             run = 2;
             last = None;
             after_virama = false;
@@ -249,7 +274,16 @@ fn is_virama(c: char) -> bool {
 }
 
 pub(crate) fn is_spacing_mark(c: char) -> bool {
-    CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpacingMark
+    general_category(c) == GeneralCategory::SpacingMark
+}
+
+fn general_category(c: char) -> GeneralCategory {
+    CodePointMapData::<GeneralCategory>::new().get(c)
+}
+
+/// Regional indicators are So, so other categories skip the lookup.
+fn is_regional_indicator(c: char, gc: GeneralCategory) -> bool {
+    gc == GeneralCategory::OtherSymbol && has::<RegionalIndicator>(c)
 }
 
 fn east_asian_width(c: char, eaw_wide: bool) -> u8 {
@@ -419,6 +453,31 @@ mod tests {
                 CodePointMapData::<GeneralCategory>::new().get(c),
                 GeneralCategory::OtherSymbol
             );
+        }
+    }
+
+    #[test]
+    fn skipped_lookups_cannot_match() {
+        use GeneralCategory as Gc;
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let gc = general_category(c);
+            let fixed = fixed_width(c, false).is_some();
+            if has::<RegionalIndicator>(c) {
+                assert!(gc == Gc::OtherSymbol && !fixed, "U+{:04X}", c as u32);
+            }
+            if has::<EmojiModifier>(c) {
+                assert!(gc == Gc::ModifierSymbol && !fixed, "U+{:04X}", c as u32);
+            }
+            if is_virama(c) {
+                assert!(
+                    matches!(gc, Gc::NonspacingMark | Gc::SpacingMark) && !fixed,
+                    "U+{:04X}",
+                    c as u32
+                );
+            }
+            if gc == Gc::SpacingMark {
+                assert!(!fixed, "U+{:04X}", c as u32);
+            }
         }
     }
 
