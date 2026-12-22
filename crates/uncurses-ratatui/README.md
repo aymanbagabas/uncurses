@@ -93,8 +93,7 @@ Use the [v0.0.12 API reference](https://docs.rs/uncurses-ratatui/0.0.12).
 Checkout examples follow their source revision. Use matching git dependencies
 for unreleased APIs.
 
-Features mirror the core crate: `unicode-rs` *(default)*, `icu`, and runtime-agnostic
-`async` for `event_stream()` with no tokio dependency.
+Features: runtime-agnostic `async` for `event_stream()` with no tokio dependency.
 
 ## Credits
 

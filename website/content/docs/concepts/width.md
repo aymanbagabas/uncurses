@@ -45,8 +45,10 @@ open question, and the next section is about the two answers.
 How a cluster is measured is a policy, captured by
 [`WidthMode`](/api/uncurses/text/enum.WidthMode.html):
 
-- **`Wc`** measures a cluster by its parts, adding up what each one claims. It
-  is the default, and it matches a terminal that measures as it reads.
+- **`Wc`** measures a cluster by its parts, adding up what each one claims, as
+  the `wcwidth()` function of the Python
+  [wcwidth](https://github.com/jquast/wcwidth) library counts each code point.
+  It is the default, and it matches a terminal that measures as it reads.
 - **`Grapheme`** measures the cluster as a whole. Pair it with terminal
   [Unicode Core](https://contour-terminal.org/vt-extensions/unicode-core/) mode,
   in which the terminal measures that way too.
@@ -121,6 +123,22 @@ fn main() {
     assert_eq!(grapheme_width("a", false), 1);          // narrow Latin letter
     assert_eq!(grapheme_width("世", false), 2);          // wide CJK character
     assert_eq!(grapheme_width("e\u{0301}", false), 1);   // "é" = e + combining accent
+}
+```
+
+Controls have no width of their own: a tab moves to the next tab stop, and a
+line feed moves to the next row. `char_width` and `grapheme_width` report a
+control as `0`, so you must handle controls before you measure. `wcwidth`
+reports a control as `-1`, as the Python wcwidth library does, so you can tell
+a control apart from a zero-width character:
+
+```rust
+use uncurses::text::{char_width, wcwidth};
+
+fn main() {
+    assert_eq!(wcwidth('\t', false), -1);       // control: the caller decides
+    assert_eq!(char_width('\t', false), 0);
+    assert_eq!(wcwidth('\u{200b}', false), 0);  // zero width space
 }
 ```
 

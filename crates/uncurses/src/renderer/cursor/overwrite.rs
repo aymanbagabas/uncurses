@@ -113,8 +113,7 @@ pub(in crate::renderer) fn overwrite_cost_with_link(
             // cell is crossable only when its content draws the same number
             // of columns under every policy a terminal may be using. A cell
             // whose width is policy-dependent -- an East Asian Ambiguous
-            // glyph, or a regional indicator that `Wc` and `Grapheme`
-            // disagree about -- is refused rather than guessed at, because
+            // glyph, for one -- is refused rather than guessed at, because
             // guessing wrong here accepts the move instead of declining it.
             if !crossable_under_every_policy(content, usize::from(cell.width().max(1))) {
                 return None;
@@ -248,26 +247,11 @@ mod tests {
         assert_eq!(WidthMode::Grapheme.grapheme_width(dot, false), 1);
         assert_eq!(WidthMode::Grapheme.grapheme_width(dot, true), 2);
 
-        let flag = "\u{1f1ef}";
-        assert_eq!(WidthMode::Grapheme.grapheme_width(flag, false), 2);
-        assert_eq!(WidthMode::Wc.grapheme_width(flag, false), 1);
-
         let style = Style::default();
         assert_eq!(
             overwrite_cost_with_link(&[Cell::new(dot, 1), Cell::new("a", 1)], &style, None, 0, 2),
             None,
             "ambiguous width draws two columns in a CJK locale"
-        );
-        assert_eq!(
-            overwrite_cost_with_link(
-                &[Cell::new(flag, 2), Cell::CONTINUATION],
-                &style,
-                None,
-                0,
-                2
-            ),
-            None,
-            "a lone regional indicator draws one column under wcwidth"
         );
         // A cell every policy agrees on is still crossable.
         assert!(

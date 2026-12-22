@@ -298,20 +298,20 @@ fn str_width_follows_mode_and_eaw_and_counts_escapes_literally() {
     let wide = Screen::for_test(Vec::new(), (20, 1)).with_eaw_wide(true);
     assert_eq!(wide.str_width("…"), 2);
     // VS16 only matters once grapheme-cluster mode is on.
-    assert_eq!(screen.str_width("\u{270b}\u{fe0e}"), 2);
+    assert_eq!(screen.str_width("\u{2764}\u{fe0f}"), 1);
     screen.set_grapheme_clusters(true);
-    assert_eq!(screen.str_width("\u{270b}\u{fe0e}"), 1);
+    assert_eq!(screen.str_width("\u{2764}\u{fe0f}"), 2);
 }
 
 #[test]
 fn grapheme_width_and_cells_use_screen_policy() {
     let mut screen = Screen::for_test(Vec::new(), (20, 1));
-    // Wc mode reads no presentation meaning in the VS15 tail; it is
-    // zero-width, so the sum is base '✋' alone at 2.
-    assert_eq!(screen.grapheme_width("\u{270b}\u{fe0e}"), 2);
+    // Wc mode reads no presentation meaning in the VS16 tail; it is
+    // zero-width, so the sum is the text-default heart alone at 1.
+    assert_eq!(screen.grapheme_width("\u{2764}\u{fe0f}"), 1);
     screen.set_grapheme_clusters(true);
-    // Grapheme mode honours VS15 → text presentation, one column.
-    assert_eq!(screen.grapheme_width("\u{270b}\u{fe0e}"), 1);
+    // Grapheme mode honours VS16 → emoji presentation, two columns.
+    assert_eq!(screen.grapheme_width("\u{2764}\u{fe0f}"), 2);
 
     let cells: Vec<_> = screen.grapheme_cells("Ae\u{0301}中").collect();
     assert_eq!(cells, vec![("A", 1), ("e\u{0301}", 1), ("中", 2)]);
@@ -3558,11 +3558,9 @@ fn a_rendered_frame_leaves_the_front_buffer_matching_the_terminal() {
 }
 
 #[test]
-fn wc_mode_gives_a_flag_the_two_columns_the_terminal_advances() {
-    // A regional-indicator pair is two code points of width one. A terminal
-    // without grapheme segmentation advances two columns for it, so the
-    // cluster must own two cells or every later column on the row is off
-    // by one.
+fn wc_mode_gives_a_flag_the_four_columns_wcwidth_counts() {
+    // wcwidth gives each regional indicator two columns, so the pair owns
+    // four cells and the text after it starts past all of them.
     let mut screen = Screen::for_test(Vec::new(), (20, 1));
     screen.set_str(
         (0, 0),
@@ -3575,9 +3573,12 @@ fn wc_mode_gives_a_flag_the_two_columns_the_terminal_advances() {
             .cell(crate::layout::Position::new(x, 0))
             .unwrap()
     };
-    assert_eq!(cell(0).width(), 2);
-    assert_eq!(cell(1).width(), 0, "flag must claim a continuation cell");
-    assert_eq!(cell(2).content(), "X");
+    assert_eq!(cell(0).width(), 4);
+    assert!(
+        (1..4).all(|x| cell(x).is_continuation()),
+        "flag must claim continuation cells"
+    );
+    assert_eq!(cell(4).content(), "X");
 }
 
 #[test]

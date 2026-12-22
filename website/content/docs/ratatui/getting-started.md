@@ -18,12 +18,10 @@ ratatui = "0.30"
 ```
 
 The core crate gives you the `Event` type, keys, and colors. The backend crate
-has these optional features:
+has this optional feature:
 
 | Feature | What it adds |
 | --- | --- |
-| `unicode-rs` (default) | Character widths from the `unicode-width` crate. |
-| `icu` | Character widths from ICU data, as an alternative to `unicode-rs`. |
 | `async` | `event_stream()`, for apps that use `async` and `await`. See [Async apps]({{< relref "async.md" >}}). |
 
 ## The three steps

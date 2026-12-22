@@ -48,23 +48,13 @@ For unreleased APIs, use matching git dependencies from
 
 ## Feature flags
 
-Every app needs a width backend, since terminal layout is measured in cells and
-some characters are two cells wide. uncurses ships two, and you pick one.
+Terminal layout is measured in cells, and some characters are two cells wide.
+uncurses reads widths and grapheme clusters from ICU4X data, with no feature to
+pick.
 
 | Feature | Default | What it does |
 | --- | :---: | --- |
-| `unicode-rs` | yes | Pure-Rust width and segmentation tables. Small build, conservative on emoji and zero-width-joiner edge cases. |
-| `icu` | no | ICU4X-backed segmentation and Unicode properties. Strictly more correct on the tricky clusters, at the cost of a larger binary. Wins when both are on. |
 | `async` | no | Adds `EventStream`, a runtime-agnostic [`futures_core::Stream`](https://docs.rs/futures-core) of decoded events. Pulls in only `futures-core`, no executor. |
-
-The default is `unicode-rs`. If you turn default features off, choose
-`unicode-rs` or `icu`; building without a width backend fails. To trade size
-for correctness, switch to `icu`:
-
-```toml
-[dependencies]
-uncurses = { version = "0.0.12", default-features = false, features = ["icu"] }
-```
 
 To await events instead of blocking a thread, add `async`:
 

@@ -441,8 +441,10 @@ impl Renderer {
         content.chars().skip(1).any(|c| {
             // VS15 and VS16, which pick text or emoji presentation, and
             // U+20E3, which encloses its base in a keycap with or without
-            // a selector in front of it.
+            // a selector in front of it. A spacing mark adds no column to
+            // the sum, but a cluster-aware terminal widens its base to two.
             matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}')
+                || crate::text::is_spacing_mark(c)
                 || crate::text::char_width(c, false) != 0
         })
     }

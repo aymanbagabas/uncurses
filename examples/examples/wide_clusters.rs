@@ -65,10 +65,14 @@ fn main() -> io::Result<()> {
         ("digit and enclosing keycap", KEYCAP),
     ] {
         let width = WidthMode::Wc.grapheme_width(text, false);
+        let cluster = WidthMode::Grapheme.grapheme_width(text, false);
         let mut screen = row_screen(false)?;
         let bytes = place(&mut screen, text, width)?;
         let plural = if width == 1 { "column" } else { "columns" };
-        writeln!(out, "{label} {text} claims {width} {plural}")?;
+        writeln!(
+            out,
+            "{label} {text} claims {width} {plural}, {cluster} as one cluster"
+        )?;
         writeln!(out, "  {}", printable(&bytes))?;
     }
 

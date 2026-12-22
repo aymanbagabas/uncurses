@@ -179,7 +179,8 @@ mod tests {
         assert_eq!(tb.str_width("Printable ASCII"), 15);
         let prefix = "A".repeat(32);
         assert_eq!(tb.str_width(&format!("{prefix}\r\n\x7fB界")), 35);
-        assert_eq!(tb.str_width(&format!("{prefix}\u{903}")), 32);
+        // The last ASCII letter joins the spacing mark, which makes it two cells.
+        assert_eq!(tb.str_width(&format!("{prefix}\u{903}")), 33);
         assert_eq!(
             tb.str_width(&"A".repeat(usize::from(u16::MAX) + 1)),
             u16::MAX
@@ -199,7 +200,7 @@ mod tests {
         let mut set = TextBuffer::new(4, 1);
         set.set_width_policy(WidthPolicy::new(WidthMode::Grapheme, true));
         assert_eq!(set.str_width("…"), 2);
-        assert_eq!(set.str_width("\u{270b}\u{fe0e}"), 1);
+        assert_eq!(set.str_width("\u{2764}\u{fe0f}"), 2);
     }
 
     #[test]

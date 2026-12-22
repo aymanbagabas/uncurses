@@ -404,8 +404,8 @@ fn pad_to(s: &str, width: u16) -> String {
 
 fn unicode_char_width(ch: char) -> usize {
     // Cheap stand-in: assume ASCII and emoji-style glyphs render as 1 cell
-    // per char for layout purposes; the underlying buffer uses proper
-    // unicode-width when it stores grapheme clusters.
+    // per char for layout purposes; the underlying buffer measures grapheme
+    // clusters properly when it stores them.
     if (ch as u32) < 0x20 { 0 } else { 1 }
 }
 

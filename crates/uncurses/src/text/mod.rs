@@ -15,9 +15,11 @@
 //! * [`WidthMode::Wc`] measures each cluster by summing its code points.
 //! * [`WidthMode::Grapheme`] measures the whole cluster with
 //!   [`grapheme_width`], including variation selectors, regional indicators,
-//!   zero-width joiners, and pictographic presentation.
-//! * [`char_width`] measures a single code point and is useful for code that
-//!   already has its own segmentation.
+//!   emoji modifiers, zero-width joiners, conjuncts, and spacing marks.
+//! * [`wcwidth`] measures a single code point and returns `-1` for controls,
+//!   for callers that handle tab, line feed, and other controls themselves.
+//! * [`char_width`] is [`wcwidth`] with controls reported as `0`. It is useful
+//!   for code that already has its own segmentation.
 //!
 //! ```text
 //! bytes/scalars             grapheme cluster              terminal cells
@@ -61,15 +63,16 @@
 //! keeps higher-level widgets generic over `&mut impl TextSurface` instead of
 //! depending on a concrete buffer type.
 //!
-//! ## Feature backends
+//! ## Width rules
 //!
-//! The default `unicode-rs` feature uses compact built-in tables for code-point
-//! width plus a conservative pictographic/default-ignorable subset. Enabling
-//! the `icu` feature uses property data with broader Unicode coverage. The
-//! public API is identical for both backends; select the backend that matches
-//! your binary-size and Unicode-coverage needs.
+//! [`wcwidth`] follows `wcwidth()` of the Python wcwidth library, including
+//! `-1` for controls. [`char_width`] is the same, but reports a control as
+//! `0`; the caller handles controls such as tab and line feed itself.
+//! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
+//! DEC mode 2027 counts it. Both read Unicode properties from ICU4X data.
 
 mod display;
+mod emoji_vs;
 mod mode;
 mod painter;
 mod pen;
@@ -85,4 +88,5 @@ pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;
 pub(crate) use surface::literal_width;
-pub use width::{char_width, grapheme_width};
+pub(crate) use width::is_spacing_mark;
+pub use width::{char_width, grapheme_width, wcwidth};
