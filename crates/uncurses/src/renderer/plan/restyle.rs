@@ -110,6 +110,15 @@ impl Looks {
     }
 }
 
+/// The bytes drawing a row takes so far, those the cells since the last one
+/// drawn hold, and the pen that one left.
+#[derive(Clone, Copy)]
+struct Tally {
+    cost: usize,
+    gap: usize,
+    pen: Pen,
+}
+
 /// A region to change, and the bytes that saves.
 struct Block {
     region: Region,
@@ -138,7 +147,7 @@ impl Pass<'_> {
         for (y, looks) in rows.iter_mut().enumerate().take(end).skip(top) {
             self.find_looks(y, looks);
         }
-        let mut rectangles = false;
+        let (mut rectangles, mut found) = (false, Vec::new());
         for y in top..end {
             while !rows[y].cols.is_empty()
                 && let Some(block) = self.best_block(y, top, &rows[..end], rectangles)
@@ -156,9 +165,10 @@ impl Pass<'_> {
                 }
                 self.term
                     .restyle_region(&mut self.o, &block.region, block.change);
-                for r in block.region.rows {
+                for r in block.region.rows.clone() {
                     self.find_damage(r);
-                    self.find_looks(r, &mut rows[r]);
+                    let cols = block.region.cols(r, self.w());
+                    self.find_looks_again(r, &cols, &mut rows[r], &mut found);
                 }
             }
         }
@@ -235,14 +245,43 @@ impl Pass<'_> {
 
     /// Find what row `y` holds for restyling.
     fn find_looks(&self, y: usize, looks: &mut Looks) {
-        let (w, row) = (self.w(), y * self.w());
-        let shown = &self.term.shown;
         looks.cols = self.restyled(y);
         looks.runs.clear();
+        self.find_runs(y, 0..self.w(), &mut looks.runs);
+        self.price_runs(&mut looks.runs);
+    }
+
+    /// Find what row `y` holds once the cells in `cols` changed their look,
+    /// with `found` to put runs in.
+    fn find_looks_again(
+        &self,
+        y: usize,
+        cols: &Range<usize>,
+        looks: &mut Looks,
+        found: &mut Vec<Run>,
+    ) {
+        let runs = &looks.runs;
+        if runs.first().is_none_or(|run| run.bare != self.term.bare(y)) {
+            return self.find_looks(y, looks);
+        }
+        looks.cols = self.restyled(y);
+        // The runs on either side may now go on into the cells.
+        let from = runs.partition_point(|run| run.cols.end <= cols.start);
+        let to = runs.partition_point(|run| run.cols.start < cols.end);
+        let (from, to) = (from.saturating_sub(1), (to + 1).min(runs.len()));
+        self.find_runs(y, runs[from].cols.start..runs[to - 1].cols.end, found);
+        looks.runs.splice(from..to, found.drain(..));
+        self.price_runs(&mut looks.runs);
+    }
+
+    /// Add the runs of `cols` of row `y` to `runs`, without their cost.
+    fn find_runs(&self, y: usize, cols: Range<usize>, runs: &mut Vec<Run>) {
+        let row = y * self.w();
+        let shown = &self.term.shown;
         let rep = self.term.caps.has(Optimizations::REP);
         let (vt420, bare) = (self.vt420(), self.term.bare(y));
-        let (mut key, mut pen, mut repeated) = (None, Pen::DEFAULT, 0);
-        for x in 0..w {
+        let (mut key, mut repeated) = (None, 0);
+        for x in cols {
             let i = row + x;
             let (glyph, next) = (self.next.glyphs[i], self.next.pens[i]);
             if glyph.is_continuation() {
@@ -253,7 +292,7 @@ impl Pass<'_> {
             let mut len = self.glyph_len(glyph);
             let cell = (blank, shown, next);
             if key.replace(cell) == Some(cell)
-                && let Some(run) = looks.runs.last_mut()
+                && let Some(run) = runs.last_mut()
             {
                 let repeats = blank || rep && glyph == self.next.glyphs[i - 1];
                 repeated = if repeats { repeated + len } else { 0 };
@@ -262,23 +301,16 @@ impl Pass<'_> {
                 }
                 run.cols.end = end;
                 run.text += len;
-                if run.cost > 0 {
-                    run.cost += len;
-                }
                 continue;
             }
             repeated = 0;
-            let (mut change, mut cost) = (Some(Restyle::default()), 0);
-            if let Some(shown) = shown {
-                change = (!shown.in_table() && !next.in_table())
+            let change = match shown {
+                Some(shown) => (!shown.in_table() && !next.in_table())
                     .then(|| Restyle::of(glyph, shown, next, bare, vt420))
-                    .filter(|change| change.fits());
-                if shown != next {
-                    cost = MOVE + self.pen_cost(pen, next) + len;
-                    pen = next;
-                }
-            }
-            looks.runs.push(Run {
+                    .filter(|change| change.fits()),
+                None => Some(Restyle::default()),
+            };
+            runs.push(Run {
                 cols: x..end,
                 glyph,
                 bare,
@@ -286,28 +318,58 @@ impl Pass<'_> {
                 next,
                 change,
                 text: len,
-                cost,
+                cost: 0,
             });
         }
     }
 
-    /// About the bytes drawing those of `runs` that are `drawn` takes.
-    fn runs_cost(&self, runs: &[Run], drawn: impl Fn(&Run) -> bool) -> usize {
-        let (mut cost, mut gap, mut pen) = (0, MOVE, self.term.pen.unwrap_or_default());
+    /// Set what drawing each of a row's `runs` for its look alone costs.
+    fn price_runs(&self, runs: &mut [Run]) {
+        let mut pen = Pen::DEFAULT;
         for run in runs {
-            if !drawn(run) {
-                gap += run.text;
-                continue;
-            }
-            cost += gap.min(MOVE) + run.text;
-            // A blank is drawn with any pen that looks like it there.
-            if pen != run.next && !(run.glyph == Glyph::SPACE && pen.on_blank() == run.next) {
-                cost += self.pen_cost(pen, run.next);
+            run.cost = 0;
+            if run.shown.is_some() && run.drawn() {
+                run.cost = MOVE + self.pen_cost(pen, run.next) + run.text;
                 pen = run.next;
             }
-            gap = 0;
         }
-        cost
+    }
+
+    /// About the bytes drawing `runs` takes, as they are and once `change`
+    /// has reached the cells in `cols`.
+    fn runs_costs(&self, runs: &[Run], change: Restyle, cols: &Range<usize>) -> (usize, usize) {
+        let start = Tally {
+            cost: 0,
+            gap: MOVE,
+            pen: self.term.pen.unwrap_or_default(),
+        };
+        let (mut before, mut after) = (start, start);
+        for run in runs {
+            for (tally, drawn) in [
+                (&mut before, run.drawn()),
+                (&mut after, run.drawn_after(change, cols)),
+            ] {
+                if drawn {
+                    self.tally_run(tally, run);
+                } else {
+                    tally.gap += run.text;
+                }
+            }
+        }
+        (before.cost, after.cost)
+    }
+
+    /// Add drawing `run` to `tally`.
+    #[inline]
+    fn tally_run(&self, tally: &mut Tally, run: &Run) {
+        tally.cost += tally.gap.min(MOVE) + run.text;
+        // A blank is drawn with any pen that looks like it there.
+        let pen = tally.pen;
+        if pen != run.next && !(run.glyph == Glyph::SPACE && pen.on_blank() == run.next) {
+            tally.cost += self.pen_cost(pen, run.next);
+            tally.pen = run.next;
+        }
+        tally.gap = 0;
     }
 
     /// The first column of row `row` from `x` that continues no glyph.
@@ -476,19 +538,18 @@ impl Pass<'_> {
         if worth <= least || !self.may_restyle(&region) {
             return;
         }
-        let (before, after) = region
-            .rows
-            .clone()
-            .map(|y| {
-                let cols = region.cols(y, w);
-                // As far as the way between two drawn cells depends on them.
-                let runs = best.rows[y].within(&cols, 2);
-                (
-                    self.runs_cost(runs, Run::drawn),
-                    self.runs_cost(runs, |run| run.drawn_after(change, &cols)),
-                )
-            })
-            .fold((0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1));
+        let (mut before, mut after) = (0, 0);
+        for y in region.rows.clone() {
+            let cols = region.cols(y, w);
+            // As far as the way between two drawn cells depends on them.
+            let runs = best.rows[y].within(&cols, 2);
+            let (was, is) = self.runs_costs(runs, change, &cols);
+            (before, after) = (before + was, after + is);
+            // The rows left spare no more than all of them would.
+            if before + worth <= least + after {
+                return;
+            }
+        }
         if before > least + after {
             best.block = Some(Block {
                 region,
