@@ -7,14 +7,11 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::{Event, GlyphReply};
 use uncurses::probe::{Probe as _, Record, Terminator};
-use uncurses::program::{Probe as CoreProbe, Program};
+use uncurses::program::{Probe as CoreProbe, Program, StdioProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 use uncurses_glyph::vg::Glyph;
 use uncurses_glyph::{GlyphMap, Probe};
-
-type StdProgram = Program<Stdin, Stdout>;
 
 pub fn show(names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--dump") {
@@ -31,7 +28,7 @@ pub fn show(names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
     result.and(finish)
 }
 
-fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
+fn run(program: &mut StdioProgram, names: &[(&str, char)], icons: &[Glyph]) -> io::Result<()> {
     program.init()?;
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
@@ -96,7 +93,7 @@ fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io:
 }
 
 /// Read events until `done` returns `true` or 300 ms pass.
-fn read_until(program: &mut StdProgram, mut done: impl FnMut(&Event) -> bool) -> io::Result<()> {
+fn read_until(program: &mut StdioProgram, mut done: impl FnMut(&Event) -> bool) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {

@@ -15,10 +15,10 @@ use std::time::Duration;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 fn main() -> std::io::Result<()> {
@@ -32,7 +32,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<(String, bool)> = None;
     let mut timeout_enabled = true;

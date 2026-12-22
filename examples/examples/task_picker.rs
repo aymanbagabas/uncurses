@@ -19,9 +19,8 @@ use std::time::{Duration, Instant};
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::{Program, ProgressState};
+use uncurses::program::{Program, ProgressState, StdioProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::{Painter, TextSurface};
 
 const CHOICES: &[&str] = &[
@@ -45,7 +44,7 @@ struct State {
 }
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     state: State,
     term_cols: u16,
 }
@@ -203,7 +202,7 @@ fn main() -> std::io::Result<()> {
 /// Each renderer tracks its own intended row count independent of any
 /// clipping, so a too-small initial buffer simply triggers a resize and
 /// a single repaint.
-fn fit_and_redraw(program: &mut Program<Stdin, Stdout>, s: &State, cols: u16) {
+fn fit_and_redraw(program: &mut StdioProgram, s: &State, cols: u16) {
     program.screen_mut().clear();
     let needed = paint(program, s);
     if program.screen().width() != cols || program.screen().height() != needed {
@@ -213,7 +212,7 @@ fn fit_and_redraw(program: &mut Program<Stdin, Stdout>, s: &State, cols: u16) {
     }
 }
 
-fn paint(program: &mut Program<Stdin, Stdout>, s: &State) -> u16 {
+fn paint(program: &mut StdioProgram, s: &State) -> u16 {
     if s.chosen {
         draw_chosen(program, s)
     } else {
@@ -232,7 +231,7 @@ fn sgr(style: &Style) -> String {
 /// SGR reset (`ESC [ m`) — restores [`Style::default()`] for following cells.
 const RESET: &str = "\x1b[m";
 
-fn draw_choices(program: &mut Program<Stdin, Stdout>, s: &State) -> u16 {
+fn draw_choices(program: &mut StdioProgram, s: &State) -> u16 {
     let subtle = sgr(&Style::default().fg(Color::BrightBlack));
     let checkbox = sgr(&Style::default().fg(Color::Cyan).bold());
     let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
@@ -270,7 +269,7 @@ fn draw_choices(program: &mut Program<Stdin, Stdout>, s: &State) -> u16 {
     last + 1
 }
 
-fn draw_chosen(program: &mut Program<Stdin, Stdout>, s: &State) -> u16 {
+fn draw_chosen(program: &mut StdioProgram, s: &State) -> u16 {
     let keyword = sgr(&Style::default().fg(Color::BrightMagenta).bold());
     let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
     let bar_st = sgr(&Style::default().fg(Color::BrightGreen));

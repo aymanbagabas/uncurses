@@ -21,11 +21,8 @@ use std::time::{Duration, Instant};
 use uncurses::ansi::glyph::{GLYPH_BLOCK, GlyphPayload, GlyphRegistration, write_glyph_register};
 use uncurses::event::{Event, GlyphQueryTarget, GlyphReply};
 use uncurses::probe::{Probe as _, Record, Terminator};
-use uncurses::program::{Probe as CoreProbe, Program};
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::program::{Probe as CoreProbe, Program, StdioProgram};
 use uncurses_glyph::Probe;
-
-type StdProgram = Program<Stdin, Stdout>;
 
 struct Icon {
     name: &'static str,
@@ -151,7 +148,7 @@ fn main() -> io::Result<()> {
     out.flush()
 }
 
-fn run(program: &mut StdProgram, icons: &[Icon]) -> io::Result<Outcome> {
+fn run(program: &mut StdioProgram, icons: &[Icon]) -> io::Result<Outcome> {
     program.init()?;
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
@@ -193,7 +190,7 @@ fn run(program: &mut StdProgram, icons: &[Icon]) -> io::Result<Outcome> {
 }
 
 /// Read events until `done` returns `true` or 300 ms pass.
-fn read_until(program: &mut StdProgram, mut done: impl FnMut(&Event) -> bool) -> io::Result<()> {
+fn read_until(program: &mut StdioProgram, mut done: impl FnMut(&Event) -> bool) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_millis(300);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         if !program.poll_event(Some(remaining))? {

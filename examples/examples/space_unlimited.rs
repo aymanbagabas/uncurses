@@ -15,10 +15,10 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 const GLYPH: &str = "\u{2580}";
@@ -144,7 +144,7 @@ impl Field {
 /// Uncapped starfield app. `start` enters raw mode + alternate screen
 /// and `run` renders frames as fast as possible while draining input.
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     rng: Rng,
     field: Field,
     fps: Fps,

@@ -18,10 +18,10 @@ use std::path::PathBuf;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 /// Spill to a file once a paste exceeds this many bytes in memory. Kept
@@ -102,7 +102,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<Outcome> = None;
     let mut sink: Option<PasteSink> = None;

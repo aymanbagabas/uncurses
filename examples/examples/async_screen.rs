@@ -34,10 +34,10 @@ use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
 use uncurses::probe::{Probe as _, Record, Terminator};
-use uncurses::program::{Probe, Program};
+use uncurses::program::{Probe, Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 /// ~60 fps: smooth, and idles cheaply because `select!` only wakes on a tick
@@ -82,7 +82,7 @@ async fn main() -> std::io::Result<()> {
     result.and(finish)
 }
 
-async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let quit_keys: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
 
     // The async input stream over the screen's own decoder. Owned, so it does

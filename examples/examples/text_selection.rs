@@ -23,10 +23,12 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
 use uncurses::probe::{Probe as _, Record, Terminator};
-use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
+use uncurses::program::{
+    Capabilities, MouseTracking, Probe, Program, ProgramOptions, StdioProgram,
+};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::{TextSurface, grapheme_cells};
 
 const LINES: &[&str] = &[
@@ -174,7 +176,7 @@ fn rows(screen: &Screen<Stdout>) -> Vec<Row> {
     LINES.iter().map(|line| Row::new(line, screen)).collect()
 }
 
-fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut rows = rows(program.screen());
     let mut selection = Selection::default();
