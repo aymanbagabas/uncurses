@@ -126,6 +126,22 @@ fn main() {
 }
 ```
 
+Controls have no width of their own: a tab moves to the next tab stop, and a
+line feed moves to the next row. `char_width` and `grapheme_width` report a
+control as `0`, so you must handle controls before you measure. `wcwidth`
+reports a control as `-1`, as the Python wcwidth library does, so you can tell
+a control apart from a zero-width character:
+
+```rust
+use uncurses::text::{char_width, wcwidth};
+
+fn main() {
+    assert_eq!(wcwidth('\t', false), -1);       // control: the caller decides
+    assert_eq!(char_width('\t', false), 0);
+    assert_eq!(wcwidth('\u{200b}', false), 0);  // zero width space
+}
+```
+
 More often you want to measure the way a specific surface will paint, without
 threading its mode and `eaw_wide` flag by hand. Every `TextSurface` measures
 with its own policy: `str_width` totals a string, `grapheme_width` sizes one

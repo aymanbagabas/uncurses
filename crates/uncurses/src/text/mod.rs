@@ -18,6 +18,8 @@
 //!   emoji modifiers, zero-width joiners, conjuncts, and spacing marks.
 //! * [`char_width`] measures a single code point and is useful for code that
 //!   already has its own segmentation.
+//! * [`wcwidth`] is [`char_width`] with `-1` for controls, for callers that
+//!   handle tab, line feed, and other controls themselves.
 //!
 //! ```text
 //! bytes/scalars             grapheme cluster              terminal cells
@@ -63,7 +65,9 @@
 //!
 //! ## Width rules
 //!
-//! [`char_width`] follows `wcwidth()` of the Python wcwidth library.
+//! [`wcwidth`] follows `wcwidth()` of the Python wcwidth library, including
+//! `-1` for controls. [`char_width`] is the same, but reports a control as
+//! `0`; the caller handles controls such as tab and line feed itself.
 //! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
 //! DEC mode 2027 counts it. Both read Unicode properties from ICU4X data.
 
@@ -84,4 +88,4 @@ pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;
 pub(crate) use surface::literal_width;
-pub use width::{char_width, grapheme_width};
+pub use width::{char_width, grapheme_width, wcwidth};

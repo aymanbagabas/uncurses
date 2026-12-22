@@ -16,9 +16,39 @@ const ZWJ: char = '\u{200d}';
 const VS15: char = '\u{fe0e}';
 const VS16: char = '\u{fe0f}';
 
+/// Width of a single code point, as wcwidth's `wcwidth()` reports it.
+///
+/// This is [`char_width`] with one difference: C0 controls other than NUL
+/// (U+0001 to U+001F), DEL, and C1 controls (U+007F to U+009F) return `-1`.
+/// A control has no width of its own. It acts on the terminal: tab moves to
+/// the next tab stop, and line feed moves to the next row. The caller decides
+/// what each control does, and how many cells it takes, if any.
+///
+/// # Parameters
+///
+/// * `c` — Unicode scalar value to measure.
+/// * `eaw_wide` — whether East-Asian Ambiguous code points count as wide.
+///
+/// # Returns
+///
+/// `-1` for a control, otherwise the same value as [`char_width`].
+///
+/// # Errors and panics
+///
+/// This function does not fail or intentionally panic.
+pub fn wcwidth(c: char, eaw_wide: bool) -> i8 {
+    match c as u32 {
+        0x01..=0x1f | 0x7f..=0x9f => -1,
+        _ => char_width(c, eaw_wide) as i8,
+    }
+}
+
 /// Display width, in terminal cells, of a single code point.
 ///
-/// This function is cluster-blind and follows wcwidth's `wcwidth()`:
+/// This function is cluster-blind and follows wcwidth's `wcwidth()`, except
+/// that a control is `0`, not `-1`. Use [`wcwidth`] to tell a control apart
+/// from a zero-width code point. The caller must handle controls such as tab,
+/// carriage return, and line feed itself.
 ///
 /// * `0` for controls, default-ignorable code points, nonspacing,
 ///   enclosing, and spacing marks, format characters other than prepended
@@ -346,6 +376,18 @@ mod tests {
         for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}", "\u{93e}"] {
             assert_eq!(grapheme_width(g, false), 0, "{g:?}");
         }
+    }
+
+    #[test]
+    fn wcwidth_reports_controls_as_minus_one() {
+        for c in ['\t', '\n', '\r', '\x1b', '\x7f', '\u{80}', '\u{9f}'] {
+            assert_eq!(wcwidth(c, false), -1, "{c:?}");
+            assert_eq!(char_width(c, false), 0, "{c:?}");
+        }
+        assert_eq!(wcwidth('\0', false), 0);
+        assert_eq!(wcwidth('a', false), 1);
+        assert_eq!(wcwidth('\u{4e2d}', false), 2);
+        assert_eq!(wcwidth('\u{ad}', true), 2);
     }
 
     #[test]
