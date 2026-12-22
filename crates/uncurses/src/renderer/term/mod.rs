@@ -26,7 +26,7 @@ use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
 use crate::style::sgr::SGR_LEN;
 use crate::style::{Link, StyleDiff};
-use moves::{Moves, Step};
+use moves::{Moves, Step, Stops};
 
 mod edits;
 pub(crate) use edits::{PaneForm, Region, Shape};
@@ -53,6 +53,28 @@ pub(crate) enum Cursor {
     /// it may draw wider or narrower than measured. A carriage return
     /// settles it.
     Adrift { y: u16 },
+}
+
+/// Whether the terminal holds an OSC 8 hyperlink open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkState {
+    Closed,
+    Open,
+    /// Something else wrote with the pen, and may have opened one: the next
+    /// unlinked pen closes it.
+    Unknown,
+}
+
+/// The tab stops the terminal holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tabs {
+    /// One every eight columns, as the host leaves them.
+    Default,
+    /// The renderer's own.
+    Set(Stops),
+    /// The renderer's own until the terminal changed size, which may have
+    /// kept or reset them: no tab moves until they are set again.
+    Unknown,
 }
 
 /// How cells are addressed, and which the renderer may erase or move.
@@ -123,8 +145,9 @@ pub(crate) struct Term {
     pub cursor: Cursor,
     /// The terminal's pen as the profile draws it, when known.
     pub pen: Option<Pen>,
-    /// The canvas may have left a hyperlink open.
-    pub linked: bool,
+    /// The hyperlink the terminal holds open.
+    pub link: LinkState,
+    pub tabs: Tabs,
     pub caps: Caps,
     pub addressing: Addressing,
     /// Clusters are measured a code point at a time, so the terminal may
@@ -142,7 +165,8 @@ impl Term {
             bare: Vec::new(),
             cursor: Cursor::Unknown,
             pen: None,
-            linked: false,
+            link: LinkState::Closed,
+            tabs: Tabs::Default,
             caps,
             addressing: Addressing::Screen,
             flow: false,
@@ -191,6 +215,10 @@ impl Term {
             cursor => cursor,
         };
         (self.width, self.height) = (width, height);
+        if self.tabs != Tabs::Default {
+            self.tabs = Tabs::Unknown;
+            self.count_stops();
+        }
         self.row_hashes.clear();
         self.bare.clear();
         if image {
@@ -214,6 +242,7 @@ impl Term {
         self.addressing = addressing;
         self.bare.fill(false);
         self.caps.moves = Moves::new(self.caps.optimizations, self.band());
+        self.count_stops();
     }
 
     /// Change the sequences the terminal supports.
@@ -223,7 +252,21 @@ impl Term {
         }
         self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
         self.caps.moves = Moves::new(optimizations, self.band());
+        self.count_stops();
         self.bare.fill(false);
+    }
+
+    /// Price tab moves by the stops the terminal holds.
+    pub fn count_stops(&mut self) {
+        let (stops, known) = match self.tabs {
+            Tabs::Default => (None, true),
+            Tabs::Set(stops) => (Some(stops), true),
+            Tabs::Unknown => (None, false),
+        };
+        self.caps.moves = self
+            .caps
+            .moves
+            .with_stops(stops, known, self.caps.optimizations);
     }
 
     #[inline(always)]

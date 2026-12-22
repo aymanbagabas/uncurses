@@ -13,6 +13,101 @@ const MAX_CONTROLS: u16 = 7;
 /// The columns between default tab stops.
 pub(crate) const TAB_STOP: u16 = 8;
 
+/// Tab stops at columns a frame chose, all below [`Stops::REACH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Stops([u64; 4]);
+
+impl Stops {
+    /// The columns a layout of stops may name.
+    pub const REACH: u16 = 256;
+
+    /// The stops with one more at column `x`.
+    #[must_use]
+    pub fn with(mut self, x: u16) -> Self {
+        debug_assert!(x < Self::REACH);
+        self.0[usize::from(x / 64)] |= 1 << (x % 64);
+        self
+    }
+
+    /// One every `step` columns below `width`, within reach.
+    pub fn every(step: u16, width: u16) -> Self {
+        (step..width.min(Self::REACH))
+            .step_by(usize::from(step))
+            .fold(Self::default(), Self::with)
+    }
+
+    /// Whether there is a stop at column `x`.
+    pub fn has(self, x: u16) -> bool {
+        x < Self::REACH && self.0[usize::from(x / 64)] & 1 << (x % 64) != 0
+    }
+
+    /// The stops of `self` that `other` lacks.
+    #[must_use]
+    pub fn minus(self, other: Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
+    }
+
+    /// The stops, left to right.
+    pub fn iter(self) -> impl Iterator<Item = u16> {
+        (0..4u16).flat_map(move |word| {
+            let mut bits = self.0[usize::from(word)];
+            std::iter::from_fn(move || {
+                let bit = bits.trailing_zeros();
+                (bit < 64).then(|| {
+                    bits &= bits - 1;
+                    word * 64 + bit as u16
+                })
+            })
+        })
+    }
+
+    /// The first stop after column `x`.
+    #[inline]
+    fn after(self, x: u16) -> Option<u16> {
+        let from = x + 1;
+        let mut word = usize::from(from / 64);
+        let mut bits = self.0.get(word)? & (!0 << (from % 64));
+        loop {
+            if bits != 0 {
+                return Some(word as u16 * 64 + bits.trailing_zeros() as u16);
+            }
+            word += 1;
+            bits = *self.0.get(word)?;
+        }
+    }
+
+    /// The last stop at or before column `x`.
+    #[inline]
+    fn at_or_before(self, x: u16) -> Option<u16> {
+        let x = x.min(Self::REACH - 1);
+        let mut word = usize::from(x / 64);
+        let mut bits = self.0[word] & (!0 >> (63 - x % 64));
+        loop {
+            if bits != 0 {
+                return Some(word as u16 * 64 + 63 - bits.leading_zeros() as u16);
+            }
+            word = word.checked_sub(1)?;
+            bits = self.0[word];
+        }
+    }
+
+    /// The number of stops in columns `from..to`.
+    #[inline]
+    fn count(self, from: u16, to: u16) -> u16 {
+        let below = |x: u16| -> u32 {
+            let x = x.min(Self::REACH);
+            let (word, bit) = (usize::from(x / 64), x % 64);
+            let whole: u32 = self.0[..word].iter().map(|w| w.count_ones()).sum();
+            whole
+                + self
+                    .0
+                    .get(word)
+                    .map_or(0, |w| (w & ((1 << bit) - 1)).count_ones())
+        };
+        (below(to).saturating_sub(below(from))) as u16
+    }
+}
+
 /// The moves a terminal and its line discipline allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moves {
@@ -20,9 +115,11 @@ pub(crate) struct Moves {
     hpa: bool,
     vpa: bool,
     bs: bool,
-    /// A tab moves to the next of the default stops, every eight columns,
-    /// or to the last column past the last of them.
+    /// A tab moves to the next stop, or to the last column past the last
+    /// of them.
     pub(in crate::renderer) tabs: bool,
+    /// The stops a frame chose, or `None` for one every eight columns.
+    stops: Option<Stops>,
     /// `CHT` and `CBT` move forward and back by tab stops.
     cht: bool,
     cbt: bool,
@@ -49,11 +146,41 @@ impl Moves {
             vpa: optimizations.contains(Optimizations::VPA) && !relative,
             bs: optimizations.contains(Optimizations::BS),
             tabs: optimizations.contains(Optimizations::TABS),
-            // Both count default stops, which only `TABS` vouches for.
+            stops: None,
+            // Both count stops, which only `TABS` vouches for.
             cht: optimizations.contains(Optimizations::TABS | Optimizations::CHT),
             cbt: optimizations.contains(Optimizations::TABS | Optimizations::CBT),
             onlcr: optimizations.contains(Optimizations::ONLCR),
             relative,
+        }
+    }
+
+    /// The moves with the terminal's tab stops at `stops`, every eight
+    /// columns for `None`, or with no tab moves at all while the stops
+    /// are not `known`.
+    #[must_use]
+    pub fn with_stops(
+        self,
+        stops: Option<Stops>,
+        known: bool,
+        optimizations: Optimizations,
+    ) -> Self {
+        let tabs = known && optimizations.contains(Optimizations::TABS);
+        Self {
+            tabs,
+            stops,
+            cht: tabs && optimizations.contains(Optimizations::CHT),
+            cbt: tabs && optimizations.contains(Optimizations::CBT),
+            ..self
+        }
+    }
+
+    /// The last tab stop at or before column `x`, or the first column.
+    #[inline(always)]
+    pub fn stop_at_or_before(self, x: u16) -> u16 {
+        match self.stops {
+            Some(stops) => stops.at_or_before(x).unwrap_or(0),
+            None => x & !(TAB_STOP - 1),
         }
     }
 
@@ -85,7 +212,8 @@ impl Moves {
                 best = (v + h, Step::Relative(false, vertical, horizontal));
             }
         }
-        if from_left || self.relative || (self.tabs && x <= 8 * MAX_CONTROLS && best.0 > 2) {
+        let reachable = self.stops.is_some() || x <= TAB_STOP * MAX_CONTROLS;
+        if from_left || self.relative || (self.tabs && reachable && best.0 > 2) {
             let (h, horizontal) = self.horizontal(0, x, width);
             let home = Cup::new(y, 0);
             if !self.relative && home.encoded_len() + h < best.0 {
@@ -129,6 +257,17 @@ impl Moves {
             let column = if self.cha { Column(to) } else { Position(to) };
             best = (Cha(to).encoded_len(), column);
         }
+        if let Some(stops) = self.stops.filter(|_| self.tabs) {
+            return self.horizontal_by(stops, from, to, width, best);
+        }
+        // The Linux console keeps stops for the first 256 columns only, and
+        // past them a tab goes to the last column; other terminals keep
+        // more. So on a wider screen tabs land on stops below it.
+        let reach = if width > Stops::REACH {
+            Stops::REACH
+        } else {
+            u16::MAX
+        };
         if self.tabs && to > from {
             let last = width.saturating_sub(1);
             let stop = |at: u16| (at | 7).saturating_add(1).min(last);
@@ -136,7 +275,7 @@ impl Moves {
             // Tabs to the last stop at or before `to`: one per multiple of
             // eight passed, and one more onto the last column when that is
             // `to` and past the last multiple. Then forward.
-            let mut tabs = (to / 8 - from / 8).min(limit);
+            let mut tabs = (to.min(reach - 1) / 8).saturating_sub(from / 8).min(limit);
             let mut at = if tabs == 0 {
                 from
             } else {
@@ -165,7 +304,12 @@ impl Moves {
             }
             // One tab more, past `to`, then back.
             let past = stop(at);
-            if self.bs && tabs < limit && past > to && past - to <= MAX_CONTROLS {
+            if self.bs
+                && tabs < limit
+                && past > to
+                && past - to <= MAX_CONTROLS
+                && (past < reach || past == last)
+            {
                 let run = TabRun::new(tabs + 1, self.cht);
                 let cost = run.cost() + usize::from(past - to);
                 if cost < best.0 {
@@ -181,7 +325,7 @@ impl Moves {
             }
         }
         // Back by stops to the last one at or before `to`, then forward.
-        if self.cbt && to < from && to / 8 < from.div_ceil(8) {
+        if self.cbt && to < from && from <= reach && to / 8 < from.div_ceil(8) {
             let stops = (from - 1) / 8 - to / 8 + 1;
             let rest = to % 8;
             let cost = csi_len(u32::from(stops))
@@ -195,6 +339,91 @@ impl Moves {
                     cost,
                     BackTabs {
                         stops,
+                        forward: rest,
+                    },
+                );
+            }
+        }
+        (best.0, Some(best.1))
+    }
+
+    /// [`horizontal`](Self::horizontal) with tab stops at `stops`, given the
+    /// best move that names no stop.
+    #[inline(never)]
+    fn horizontal_by(
+        self,
+        stops: Stops,
+        from: u16,
+        to: u16,
+        width: u16,
+        mut best: (usize, Horizontal),
+    ) -> (usize, Option<Horizontal>) {
+        use Horizontal::*;
+        let last = width.saturating_sub(1);
+        let next = |at: u16| stops.after(at).map_or(last, |stop| stop.min(last));
+        if to > from {
+            let limit = if self.cht { u16::MAX } else { MAX_CONTROLS };
+            // Tabs to the last stop at or before `to`, and one more onto the
+            // last column when that is `to` past the last stop. Then forward.
+            let mut tabs = stops.count(from + 1, to + 1).min(limit);
+            let mut at = from;
+            for _ in 0..tabs {
+                at = next(at);
+            }
+            if to == last && at < last && tabs < limit && next(at) == last {
+                (at, tabs) = (last, tabs + 1);
+            }
+            let rest = to - at;
+            let run = TabRun::new(tabs, self.cht);
+            let cost = run.cost()
+                + if rest > 0 {
+                    csi_len(u32::from(rest))
+                } else {
+                    0
+                };
+            if tabs > 0 && cost < best.0 {
+                best = (
+                    cost,
+                    Tabs {
+                        run,
+                        forward: rest,
+                        back: 0,
+                    },
+                );
+            }
+            // One tab more, past `to`, then back.
+            let past = next(at);
+            if self.bs && tabs < limit && past > to && past - to <= MAX_CONTROLS {
+                let run = TabRun::new(tabs + 1, self.cht);
+                let cost = run.cost() + usize::from(past - to);
+                if cost < best.0 {
+                    best = (
+                        cost,
+                        Tabs {
+                            run,
+                            forward: 0,
+                            back: past - to,
+                        },
+                    );
+                }
+            }
+        } else if self.cbt {
+            // Back by stops to the last one at or before `to`, or the first
+            // column, then forward.
+            let at = stops.at_or_before(to).unwrap_or(0);
+            let back = stops.count(at + 1, from) + 1;
+            let rest = to - at;
+            let cost = csi_len(u32::from(back))
+                + if rest > 0 {
+                    csi_len(u32::from(rest))
+                } else {
+                    0
+                };
+            if cost < best.0 {
+                best = (
+                    cost,
+                    BackTabs {
+                        stops: back,
                         forward: rest,
                     },
                 );
@@ -452,12 +681,25 @@ mod tests {
         }
     }
 
-    /// Where a terminal with a stop every eight columns leaves the cursor
-    /// after `bytes`, from column `at` of a row `width` wide.
-    fn replay(bytes: &[u8], mut at: u16, width: u16) -> u16 {
+    /// Where a terminal with tab stops at `stops`, or every eight columns,
+    /// leaves the cursor after `bytes`, from column `at` of a row `width`
+    /// wide. Its default stops end at column 256, as the Linux console's do,
+    /// past which a tab goes to the last column.
+    fn replay(bytes: &[u8], mut at: u16, width: u16, stops: Option<Stops>) -> u16 {
         let last = width - 1;
-        let next_stop = |x: u16| ((x / 8 + 1) * 8).min(last);
-        let prev_stop = |x: u16| x.saturating_sub(1) / 8 * 8;
+        let next_stop = |x: u16| match stops {
+            Some(stops) => stops
+                .iter()
+                .find(|&stop| stop > x)
+                .unwrap_or(last)
+                .min(last),
+            None if x / 8 + 1 < 32 => ((x / 8 + 1) * 8).min(last),
+            None => last,
+        };
+        let prev_stop = |x: u16| match stops {
+            Some(stops) => stops.iter().filter(|&stop| stop < x).last().unwrap_or(0),
+            None => (x.saturating_sub(1) / 8 * 8).min(248),
+        };
         let mut i = 0;
         while i < bytes.len() {
             match bytes[i] {
@@ -504,24 +746,46 @@ mod tests {
             O::TABS | O::CBT | O::BS,
             O::all(),
         ] {
-            let moves = Moves::new(optimizations, false);
             for width in [1, 7, 8, 9, 17, 80, 83, 300] {
-                let step = if width > 100 { 7 } else { 1 };
-                for from in (0..width).step_by(step) {
-                    for to in (0..width).step_by(step) {
-                        let (cost, horizontal) = moves.horizontal(from, to, width);
-                        let bytes = horizontal.map(|h| to_vec(&h)).unwrap_or_default();
-                        assert_eq!(
-                            cost,
-                            bytes.len(),
-                            "{optimizations:?} {from} -> {to} in {width}"
-                        );
-                        assert_eq!(
-                            replay(&bytes, from, width),
-                            to,
-                            "{optimizations:?} {from} -> {to} in {width}: {:?}",
-                            String::from_utf8_lossy(&bytes)
-                        );
+                let chosen = [3, 20, 21, 46, 79, 82]
+                    .into_iter()
+                    .filter(|&x| x < width)
+                    .fold(Stops::default(), Stops::with);
+                let layouts = if width <= Stops::REACH {
+                    vec![None, Some(Stops::default()), Some(chosen)]
+                } else {
+                    vec![None]
+                };
+                for stops in layouts {
+                    let moves =
+                        Moves::new(optimizations, false).with_stops(stops, true, optimizations);
+                    // Every column of a narrow row; of a wide one, a sample
+                    // and the columns about the last default stop.
+                    let columns: Vec<u16> = if width > 100 {
+                        (0..width)
+                            .step_by(7)
+                            .chain(240..264)
+                            .chain([width - 2, width - 1])
+                            .collect()
+                    } else {
+                        (0..width).collect()
+                    };
+                    for &from in &columns {
+                        for &to in &columns {
+                            let (cost, horizontal) = moves.horizontal(from, to, width);
+                            let bytes = horizontal.map(|h| to_vec(&h)).unwrap_or_default();
+                            assert_eq!(
+                                cost,
+                                bytes.len(),
+                                "{optimizations:?} {stops:?} {from} -> {to} in {width}"
+                            );
+                            assert_eq!(
+                                replay(&bytes, from, width, stops),
+                                to,
+                                "{optimizations:?} {stops:?} {from} -> {to} in {width}: {:?}",
+                                String::from_utf8_lossy(&bytes)
+                            );
+                        }
                     }
                 }
             }

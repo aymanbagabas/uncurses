@@ -3,7 +3,8 @@
 //! Run with `cargo run -p examples --example named_terminal`.
 //! A page of text scrolls sideways, is selected, then dimmed behind a boxed
 //! dialog, then ruled off, and then a counter ticks in its corner while the
-//! caret waits elsewhere. Beside a list, a log then scrolls a line.
+//! caret waits elsewhere. Beside a list, a log then scrolls a line and its
+//! lines change.
 //! Each terminal's answers to a `Probe` go through
 //! [`Optimizations::with_probed`], and the tables show the bytes each frame
 //! takes: xterm lists horizontal scrolling and moves the text with it, puts the
@@ -11,9 +12,10 @@
 //! sides of a box from the patch that taught it to, kitty changes any look of
 //! the text in place, and all three save the caret and restore it and draw a
 //! box's lines in DEC Special Graphics. With synchronized output, a terminal
-//! without margins scrolls the log's whole rows and draws the list again. The
-//! answers are written here, so no terminal is needed;
-//! `Program::apply_defaults` does the same with real ones.
+//! without margins scrolls the log's whole rows and draws the list again.
+//! Raw mode adds tab stops of the renderer's own at the log's edge. The answers
+//! are written here, so no terminal is needed; `Program::apply_defaults` does
+//! the same with real ones.
 
 use uncurses::event::Event;
 use uncurses::probe::Capabilities;
@@ -67,13 +69,13 @@ fn paint(
 }
 
 /// Paint a list of files and, beside it from column `LOG`, a log scrolled
-/// `scrolled` lines.
-fn paint_log(canvas: &mut Canvas, scrolled: usize) {
+/// `scrolled` lines, its words as they are at `tick`.
+fn paint_log(canvas: &mut Canvas, scrolled: usize, tick: usize) {
     canvas.clear();
     let pen = canvas.pen(&Style::new());
     for y in 0..H {
         let line = usize::from(y) + scrolled;
-        let word = ["read", "wrote", "moved"][line % 3];
+        let word = ["read", "wrote", "moved"][(line + tick) % 3];
         let bytes = line * 37 % 1000;
         canvas.put_str(0, y, &format!("file-{y:02}.rs"), pen);
         canvas.put_str(LOG, y, &format!("{line:>4} {word:<6}{bytes:>5} bytes"), pen);
@@ -96,8 +98,9 @@ fn renderer_for(name: &str) -> Renderer {
     }
     let mut renderer = Renderer::new();
     renderer.set_placement(Placement::Fullscreen);
-    // What raw mode makes safe: tabs and backspaces.
-    let raw = Optimizations::TABS | Optimizations::BS;
+    // What raw mode makes safe: tabs, backspaces, and tab stops of the
+    // renderer's own, which the program puts back on exit.
+    let raw = Optimizations::TABS | Optimizations::BS | Optimizations::TAB_STOPS;
     renderer.set_optimizations(Optimizations::xterm().with_probed(&caps) | raw);
     // xterm draws as it goes; the others take synchronized output.
     renderer.set_synchronized_output(!name.starts_with("XTerm") && !name.starts_with('('));
@@ -139,16 +142,20 @@ fn main() {
         }
         println!();
     }
-    println!("\n{:<18}{:>8}", "", "scroll");
+    println!("\n{:<18}{:>8}{:>8}{:>8}", "", "scroll", "tail", "again");
     for name in names {
         let mut canvas = Canvas::new(W, H);
         let mut renderer = renderer_for(name);
         let mut out = Vec::new();
-        paint_log(&mut canvas, 0);
+        paint_log(&mut canvas, 0, 0);
         renderer.render(&mut canvas, &mut out);
-        out.clear();
-        paint_log(&mut canvas, 1);
-        renderer.render(&mut canvas, &mut out);
-        println!("{name:<18}{:>8}", out.len());
+        print!("{name:<18}");
+        for tick in 0..3 {
+            out.clear();
+            paint_log(&mut canvas, 1, tick);
+            renderer.render(&mut canvas, &mut out);
+            print!("{:>8}", out.len());
+        }
+        println!();
     }
 }

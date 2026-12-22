@@ -1185,7 +1185,7 @@ fn commit_rows_rebases_cursors_and_repaint_starts_at_the_new_origin() {
     screen.clear_cursor_position();
     screen.invalidate();
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\r\x1b[m\x1b[Jcccc");
+    assert_eq!(s(screen.writer()), "\r\x1b[m\x1b]8;;\x1b\\\x1b[Jcccc");
 }
 
 #[test]

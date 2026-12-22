@@ -684,11 +684,12 @@ fn the_pen_carries_over_between_renders() {
     assert!(h.out.is_empty());
     h.canvas.put_str(2, 0, "c", red);
     assert_eq!(h.render(), b"\x1b[31mc");
-    // A pen someone else set is not trusted.
+    // A pen someone else set is not trusted, nor a link they may have
+    // opened.
     h.vt.process(b"\x1b[1;4m");
     h.renderer.forget_pen();
     h.canvas.put_str(3, 0, "d", red);
-    assert_eq!(h.render(), b"\x1b[;31md");
+    assert_eq!(h.render(), b"\x1b[;31m\x1b]8;;\x1b\\d");
     h.assert_shown("after someone else's pen");
 }
 
@@ -894,8 +895,9 @@ fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
     h.render();
     h.vt.process(b"\x1b[2J");
     h.renderer.assume_blank();
-    // The pen is taken back: the erase came from someone else.
-    assert_eq!(h.render(), b"\x1b[2;3H\x1b[mkept");
+    // The pen is taken back, and a link closed: the erase came from
+    // someone else.
+    assert_eq!(h.render(), b"\x1b[2;3H\x1b[m\x1b]8;;\x1b\\kept");
     h.assert_shown("after clear");
 }
 

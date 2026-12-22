@@ -17,6 +17,7 @@ pub(super) mod routes;
 mod scroll;
 mod shift;
 pub(super) mod slide;
+mod tabs;
 
 pub(crate) use scroll::Scrolls;
 
@@ -78,7 +79,7 @@ impl Renderer {
         &mut self,
         canvas: &mut Canvas<G, P, D>,
         out: &mut Vec<u8>,
-        _cleared: bool,
+        cleared: bool,
     ) where
         G: Plane<Glyph>,
         P: Plane<Pen>,
@@ -108,7 +109,7 @@ impl Renderer {
             scratch: &mut self.scratch,
             flow,
         };
-        pass.run(level, scrolls);
+        pass.run(level, scrolls, cleared);
     }
 }
 
@@ -123,7 +124,7 @@ impl Pass<'_> {
         usize::from(self.term.height)
     }
 
-    fn run(&mut self, level: fearless_simd::Level, scrolls: Scrolls) {
+    fn run(&mut self, level: fearless_simd::Level, scrolls: Scrolls, cleared: bool) {
         let changed = fearless_simd::dispatch!(level, s => self.refine(s));
         if changed == 0 {
             return;
@@ -140,6 +141,12 @@ impl Pass<'_> {
         let copies = changed > 1 && self.prepare_copies();
         if changed > 1 {
             self.fill_rectangles(copies);
+        }
+        // What is left to draw sets the tab stops. A frame drawn onto a
+        // cleared screen tells little about the rows the frames after it
+        // change.
+        if !cleared {
+            self.lay_tabs();
         }
         for y in 0..self.term.height {
             let mut span = std::mem::replace(&mut self.damage[usize::from(y)], Span::CLEAN);

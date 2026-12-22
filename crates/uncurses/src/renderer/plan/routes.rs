@@ -300,7 +300,11 @@ impl Prefix {
         if best.0 == 0 || self == Self::default() {
             return best;
         }
-        let stop = if moves.tabs { x & !7 } else { 0 };
+        let stop = if moves.tabs {
+            moves.stop_at_or_before(x)
+        } else {
+            0
+        };
         for at in [a.x, stop] {
             if let Some((bytes, split)) = self.landing(x, at, consecutive)
                 && bytes <= best.0

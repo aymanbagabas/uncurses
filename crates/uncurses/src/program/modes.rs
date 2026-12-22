@@ -885,6 +885,11 @@ impl<I: Input, O: Write> Program<I, O> {
         // Park the cursor below the managed area before any teardown, so the
         // shell prompt lands where the user expects.
         self.screen.park_cursor()?;
+        // The renderer's tab stops are the terminal's until put back.
+        if self.screen.renderer().sets_tab_stops() {
+            self.reset_tab_stops()?;
+            self.screen.renderer_mut().forget_tab_stops();
+        }
         if !self.state.cursor_visible {
             mode::Mode::CURSOR_VISIBLE.set(&mut self.screen)?;
         }

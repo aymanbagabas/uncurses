@@ -62,9 +62,9 @@ impl Term {
                 });
             }
             None if !to.in_table() => {
-                let close = self.linked.then_some(HYPERLINK_RESET);
+                let close = (self.link != LinkState::Closed).then_some(HYPERLINK_RESET);
                 o.bytes.emit((PenSgr { from: None, to }, close));
-                self.linked = false;
+                self.link = LinkState::Closed;
             }
             from => self.restyle(o, from, to),
         }
@@ -98,18 +98,22 @@ impl Term {
                     },
                     to_style,
                 ));
-                if self.linked || to_link.is_some() {
+                if self.link != LinkState::Closed || to_link.is_some() {
                     o.bytes.emit(LinkChange(to_link));
                 }
             }
         }
-        self.linked = to_link.is_some();
+        self.link = if to_link.is_some() {
+            LinkState::Open
+        } else {
+            LinkState::Closed
+        };
     }
     /// Reset the terminal's pen, closing a link a frame left open. A reset
     /// is the shortest way back to the default from any pen.
     pub fn reset_pen(&mut self, bytes: &mut Vec<u8>) {
-        if self.pen != Some(Pen::DEFAULT) {
-            let close = self.linked.then_some(HYPERLINK_RESET);
+        if self.pen != Some(Pen::DEFAULT) || self.link != LinkState::Closed {
+            let close = (self.link != LinkState::Closed).then_some(HYPERLINK_RESET);
             bytes.emit((
                 PenSgr {
                     from: None,
@@ -117,7 +121,7 @@ impl Term {
                 },
                 close,
             ));
-            self.linked = false;
+            self.link = LinkState::Closed;
             self.pen = Some(Pen::DEFAULT);
         }
     }

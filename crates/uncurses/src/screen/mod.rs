@@ -333,11 +333,27 @@ impl<W: Write, G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Screen<W, G,
         }
         let (width, policy) = (self.canvas.width(), self.canvas.width_policy());
         let content = normalize_insert_above(content, policy.mode, policy.eaw_wide);
+        let escaped = content.contains('\x1b');
+        // The lines are measured with a stop every eight columns; where the
+        // renderer set stops of its own, the tabs go out as those spaces.
+        let content = if self.renderer.sets_tab_stops() && content.contains('\t') {
+            Cow::Owned(
+                content
+                    .split('\n')
+                    .map(|line| expand_tabs(line, width, policy))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            content
+        };
         let height = self
             .renderer
             .last_size()
             .map_or(self.canvas.height(), |size| size.height);
         let y = self.renderer.tracked_cursor().unwrap_or_default().y;
+        // The feeds below scroll with the pen's background.
+        self.renderer.reset_pen(&mut self.queue);
         let out = &mut self.queue;
 
         out.push(b'\r');
@@ -371,6 +387,11 @@ impl<W: Write, G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Screen<W, G,
             out.extend_from_slice(b"\r\n");
         }
         self.renderer.set_tracked_cursor(Position::ORIGIN);
+        // Content with sequences of its own may leave its pen, or a link,
+        // behind; plain text leaves the reset one.
+        if escaped {
+            self.renderer.forget_pen();
+        }
         self.flush()
     }
 
@@ -421,6 +442,8 @@ impl<W: Write, G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Screen<W, G,
                 Position::new(0, last.height - 1),
             );
         }
+        // What is written next is unstyled and links nowhere.
+        self.renderer.reset_pen(&mut self.queue);
         Ok(())
     }
 
@@ -551,6 +574,28 @@ fn rows_taken(line: &str, width: u16, policy: WidthPolicy) -> (u16, usize) {
         }
     }
     (rows, column)
+}
+
+/// `line` with each tab spelled as the spaces to the stop it reaches at one
+/// every eight columns, as [`rows_taken`] measures it, for a terminal
+/// holding other stops.
+fn expand_tabs(line: &str, width: u16, policy: WidthPolicy) -> String {
+    use crate::ansi::text::{TokenKind, tokenize};
+    let mut out = String::with_capacity(line.len());
+    for token in tokenize(line.as_bytes(), policy.mode, policy.eaw_wide) {
+        let text = std::str::from_utf8(token.bytes).unwrap_or_default();
+        if token.kind == TokenKind::Control && token.control == b'\t' {
+            let (_, column) = rows_taken(&out, width, policy);
+            let interval = usize::from(crate::renderer::term::moves::TAB_STOP);
+            if width > 0 && column < usize::from(width) {
+                let stop = ((column / interval + 1) * interval).min(usize::from(width) - 1);
+                out.extend(std::iter::repeat_n(' ', stop - column));
+            }
+        } else {
+            out.push_str(text);
+        }
+    }
+    out
 }
 
 fn normalize_insert_above(content: &str, mode: WidthMode, eaw_wide: bool) -> Cow<'_, str> {

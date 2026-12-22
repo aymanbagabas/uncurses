@@ -1606,6 +1606,43 @@ fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
 }
 
 #[test]
+fn reset_puts_back_the_tab_stops_the_renderer_set() {
+    let portable = format!("\r\x1b[3g{}\r", "\x1b[8C\x1bH".repeat(4));
+    for pane in [false, true] {
+        let buf = RefCell::new(Vec::new());
+        let mut program = Program::for_test(&buf, (40, 16));
+        let host = Optimizations::TABS | Optimizations::BS | Optimizations::TAB_STOPS;
+        program
+            .screen_mut()
+            .set_optimizations(Optimizations::modern() | host);
+        // A pane from column 21, or a column at the left edge, whose rows
+        // change frame after frame.
+        for frame in 0..4u16 {
+            for y in 0..16 {
+                let column = if pane { 21 } else { 0 };
+                let letter = char::from(b'a' + ((y + frame) % 26) as u8);
+                let text = String::from(letter).repeat(19);
+                program
+                    .screen_mut()
+                    .set_str((column, y), &text, crate::style::Style::default());
+            }
+            program.screen_mut().render().unwrap();
+        }
+        assert_eq!(program.screen().renderer().sets_tab_stops(), pane);
+        buf.borrow_mut().clear();
+        program.reset().unwrap();
+        program.screen_mut().flush().unwrap();
+        assert_eq!(
+            written(&buf).contains(&portable),
+            pane,
+            "{:?}",
+            written(&buf)
+        );
+        assert!(!program.screen().renderer().sets_tab_stops());
+    }
+}
+
+#[test]
 fn reset_moves_cursor_to_last_row_inline() {
     let buf = RefCell::new(Vec::new());
     {
@@ -2375,15 +2412,16 @@ fn failed_raw_mode_entry_does_not_enable_vt_input() {
     }
 }
 
-/// Exactly what a raw-mode entry must leave behind: `TABS` and `BS` on, and
-/// every other capability -- including the opt-in `ONLCR` -- exactly as the
-/// caller left it. One equality pins the grant, the opt-in, and the baseline.
+/// Exactly what a raw-mode entry must leave behind: `TABS`, `BS` and
+/// `TAB_STOPS` on, and every other capability -- including the opt-in
+/// `ONLCR` -- exactly as the caller left it. One equality pins the grant, the
+/// opt-in, and the baseline.
 #[cfg(all(unix, not(target_os = "l4re")))]
 fn assert_tabs_and_bs_granted(got: Optimizations, primed: Optimizations, phase: &str) {
     assert_eq!(
         got,
-        primed.with_tabs(true).with_bs(true),
-        "{phase} must grant TABS and BS and change nothing else"
+        primed.with_tabs(true).with_bs(true) | Optimizations::TAB_STOPS,
+        "{phase} must grant TABS, BS and TAB_STOPS and change nothing else"
     );
 }
 

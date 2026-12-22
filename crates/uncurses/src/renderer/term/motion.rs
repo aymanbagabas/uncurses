@@ -1,7 +1,13 @@
 //! Moving the cursor: to a cell, onto rows a band has yet to reach, and
 //! past clusters only the terminal can measure.
 
+use super::moves::TAB_STOP;
 use super::*;
+
+/// Clears every tab stop: TBC, `CSI 3 g`.
+const CLEAR_TABS: &[u8] = b"\x1b[3g";
+/// Sets a stop at the cursor's column: HTS, `ESC H`.
+const SET_TAB: &[u8] = crate::ansi::screen::HORIZONTAL_TAB_SET;
 
 impl Term {
     /// Move the cursor to `(x, y)` with the cheapest sequence. With
@@ -44,6 +50,11 @@ impl Term {
     /// The bytes [`move_to`](Self::move_to) writes to reach `(x, y)` of a
     /// screen with no glyph next.
     pub fn move_cost(&self, x: u16, y: u16) -> usize {
+        self.move_cost_by(self.caps.moves, x, y)
+    }
+
+    /// [`move_cost`](Self::move_cost) with `moves`.
+    fn move_cost_by(&self, moves: Moves, x: u16, y: u16) -> usize {
         let (cr, from) = match self.cursor {
             Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return 0,
             Cursor::At { x: cx, y: cy } => (false, (cx, cy)),
@@ -51,8 +62,77 @@ impl Term {
             Cursor::Adrift { y: cy } => (true, (0, cy)),
             Cursor::Unknown => return Cup::new(y, x).encoded_len(),
         };
-        self.caps.moves.step(cr, from, (x, y), self.width).0
+        moves.step(cr, from, (x, y), self.width).0
     }
+    /// Give the terminal tab stops at `stops`, or one every eight columns
+    /// for `None`, along the cursor's row: by setting (HTS) the stops it
+    /// lacks, or by clearing them all first (TBC 3) when it holds a stop to
+    /// lose or its stops are not known. A stop is never cleared alone: the
+    /// Linux console sets one for `CSI g`.
+    pub fn set_tabs(&mut self, o: &mut Out<'_>, stops: Option<Stops>) {
+        let (set, clear) = self.tab_edits(stops);
+        let y = self.cursor_row();
+        // No tab moves while the stops change.
+        self.tabs = Tabs::Unknown;
+        self.count_stops();
+        if clear {
+            o.bytes.extend_from_slice(CLEAR_TABS);
+        }
+        for x in set.iter() {
+            self.move_to(o, x, y, false);
+            o.bytes.extend_from_slice(SET_TAB);
+        }
+        self.tabs = stops.map_or(Tabs::Default, Tabs::Set);
+        self.count_stops();
+    }
+
+    /// The bytes [`set_tabs`](Self::set_tabs) writes.
+    pub fn set_tabs_cost(&self, stops: Option<Stops>) -> usize {
+        let (set, clear) = self.tab_edits(stops);
+        // The moves between stops name none, as they change.
+        let moves = self
+            .caps
+            .moves
+            .with_stops(None, false, self.caps.optimizations);
+        let y = self.cursor_row();
+        let mut cost = if clear { CLEAR_TABS.len() } else { 0 };
+        let mut from = None;
+        for x in set.iter() {
+            cost += SET_TAB.len()
+                + match from {
+                    Some(from) => moves.horizontal(from, x, self.width).0,
+                    None => self.move_cost_by(moves, x, y),
+                };
+            from = Some(x);
+        }
+        cost
+    }
+
+    /// The stops to set to reach `stops`, and whether all are cleared
+    /// first: when one held is to go, or the held ones are not known.
+    fn tab_edits(&self, stops: Option<Stops>) -> (Stops, bool) {
+        let every = || Stops::every(TAB_STOP, self.width);
+        let target = stops.unwrap_or_else(every);
+        let held = match self.tabs {
+            Tabs::Default => every(),
+            Tabs::Set(stops) => stops,
+            Tabs::Unknown => return (target, true),
+        };
+        if held.minus(target) == Stops::default() {
+            (target.minus(held), false)
+        } else {
+            (target, true)
+        }
+    }
+
+    /// The row the cursor is on, or the first.
+    fn cursor_row(&self) -> u16 {
+        match self.cursor {
+            Cursor::At { y, .. } | Cursor::PendingWrap { y } | Cursor::Adrift { y } => y,
+            Cursor::Unknown => 0,
+        }
+    }
+
     /// Reach band row `y`, below the last the terminal holds, with line
     /// feeds from that last row's first column, then go on to column `x`.
     ///

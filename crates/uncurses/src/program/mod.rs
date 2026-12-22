@@ -612,6 +612,7 @@ where
     fn adopt_optimizations(&mut self, caps: &Capabilities) {
         const HOST: Optimizations = Optimizations::TABS
             .union(Optimizations::BS)
+            .union(Optimizations::TAB_STOPS)
             .union(Optimizations::ONLCR);
         let current = self.screen.optimizations();
         if current.difference(HOST) == self.optimizations.difference(HOST) {
@@ -623,6 +624,8 @@ where
     /// Enable [`TABS`](Optimizations::TABS) and [`BS`](Optimizations::BS),
     /// the two optimizations raw mode makes safe: `\t` and `\x08` now
     /// reach the terminal intact instead of being rewritten on the way.
+    /// [`TAB_STOPS`](Optimizations::TAB_STOPS) comes with them, since the
+    /// program puts back the tab stops whenever it hands the terminal back.
     ///
     /// On Unix raw mode clears `OPOST`, disabling output processing
     /// wholesale, so the kernel can no longer expand `\t` into spaces. On
@@ -642,7 +645,8 @@ where
     /// put the terminal back into cooked mode.
     #[cfg(any(unix, windows))]
     fn enable_tabs_and_bs(&mut self) {
-        let opts = self.screen.optimizations().with_tabs(true).with_bs(true);
+        let opts =
+            self.screen.optimizations().with_tabs(true).with_bs(true) | Optimizations::TAB_STOPS;
         self.screen.set_optimizations(opts);
     }
 

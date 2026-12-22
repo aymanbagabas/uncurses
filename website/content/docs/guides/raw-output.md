@@ -111,8 +111,12 @@ Tell the renderer what the terminal can do:
   into a carriage return and a line feed. In raw mode, leave it out so short
   moves down can use a line feed. Add `Optimizations::BS` when backspace moves
   the cursor left, and `Optimizations::TABS` when the terminal keeps its
-  default tab stops, every eight columns. `Optimizations::with_probed` adds
-  what a terminal's answers to a `Probe` confirm.
+  default tab stops, every eight columns. `Optimizations::TAB_STOPS` lets the
+  renderer set tab stops of its own where a pane's rows start. While
+  `Renderer::sets_tab_stops` returns `true`, put back one every eight columns
+  before the terminal changes hands, then call `forget_tab_stops`.
+  `Optimizations::with_probed` adds what a terminal's answers to a `Probe`
+  confirm.
 - `set_color_profile` reduces colors for terminals with fewer of them, on the
   way out, so the canvas keeps the colors you painted.
 

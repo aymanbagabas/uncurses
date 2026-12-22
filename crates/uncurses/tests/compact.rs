@@ -1,5 +1,5 @@
 //! Shorter ways to say the same: a box's lines in DEC Special Graphics, and
-//! the terminal shows every frame.
+//! tab stops where a pane's rows start, and the terminal shows every frame.
 
 #[path = "support/emu.rs"]
 mod emu;
@@ -86,4 +86,56 @@ fn a_box_goes_out_in_dec_special_graphics() {
     for text in ["one", "two", "three"] {
         shown.show(&boxed(text));
     }
+}
+
+/// A frame whose right pane, from column `PANE`, holds the lines of a log
+/// from `start` on, beside a list that stays.
+fn panes(start: usize) -> Vec<String> {
+    panes_at(PANE, start)
+}
+
+/// [`panes`], with the pane from column `pane`.
+fn panes_at(pane: u16, start: usize) -> Vec<String> {
+    (0..usize::from(H))
+        .map(|y| {
+            let line: String = (0..usize::from(W - pane))
+                .map(|x| char::from(b'a' + ((x * 7 + (y + start) * 3) % 26) as u8))
+                .collect();
+            let item = format!("item {y}");
+            format!("{item:<width$}{line}", width = usize::from(pane))
+        })
+        .collect()
+}
+
+const PANE: u16 = 21;
+
+#[test]
+fn a_pane_that_misses_the_default_stops_gets_one() {
+    let host = Optimizations::TABS | Optimizations::BS;
+    let mut shown = Shown::new(Optimizations::modern() | host | Optimizations::TAB_STOPS);
+    let mut plain = Shown::new(Optimizations::modern() | host);
+    let (mut ours, mut theirs) = (0, 0);
+    for start in 0..4 {
+        ours += shown.show(&panes(start)).len();
+        theirs += plain.show(&panes(start)).len();
+    }
+    assert!(shown.renderer.sets_tab_stops());
+    assert!(ours < theirs, "{ours} against {theirs}");
+    let last = shown.show(&panes(4));
+    let text = last.escape_ascii().to_string();
+    assert_eq!(count(&last, "\x1b[22G") + count(&last, "D"), 0, "{text}");
+    // A pane that moves takes its stop along, clearing the old one with
+    // every other: one stop is never cleared alone.
+    for start in 0..4 {
+        shown.show(&panes_at(29, start));
+    }
+    // A new size may have reset the stops: none is counted on until they
+    // are set again.
+    shown.canvas.resize(W, H - 1);
+    for start in 5..8 {
+        shown.show(&panes(start)[..usize::from(H - 1)]);
+    }
+    // Put back, they are the default ones again.
+    shown.renderer.forget_tab_stops();
+    assert!(!shown.renderer.sets_tab_stops());
 }

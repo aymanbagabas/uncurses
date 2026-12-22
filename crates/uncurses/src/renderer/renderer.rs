@@ -4,7 +4,7 @@
 use super::atlas::{Atlas, AtlasId};
 use super::canvas::{Canvas, Plane};
 use super::plan::Scrolls;
-use super::term::{Addressing, Caps, Cursor, Out, Term};
+use super::term::{Addressing, Caps, Cursor, LinkState, Out, Tabs, Term};
 use super::{Glyph, Optimizations, Pen, RowDamage};
 use crate::ansi::mode::Mode;
 use crate::color::Profile;
@@ -124,6 +124,10 @@ pub(crate) struct Scratch {
     pub slides: Vec<super::plan::slide::RowSlides>,
     /// What the slide being weighed saves on each row, if it may move.
     pub slide_gains: Vec<Option<isize>>,
+    /// Each stretch of a frame's changes: its first column, end and row.
+    pub starts: Vec<(u16, u16, u16)>,
+    /// The columns the last frame weighed stops on and the stops it kept.
+    pub weighed: Option<(super::term::moves::Stops, Option<super::term::moves::Stops>)>,
     /// Room for writing a frame's line drawing in DEC Special Graphics.
     pub shifts: super::graphics::Shifts,
 }
@@ -328,7 +332,7 @@ impl Renderer {
             self.term.move_to(&mut o, 0, canvas.height() - 1, false);
         }
         let painted = out.len();
-        let returns = returns && !self.term.linked;
+        let returns = returns && self.term.link == LinkState::Closed;
         if let Some(pos) = resting {
             self.rest_at(&canvas.atlas, out, pos.x, pos.y, Approach::Retrace);
         }
@@ -506,7 +510,7 @@ impl Renderer {
             && self.term.addressing == Addressing::Screen
             && self.term.cursor == (Cursor::At { x: pos.x, y: pos.y })
             && self.term.pen == Some(Pen::DEFAULT)
-            && !self.term.linked
+            && self.term.link == LinkState::Closed
     }
 
     /// Whether the cursor is somewhere other than `pos`, as far as known.
@@ -547,6 +551,21 @@ impl Renderer {
         }
     }
 
+    /// Whether the terminal holds tab stops this renderer set, or may: the
+    /// host puts back one every eight columns before the terminal changes
+    /// hands, and then calls [`forget_tab_stops`](Self::forget_tab_stops).
+    /// Only with [`Optimizations::TAB_STOPS`].
+    pub fn sets_tab_stops(&self) -> bool {
+        self.term.tabs != Tabs::Default
+    }
+
+    /// Note that the terminal's tab stops are one every eight columns
+    /// again, put back by other means. Writes nothing.
+    pub fn forget_tab_stops(&mut self) {
+        self.term.tabs = Tabs::Default;
+        self.term.count_stops();
+    }
+
     /// Note that something else moved the cursor. A screen's next move is
     /// absolute. A band takes the cursor's row as its first and draws
     /// itself there again from scratch, since its rows are no longer found
@@ -578,16 +597,22 @@ impl Renderer {
     }
 
     /// Note that something else changed the terminal's pen, so the next
-    /// frame sets it from a reset.
+    /// frame sets it from a reset, and closes any link it opened.
     pub fn forget_pen(&mut self) {
+        self.lose_pen();
+    }
+
+    /// Forget the pen and any link something else may have opened.
+    fn lose_pen(&mut self) {
         self.term.pen = None;
+        self.term.link = LinkState::Unknown;
     }
 
     /// Note that the terminal's pen is the default and no link is open, as
     /// after the application wrote its own reset. Writes nothing.
     pub fn assume_default_pen(&mut self) {
         self.term.pen = Some(Pen::DEFAULT);
-        self.term.linked = false;
+        self.term.link = LinkState::Closed;
     }
 
     // --- What the terminal shows -----------------------------------------
@@ -632,7 +657,7 @@ impl Renderer {
         if !self.term.band() {
             self.term.cursor = Cursor::Unknown;
         }
-        self.term.pen = None;
+        self.lose_pen();
     }
 
     /// Forget what `len` cells from `(x, y)` show, as after something else
@@ -650,7 +675,7 @@ impl Renderer {
         if !self.term.band() {
             self.term.cursor = Cursor::Unknown;
         }
-        self.term.pen = None;
+        self.lose_pen();
     }
 
     /// Note that the screen was erased with the default pen, as by
@@ -660,7 +685,7 @@ impl Renderer {
         self.term.assume_blank();
         self.known = Known::Doubtful;
         self.term.cursor = Cursor::Unknown;
-        self.term.pen = None;
+        self.lose_pen();
     }
 
     // --- Settings --------------------------------------------------------
@@ -687,7 +712,9 @@ impl Renderer {
             }
         };
         self.term.set_addressing(addressing);
+        let link = self.term.link;
         self.invalidate();
+        self.term.link = link;
         self.term.cursor = cursor;
         self.walked = None;
     }

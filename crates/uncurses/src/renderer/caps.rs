@@ -58,11 +58,11 @@ bitflags! {
     /// where they exist. `BS` and `ONLCR` are not terminfo caps; they
     /// describe control-character and output-processing behavior.
     ///
-    /// [`TABS`](Self::TABS), [`BS`](Self::BS), and
-    /// [`ONLCR`](Self::ONLCR) are the odd ones out: they describe the
+    /// [`TABS`](Self::TABS), [`BS`](Self::BS), [`TAB_STOPS`](Self::TAB_STOPS)
+    /// and [`ONLCR`](Self::ONLCR) are the odd ones out: they describe the
     /// *host*, not the terminal. A [`Program`](crate::program::Program)
-    /// enables `TABS` and `BS` on every raw-mode entry and never touches
-    /// `ONLCR`. See the module docs.
+    /// enables `TABS`, `BS` and `TAB_STOPS` on every raw-mode entry and
+    /// never touches `ONLCR`. See the module docs.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Optimizations: u32 {
         /// Terminal supports ECH (Erase Characters, `CSI Ps X`) for
@@ -156,6 +156,13 @@ bitflags! {
         /// and out with SO and SI (`\x0e`, `\x0f`), whatever the encoding.
         /// A box's glyphs then take one byte each instead of three.
         const GRAPHICS = 1 << 22;
+        /// The renderer may give the terminal tab stops of its own, with
+        /// TBC (`CSI 3 g`) and HTS (`ESC H`), on the columns where its rows
+        /// start, and the host puts back one every eight columns before
+        /// the terminal changes hands, while
+        /// [`Renderer::sets_tab_stops`](crate::renderer::Renderer::sets_tab_stops)
+        /// says so. Needs [`TABS`](Self::TABS).
+        const TAB_STOPS = 1 << 23;
     }
 }
 
@@ -611,6 +618,7 @@ mod tests {
     /// and `BS` but leaves `ONLCR` alone.
     const LINE_DISCIPLINE: Optimizations = Optimizations::TABS
         .union(Optimizations::BS)
+        .union(Optimizations::TAB_STOPS)
         .union(Optimizations::ONLCR);
 
     use super::*;

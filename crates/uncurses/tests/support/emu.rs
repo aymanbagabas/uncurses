@@ -477,7 +477,12 @@ impl Emu {
                 self.pending = false;
             }
             (None, "", b'g') => match p0(0) {
-                0 => self.tabs[self.x] = false,
+                // The Linux console sets a stop for this instead.
+                0 => {
+                    self.tabs[self.x] = false;
+                    self.unknown
+                        .push("TBC 0, which sets a stop on Linux".into());
+                }
                 3 => self.tabs.iter_mut().for_each(|t| *t = false),
                 _ => {}
             },
