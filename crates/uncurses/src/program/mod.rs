@@ -963,14 +963,38 @@ fn lock_source_interrupting_readers<'a, I: Input>(
     }
 }
 
-impl Program<crate::terminal::Stdin, crate::terminal::Stdout> {
+/// A [`Program`] over process standard input and output, as built by
+/// [`Program::stdio`]. Use it to name the program in function signatures.
+///
+/// ```no_run
+/// use uncurses::program::{Program, StdioProgram};
+///
+/// fn run(program: &mut StdioProgram) -> std::io::Result<()> {
+///     program.enter_alt_screen()
+/// }
+///
+/// # fn main() -> std::io::Result<()> {
+/// let mut program = Program::stdio()?;
+/// program.init()?;
+/// let result = run(&mut program);
+/// let finish = program.finish();
+/// result.and(finish)
+/// # }
+/// ```
+pub type StdioProgram = Program<crate::terminal::Stdin, crate::terminal::Stdout>;
+
+impl StdioProgram {
     /// Build a program over the process stdio (`stdin` + `stdout`).
     pub fn stdio() -> io::Result<Self> {
         Self::new(Terminal::stdio())
     }
 }
 
-impl Program<crate::terminal::TtyInput, crate::terminal::TtyOutput> {
+/// A [`Program`] over the controlling terminal, as built by
+/// [`Program::open`]. Use it to name the program in function signatures.
+pub type TtyProgram = Program<crate::terminal::TtyInput, crate::terminal::TtyOutput>;
+
+impl TtyProgram {
     /// Build a program over the controlling terminal (`/dev/tty`, or
     /// `CONIN$`/`CONOUT$` on Windows), useful when stdio is redirected.
     pub fn open() -> io::Result<Self> {

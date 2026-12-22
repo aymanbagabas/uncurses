@@ -33,10 +33,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, Mouse, mouse_pixel_to_cell};
 use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 /// Saturation of the gradient field, shared by the render and the readout.
@@ -87,7 +87,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let space: Key = "space".parse().unwrap();
     let mut state = State {
@@ -131,7 +131,7 @@ fn run(program: &mut Program<Stdin, Stdout>, mut caps: Capabilities) -> std::io:
     Ok(())
 }
 
-fn render(program: &mut Program<Stdin, Stdout>, caps: &Capabilities, state: &State) {
+fn render(program: &mut StdioProgram, caps: &Capabilities, state: &State) {
     let w = program.screen().width();
     let h = program.screen().height();
     if w == 0 || h == 0 {
@@ -209,11 +209,7 @@ fn color_at(sub: u16, y: u16, w: u16, h: u16) -> Color {
 /// cell. Without pixel mouse the event is already a cell, so the inspector
 /// falls back to the cell's left sub-pixel. Returns `None` while pixel mouse
 /// is on but the window pixel size is not known yet.
-fn resolve(
-    program: &Program<Stdin, Stdout>,
-    caps: &Capabilities,
-    state: &State,
-) -> Option<(u16, u16, u16)> {
+fn resolve(program: &StdioProgram, caps: &Capabilities, state: &State) -> Option<(u16, u16, u16)> {
     let m = state.pointer?;
     // Read the record live: the replies arrive after init, so a value cached
     // at startup would be wrong.

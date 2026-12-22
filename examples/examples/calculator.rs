@@ -19,10 +19,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, MouseButton};
 use uncurses::layout::Rect;
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const BTN_W: u16 = 8;
@@ -320,7 +320,7 @@ fn margin(screen: &Screen<Stdout>) -> u16 {
     screen.width().saturating_sub(BOARD_W) / 2
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let keys = buttons();
     let mut calc = Calc::default();
@@ -370,12 +370,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn render(
-    program: &mut Program<Stdin, Stdout>,
-    keys: &[Button],
-    calc: &Calc,
-    pressed: Option<usize>,
-) {
+fn render(program: &mut StdioProgram, keys: &[Button], calc: &Calc, pressed: Option<usize>) {
     let dx = margin(program.screen_mut());
     program.screen_mut().clear();
     paint_display(program.screen_mut(), &calc.formatted(), dx);

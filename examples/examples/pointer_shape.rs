@@ -20,10 +20,10 @@ use std::io;
 use uncurses::buffer::SurfaceMut;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout, Terminal};
+use uncurses::terminal::{Stdout, Terminal};
 use uncurses::text::TextSurface;
 
 const LINKS: [(&str, &str); 3] = [
@@ -77,7 +77,7 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
+fn run(program: &mut StdioProgram) -> io::Result<()> {
     let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
 
     // Fixed layout; measure each label with the renderer's own width policy so

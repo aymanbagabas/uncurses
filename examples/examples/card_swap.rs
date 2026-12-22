@@ -4,10 +4,10 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 const CARD_W: u16 = 20;
@@ -16,7 +16,7 @@ const CARD_H: u16 = 10;
 const VIEW_H: u16 = 15;
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     flip: bool,
 }
 
@@ -87,7 +87,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn redraw(program: &mut Program<Stdin, Stdout>, flip: bool) {
+fn redraw(program: &mut StdioProgram, flip: bool) {
     program.screen_mut().clear();
     let w = program.screen().width();
     let h = program.screen().height();

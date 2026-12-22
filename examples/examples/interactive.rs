@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 const TICK: Duration = Duration::from_millis(500);
@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_millis(500);
 /// Event-polling demo app. `start` enters raw mode + alternate screen,
 /// `run` polls on a 500 ms tick to advance the clock even when idle.
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     started: Instant,
     log: VecDeque<String>,
 }

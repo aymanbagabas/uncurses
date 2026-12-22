@@ -18,10 +18,10 @@ use std::process::Command;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::TextSurface;
 
 fn main() -> std::io::Result<()> {
@@ -35,7 +35,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
+fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     let mut text = String::from("Edit me in $EDITOR.\n\nLine two.\n");
     let mut status = String::new();
     render(program.screen_mut(), &text, &status);
@@ -73,7 +73,7 @@ fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
 /// Write `text` to a temp file, hand the terminal to `$EDITOR`, then take
 /// it back and read the file. The `pause`/`resume` pair brackets the child
 /// so the editor sees a normal cooked terminal.
-fn edit_in_editor(program: &mut Program<Stdin, Stdout>, text: &str) -> std::io::Result<String> {
+fn edit_in_editor(program: &mut StdioProgram, text: &str) -> std::io::Result<String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| "vi".to_string());

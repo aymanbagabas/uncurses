@@ -11,10 +11,10 @@ use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::layout::Rect;
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
+use uncurses::terminal::Stdout;
 use uncurses::text::{TextSurface, WrapMode};
 
 const SURFACE_W: u16 = 60;
@@ -23,7 +23,7 @@ const MODAL_W: u16 = 36;
 const MODAL_H: u16 = 7;
 
 struct App {
-    program: Program<Stdin, Stdout>,
+    program: StdioProgram,
     modal_open: bool,
 }
 
@@ -115,7 +115,7 @@ fn main() -> std::io::Result<()> {
     result
 }
 
-fn redraw(program: &mut Program<Stdin, Stdout>, modal_open: bool) {
+fn redraw(program: &mut StdioProgram, modal_open: bool) {
     program.screen_mut().clear();
     paint_content(program.screen_mut());
     if modal_open {

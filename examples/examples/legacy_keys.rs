@@ -11,9 +11,8 @@ use std::io;
 
 use uncurses::buffer::Bounded;
 use uncurses::event::{DecoderFlags, Event};
-use uncurses::program::Program;
+use uncurses::program::{Program, StdioProgram};
 use uncurses::style::Style;
-use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
 
 fn main() -> io::Result<()> {
@@ -24,7 +23,7 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn run(program: &mut Program<Stdin, Stdout>) -> io::Result<()> {
+fn run(program: &mut StdioProgram) -> io::Result<()> {
     let cols = program.screen().width();
     program.screen_mut().resize((cols, 1));
     program
