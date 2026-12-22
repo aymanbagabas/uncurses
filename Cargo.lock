@@ -425,6 +425,7 @@ name = "examples"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "icu_properties",
  "libc",
  "ratatui",
  "tokio",
