@@ -233,48 +233,90 @@ pub struct CopyRect {
 }
 
 impl CopyRect {
+    /// The parameters, the source page left to its default.
+    const fn params(self) -> Params<7> {
+        Params([
+            first(self.top),
+            first(self.left),
+            last(self.bottom),
+            last(self.right),
+            None,
+            first(self.to_top),
+            first(self.to_left),
+        ])
+    }
+
     /// The number of bytes the sequence takes.
     #[inline(always)]
     pub const fn encoded_len(self) -> usize {
-        9 + emit::param_len(self.top as u32 + 1)
-            + emit::param_len(self.left as u32 + 1)
-            + last_len(self.bottom)
-            + last_len(self.right)
-            + emit::param_len(self.to_top as u32 + 1)
-            // The last parameter goes with its separator.
-            + match self.to_left {
-                0 => 0,
-                left => 1 + emit::decimal_len(left as u32 + 1),
-            }
+        4 + self.params().encoded_len()
     }
 }
 
-// SAFETY: writes `CSI`, six numbers below 100 000 with their separators,
-// and `$v`: at most 2 + 6 * 6 + 1 + 2 bytes.
+// SAFETY: writes `CSI`, seven numbers below 100 000 with their separators,
+// and `$v`: at most 2 + 7 * 6 + 2 bytes.
 unsafe impl Emit for CopyRect {
     #[inline(always)]
     fn max_len(&self) -> usize {
-        2 + 6 * 6 + 1 + 2
+        2 + 7 * 6 + 2
     }
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         w.bytes(b"\x1b[");
-        w.param_then(u32::from(self.top) + 1, b';');
-        w.param_then(u32::from(self.left) + 1, b';');
-        for last in [self.bottom, self.right] {
-            match last {
-                Some(n) => w.decimal_then(u32::from(n) + 1, b';'),
-                None => w.byte(b';'),
+        self.params().emit(w);
+        w.bytes(b"$v");
+    }
+}
+
+/// The parameters of a rectangle sequence, `None` where the terminal takes
+/// its default. They go out as far as the last one given: one left off the
+/// end is the default as well.
+struct Params<const N: usize>([Option<u32>; N]);
+
+impl<const N: usize> Params<N> {
+    /// The bytes the parameters and their separators take.
+    const fn encoded_len(&self) -> usize {
+        let (mut len, mut given, mut i) = (0, 0, 0);
+        while i < N {
+            if let Some(n) = self.0[i] {
+                len += emit::decimal_len(n);
+                given = i + 1;
+            }
+            i += 1;
+        }
+        len + given.saturating_sub(1)
+    }
+
+    fn emit(&self, w: &mut Writer<'_>) {
+        let given = self
+            .0
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
+        for (i, param) in self.0[..given].iter().enumerate() {
+            if i > 0 {
+                w.byte(b';');
+            }
+            if let Some(n) = *param {
+                w.decimal(n);
             }
         }
-        w.byte(b';');
-        if self.to_left == 0 {
-            w.param_then(u32::from(self.to_top) + 1, b'$');
-        } else {
-            w.param_then(u32::from(self.to_top) + 1, b';');
-            w.decimal_then(u32::from(self.to_left) + 1, b'$');
-        }
-        w.byte(b'v');
+    }
+}
+
+/// A zero-based first row or column, left out at the first.
+const fn first(at: u16) -> Option<u32> {
+    match at {
+        0 => None,
+        at => Some(at as u32 + 1),
+    }
+}
+
+/// A zero-based last row or column, left out at the screen's.
+const fn last(at: Option<u16>) -> Option<u32> {
+    match at {
+        Some(at) => Some(at as u32 + 1),
+        None => None,
     }
 }
 
@@ -298,39 +340,36 @@ pub struct FillRect {
 }
 
 impl FillRect {
+    /// The parameters: the character, then the rectangle.
+    const fn params(self) -> Params<5> {
+        Params([
+            Some(self.glyph as u32),
+            first(self.top),
+            first(self.left),
+            last(self.bottom),
+            last(self.right),
+        ])
+    }
+
     /// The number of bytes the sequence takes.
     #[inline(always)]
     pub const fn encoded_len(self) -> usize {
-        8 + emit::decimal_len(self.glyph as u32)
-            + emit::param_len(self.top as u32 + 1)
-            + emit::param_len(self.left as u32 + 1)
-            + last_len(self.bottom)
-            + last_len(self.right)
+        4 + self.params().encoded_len()
     }
 }
 
 // SAFETY: writes `CSI`, five numbers below 100 000 with their separators,
-// and `$x`: at most 2 + 5 * 6 + 1 bytes.
+// and `$x`: at most 2 + 5 * 6 + 2 bytes.
 unsafe impl Emit for FillRect {
     #[inline(always)]
     fn max_len(&self) -> usize {
-        2 + 5 * 6 + 1
+        2 + 5 * 6 + 2
     }
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         w.bytes(b"\x1b[");
-        w.decimal_then(u32::from(self.glyph), b';');
-        w.param_then(u32::from(self.top) + 1, b';');
-        w.param_then(u32::from(self.left) + 1, b';');
-        match self.bottom {
-            Some(bottom) => w.decimal_then(u32::from(bottom) + 1, b';'),
-            None => w.byte(b';'),
-        }
-        match self.right {
-            Some(right) => w.decimal_then(u32::from(right) + 1, b'$'),
-            None => w.byte(b'$'),
-        }
-        w.byte(b'x');
+        self.params().emit(w);
+        w.bytes(b"$x");
     }
 }
 
@@ -625,13 +664,11 @@ pub fn write_reset_tab_stops_every_8<W: Write>(w: &mut W, width: u16) -> io::Res
     // Snap to a known reference column before clearing stops.
     w.write_all(b"\r")?;
     write_tbc(w, 3)?;
-    let mut col = 8u16;
     let mut moved = false;
-    while col < width {
+    for _ in (8..width).step_by(8) {
         super::cursor::write_cuf(w, 8)?;
         write_hts(w)?;
         moved = true;
-        col += 8;
     }
     // Return to column zero so the inline cursor is left where it started.
     if moved {
@@ -662,9 +699,37 @@ mod tests {
             to_top: 0,
             to_left: 20,
         };
-        for (copy, bytes) in [(rows, "\x1b[;;4;;;9$v"), (part, "\x1b[5;11;;40;;;21$v")] {
+        // Nothing goes past the last parameter that is not the default.
+        let up = CopyRect {
+            top: 2,
+            left: 0,
+            bottom: None,
+            right: None,
+            to_top: 0,
+            to_left: 0,
+        };
+        for (copy, bytes) in [
+            (rows, "\x1b[;;4;;;9$v"),
+            (part, "\x1b[5;11;;40;;;21$v"),
+            (up, "\x1b[3$v"),
+        ] {
             assert_eq!(copy.to_string(), bytes);
             assert_eq!(copy.encoded_len(), bytes.len());
+        }
+        let fill = |top, left, bottom, right| FillRect {
+            glyph: 65,
+            top,
+            left,
+            bottom,
+            right,
+        };
+        for (fill, bytes) in [
+            (fill(0, 0, None, None), "\x1b[65$x"),
+            (fill(0, 4, None, None), "\x1b[65;;5$x"),
+            (fill(2, 0, Some(5), Some(7)), "\x1b[65;3;;6;8$x"),
+        ] {
+            assert_eq!(fill.to_string(), bytes);
+            assert_eq!(fill.encoded_len(), bytes.len());
         }
         for (left, right, bytes) in [
             (0, Some(9), "\x1b[;10s"),

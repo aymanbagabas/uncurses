@@ -16,6 +16,12 @@
 //! character in the current set (DECFRA), and what carries text of its own
 //! (OSC and DCS strings). A restored cursor may bring back a G1 saved
 //! before the frame named it, so G1 is named again after one.
+//!
+//! A glyph that a mark joins, such as a corner with a combining accent,
+//! stays in UTF-8, so no shift splits a cluster. A glyph and the repeat
+//! after it take the glyph's copies instead where those are shorter. G1
+//! stays named from one frame to the next until something else may have
+//! named another set there.
 
 /// How the shift treats a stretch of a frame's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +34,9 @@ enum Kind {
     Restore,
     /// A glyph of the set, with its byte there.
     Glyph(u8),
+    /// A repeat (REP) of what came before it, this many times: the same in
+    /// either set, or after a glyph of the set the glyph's copies.
+    Repeat(u16),
 }
 
 /// The states between stretches: G0 in before G1 is named, G0 in after,
@@ -65,24 +74,35 @@ pub(crate) struct Shifts {
 
 /// Write the glyphs of DEC Special Graphics in `out[from..]` as one byte
 /// each, wherever the shifts that takes cost fewer bytes than it saves.
-/// The bytes leave G0 in, as they found it.
-pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts) {
+/// The bytes leave G0 in, as they found it. `named` says whether G1 holds
+/// the set as the bytes begin, and is left saying whether it does after.
+pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts, named: &mut bool) {
     let body = &out[from..];
     // Every glyph of the set starts with one of these bytes.
-    if !body.chunks(32).any(|chunk| {
+    let candidates = body.chunks(32).any(|chunk| {
         chunk
             .iter()
             .fold(false, |any, &b| any | matches!(b, 0xc2 | 0xcf | 0xe2))
-    }) {
+    });
+    if !candidates && !*named {
         return;
     }
     space.stretches.clear();
-    if !scan(body, &mut space.stretches) {
-        return;
-    }
-    let Some(end) = cheapest(&space.stretches, &mut space.steps) else {
+    let glyphs = scan(body, &mut space.stretches);
+    let start = if *named { NAMED } else { 0 };
+    let cheapest = glyphs
+        .then(|| cheapest(&space.stretches, &mut space.steps, start))
+        .flatten();
+    let Some(end) = cheapest else {
+        // Unchanged, G1 still holds the set unless something restored
+        // another.
+        *named &= !space
+            .stretches
+            .iter()
+            .any(|&(_, kind)| kind == Kind::Restore);
         return;
     };
+    *named = end != 0;
     // Walk back the cheapest states, then write the bytes again.
     let mut state = end;
     for step in space.steps.iter_mut().rev() {
@@ -92,7 +112,7 @@ pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts) {
     }
     let bytes = &mut space.bytes;
     bytes.clear();
-    let (mut state, mut start) = (0, 0);
+    let (mut state, mut start, mut last) = (start, 0, None);
     for (&(end, kind), step) in space.stretches.iter().zip(&space.steps) {
         let (next, end) = (step[0], end as usize);
         if next == SHIFTED && state != SHIFTED {
@@ -103,10 +123,17 @@ pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts) {
         } else if state == SHIFTED && next != SHIFTED {
             bytes.push(SI);
         }
-        match kind {
-            Kind::Glyph(glyph) if next == SHIFTED => bytes.push(glyph),
+        match (kind, last) {
+            (Kind::Glyph(glyph), _) if next == SHIFTED => bytes.push(glyph),
+            (Kind::Repeat(n), Some(glyph)) if next == SHIFTED && usize::from(n) < end - start => {
+                bytes.extend(std::iter::repeat_n(glyph, usize::from(n)));
+            }
             _ => bytes.extend_from_slice(&body[start..end]),
         }
+        last = match kind {
+            Kind::Glyph(glyph) if next == SHIFTED => Some(glyph),
+            _ => None,
+        };
         (state, start) = (next, end);
     }
     if state == SHIFTED {
@@ -116,20 +143,26 @@ pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts) {
     out.extend_from_slice(&space.bytes);
 }
 
-/// The state the cheapest bytes end in, with `steps` holding how each
-/// state is reached, or `None` when shifting saves nothing.
-fn cheapest(stretches: &[(u32, Kind)], steps: &mut Vec<[u8; STATES]>) -> Option<u8> {
-    const NEVER: i32 = i32::MAX / 2;
+/// The state the cheapest bytes from state `start` end in, with `steps`
+/// holding how each state is reached, or `None` when shifting saves
+/// nothing.
+fn cheapest(stretches: &[(u32, Kind)], steps: &mut Vec<[u8; STATES]>, start: u8) -> Option<u8> {
+    const NEVER: i64 = i64::MAX / 4;
     steps.clear();
     // The bytes saved so far, negative, in each state.
-    let mut cost = [0, NEVER, NEVER];
-    let mut start = 0;
+    let mut cost = [NEVER; STATES];
+    cost[usize::from(start)] = 0;
+    let (mut at, mut glyph) = (0, false);
     for &(end, kind) in stretches {
-        let (was, len) = (cost, (end - start) as i32);
-        start = end;
+        let (was, len) = (cost, i64::from(end - at));
+        at = end;
         let mut step = [0, NAMED, SHIFTED];
+        let after_glyph = std::mem::replace(&mut glyph, matches!(kind, Kind::Glyph(_)));
         match kind {
             Kind::Same => {}
+            // After a glyph sent in the set, its copies may be shorter.
+            Kind::Repeat(n) if after_glyph => cost[2] -= (len - i64::from(n)).max(0),
+            Kind::Repeat(_) => {}
             Kind::Plain => {
                 if was[2] + 1 < was[1] {
                     (cost[1], step[1]) = (was[2] + 1, SHIFTED);
@@ -146,7 +179,7 @@ fn cheapest(stretches: &[(u32, Kind)], steps: &mut Vec<[u8; STATES]>) -> Option<
             }
             Kind::Glyph(_) => {
                 let (from, before) = [
-                    (was[0] + DESIGNATE.len() as i32 + 1, 0),
+                    (was[0] + DESIGNATE.len() as i64 + 1, 0),
                     (was[1] + 1, NAMED),
                     (was[2], SHIFTED),
                 ]
@@ -184,7 +217,17 @@ fn scan(body: &[u8], stretches: &mut Vec<(u32, Kind)>) -> bool {
                 (len, if same { Kind::Same } else { Kind::Plain })
             }
             0x00..=0x7f => (1, Kind::Same),
-            _ => scalar(rest),
+            _ => {
+                let (len, kind) = scalar(rest);
+                if kind == Kind::Plain
+                    && let Some((_, last @ Kind::Glyph(_))) = stretches.last_mut()
+                    && joins(&rest[..len])
+                {
+                    // A mark joins the glyph before it into one cluster.
+                    *last = Kind::Plain;
+                }
+                (len, kind)
+            }
         };
         at += len;
         glyphs |= matches!(kind, Kind::Glyph(_));
@@ -222,6 +265,18 @@ fn escape(bytes: &[u8]) -> (usize, Kind) {
                 ([], b's' | b'u') => Kind::Restore,
                 // DECFRA reads its character in the current set.
                 (b"$", b'x') => Kind::Plain,
+                ([], b'b') => Kind::Repeat(
+                    std::str::from_utf8(&bytes[2..params])
+                        .ok()
+                        .and_then(|n| {
+                            if n.is_empty() {
+                                Some(1)
+                            } else {
+                                n.parse().ok()
+                            }
+                        })
+                        .unwrap_or(u16::MAX),
+                ),
                 _ => Kind::Same,
             };
             (at + 1, kind)
@@ -250,8 +305,17 @@ fn escape(bytes: &[u8]) -> (usize, Kind) {
     }
 }
 
+/// Whether the scalar `bytes` holds takes no column of its own, as a mark
+/// that joins the glyph before it does.
+fn joins(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.chars().next())
+        .is_some_and(|c| crate::text::char_width(c, false) == 0)
+}
+
 /// The length of the scalar `bytes` starts with, and its byte in the set,
-/// if it has one there.
+/// if it has one there. `h` is left out: kitty draws it as a shade.
 fn scalar(bytes: &[u8]) -> (usize, Kind) {
     let len = match bytes[0] {
         0xc0..=0xdf => 2,
@@ -287,7 +351,6 @@ fn scalar(bytes: &[u8]) -> (usize, Kind) {
             0x8c => b'c',
             0x8d => b'd',
             0x8a => b'e',
-            0xa4 => b'h',
             0x8b => b'i',
             _ => return (len, Kind::Plain),
         },
@@ -305,9 +368,13 @@ mod tests {
     use super::*;
 
     fn shifted(text: &[u8]) -> Vec<u8> {
+        shifted_from(text, &mut false)
+    }
+
+    fn shifted_from(text: &[u8], named: &mut bool) -> Vec<u8> {
         let mut out = b"head".to_vec();
         out.extend_from_slice(text);
-        shift(&mut out, 4, &mut Shifts::default());
+        shift(&mut out, 4, &mut Shifts::default(), named);
         assert_eq!(&out[..4], b"head");
         out.split_off(4)
     }
@@ -361,5 +428,37 @@ mod tests {
             shifted("││\x1b[9b││".as_bytes()),
             b"\x1b)0\x0exx\x1b[9bxx\x0f"
         );
+        // A short repeat of a glyph sent as one byte is its copies.
+        assert_eq!(shifted("┌─\x1b[2b┐".as_bytes()), b"\x1b)0\x0elqqqk\x0f");
+    }
+
+    #[test]
+    fn a_glyph_a_mark_joins_stays_in_utf8() {
+        assert_eq!(
+            shifted("┌───┐\u{301}".as_bytes()),
+            "\x1b)0\x0elqqq\x0f┐\u{301}".as_bytes()
+        );
+        // kitty draws `h` as a shade, so the newline symbol stays.
+        assert_eq!(
+            shifted("──␤──".as_bytes()),
+            "\x1b)0\x0eqq\x0f␤\x0eqq\x0f".as_bytes()
+        );
+    }
+
+    #[test]
+    fn g1_stays_named_from_one_frame_to_the_next() {
+        let mut named = false;
+        assert_eq!(
+            shifted_from("───".as_bytes(), &mut named),
+            b"\x1b)0\x0eqqq\x0f"
+        );
+        assert!(named);
+        assert_eq!(shifted_from("───".as_bytes(), &mut named), b"\x0eqqq\x0f");
+        // A frame without glyphs leaves it named, unless it restores a
+        // cursor saved with another set.
+        assert_eq!(shifted_from(b"ok", &mut named), b"ok");
+        assert!(named);
+        assert_eq!(shifted_from(b"\x1b8", &mut named), b"\x1b8");
+        assert!(!named);
     }
 }

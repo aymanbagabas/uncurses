@@ -141,6 +141,8 @@ impl Pass<'_> {
                 last_difference(self.next, &self.term.shown, row, row + w) - 1
             })
             .filter(|&i| self.next.glyphs[i] == Glyph::SPACE && self.next.pens[i] == Pen::DEFAULT);
+            self.scratch.repaired |=
+                joined && (block.gain.is_some() || self.blanks_kept_cells(block, distance));
             self.scroll(block, distance);
             if let Some(i) = endpoint {
                 self.term.shown.glyphs[i] = Glyph::UNKNOWN;
@@ -285,6 +287,8 @@ impl Pass<'_> {
                 changed: last + 1 - first,
                 gain: Some(gain as usize),
             };
+            // What stood still beside the pane moves too, to be drawn again.
+            self.scratch.repaired = true;
             self.scroll(block, distance);
         }
     }

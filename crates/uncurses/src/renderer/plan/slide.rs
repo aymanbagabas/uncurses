@@ -78,8 +78,10 @@ impl Pass<'_> {
         for y in (0..self.h()).filter(|&y| self.damage[y].changed()) {
             votes.extend(self.row_slides(y));
         }
-        if let Some(slide) = self.best_slide(&votes, scrolls == Scrolls::Repaired) {
+        let repaired = scrolls == Scrolls::Repaired;
+        if let Some(slide) = self.best_slide(&votes, repaired) {
             let Slide { rows, cols, by, .. } = slide;
+            self.scratch.repaired |= repaired;
             self.flush();
             self.term.slide(&mut self.o, rows.clone(), cols.clone(), by);
             self.moved_under(rows, cols);

@@ -147,6 +147,8 @@ pub(crate) struct Term {
     pub pen: Option<Pen>,
     /// The hyperlink the terminal holds open.
     pub link: LinkState,
+    /// G1 holds DEC Special Graphics, named by an earlier frame.
+    pub graphics: bool,
     pub tabs: Tabs,
     pub caps: Caps,
     pub addressing: Addressing,
@@ -166,6 +168,7 @@ impl Term {
             cursor: Cursor::Unknown,
             pen: None,
             link: LinkState::Closed,
+            graphics: false,
             tabs: Tabs::Default,
             caps,
             addressing: Addressing::Screen,

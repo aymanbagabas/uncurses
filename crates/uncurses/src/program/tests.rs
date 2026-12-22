@@ -90,6 +90,8 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             source_waker,
             state: state::State::default(),
             optimizations,
+            baseline: optimizations,
+            decst8c: None,
             options: ProgramOptions::default(),
             origin: Position::ORIGIN,
         }
@@ -1581,8 +1583,10 @@ fn reset_lnm_emits_ansi_mode_20_reset() {
 #[test]
 fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
     let portable = "\r\x1b[3g\x1b[8C\x1bH\x1b[8C\x1bH\r";
+    // kitty's environment names no release, and only some take DECST8C.
     for (term, expected) in [
-        ("xterm-kitty", "\x1b[?5W"),
+        ("xterm-ghostty", "\x1b[?5W"),
+        ("xterm-kitty", portable),
         ("tmux-256color", portable),
         ("screen-256color", portable),
     ] {
@@ -1592,7 +1596,7 @@ fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
             let terminal = Terminal::from_parts(
                 &input,
                 TestOut(&buf),
-                crate::terminal::EnvList::from_pairs([("TERM", term), ("KITTY_WINDOW_ID", "1")]),
+                crate::terminal::EnvList::from_pairs([("TERM", term)]),
             );
             let mut program =
                 Program::with_render(terminal, (20, 1), ProgramOptions::default()).unwrap();
@@ -2377,6 +2381,7 @@ fn init_grants_tabs_and_bs_after_entering_raw_mode() {
     program.screen_mut().set_optimizations(primed);
     program.init().expect("init over a pty slave");
 
+    // The application chose the rest, so the stops stay its own.
     assert_tabs_and_bs_granted(program.screen().optimizations(), primed, "init");
 
     // Resume re-enters raw mode, so it must re-grant too. Undo the flags
@@ -2420,8 +2425,8 @@ fn failed_raw_mode_entry_does_not_enable_vt_input() {
 fn assert_tabs_and_bs_granted(got: Optimizations, primed: Optimizations, phase: &str) {
     assert_eq!(
         got,
-        primed.with_tabs(true).with_bs(true) | Optimizations::TAB_STOPS,
-        "{phase} must grant TABS, BS and TAB_STOPS and change nothing else"
+        primed.with_tabs(true).with_bs(true),
+        "{phase} must grant TABS and BS and change nothing else"
     );
 }
 
@@ -2806,12 +2811,18 @@ fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
     let xterm = Optimizations::modern() | named | vt420 | host;
     assert_eq!(program.screen().optimizations(), xterm);
 
-    // A later record adds to what an earlier one confirmed.
+    // A later record corrects what an earlier one confirmed: kitty takes
+    // what kitty does, and nothing xterm did that it does not.
     program
         .apply_defaults(&identified("kitty(0.39.0)", false))
         .unwrap();
-    let both = xterm | Optimizations::RESTYLE;
-    assert_eq!(program.screen().optimizations(), both);
+    let kitty = Optimizations::modern()
+        | Optimizations::SC_RC
+        | Optimizations::GRAPHICS
+        | Optimizations::RESTYLE
+        | Optimizations::SYNC_DCS
+        | host;
+    assert_eq!(program.screen().optimizations(), kitty);
     program.screen_mut().flush().unwrap();
     assert!(buf.borrow().is_empty());
 }

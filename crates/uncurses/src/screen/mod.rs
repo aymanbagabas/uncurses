@@ -447,6 +447,12 @@ impl<W: Write, G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Screen<W, G,
         Ok(())
     }
 
+    /// Stage a reset of the pen and the close of any link, so what is
+    /// written next is unstyled.
+    pub(crate) fn reset_pen(&mut self) {
+        self.renderer.reset_pen(&mut self.queue);
+    }
+
     /// Forget where the cursor is, as when the terminal comes back from the
     /// shell, so the next frame starts from the cursor's row instead of
     /// stepping from a stale one.
@@ -466,7 +472,7 @@ impl<W: Write> Screen<W> {
     pub fn resize(&mut self, size: impl Into<Size>) {
         let size = size.into();
         self.canvas.resize(size.width, size.height);
-        self.renderer.invalidate();
+        self.renderer.repaint();
     }
 
     /// Change the band's height, keeping what it shows. The next render

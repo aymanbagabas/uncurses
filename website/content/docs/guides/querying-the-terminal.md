@@ -125,10 +125,15 @@ instead of sending it many times, moves a pane that scrolls sideways in
 place, and fills a box's side with one sequence, and both save the caret
 before a frame and restore it after.
 Every terminal that names itself draws a box's lines and corners in one byte
-each, from the DEC Special Graphics set, and a frame leaves that set as it
-found it.
+each, from the DEC Special Graphics set. The renderer names the set as G1 once
+and leaves G0 in after each frame, so other output prints as before.
+kitty and foot bracket a frame with the shorter DCS form of the
+synchronized-output markers.
 The alternate screen's saved cursor (`ESC 7`) is then the renderer's.
 Turn off `Optimizations::SC_RC` if your application saves one across frames.
+A name takes the place of what the environment suggested, so a release that
+lacks a sequence does not get it. Each reply is applied to the same
+suggestion again, so a later reply corrects an earlier one.
 Without an answer, frames keep the sequences the environment allows.
 Optimizations you set with `Screen::set_optimizations` stay as you set them.
 

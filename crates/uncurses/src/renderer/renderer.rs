@@ -82,6 +82,18 @@ impl Drawn {
     }
 }
 
+/// How a frame reaches the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presentation {
+    /// As its bytes arrive.
+    Immediate,
+    /// At once, inside the synchronized-output markers the frame writes.
+    Synchronized,
+    /// At once, inside an update the caller brackets, which the frame
+    /// leaves alone.
+    External,
+}
+
 /// Settings that change how frames are written, none of which emit
 /// anything by themselves.
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +142,9 @@ pub(crate) struct Scratch {
     pub weighed: Option<(super::term::moves::Stops, Option<super::term::moves::Stops>)>,
     /// Room for writing a frame's line drawing in DEC Special Graphics.
     pub shifts: super::graphics::Shifts,
+    /// This frame moved rows that it then repairs, which only a frame
+    /// presented at once hides.
+    pub repaired: bool,
 }
 
 /// The canvas's pens as the color profile draws them, laid out as the
@@ -291,7 +306,14 @@ impl Renderer {
             return;
         }
         let returns = !resized && resting.is_some_and(|pos| self.can_return_to(pos));
-        let frame = Bracket::open(out, self.options.sync, self.options.cursor_visible);
+        let dcs = self.term.caps.has(Optimizations::SYNC_DCS);
+        // Inside an update the caller brackets, a frame brackets nothing:
+        // its own end would end the caller's.
+        let presentation = self.presentation();
+        let sync = presentation == Presentation::Synchronized;
+        let hide = self.options.cursor_visible && presentation == Presentation::Immediate;
+        let frame = Bracket::open(out, sync, dcs, hide);
+        self.scratch.repaired = false;
         let body = out.len();
         let mut o = Out {
             bytes: out,
@@ -355,9 +377,9 @@ impl Renderer {
             out.splice(body..body, SAVE.iter().copied());
         }
         if self.term.caps.has(Optimizations::GRAPHICS) {
-            super::graphics::shift(out, body, &mut self.scratch.shifts);
+            super::graphics::shift(out, body, &mut self.scratch.shifts, &mut self.term.graphics);
         }
-        if frame.close(out, body, resized) {
+        if frame.close(out, body, resized, self.scratch.repaired) {
             self.last = Some(canvas.size());
         }
     }
@@ -578,6 +600,17 @@ impl Renderer {
         }
     }
 
+    /// Note that something else returned the carriage or moved the cursor
+    /// along its row, which stays known.
+    pub(crate) fn lose_cursor_column(&mut self) {
+        self.term.cursor = match self.term.cursor {
+            Cursor::At { y, .. } | Cursor::PendingWrap { y } | Cursor::Adrift { y } => {
+                Cursor::Adrift { y }
+            }
+            Cursor::Unknown => Cursor::Unknown,
+        };
+    }
+
     /// Note that the cursor is at `pos`, placed there by other means. Writes
     /// nothing.
     pub fn set_tracked_cursor(&mut self, pos: impl Into<Position>) {
@@ -606,6 +639,13 @@ impl Renderer {
     fn lose_pen(&mut self) {
         self.term.pen = None;
         self.term.link = LinkState::Unknown;
+    }
+
+    /// Forget the pen, the link, and the set G1 holds, any of which
+    /// something else that wrote may have changed.
+    fn lose_state(&mut self) {
+        self.lose_pen();
+        self.term.graphics = false;
     }
 
     /// Note that the terminal's pen is the default and no link is open, as
@@ -657,7 +697,16 @@ impl Renderer {
         if !self.term.band() {
             self.term.cursor = Cursor::Unknown;
         }
-        self.lose_pen();
+        self.lose_state();
+    }
+
+    /// Forget what the terminal shows, as [`invalidate`](Self::invalidate)
+    /// does, after a change that writes nothing, such as a new size: the
+    /// link and the set G1 holds, which only a writer changes, stay known.
+    pub(crate) fn repaint(&mut self) {
+        let (link, graphics) = (self.term.link, self.term.graphics);
+        self.invalidate();
+        (self.term.link, self.term.graphics) = (link, graphics);
     }
 
     /// Forget what `len` cells from `(x, y)` show, as after something else
@@ -675,7 +724,7 @@ impl Renderer {
         if !self.term.band() {
             self.term.cursor = Cursor::Unknown;
         }
-        self.lose_pen();
+        self.lose_state();
     }
 
     /// Note that the screen was erased with the default pen, as by
@@ -685,7 +734,7 @@ impl Renderer {
         self.term.assume_blank();
         self.known = Known::Doubtful;
         self.term.cursor = Cursor::Unknown;
-        self.lose_pen();
+        self.lose_state();
     }
 
     // --- Settings --------------------------------------------------------
@@ -736,7 +785,7 @@ impl Renderer {
             self.scratch = Scratch::default();
             self.projection = Projection::default();
             self.drawn = None;
-            self.invalidate();
+            self.repaint();
         }
     }
 
@@ -896,15 +945,27 @@ impl Renderer {
         self.walked = None;
     }
 
+    /// How frames reach the screen: an update the caller brackets wins over
+    /// the frame's own markers.
+    fn presentation(&self) -> Presentation {
+        if self.options.external_sync {
+            Presentation::External
+        } else if self.options.sync {
+            Presentation::Synchronized
+        } else {
+            Presentation::Immediate
+        }
+    }
+
     /// The scrolls a frame may use: any that a frame presented at once
     /// hides, otherwise only those that land every row they move.
     pub(crate) fn scrolls(&self) -> Scrolls {
         if !self.options.scroll || self.term.band() {
             Scrolls::None
-        } else if self.options.sync || self.options.external_sync {
-            Scrolls::Repaired
-        } else {
+        } else if self.presentation() == Presentation::Immediate {
             Scrolls::Exact
+        } else {
+            Scrolls::Repaired
         }
     }
 
@@ -954,18 +1015,28 @@ const RESTORE: &[u8] = b"\x1b8";
 struct Bracket {
     start: usize,
     sync: bool,
+    /// The markers are the DCS form's.
+    dcs: bool,
     hide: bool,
 }
 
+/// Begins a synchronized update in the DCS form.
+const BEGIN_UPDATE: &[u8] = b"\x1bP=1s\x1b\\";
+/// Ends a synchronized update in the DCS form.
+const END_UPDATE: &[u8] = b"\x1bP=2s\x1b\\";
+
 impl Bracket {
-    fn open(out: &mut Vec<u8>, sync: bool, cursor_visible: bool) -> Self {
+    fn open(out: &mut Vec<u8>, sync: bool, dcs: bool, hide: bool) -> Self {
         let frame = Self {
             start: out.len(),
             sync,
-            hide: cursor_visible && !sync,
+            dcs,
+            hide,
         };
-        if sync {
-            Mode::SYNCHRONIZED_OUTPUT.push_set(out);
+        match (sync, dcs) {
+            (true, true) => out.extend_from_slice(BEGIN_UPDATE),
+            (true, false) => Mode::SYNCHRONIZED_OUTPUT.push_set(out),
+            _ => {}
         }
         if frame.hide {
             Mode::CURSOR_VISIBLE.push_reset(out);
@@ -978,23 +1049,27 @@ impl Bracket {
     /// something, or it took a new size, though it wrote nothing.
     ///
     /// A body of at most [`ATOMIC`] bytes, such as a typed character or a
-    /// ticking clock, goes out without the bracket: it reaches the terminal
-    /// in one write and is read in one piece, so no terminal shows it half
-    /// done or shows the cursor on its way.
-    fn close(self, out: &mut Vec<u8>, body: usize, resized: bool) -> bool {
+    /// ticking clock, goes out without the bracket: it is written at once,
+    /// and a terminal reads what arrives in one piece before it draws, so
+    /// none shows it half done or the cursor on its way. A frame that
+    /// `repaired` rows it moved keeps its synchronized-output markers
+    /// however short, since they are what makes the moves unseen.
+    fn close(self, out: &mut Vec<u8>, body: usize, resized: bool, repaired: bool) -> bool {
         if out.len() == body {
             out.truncate(self.start);
             return resized;
         }
-        if out.len() - body <= ATOMIC {
+        if out.len() - body <= ATOMIC && !(repaired && self.sync) {
             out.drain(self.start..body);
             return true;
         }
         if self.hide {
             Mode::CURSOR_VISIBLE.push_set(out);
         }
-        if self.sync {
-            Mode::SYNCHRONIZED_OUTPUT.push_reset(out);
+        match (self.sync, self.dcs) {
+            (true, true) => out.extend_from_slice(END_UPDATE),
+            (true, false) => Mode::SYNCHRONIZED_OUTPUT.push_reset(out),
+            _ => {}
         }
         true
     }

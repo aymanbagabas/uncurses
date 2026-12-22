@@ -201,17 +201,44 @@ unsafe impl Emit for Style {
     #[inline]
     fn emit(&self, w: &mut Writer<'_>) {
         let mut p = Params::open(w);
-        p.set_attrs(self.attrs.bits() & KNOWN);
-        p.underline(self.underline);
-        if let Some(fg) = self.fg {
-            p.color(fg, 30);
-        }
-        if let Some(bg) = self.bg {
-            p.color(bg, 40);
-        }
-        if let Some(ul) = self.underline_color {
-            p.underline_color(ul);
-        }
+        style_params(&mut p, self);
+        p.close();
+    }
+}
+
+/// The parameters that set every field of `style`.
+#[inline(always)]
+fn style_params(p: &mut Params<'_, '_>, style: &Style) {
+    p.set_attrs(style.attrs.bits() & KNOWN);
+    p.underline(style.underline);
+    if let Some(fg) = style.fg {
+        p.color(fg, 30);
+    }
+    if let Some(bg) = style.bg {
+        p.color(bg, 40);
+    }
+    if let Some(ul) = style.underline_color {
+        p.underline_color(ul);
+    }
+}
+
+/// A reset of every attribute and then `style`, in one SGR: `CSI ; … m`,
+/// or `CSI m` for a style with nothing to set.
+pub(crate) struct ResetTo<'a>(pub &'a Style);
+
+// SAFETY: the reset's separator and one style's parameters: at most one
+// byte more than `SGR_LEN`.
+unsafe impl Emit for ResetTo<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        SGR_LEN + 1
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let mut p = Params::open(w);
+        p.reset();
+        style_params(&mut p, self.0);
         p.close();
     }
 }
@@ -233,6 +260,16 @@ pub(crate) fn write_style<W: Write>(w: &mut W, style: &Style) -> io::Result<()> 
 mod tests {
     use super::*;
     use crate::color::Color;
+
+    #[test]
+    fn a_reset_and_a_style_go_out_as_one_sequence() {
+        use crate::ansi::emit::to_vec;
+        assert_eq!(
+            to_vec(&ResetTo(&Style::default().fg(Color::Red))),
+            b"\x1b[;31m"
+        );
+        assert_eq!(to_vec(&ResetTo(&Style::default())), b"\x1b[m");
+    }
 
     #[test]
     fn test_write_empty_style_emits_nothing() {

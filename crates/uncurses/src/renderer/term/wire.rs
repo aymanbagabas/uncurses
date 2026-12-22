@@ -91,13 +91,7 @@ impl Term {
                 }
             }
             None => {
-                o.bytes.emit((
-                    PenSgr {
-                        from: None,
-                        to: Pen::DEFAULT,
-                    },
-                    to_style,
-                ));
+                o.bytes.emit(crate::style::sgr::ResetTo(&to_style));
                 if self.link != LinkState::Closed || to_link.is_some() {
                     o.bytes.emit(LinkChange(to_link));
                 }

@@ -545,7 +545,7 @@ fn fullscreen_diagonal_emits_exact_byte_stream() {
     // separated by LF (the column is preserved); a frame this short needs
     // no cursor hidden around it. No 1049: switching buffers is the
     // terminal's business, not the renderer's.
-    assert_eq!(s(&buf), "\x1b[m\x1b[H\x1b[2JX\nX\nX");
+    assert_eq!(s(&buf), "\x1b[m\x1b[H\x1b[JX\nX\nX");
 }
 
 // --- byte-exact: inline "Hello, World!" ---
@@ -817,30 +817,41 @@ fn a_short_frame_goes_out_without_its_bracket() {
 
 #[test]
 fn sync_frame_omits_cursor_hide_show() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (80, 24));
-        // The caller is in control: enabling sync is trusted, not gated on
-        // detected capabilities.
-        screen.set_synchronized_output(true);
-        paint_long_frame(&mut screen);
-        screen.render().unwrap();
-        screen.flush().unwrap();
+    // DEC 2026, or the shorter DCS form where the terminal takes it.
+    for (dcs, begin, end) in [
+        (false, "\x1b[?2026h", "\x1b[?2026l"),
+        (true, "\x1bP=1s\x1b\\", "\x1bP=2s\x1b\\"),
+    ] {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut screen = Screen::for_test(&mut buf, (80, 24));
+            // The caller is in control: enabling sync is trusted, not gated on
+            // detected capabilities.
+            screen.set_synchronized_output(true);
+            if dcs {
+                let optimizations = screen.optimizations() | Optimizations::SYNC_DCS;
+                screen.set_optimizations(optimizations);
+            }
+            paint_long_frame(&mut screen);
+            screen.render().unwrap();
+            screen.flush().unwrap();
+        }
+        let out = s(&buf);
+        // The frame is wrapped in synchronized-output begin/end ...
+        assert!(out.contains(begin), "missing BSU: {out:?}");
+        assert!(out.contains(end), "missing ESU: {out:?}");
+        assert!(!dcs || !out.contains("2026"), "{out:?}");
+        // ... and the per-frame DECTCEM toggle is dropped, so the cursor's
+        // blink phase is never reset.
+        assert!(
+            !out.contains("\x1b[?25l"),
+            "unexpected cursor hide: {out:?}"
+        );
+        assert!(
+            !out.contains("\x1b[?25h"),
+            "unexpected cursor show: {out:?}"
+        );
     }
-    let out = s(&buf);
-    // The frame is wrapped in synchronized-output begin/end (DEC 2026) ...
-    assert!(out.contains("\x1b[?2026h"), "missing BSU: {out:?}");
-    assert!(out.contains("\x1b[?2026l"), "missing ESU: {out:?}");
-    // ... and the per-frame DECTCEM toggle is dropped, so the cursor's blink
-    // phase is never reset.
-    assert!(
-        !out.contains("\x1b[?25l"),
-        "unexpected cursor hide: {out:?}"
-    );
-    assert!(
-        !out.contains("\x1b[?25h"),
-        "unexpected cursor show: {out:?}"
-    );
 }
 
 #[test]
@@ -1329,7 +1340,7 @@ fn resize_height_from_empty_fullscreen_keeps_absolute_geometry() {
         let cleared: &[u8] = if width == 0 {
             b""
         } else {
-            b"\x1b[m\x1b[H\x1b[2J"
+            b"\x1b[m\x1b[H\x1b[J"
         };
         assert_eq!(screen.writer(), cleared);
         assert_eq!(
@@ -2538,7 +2549,7 @@ fn fullscreen_toggle_repaints_and_leaves_modes_to_the_caller() {
     let out = s(&buf);
     // Going fullscreen discards the tracked contents, so the frame is a full
     // repaint from the home position...
-    assert!(out.contains("\x1b[H\x1b[2J"), "missing HOME+ED: {out:?}");
+    assert!(out.contains("\x1b[H\x1b[J"), "missing HOME+ED: {out:?}");
     // ...but the buffer switch itself is a terminal mode the caller owns.
     assert!(
         !out.contains("\x1b[?1049"),
@@ -3987,7 +3998,7 @@ fn low_memory_inline_output_keeps_scrollback_and_clears_stale_tails() {
     s.put_str(0, 2, "bottom", Pen::DEFAULT);
     s.render().unwrap();
     vt.process(s.writer());
-    assert!(!s.writer().windows(4).any(|w| w == b"\x1b[2J"));
+    assert!(!s.writer().windows(6).any(|w| w == b"\x1b[H\x1b[J"));
     s.writer_mut().clear();
     s.put_str(0, 0, "x    ", Pen::DEFAULT);
     s.set_cursor_position((2, 1));

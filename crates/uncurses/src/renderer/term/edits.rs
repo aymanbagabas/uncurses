@@ -142,7 +142,8 @@ impl Term {
             o.bytes.emit(Ed::Below);
         } else {
             self.use_erase(o, Pen::DEFAULT);
-            o.bytes.emit((Cup::HOME, Ed::All));
+            // From the first cell, erasing below takes the whole screen.
+            o.bytes.emit((Cup::HOME, Ed::Below));
             self.cursor = Cursor::At { x: 0, y: 0 };
         }
         let cells = self.shown.glyphs.len();

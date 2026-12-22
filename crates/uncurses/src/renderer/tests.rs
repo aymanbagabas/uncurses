@@ -671,7 +671,7 @@ fn the_pen_carries_over_between_renders() {
     let mut h = Harness::new(20, 2);
     let red = h.canvas.pen(&Style::new().fg(Color::Red));
     h.canvas.put_str(0, 0, "a", red);
-    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[31ma");
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[J\x1b[31ma");
     h.canvas.put_str(1, 0, "b", red);
     assert_eq!(h.render(), b"b");
     h.assert_shown("carried pen");
@@ -703,7 +703,7 @@ fn pens_a_profile_draws_alike_need_no_change() {
     let b = h.canvas.pen(&Style::new().fg(Color::Rgb(254, 1, 1)));
     h.canvas.put_str(0, 0, "a", a);
     h.canvas.put_str(1, 0, "b", b);
-    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[2J\x1b[38;5;196mab");
+    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[J\x1b[38;5;196mab");
     h.assert_shown("reduced pens");
 }
 
@@ -1240,6 +1240,44 @@ fn without_autowrap_the_last_column_holds_the_cursor() {
     h.canvas.put_str(0, 1, "k", Pen::DEFAULT);
     h.render();
     h.assert_shown("after the last column");
+}
+
+/// A synchronized frame that scrolls rows it then repairs keeps its
+/// markers however short; inside an update the caller brackets, a frame
+/// brackets nothing.
+#[test]
+fn a_frame_that_repairs_a_scroll_stays_synchronized() {
+    let rows = |h: &mut Harness, start: usize| {
+        for y in 0..4u16 {
+            let side = char::from(b'A' + y as u8);
+            let line: String = (0..10)
+                .map(|x| char::from(b'a' + ((x * 3 + (usize::from(y) + start) * 7) % 26) as u8))
+                .collect();
+            h.canvas
+                .put_str(0, y, &format!("{side}|{line}"), Pen::DEFAULT);
+        }
+    };
+    let mut h = Harness::new(12, 4);
+    h.renderer.set_external_sync(false);
+    h.renderer.set_synchronized_output(true);
+    rows(&mut h, 0);
+    h.render();
+    rows(&mut h, 1);
+    let out = h.render().to_vec();
+    let text = out.escape_ascii().to_string();
+    // The rows scrolled with a line feed at the foot, and the side column
+    // they carried is drawn again.
+    assert!(out.len() < 128 && text.contains("A\\r\\nB"), "{text}");
+    assert!(out.starts_with(b"\x1b[?2026h"), "{text}");
+    h.assert_shown("after a repaired scroll");
+    h.renderer.set_external_sync(true);
+    rows(&mut h, 2);
+    let out = h.render().to_vec();
+    assert!(
+        !out.windows(6).any(|w| w == b"\x1b[?202"),
+        "{:?}",
+        out.escape_ascii().to_string()
+    );
 }
 
 /// Forgetting cells another writer drew over draws them again, though the
@@ -2252,7 +2290,7 @@ fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
         grid.planes.pens[3].reduced(Profile::Ansi256)
     );
     assert!(out.ends_with(b"!"));
-    assert!(!out.windows(3).any(|s| s == b"[2J"));
+    assert!(!out.windows(6).any(|s| s == b"\x1b[H\x1b[J"));
 }
 
 #[test]
