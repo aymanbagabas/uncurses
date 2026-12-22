@@ -159,11 +159,16 @@ impl Pass<'_> {
     /// verified by comparing those cells, so the scroll moves exactly the
     /// rows that land where they belong, as one that goes out without
     /// synchronized output must.
-    pub(super) fn scroll_panes(&mut self) {
+    ///
+    /// Any other terminal scrolls whole rows, and what stood still beside
+    /// the pane is drawn again, when `scrolls` allows for repairs.
+    pub(super) fn scroll_panes(&mut self, scrolls: Scrolls) {
         let caps = self.term.caps;
-        if !caps.has(Optimizations::RECT)
-            && !caps.has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD)
-        {
+        let confined = caps.has(Optimizations::RECT)
+            || caps.has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD);
+        let whole =
+            caps.has(Optimizations::CSR | Optimizations::SU_SD) || caps.has(Optimizations::IL_DL);
+        if !confined && !(whole && scrolls == Scrolls::Repaired) {
             return;
         }
         let w = self.w();
@@ -185,16 +190,23 @@ impl Pass<'_> {
             };
             let end = (start..w).find(|&c| !columns[c]).unwrap_or(w);
             x = end;
-            if end - start >= MIN_PANE && end - start < w {
-                self.scroll_pane(start, end);
+            if end - start >= MIN_PANE
+                && end - start < w
+                && let Some(distance) = self.pane_distance(start, end)
+            {
+                if confined {
+                    self.scroll_pane_block(start, end, distance);
+                } else {
+                    self.scroll_around_pane(distance);
+                }
             }
         }
         self.scratch.columns = columns;
     }
 
-    /// Scroll columns `left..right` of the rows that moved together, when
-    /// that saves bytes.
-    fn scroll_pane(&mut self, left: usize, right: usize) {
+    /// How far most changed rows of columns `left..right` moved, leaving
+    /// those rows in the scratch space.
+    fn pane_distance(&mut self, left: usize, right: usize) -> Option<isize> {
         let (w, h) = (self.w(), self.h());
         let mut hashes = std::mem::take(&mut self.scratch.pane_hashes);
         hashes.clear();
@@ -234,19 +246,69 @@ impl Pass<'_> {
             .map(|(i, _)| i as isize - (h as isize - 1));
         self.scratch.votes = votes;
         self.scratch.pane_hashes = hashes;
-        let Some(distance) = best else {
-            self.scratch.pane_rows = moved;
+        self.scratch.pane_rows = moved;
+        best
+    }
+
+    /// Scroll the whole rows that moving `distance` rows saves the most
+    /// bytes on, though what stood still in them is drawn again: a file
+    /// tree costs less than the text of the editor beside it.
+    fn scroll_around_pane(&mut self, distance: isize) {
+        let (w, h) = (self.w(), self.h());
+        self.scratch.repaint.clear();
+        self.scratch.repaint.resize(h, u32::MAX);
+        // The stretch of rows with the highest sum of savings.
+        let (mut best, mut first, mut sum) = (None, 0, 0isize);
+        for y in 0..h {
+            let Some(from) = y.checked_add_signed(distance).filter(|&from| from < h) else {
+                continue;
+            };
+            if sum <= 0 {
+                (first, sum) = (y, 0);
+            }
+            let before = self.cached_repaint_cost(y);
+            sum += before as isize - self.repair(y, from, usize::MAX) as isize;
+            if best.is_none_or(|(most, _, _)| sum > most) {
+                best = Some((sum, first, y));
+            }
+        }
+        let Some((gain @ 1.., first, last)) = best else {
             return;
         };
-        self.scroll_pane_block(left, right, distance, &moved);
-        self.scratch.pane_rows = moved;
+        let (top, bottom) = region(first, last, distance);
+        let cost = self.term.scroll_cost(top, bottom, distance)
+            + self.exposure_cost(first, last, distance);
+        if gain as usize > cost && self.term.known(top * w..(bottom + 1) * w) {
+            let block = Block {
+                first,
+                last,
+                changed: last + 1 - first,
+                gain: Some(gain as usize),
+            };
+            self.scroll(block, distance);
+        }
+    }
+
+    /// About the bytes that drawing row `y` over what row `from` shows
+    /// takes, or some price above `limit`.
+    fn repair(&self, y: usize, from: usize, limit: usize) -> usize {
+        let w = self.w();
+        if self.row_equal(y, from) {
+            return 0;
+        }
+        MOVE + cost_between(
+            Cells::of(self.next, y * w..(y + 1) * w),
+            Cells::of(&self.term.shown, from * w..(from + 1) * w),
+            MOVE,
+            limit,
+        )
     }
 
     /// Scroll columns `left..right` of the longest stretch of rows that
-    /// moved `distance` rows, among the changed rows `moved`, when that
-    /// saves bytes.
-    fn scroll_pane_block(&mut self, left: usize, right: usize, distance: isize, moved: &[usize]) {
+    /// moved `distance` rows, when that saves bytes.
+    fn scroll_pane_block(&mut self, left: usize, right: usize, distance: isize) {
         let (w, h) = (self.w(), self.h());
+        let moved = &self.scratch.pane_rows;
         // The longest stretch of rows whose cells in the band are those
         // shown `distance` rows away, seeded on a changed row.
         let lands = |y: usize| {
@@ -523,7 +585,7 @@ impl Pass<'_> {
     /// redrawn. Each side grows as far as the rows it takes in save the
     /// most bytes together.
     fn extend_block(&mut self, mut block: Block, distance: isize) -> Block {
-        let (w, h) = (self.w() as isize, self.h() as isize);
+        let h = self.h() as isize;
         let mut gain = self.block_gain(block);
         let mut grown = false;
         for step in [-1isize, 1] {
@@ -533,17 +595,7 @@ impl Pass<'_> {
             while (0..h).contains(&y) && (0..h).contains(&(y + distance)) {
                 let (row, from) = (y as usize, (y + distance) as usize);
                 let before = self.cached_repaint_cost(row);
-                let after = if self.row_equal(row, from) {
-                    0
-                } else {
-                    let w = w as usize;
-                    MOVE + cost_between(
-                        Cells::of(self.next, row * w..(row + 1) * w),
-                        Cells::of(&self.term.shown, from * w..(from + 1) * w),
-                        MOVE,
-                        before + MOVE * 8,
-                    )
-                };
+                let after = self.repair(row, from, before + MOVE * 8);
                 net += before as isize - after as isize;
                 if net > best {
                     (best, reach) = (net, y);
@@ -589,23 +641,13 @@ impl Pass<'_> {
         distance: isize,
         limit: usize,
     ) -> usize {
-        let w = self.w();
         let mut cost = 0;
         for y in rows {
             let before = self.cached_repaint_cost(y);
             let from = y
                 .checked_add_signed(distance)
                 .expect("between two verified rows");
-            if self.row_equal(y, from) {
-                continue;
-            }
-            let after = MOVE
-                + cost_between(
-                    Cells::of(self.next, y * w..(y + 1) * w),
-                    Cells::of(&self.term.shown, from * w..(from + 1) * w),
-                    MOVE,
-                    before + limit - cost,
-                );
+            let after = self.repair(y, from, before + limit - cost);
             cost += after.saturating_sub(before);
             if cost >= limit {
                 break;

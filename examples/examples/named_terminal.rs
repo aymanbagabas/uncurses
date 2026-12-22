@@ -3,13 +3,15 @@
 //! Run with `cargo run -p examples --example named_terminal`.
 //! A page of text scrolls sideways, is selected, then dimmed behind a dialog,
 //! then ruled off, and then a counter ticks in its corner while the caret waits
-//! elsewhere.
+//! elsewhere. Beside a list, a log then scrolls a line.
 //! Each terminal's answers to a `Probe` go through
-//! [`Optimizations::with_probed`], and the table shows the bytes each frame
+//! [`Optimizations::with_probed`], and the tables show the bytes each frame
 //! takes: xterm lists horizontal scrolling and moves the text with it, puts the
 //! selection into reverse video in place, and repeats the rule from the patch
 //! that taught it to, kitty changes any look of the text in place, and all three
-//! save the caret and restore it. The answers are written here, so no terminal is needed; `Program::apply_defaults` does
+//! save the caret and restore it. With synchronized output, a terminal without
+//! margins scrolls the log's whole rows and draws the list again. The answers
+//! are written here, so no terminal is needed; `Program::apply_defaults` does
 //! the same with real ones.
 
 use uncurses::event::Event;
@@ -61,30 +63,58 @@ fn paint(
     canvas.put_str(W - 1, H - 2, &count.to_string(), border);
 }
 
+/// Paint a list of files and, beside it from column `LOG`, a log scrolled
+/// `scrolled` lines.
+fn paint_log(canvas: &mut Canvas, scrolled: usize) {
+    canvas.clear();
+    let pen = canvas.pen(&Style::new());
+    for y in 0..H {
+        let line = usize::from(y) + scrolled;
+        let word = ["read", "wrote", "moved"][line % 3];
+        let bytes = line * 37 % 1000;
+        canvas.put_str(0, y, &format!("file-{y:02}.rs"), pen);
+        canvas.put_str(LOG, y, &format!("{line:>4} {word:<6}{bytes:>5} bytes"), pen);
+    }
+}
+
+/// Where the log starts, between the default tab stops.
+const LOG: u16 = 21;
+
+/// The renderer for a terminal that answered as `name` does, in raw mode.
+fn renderer_for(name: &str) -> Renderer {
+    let mut caps = Capabilities::default();
+    if !name.starts_with('(') {
+        caps.record(&Event::TerminalName(name.into()));
+    }
+    if name.starts_with("XTerm") {
+        // A VT420 with horizontal scrolling and rectangular editing.
+        let attributes = vec![Some(64), Some(21), Some(28)];
+        caps.record(&Event::PrimaryDeviceAttributes(attributes));
+    }
+    let mut renderer = Renderer::new();
+    renderer.set_placement(Placement::Fullscreen);
+    // What raw mode makes safe: tabs and backspaces.
+    let raw = Optimizations::TABS | Optimizations::BS;
+    renderer.set_optimizations(Optimizations::xterm().with_probed(&caps) | raw);
+    // xterm draws as it goes; the others take synchronized output.
+    renderer.set_synchronized_output(!name.starts_with("XTerm") && !name.starts_with('('));
+    renderer
+}
+
 fn main() {
     println!(
         "{:<18}{:>8}{:>8}{:>8}{:>8}{:>8}",
         "", "aside", "select", "dialog", "rule", "tick"
     );
-    for name in [
+    let names = [
         "(no answer)",
         "XTerm(390)",
         "ghostty 1.2.0",
         "kitty(0.39.0)",
-    ] {
-        let mut caps = Capabilities::default();
-        if !name.starts_with('(') {
-            caps.record(&Event::TerminalName(name.into()));
-        }
-        if name.starts_with("XTerm") {
-            // A VT420 with horizontal scrolling and rectangular editing.
-            let attributes = vec![Some(64), Some(21), Some(28)];
-            caps.record(&Event::PrimaryDeviceAttributes(attributes));
-        }
+    ];
+    for name in names {
         let mut canvas = Canvas::new(W, H);
-        let mut renderer = Renderer::new();
-        renderer.set_placement(Placement::Fullscreen);
-        renderer.set_optimizations(Optimizations::xterm().with_probed(&caps));
+        let mut renderer = renderer_for(name);
         renderer.set_reset_style(true);
         renderer.set_cursor_position((48, 11));
 
@@ -105,5 +135,17 @@ fn main() {
             print!("{:>8}", out.len());
         }
         println!();
+    }
+    println!("\n{:<18}{:>8}", "", "scroll");
+    for name in names {
+        let mut canvas = Canvas::new(W, H);
+        let mut renderer = renderer_for(name);
+        let mut out = Vec::new();
+        paint_log(&mut canvas, 0);
+        renderer.render(&mut canvas, &mut out);
+        out.clear();
+        paint_log(&mut canvas, 1);
+        renderer.render(&mut canvas, &mut out);
+        println!("{name:<18}{:>8}", out.len());
     }
 }

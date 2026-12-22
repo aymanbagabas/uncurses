@@ -27,10 +27,16 @@ fn row(y: u16, offset: usize) -> String {
 /// The bytes of the last of `frames`, each checked on the terminal it
 /// leaves, row by row.
 fn last_frame(optimizations: Optimizations, frames: &[Vec<String>]) -> Vec<u8> {
+    last_frame_with(optimizations, false, frames)
+}
+
+/// [`last_frame`], with synchronized output when `sync`.
+fn last_frame_with(optimizations: Optimizations, sync: bool, frames: &[Vec<String>]) -> Vec<u8> {
     let mut canvas = Canvas::new(W, H);
     let mut renderer = Renderer::new();
     renderer.set_placement(Placement::Fullscreen);
     renderer.set_optimizations(optimizations);
+    renderer.set_synchronized_output(sync);
     let mut term = emu::Emu::new(usize::from(W), usize::from(H), false);
     let pen = canvas.pen(&Style::new());
     let mut out = Vec::new();
@@ -164,6 +170,43 @@ fn without_vt420_editing_the_pane_is_redrawn() {
         copied.len(),
         plain.len()
     );
+}
+
+#[test]
+fn without_margins_a_synchronized_frame_scrolls_whole_rows() {
+    let frame = |offset| (0..H).map(|y| row(y, offset)).collect::<Vec<_>>();
+    let scrolled = last_frame_with(Optimizations::modern(), true, &[frame(0), frame(1)]);
+    let plain = scroll_pane(Optimizations::modern());
+    // The sidebar moved with its rows, and is drawn again.
+    let text = scrolled.escape_ascii().to_string();
+    assert!(text.contains("file-"), "{text}");
+    assert!(
+        scrolled.len() * 2 < plain.len(),
+        "{} against {}",
+        scrolled.len(),
+        plain.len()
+    );
+}
+
+/// Rows that slide apart, each beside a row that stays, slide row by row
+/// or not at all: a region of one row is one xterm refuses.
+#[test]
+fn rows_that_slide_apart_take_no_region_of_one_row() {
+    let frame = |shift: usize| {
+        (0..H)
+            .map(|y| match y {
+                0 | 2 => letters(shift),
+                _ => format!("{:<40}", format!("still {y} {}", "x".repeat(20))),
+            })
+            .collect::<Vec<_>>()
+    };
+    let caps = Optimizations::modern().difference(Optimizations::DCH) | Optimizations::HSCROLL;
+    let out = last_frame(caps, &[frame(0), frame(1)]);
+    let text = out.escape_ascii().to_string();
+    for top in 1..=H {
+        assert_eq!(count(&out, &format!("\x1b[{top};{top}r")), 0, "{text}");
+    }
+    assert_eq!(count(&out, "\x1b[;1r"), 0, "{text}");
 }
 
 fn count(out: &[u8], text: &str) -> usize {

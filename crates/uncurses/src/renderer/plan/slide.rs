@@ -218,6 +218,9 @@ impl Pass<'_> {
         }
         let whole = gains.iter().copied().sum::<Option<isize>>();
         let mut offer = None;
+        // Rows short of the screen take a scroll region, which xterm takes
+        // only of two rows or more.
+        let regions = self.term.caps.has(Optimizations::CSR);
         if most > 0 {
             let free = |y: usize| gains[y] == Some(0);
             let above = (0..best.start).rev().take_while(|&y| free(y)).count();
@@ -228,8 +231,10 @@ impl Pass<'_> {
             if best.end + below == h {
                 best.end = h;
             }
-            let saved = most - self.term.slide_cost(&best, &cols, by) as isize;
-            offer = Some((saved, best));
+            if best == (0..h) || regions && best.len() >= 2 {
+                let saved = most - self.term.slide_cost(&best, &cols, by) as isize;
+                offer = Some((saved, best));
+            }
         }
         self.scratch.slide_gains = gains;
         if let Some(sum) = whole {
