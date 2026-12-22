@@ -13,8 +13,9 @@
 //! Reads hand each event to you without changes. Replies to terminal
 //! queries are ordinary events: your read loop matches them to its requests.
 //! Capability discovery belongs to the application:
-//! [`Probe::query_capabilities`] returns a [`Capabilities`] record that your read loop
-//! fills, and [`Program::apply_defaults`] acts on it using [`ProgramOptions`].
+//! [`Program::query_capabilities`] sends a [`Probe`]'s queries and returns a
+//! [`Capabilities`] record of the replies, and [`Program::apply_defaults`]
+//! acts on it using [`ProgramOptions`].
 //!
 //! Drawing is not on `Program`. Reach the renderer with
 //! [`screen_mut`](Program::screen_mut) and call
@@ -24,7 +25,7 @@
 //! Construction is inert: [`Program::new`] (and the [`stdio`](Program::stdio)
 //! / [`open`](Program::open) shortcuts) only build the program. Begin a
 //! session with [`Program::init`], which enters raw mode. Nothing is probed
-//! unless you ask: call [`Probe::query_capabilities`] for that. Teardown is
+//! unless you ask: call [`Program::query_capabilities`] for that. Teardown is
 //! explicit: there is **no** `Drop`.
 //! Hand the terminal back to the shell with [`Program::finish`] (consume),
 //! [`Program::pause`] (keep, e.g. to shell out), or Unix `Program::suspend`
@@ -59,19 +60,18 @@
 //! [`init`](Program::init) applies those startup settings.
 //!
 //! A [`Probe`] selects explicit capability queries. Create it from
-//! [`Program::env`], write through [`Program::screen_mut`], then flush.
-//! Record replies with [`Capabilities::record`] and detect the final
-//! [`Event::PrimaryDeviceAttributes`] in your input loop.
+//! [`Program::env`] and pass it to [`Program::query_capabilities`], which
+//! writes the queries, flushes, and collects replies until the final
+//! [`Event::PrimaryDeviceAttributes`] or a timeout.
+//! To collect replies in your own input loop, call
+//! [`probe::Probe::query_capabilities`] and pass events to [`Record::record`].
 //! [`ProgramOptions`] selects which supported defaults to adopt.
 //! Pass the record to [`apply_defaults`](Program::apply_defaults).
 //!
 //! [`Terminal`]: crate::terminal::Terminal
 //! [`EventSource`]: crate::event::EventSource
-//! [`Probe`]: crate::probe::Probe
-//! [`Probe::query_capabilities`]: crate::probe::Probe::query_capabilities
-//! [`Capabilities`]: crate::probe::Capabilities
-//! [`Capabilities::record`]: crate::probe::Capabilities::record
 
+mod capabilities;
 mod modes;
 mod state;
 #[cfg(test)]
@@ -79,11 +79,12 @@ mod tests;
 
 pub use crate::ansi::program_resume::ProgramResume;
 pub use crate::ansi::program_status::{ProgramStatus, ProgramStatusKind, ProgramStatusState};
+pub use capabilities::{Capabilities, Probe};
 pub use state::State;
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bitflags::bitflags;
 
@@ -92,7 +93,7 @@ use crate::color::Profile;
 use crate::event::Input;
 use crate::event::{DecoderFlags, Event, EventSource};
 use crate::layout::Position;
-use crate::probe::Capabilities;
+use crate::probe::{self, Record, Terminator};
 use crate::renderer::Optimizations;
 use crate::screen::Screen;
 use crate::terminal::{AsTerminalHandle, Terminal};
@@ -139,7 +140,7 @@ where
 ///
 /// Constructors store these options. [`Program::init`] applies startup
 /// settings, and [`Program::apply_defaults`] uses the adoption preferences.
-/// [`Probe`](crate::probe::Probe) selects queries.
+/// [`Probe`] selects queries.
 #[derive(Debug, Clone)]
 pub struct ProgramOptions {
     /// Enable bracketed paste at init. Defaults to `true`.
@@ -432,7 +433,7 @@ where
     /// it does not race a second reader on the same file descriptor.
     ///
     /// The stream yields the same events as [`read_event`](Self::read_event).
-    /// Pass each event to [`Capabilities::record`] while a capability batch
+    /// Pass each event to [`Record::record`] while a capability batch
     /// is pending. Read through the stream *or* through `read_event` in steady
     /// state, not both at once: a shared source hands each event to whichever
     /// consumer drains it first.
@@ -485,6 +486,76 @@ where
     }
 
     // --- Capabilities -----------------------------------------------------
+
+    /// Send the queries that `probe` selects and collect replies for up to
+    /// `timeout`.
+    ///
+    /// The probe writes its queries with [`Terminator::PrimaryDa`] through the
+    /// screen, and the screen flushes once. Then this reads events until the
+    /// Primary DA reply or the timeout. Every event read goes to
+    /// [`Record::record`], including the Primary DA reply. The terminal sends
+    /// that reply after the others, so it ends the wait. Events after it stay
+    /// in the input queue. After a timeout, the record holds the replies that
+    /// arrived.
+    ///
+    /// The record is the collector: this method consumes the events that it
+    /// reads. An application that needs keys or other events from the wait
+    /// defines its own [`Record`] that keeps them. To keep handling events
+    /// while replies arrive, or to wait in async code, call
+    /// [`probe::Probe::query_capabilities`], flush the screen, and pass
+    /// events to the record in your own loop.
+    ///
+    /// The screen state stays as the probe leaves it. After an ambiguous-width
+    /// measurement ([`Probe::eaw_width`]), set the screen's tracked cursor to
+    /// column zero and [`invalidate`](Screen::invalidate) the screen before
+    /// the next render. Settings change only when you pass the record to
+    /// [`apply_defaults`](Self::apply_defaults).
+    ///
+    /// # Errors
+    ///
+    /// Returns write errors and fatal input errors.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// use std::time::Duration;
+    /// use uncurses::program::{Probe, Program};
+    ///
+    /// let mut program = Program::stdio()?;
+    /// let result = (|| {
+    ///     program.init()?;
+    ///     let mut probe = Probe::new(program.env());
+    ///     probe.background_color = true;
+    ///     let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
+    ///     program.apply_defaults(&caps)
+    /// })();
+    /// let finish = program.finish();
+    /// result.and(finish)
+    /// # }
+    /// ```
+    pub fn query_capabilities<P: probe::Probe>(
+        &mut self,
+        probe: &P,
+        timeout: Duration,
+    ) -> io::Result<P::Capabilities> {
+        let mut caps = probe.query_capabilities(&mut self.screen, Terminator::PrimaryDa)?;
+        self.screen.flush()?;
+        let deadline = Instant::now() + timeout;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            // A waker can end the poll early, so only the deadline stops the wait.
+            if !self.poll_event(Some(remaining))? {
+                continue;
+            }
+            while let Some(event) = self.try_read_event()? {
+                caps.record(&event);
+                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
+                    return Ok(caps);
+                }
+            }
+        }
+        Ok(caps)
+    }
 
     /// Apply supported defaults from a record using the retained program options.
     ///

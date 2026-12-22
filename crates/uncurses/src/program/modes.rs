@@ -58,9 +58,9 @@ impl<I: Input, O: Write> Program<I, O> {
     ///
     /// The reply is [`Event::ProgramStatus`](crate::event::Event::ProgramStatus),
     /// with the accepted state and kind names.
-    /// [`Capabilities::record`](crate::probe::Capabilities::record) records support
+    /// [`Capabilities`](crate::program::Capabilities) records support
     /// and both lists. To include this query in a capability batch, set
-    /// [`Probe::program_status`](crate::probe::Probe::program_status).
+    /// [`Probe::program_status`](crate::program::Probe::program_status).
     /// Initialization sends no queries.
     pub fn request_program_status(&mut self) -> io::Result<()> {
         self.screen
@@ -237,7 +237,7 @@ impl<I: Input, O: Write> Program<I, O> {
     /// Enable mouse tracking and flush.
     ///
     /// This emits exactly what is asked for and does not consult terminal
-    /// [`Capabilities`](crate::probe::Capabilities). Unsupported modes are ignored by
+    /// [`Capabilities`](crate::program::Capabilities). Unsupported modes are ignored by
     /// the terminal, and because the mode requests are mutually exclusive, each
     /// terminal settles on the most capable variant it understands:
     ///
@@ -256,8 +256,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// extras. To turn mouse tracking off, call [`disable_mouse`](Self::disable_mouse).
     ///
     /// To learn which variant a terminal actually chose, read the
-    /// [`Capabilities`](crate::probe::Capabilities) record (for example
-    /// [`supports(Mode::MOUSE_SGR_PIXEL)`](crate::probe::Capabilities::supports) to
+    /// [`Capabilities`](crate::program::Capabilities) record (for example
+    /// [`supports(Mode::MOUSE_SGR_PIXEL)`](crate::program::Capabilities::supports) to
     /// tell whether pixels or cells will arrive). When pixel reporting is active, a
     /// [`Mouse`](crate::event::Mouse) event's pixel coordinates can be converted
     /// to cells with [`mouse_pixel_to_cell`](crate::event::mouse_pixel_to_cell).
@@ -421,8 +421,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// required. The event source stops synthesizing resizes from `SIGWINCH`
     /// while this is on, so a size change is reported once, not twice.
     ///
-    /// Only call this after the [`Capabilities`](crate::probe::Capabilities) record
-    /// reports [`supports(Mode::IN_BAND_RESIZE)`](crate::probe::Capabilities::supports); a
+    /// Only call this after the [`Capabilities`](crate::program::Capabilities) record
+    /// reports [`supports(Mode::IN_BAND_RESIZE)`](crate::program::Capabilities::supports); a
     /// terminal that ignores the mode would otherwise leave you with no
     /// resize events at all.
     ///
@@ -575,8 +575,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// switching the screen to measure text per extended grapheme cluster so
     /// it agrees with the terminal.
     ///
-    /// Only call this after the [`Capabilities`](crate::probe::Capabilities) record
-    /// reports [`supports(Mode::UNICODE_CORE)`](crate::probe::Capabilities::supports); a
+    /// Only call this after the [`Capabilities`](crate::program::Capabilities) record
+    /// reports [`supports(Mode::UNICODE_CORE)`](crate::program::Capabilities::supports); a
     /// terminal that ignores the mode still measures per code point, and the
     /// two disagreeing misplaces every cell after the first cluster on a line.
     pub fn enable_grapheme_clusters(&mut self) -> io::Result<()> {
@@ -1057,7 +1057,7 @@ impl<I: Input, O: Write> Program<I, O> {
     ///
     /// Cursor reports carry no request ID. Keep origin requests separate
     /// from other cursor requests, including the width measurement from
-    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities).
+    /// [`Probe::eaw_width`](crate::program::Probe::eaw_width).
     /// See [`request_cursor_position`](Self::request_cursor_position) for
     /// the modified F3 ambiguity.
     ///
@@ -1074,7 +1074,7 @@ impl<I: Input, O: Write> Program<I, O> {
     }
 
     /// Request the terminal's active Kitty keyboard flags (`CSI ? u`).
-    /// [`Capabilities::record`](crate::probe::Capabilities::record) records the reply.
+    /// [`Capabilities`](crate::program::Capabilities) records the reply.
     pub fn request_kitty_keyboard(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::kitty::REQUEST_KITTY_KEYBOARD)?;
@@ -1082,7 +1082,7 @@ impl<I: Input, O: Write> Program<I, O> {
     }
 
     /// Request the terminal's modifyOtherKeys state (`CSI ? 4 m`).
-    /// [`Capabilities::record`](crate::probe::Capabilities::record) records the reply.
+    /// [`Capabilities`](crate::program::Capabilities) records the reply.
     pub fn request_modify_other_keys(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::xterm::QUERY_MODIFY_OTHER_KEYS)?;
@@ -1176,8 +1176,8 @@ impl<I: Input, O: Write> Program<I, O> {
     /// A Primary DA request follows DECXCPR. Its reply arrives after the
     /// cursor report, or alone when the terminal ignores DECXCPR. Read that
     /// reply before you call
-    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities), which uses Primary DA
-    /// to end its batch.
+    /// [`Program::query_capabilities`](crate::program::Program::query_capabilities) or a
+    /// [`Probe`](crate::probe::Probe), which uses Primary DA to end its batch.
     pub fn request_extended_cursor_position(&mut self) -> io::Result<()> {
         self.screen
             .write_all(crate::ansi::status::REQUEST_EXTENDED_CURSOR_POSITION)?;

@@ -7,14 +7,12 @@ A terminal query writes a request. Its reply arrives as an ordinary `Event`,
 beside keyboard and mouse input. Your application owns the wait and its deadline.
 The samples on this page target the current checkout.
 
-## Select and write a batch
+## Select and send a batch
 
-1. Create `Probe::new(program.env())` before you borrow the screen.
+1. Create `uncurses::program::Probe::new(program.env())`.
 2. Select each query that your application needs.
-3. Write the probes through the same screen writer.
-4. Set `terminator` to `true` for the final probe to append Primary Device Attributes (DA1).
-5. Flush the screen once.
-6. End the screen borrow before you read events.
+3. Call `program.query_capabilities(&probe, timeout)`.
+4. Pass the returned record to `program.apply_defaults(&caps)`.
 
 `Probe::new(env)` captures relevant environment values by value and selects common session queries.
 It selects synchronized output, Unicode core, in-band resize, Kitty keyboard, terminal name,
@@ -23,7 +21,6 @@ It selects the `RGB` and `Tc` termcap names when environment detection reports a
 The probe uses environment evidence independently of the program's forced color profile.
 Select cursor measurements and color-value queries explicitly.
 Clear mode lists or set query flags to `false` to omit requests.
-The query method writes bytes and returns a record. The caller flushes the writer.
 
 For general discovery, select modes, Kitty keyboard, terminal name, and termcap names.
 `termcap: None` selects automatic `RGB` and `Tc` discovery.
@@ -33,17 +30,20 @@ For example, `probe.termcap = Some(vec!["RGB".into(), "Tc".into()])` selects two
 Each explicit name produces one request, including when environment detection reports truecolor.
 `terminal_name` selects XTVERSION.
 Apple Terminal safety rules skip mode, terminal-name, modifyOtherKeys, and termcap queries.
-The [Probe reference](/api/uncurses/probe/struct.Probe.html) defines the exact query order.
+The [Probe reference](/api/uncurses/program/struct.Probe.html) defines the exact query order.
 
-This complete example preserves keys that arrive during startup:
+`Program::query_capabilities` writes the selected queries and a Primary Device Attributes (DA1) request.
+It flushes the screen once, then reads events until the DA1 reply or the timeout.
+It passes each event that it reads to the record, including the DA1 reply.
+Events after DA1 stay in the input queue.
+After a timeout, the record holds the replies that arrived.
+
+This complete example sends a startup batch and applies the results:
 
 ```rust
-use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uncurses::ansi::mode::Mode;
-use uncurses::event::Event;
-use uncurses::probe::Probe;
-use uncurses::program::Program;
+use uncurses::program::{Probe, Program};
 
 fn main() -> std::io::Result<()> {
     let mut program = Program::stdio()?;
@@ -58,12 +58,47 @@ fn main() -> std::io::Result<()> {
         probe.kitty_keyboard = true;
         probe.terminal_name = true;
         probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
-        let mut caps = {
-            let screen = program.screen_mut();
-            let caps = probe.query_capabilities(screen, true)?;
-            screen.flush()?;
-            caps
-        };
+        let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
+        program.apply_defaults(&caps)?;
+        Ok(())
+    })();
+    let finish = program.finish();
+    result.and(finish)
+}
+```
+
+The record is the collector, so the method consumes the events that it reads.
+To keep keys or other events from the wait, define a record that stores them.
+[Custom probes]({{< relref "custom-probes.md" >}}) shows a probe and record that
+an application defines.
+
+## Collect replies in your own loop
+
+An application that keeps handling events during the wait collects replies itself.
+Async applications also use this form.
+
+1. Write the probe through the screen with `uncurses::probe::Probe::query_capabilities`.
+2. Pass `Terminator::PrimaryDa` to the final probe to append DA1.
+   Pass `Terminator::Omit` to each earlier probe in the batch.
+3. Flush the screen once.
+4. Pass each event to `Record::record` until DA1 or a deadline.
+
+This complete example preserves keys that arrive during startup:
+
+```rust
+use std::io::Write;
+use std::time::{Duration, Instant};
+use uncurses::event::Event;
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Probe, Program};
+
+fn main() -> std::io::Result<()> {
+    let mut program = Program::stdio()?;
+    let result = (|| {
+        program.init()?;
+        let probe = Probe::new(program.env());
+        let mut caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
+        program.screen_mut().flush()?;
         let mut keys = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(300);
         'startup: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -97,7 +132,7 @@ Replay queued events after collection so the startup reader does not read them a
 ## Collect and apply replies
 
 `caps.record(&event)` updates the record and returns `()`.
-Your loop detects DA1, records it, then ends startup.
+In your own loop, detect DA1, record it, then end startup.
 For multiple probes, broadcast DA1 to every record before you end collection.
 DA1 closes pending measurements in each record.
 
@@ -133,25 +168,22 @@ Check that the terminal has at least three columns before you select this query.
 A plain writer has byte access; the application supplies geometry and screen bookkeeping.
 Invalidate erased content and the tracked cursor after direct cursor changes.
 
-On a blank row, replace the probe setup and write block in the complete startup example with this fragment:
+On a blank row, replace the probe setup and query in the first startup example with this fragment:
 
 ```rust
 let mut probe = Probe::new(program.env());
 probe.eaw_width = program.screen().size().width >= 3;
-let mut caps = {
+let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
+if probe.eaw_width {
     let screen = program.screen_mut();
-    let caps = probe.query_capabilities(screen, true)?;
-    if probe.eaw_width {
-        screen.invalidate();
-        screen.invalidate_tracked_cursor();
-    }
-    screen.flush()?;
-    caps
-};
+    screen.invalidate();
+    screen.invalidate_tracked_cursor();
+}
 ```
 
-Use the startup loop above to collect replies with `caps.record(&event)`.
-For this measurement, suppress ambiguous F3 events until the cursor reply arrives, as explained below.
+`Program::query_capabilities` leaves the screen state as the probe leaves it.
+Update the tracked cursor and invalidate the screen before the next render.
+In your own collection loop, suppress ambiguous F3 events until the cursor reply arrives, as explained below.
 Read the result with `caps.eaw_width()`: `Some(1)` or `Some(2)` reports the measured width.
 `None` means the measurement is unknown, including when the terminal is too narrow or sends no reply.
 Call `program.apply_defaults(&caps)?` before the first frame to adopt the measured width.
@@ -380,7 +412,8 @@ Add `-- --no-idle-timeout` to disable idle recovery in that example.
 ## Compose application probes
 
 A local probe owns query selection and returns its own record.
-Write it beside core and domain probes, then flush once.
+It implements the `uncurses::probe::Probe` trait, and its record implements `Record`.
+A combined probe writes the local probe beside core and domain probes, so one call sends the batch.
 Use typed core events and ANSI helpers to implement the protocol.
 The [Custom probes guide]({{< relref "custom-probes.md" >}}) contains a complete local module.
 Run `cargo run --example probe_batch` for the executable counterpart.
@@ -391,7 +424,7 @@ Add `-- --replay` to use deterministic replies with an in-memory writer.
 Core, Glyph, and application probes accept any `std::io::Write`.
 Use an `EventSource` to decode replies when your application owns terminal setup.
 The [`ansi` module](/api/uncurses/ansi/index.html) supplies named request constants and protocol writers.
-Append DA1 after the selected queries when you want that collection boundary.
+Pass `Terminator::PrimaryDa` to the final probe when you want that collection boundary.
 Flush the writer and use an application deadline.
 
 The `query` example shows direct requests and typed replies.

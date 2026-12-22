@@ -6,7 +6,7 @@
 //! short escaped preview. It performs no filesystem operations.
 
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -31,6 +31,7 @@ mod detection {
 
     use uncurses::ansi::{ctrl::REQUEST_PRIMARY_DA, drag_drop::REQUEST_DRAG_DROP};
     use uncurses::event::Event;
+    use uncurses::probe::{self, Record, Terminator};
     use uncurses::terminal::Env;
 
     pub struct Probe {
@@ -41,16 +42,20 @@ mod detection {
         pub fn new(_env: &dyn Env) -> Self {
             Self { support: false }
         }
+    }
 
-        pub fn query_capabilities<W: Write>(
+    impl probe::Probe for Probe {
+        type Capabilities = Capabilities;
+
+        fn query_capabilities<W: Write>(
             &self,
             writer: &mut W,
-            terminator: bool,
+            terminator: Terminator,
         ) -> io::Result<Capabilities> {
             if self.support {
                 writer.write_all(REQUEST_DRAG_DROP)?;
             }
-            if terminator {
+            if terminator == Terminator::PrimaryDa {
                 writer.write_all(REQUEST_PRIMARY_DA)?;
             }
             Ok(Capabilities::default())
@@ -62,8 +67,8 @@ mod detection {
         pub support: bool,
     }
 
-    impl Capabilities {
-        pub fn record(&mut self, event: &Event) {
+    impl Record for Capabilities {
+        fn record(&mut self, event: &Event) {
             if let Event::DragDrop { options, .. } = event
                 && options
                     .iter()
@@ -77,16 +82,21 @@ mod detection {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use uncurses::probe::Probe as _;
         use uncurses::terminal::EnvList;
 
         #[test]
         fn support_query_and_reply_stay_in_the_domain() {
             let mut probe = Probe::new(&EnvList::new());
             let mut out = Vec::new();
-            probe.query_capabilities(&mut out, false).unwrap();
+            probe
+                .query_capabilities(&mut out, Terminator::Omit)
+                .unwrap();
             assert!(out.is_empty());
             probe.support = true;
-            let mut caps = probe.query_capabilities(&mut out, true).unwrap();
+            let mut caps = probe
+                .query_capabilities(&mut out, Terminator::PrimaryDa)
+                .unwrap();
             assert_eq!(out, b"\x1b]72;t=q\x1b\\\x1b[c");
             caps.record(&Event::DragDrop {
                 options: vec![("t".into(), "m".into())],
@@ -360,19 +370,7 @@ fn run(program: &mut StdioProgram, demo: &mut Demo) -> io::Result<()> {
     program.init()?;
     let mut probe = detection::Probe::new(program.env());
     probe.support = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-    program.screen_mut().flush()?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
-            break;
-        }
-        let event = program.read_event()?;
-        caps.record(&event);
-        if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-            break;
-        }
-    }
+    let caps = program.query_capabilities(&probe, Duration::from_secs(1))?;
     if !caps.support {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

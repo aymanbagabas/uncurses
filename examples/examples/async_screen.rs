@@ -14,7 +14,7 @@
 //! [`Probe::query_capabilities`](uncurses::probe::Probe::query_capabilities) sends the queries and
 //! returns a record.
 //! The loop passes each event to
-//! [`Capabilities::record`](uncurses::probe::Capabilities::record), which
+//! [`Record::record`](uncurses::probe::Record::record), which
 //! updates the core results. At the final device attributes reply, the loop
 //! calls [`Program::apply_defaults`] and shows the reported terminal name.
 //! Input and the frame timer keep running while the terminal answers.
@@ -33,8 +33,8 @@ use tokio_stream::StreamExt;
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
 use uncurses::event::{Event, Key};
-use uncurses::probe::Probe;
-use uncurses::program::{Program, StdioProgram};
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Probe, Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::Stdout;
@@ -92,7 +92,7 @@ async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     // The terminal name query needs no cursor report.
     let mut probe = Probe::new(program.env());
     probe.terminal_name = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
     program.screen_mut().flush()?;
     let mut batch_complete = false;
     let mut terminal = String::from("(asking)");
