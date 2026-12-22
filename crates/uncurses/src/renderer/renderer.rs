@@ -280,6 +280,7 @@ impl Renderer {
         if self.known == Known::Exact && !canvas.damaged() && !moving && !resized {
             return;
         }
+        let returns = !resized && resting.is_some_and(|pos| self.can_return_to(pos));
         let frame = Bracket::open(out, self.options.sync, self.options.cursor_visible);
         let body = out.len();
         let mut o = Out {
@@ -320,6 +321,8 @@ impl Renderer {
         {
             self.term.move_to(&mut o, 0, canvas.height() - 1, false);
         }
+        let painted = out.len();
+        let returns = returns && !self.term.linked;
         if let Some(pos) = resting {
             self.rest_at(&canvas.atlas, out, pos.x, pos.y, Approach::Retrace);
         }
@@ -330,6 +333,16 @@ impl Renderer {
                 clusters: &canvas.atlas.clusters,
             };
             self.term.set_pen(&mut o, Pen::DEFAULT);
+        }
+        // The frame left the cursor and pen as it found them, so saving them
+        // first and restoring them last may be shorter than the way back.
+        if returns
+            && out.len() - painted > SAVE.len() + RESTORE.len()
+            && resting.is_some_and(|pos| self.can_return_to(pos))
+        {
+            out.truncate(painted);
+            out.extend_from_slice(RESTORE);
+            out.splice(body..body, SAVE.iter().copied());
         }
         if frame.close(out, body, resized) {
             self.last = Some(canvas.size());
@@ -469,6 +482,18 @@ impl Renderer {
         } else {
             self.term.move_to(&mut o, x, y, false);
         }
+    }
+
+    /// Whether the cursor is at `pos` with the default pen, which every
+    /// terminal granted [`Optimizations::SC_RC`] saves and restores whole.
+    /// Only a screen of the renderer's own has a saved cursor to use: beside
+    /// a band or on a shared screen it belongs to whoever else writes there.
+    fn can_return_to(&self, pos: Position) -> bool {
+        self.term.caps.has(Optimizations::SC_RC)
+            && self.term.addressing == Addressing::Screen
+            && self.term.cursor == (Cursor::At { x: pos.x, y: pos.y })
+            && self.term.pen == Some(Pen::DEFAULT)
+            && !self.term.linked
     }
 
     /// Whether the cursor is somewhere other than `pos`, as far as known.
@@ -872,6 +897,12 @@ fn clamp(pos: Position, size: Size) -> Position {
 /// that a pipe keeps whole (`PIPE_BUF` is at least 512 bytes) and one TCP
 /// segment.
 const ATOMIC: usize = 128;
+
+/// Save the cursor and the pen (DECSC).
+const SAVE: &[u8] = b"\x1b7";
+
+/// Restore the cursor and the pen saved last (DECRC).
+const RESTORE: &[u8] = b"\x1b8";
 
 /// The modes one frame is wrapped in, closed again before the frame ends:
 /// synchronized output, or for an unsynchronized frame a visible cursor

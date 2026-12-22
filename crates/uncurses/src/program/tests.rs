@@ -2760,7 +2760,7 @@ fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
     program
         .apply_defaults(&identified("XTerm(390)", true))
         .unwrap();
-    let xterm = Optimizations::modern() | vt420 | host;
+    let xterm = Optimizations::modern() | Optimizations::SC_RC | vt420 | host;
     assert_eq!(program.screen().optimizations(), xterm);
 
     // A later record adds to what an earlier one confirmed.

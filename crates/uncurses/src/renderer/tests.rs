@@ -2277,6 +2277,45 @@ fn caret_skips_foreign_text_styled_text_and_partial_wide_cells() {
 }
 
 #[test]
+fn a_parked_caret_is_saved_and_restored_where_that_is_shorter() {
+    let mut h = Harness::new(80, 24);
+    h.renderer.set_placement(Placement::Fullscreen);
+    h.renderer
+        .set_optimizations(Optimizations::modern() | Optimizations::SC_RC);
+    h.renderer.set_reset_style(true);
+    h.renderer.set_cursor_position((40, 9));
+    let red = h.canvas.pen(&Style::new().fg(Color::Red));
+    let link = h
+        .canvas
+        .linked_pen(&Style::new(), &link("https://example.com"));
+    let mut tick = |x, y, text: &str, pen| {
+        h.canvas.put_str(x, y, text, pen);
+        let out = h.render().escape_ascii().to_string();
+        h.assert_shown(text);
+        assert_eq!(h.vt.screen().cursor_position(), (9, 40), "{out}");
+        assert!(h.vt.screen().fgcolor() == vt100::Color::Default, "{out}");
+        out
+    };
+    tick(0, 0, "first", Pen::DEFAULT);
+    let saved = |out: &str| out.starts_with(r"\x1b7") && out.ends_with(r"\x1b8");
+    assert_eq!(
+        tick(79, 23, "1", red),
+        r"\x1b7\x1b[24;80H\x1b[31m1\x1b8",
+        "one restore stands for the move and the reset"
+    );
+    assert!(saved(&tick(70, 23, "2", Pen::DEFAULT)));
+    // Beside the caret the way back is shorter, and a link has to be closed
+    // by its own sequence.
+    assert!(!saved(&tick(41, 9, "3", Pen::DEFAULT)));
+    assert!(!saved(&tick(70, 23, "4", link)));
+    // A band shares the saved cursor with whatever else is on the screen.
+    h.renderer.set_placement(Placement::Inline);
+    h.render();
+    h.canvas.put_str(79, 23, "5", red);
+    assert!(!h.render().windows(2).any(|w| w == b"\x1b7"));
+}
+
+#[test]
 fn history_budget_can_change_without_repainting_the_input() {
     use crate::renderer::History;
     let mut h = Harness::new(32, 4);

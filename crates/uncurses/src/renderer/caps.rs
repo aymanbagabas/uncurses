@@ -132,6 +132,14 @@ bitflags! {
         /// takes only four attributes, so rectangular editing does not
         /// imply it: kitty does, and names itself.
         const RESTYLE = 1 << 18;
+        /// Terminal saves and restores the cursor and its pen with DECSC
+        /// and DECRC (`ESC 7`, `ESC 8`; terminfo `sc` and `rc`), and keeps
+        /// the alternate screen's saved cursor apart from the normal
+        /// screen's. A fullscreen frame that leaves the cursor where it
+        /// found it then returns there in a few bytes. The saved cursor is
+        /// the renderer's while this is on: leave it off where the
+        /// application saves one of its own across frames.
+        const SC_RC  = 1 << 19;
     }
 }
 
@@ -242,7 +250,7 @@ impl Optimizations {
     ///   version that takes it. The terminal itself answers, through SSH as
     ///   well as beside it, and a multiplexer answers for its own panes, so
     ///   the name stands where the environment is only a hint. This is where
-    ///   [`RESTYLE`](Self::RESTYLE) comes from.
+    ///   [`RESTYLE`](Self::RESTYLE) and [`SC_RC`](Self::SC_RC) come from.
     ///
     /// Answers only add. A terminal that has not answered, or whose name is
     /// not known, leaves `self` as it is.
@@ -288,15 +296,16 @@ impl Optimizations {
             .split(|c: char| !c.is_ascii_digit())
             .filter(|number| !number.is_empty())
             .map(|number| number.parse::<u32>().unwrap_or(0));
+        let known = Self::modern() | Self::SC_RC;
         match head.to_ascii_lowercase().as_str() {
-            "kitty" => Self::modern() | Self::RESTYLE,
-            "foot" | "ghostty" | "wezterm" | "xterm.js" => Self::modern(),
+            "kitty" => known | Self::RESTYLE,
+            "foot" | "ghostty" | "wezterm" | "xterm.js" => known,
             // Patch 357 taught REP every graphic character.
-            "xterm" => Self::modern().with_rep(version.next() >= Some(357)),
+            "xterm" => known.with_rep(version.next() >= Some(357)),
             // tmux 3.5 taught REP the same.
             "tmux" => {
                 let version = (version.next(), version.next());
-                Self::modern()
+                known
                     .with_cht(false)
                     .with_rep(version >= (Some(3), Some(5)))
             }
@@ -615,7 +624,7 @@ mod tests {
         use crate::event::Event;
         use crate::probe::Capabilities;
 
-        let modern = Optimizations::modern();
+        let modern = Optimizations::modern() | Optimizations::SC_RC;
         let tmux = modern.with_cht(false);
         for (name, takes) in [
             ("kitty(0.39.0)", modern | Optimizations::RESTYLE),
@@ -754,7 +763,10 @@ mod tests {
     #[test]
     fn modern_enables_every_escape_cap() {
         // What many modern terminals lack is left to probing.
-        let probed = Optimizations::SLRM | Optimizations::RECT | Optimizations::RESTYLE;
+        let probed = Optimizations::SLRM
+            | Optimizations::RECT
+            | Optimizations::RESTYLE
+            | Optimizations::SC_RC;
         let o = Optimizations::modern();
         assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }
