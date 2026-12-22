@@ -17,8 +17,8 @@ use std::io::{self, Write};
 
 /// Query OSC 72 support without a routing ID.
 ///
-/// Pass this as `extra` to [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
-/// to follow it with the usual primary device attributes query.
+/// Write this from a custom [`Probe`](crate::probe::Probe) implementation.
+/// A supporting terminal answers before the Primary DA reply that ends the batch.
 pub const REQUEST_DRAG_DROP: &[u8] = b"\x1b]72;t=q\x1b\\";
 
 /// Write one OSC 72 message without flushing.

@@ -28,9 +28,10 @@ An installed copy of this skill can be separate from the uncurses checkout.
   `program.screen_mut()`, then call `render()` to diff and flush the frame.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
-  Select queries on `uncurses::probe::Probe::new(program.env())`.
-  `probe.query_capabilities(program.screen_mut(), true)?` writes requests and
-  returns an application-owned `Capabilities` record. Flush the screen afterward.
+  Select queries on `uncurses::program::Probe::new(program.env())`.
+  `program.query_capabilities(&probe, timeout)?` writes the requests and DA1,
+  flushes, records every event it reads through the DA1 reply, and returns the
+  application-owned `Capabilities` record.
 - `program.finish()` consumes the program and restores the terminal. Call it
   after both success and failure, including a failed initialization.
 - The default session draws **inline**, with a visible cursor. Use
@@ -120,11 +121,18 @@ request suppresses that F3. A real modified F3 can also match during this interv
   Each termcap name produces one XTGETTCAP request.
 - Configure probes before you borrow the screen.
   Write several probes through the same screen writer.
-  Set `terminator = true` on the final probe to append DA1.
-  Flush once, then end the screen borrow before collection.
+  Pass `Terminator::PrimaryDa` to the final probe to append DA1, and
+  `Terminator::Omit` to the earlier probes. Flush once, then end the screen
+  borrow before collection. Import `uncurses::probe::{Probe as _, Record}` to
+  call the trait methods. To send a batch with one
+  `program.query_capabilities` call, define a probe that implements
+  `uncurses::probe::Probe` and a record that implements `Record`, as
+  `examples/examples/probe_batch.rs` does.
 - `caps.record(&ev)` updates identified replies and returns `()`.
   Broadcast DA1 to all records before the application ends startup.
   Use a deadline and preserve keys in an application queue or replay them afterward.
+  `program.query_capabilities` consumes the events it reads. To keep keys,
+  store them in your record.
   A timeout leaves requests active. Identified late replies remain recordable.
   Multiplexers can deliver replies after DA1.
 - For `eaw_width`, check that the terminal has at least three columns.

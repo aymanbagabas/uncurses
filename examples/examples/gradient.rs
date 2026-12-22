@@ -16,7 +16,7 @@
 //! screen. Press `space` to toggle it back to the hint bar.
 //!
 //! When the terminal reports SGR-pixel mouse support
-//! ([`Capabilities::supports`](uncurses::probe::Capabilities)), the
+//! ([`Capabilities::supports`](uncurses::program::Capabilities::supports)), the
 //! example enables pixel-accurate tracking and resolves *which half* of a cell
 //! the pointer is over, reading the exact sub-pixel color. Otherwise it
 //! degrades seamlessly to cell coordinates and reads the cell's left
@@ -32,8 +32,8 @@ use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
 use uncurses::event::{Event, Key, Mouse, mouse_pixel_to_cell};
-use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::{MouseTracking, Program, ProgramOptions};
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Capabilities, MouseTracking, Probe, Program, ProgramOptions};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout, Terminal};
@@ -77,7 +77,7 @@ fn main() -> std::io::Result<()> {
         Mode::IN_BAND_RESIZE,
         Mode::MOUSE_SGR_PIXEL,
     ];
-    let caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
     program.screen_mut().flush()?;
     // Seed the pixel size now, and refresh it on resize.
     program.request_window_pixel_size()?;

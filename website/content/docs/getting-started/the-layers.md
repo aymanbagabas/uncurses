@@ -80,9 +80,11 @@ changing display, and a terminal it should leave spotless on exit. If you are
 not sure which layer you want, it is this one.
 
 `init()` enters raw mode and applies the selected `ProgramOptions`.
-A `Probe` selects capability queries and writes them through a writer, such as
-`program.screen_mut()`. The application flushes once and sends identified replies
-to `caps.record(&event)`. The application also owns the collection deadline.
+A `Probe` selects capability queries.
+`program.query_capabilities(&probe, timeout)` writes them through the screen, flushes once,
+and records replies until DA1 or the deadline.
+An application with its own event loop writes the probe through any writer and
+sends identified replies to `caps.record(&event)`.
 `program.apply_defaults(&caps)?` acts on the answers.
 See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}}).
 

@@ -11,10 +11,10 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use super::capabilities::tests::probe_without_queries;
 use super::*;
 use crate::event::ProgramStatusCapabilities;
-use crate::probe::tests::probe_without_queries;
-use crate::probe::{Capabilities, Probe};
+use crate::probe::Probe as _;
 use crate::text::TextSurface;
 
 #[cfg(any(unix, windows))]
@@ -394,7 +394,7 @@ fn eaw_width_query_is_optional_and_erases_the_probe() {
             let mut probe = probe_without_queries(program.env());
             probe.eaw_width = enabled;
             let caps = probe
-                .query_capabilities(program.screen_mut(), true)
+                .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                 .unwrap();
             program.screen_mut().flush().unwrap();
 
@@ -423,7 +423,7 @@ fn caller_selects_eaw_width_only_with_room_for_the_cursor_advance() {
         let mut probe = Probe::new(program.env());
         probe.eaw_width = program.screen().size().width >= 3;
         probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         program.screen_mut().flush().unwrap();
         assert_eq!(written(&buf).contains('\u{2026}'), width >= 3);
@@ -445,7 +445,7 @@ fn eaw_width_probe_repaints_erased_content_even_when_width_is_unchanged() {
     program.screen_mut().render().unwrap();
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
     probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     assert_eq!(program.screen().tracked_cursor(), Some(Position::new(7, 1)));
     program.screen_mut().set_tracked_cursor((0, 1));
@@ -479,7 +479,7 @@ fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
         probe.eaw_width = true;
         program.screen_mut().set_ambiguous_wide(width == 1);
         let mut caps = probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         program.screen_mut().set_tracked_cursor((0, 0));
         program.screen_mut().invalidate();
@@ -516,6 +516,81 @@ fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
 }
 
 #[test]
+fn query_capabilities_records_and_consumes_events_through_primary_da() {
+    use crate::color::Color;
+    use crate::event::{Key, KeyCode, KeyModifiers};
+
+    /// Keep every event that the helper passes, beside the core record.
+    struct Keep {
+        core: Capabilities,
+        events: Vec<Event>,
+    }
+
+    impl Record for Keep {
+        fn record(&mut self, event: &Event) {
+            self.core.record(event);
+            self.events.push(event.clone());
+        }
+    }
+
+    struct KeepProbe(Probe);
+
+    impl probe::Probe for KeepProbe {
+        type Capabilities = Keep;
+
+        fn query_capabilities<W: Write>(
+            &self,
+            writer: &mut W,
+            terminator: Terminator,
+        ) -> io::Result<Keep> {
+            Ok(Keep {
+                core: self.0.query_capabilities(writer, terminator)?,
+                events: Vec::new(),
+            })
+        }
+    }
+
+    let key = |c| Event::KeyPress(Key::new(KeyCode::Char(c), KeyModifiers::empty()));
+    let buf = RefCell::new(Vec::new());
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let mut core = probe_without_queries(program.env());
+    core.background_color = true;
+    let probe = KeepProbe(core);
+
+    // Typed keys surround the replies, and `z` follows Primary DA.
+    writer
+        .write_all(b"a\x1b]11;rgb:ff/00/00\x07b\x1b[?62cz")
+        .unwrap();
+    let caps = program
+        .query_capabilities(&probe, Duration::from_secs(5))
+        .unwrap();
+
+    assert_eq!(written(&buf), "\x1b]11;?\x07\x1b[c");
+    assert_eq!(caps.core.background_color(), Some(Color::Rgb(255, 0, 0)));
+    assert_eq!(
+        caps.events,
+        [
+            key('a'),
+            Event::BackgroundColor(Color::Rgb(255, 0, 0)),
+            key('b'),
+            Event::PrimaryDeviceAttributes(vec![Some(62)]),
+        ]
+    );
+    assert_eq!(program.try_read_event().unwrap(), Some(key('z')));
+    assert_eq!(program.try_read_event().unwrap(), None);
+
+    // Without Primary DA, the timeout returns the replies so far.
+    writer.write_all(b"\x1b]11;rgb:00/00/ff\x07").unwrap();
+    let caps = program
+        .query_capabilities(&probe, Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(caps.core.background_color(), Some(Color::Rgb(0, 0, 255)));
+    assert_eq!(caps.core.primary_device_attributes(), None);
+    assert_eq!(caps.events, [Event::BackgroundColor(Color::Rgb(0, 0, 255))]);
+}
+
+#[test]
 fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
     for width in [None, Some(0), Some(3)] {
         let buf = RefCell::new(Vec::new());
@@ -527,7 +602,7 @@ fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
         probe.eaw_width = true;
         program.screen_mut().set_ambiguous_wide(true);
         let mut caps = probe
-            .query_capabilities(program.screen_mut(), true)
+            .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
             .unwrap();
         if let Some(width) = width {
             caps.record(&Event::CursorPosition {
@@ -554,7 +629,9 @@ fn explicit_termcap_names_replace_automatic_queries() {
     let mut probe = probe_without_queries(&env);
     probe.termcap = Some(vec!["Co".into()]);
     let mut output = Vec::new();
-    probe.query_capabilities(&mut output, true).unwrap();
+    probe
+        .query_capabilities(&mut output, Terminator::PrimaryDa)
+        .unwrap();
     assert_eq!(output, b"\x1bP+q436F\x1b\\\x1b[c");
 }
 
@@ -647,7 +724,7 @@ fn color_queries_are_optional() {
                 probe.cursor_color = mask & 4 != 0;
                 probe.palette_colors = indices;
                 probe
-                    .query_capabilities(program.screen_mut(), true)
+                    .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                     .unwrap();
                 program.screen_mut().flush().unwrap();
                 let output = written(&buf);
@@ -1174,7 +1251,7 @@ fn program_status_query_is_explicit_and_the_record_keeps_support() {
     let mut program = Program::with_render(terminal, (20, 1), ProgramOptions::default()).unwrap();
     let mut probe = probe_without_queries(program.env());
     let mut caps = probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     program.screen_mut().flush().unwrap();
     assert!(!written(&buf).contains("7501"));
@@ -1192,7 +1269,7 @@ fn program_status_query_is_explicit_and_the_record_keeps_support() {
     assert!(buf.borrow().is_empty());
     probe.program_status = true;
     probe
-        .query_capabilities(program.screen_mut(), true)
+        .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
         .unwrap();
     program.screen_mut().flush().unwrap();
     assert_eq!(written(&buf), "\x1b]7501;?\x1b\\\x1b[c");
@@ -1221,7 +1298,7 @@ fn program_status_query_is_optional_and_keeps_reply_recording() {
             let mut caps = Capabilities::default();
             for _ in 0..2 {
                 caps = probe
-                    .query_capabilities(program.screen_mut(), true)
+                    .query_capabilities(program.screen_mut(), Terminator::PrimaryDa)
                     .unwrap();
                 program.screen_mut().flush().unwrap();
                 let output = written(&buf);
@@ -2274,7 +2351,7 @@ fn probe_termcap_selection_uses_detected_rather_than_forced_color() {
         assert_eq!(program.screen().color_profile(), forced);
         let mut output = Vec::new();
         Probe::new(program.env())
-            .query_capabilities(&mut output, false)
+            .query_capabilities(&mut output, Terminator::Omit)
             .unwrap();
         let output = String::from_utf8(output).unwrap();
         for query in ["\x1bP+q524742\x1b\\", "\x1bP+q5463\x1b\\"] {

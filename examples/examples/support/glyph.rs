@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use uncurses::ansi::glyph::GlyphPayload;
 use uncurses::event::{Event, GlyphReply};
-use uncurses::probe::Probe as CoreProbe;
-use uncurses::program::Program;
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Probe as CoreProbe, Program};
 use uncurses::style::Style;
 use uncurses::terminal::{Stdin, Stdout};
 use uncurses::text::TextSurface;
@@ -36,8 +36,8 @@ fn run(program: &mut StdProgram, names: &[(&str, char)], icons: &[Glyph]) -> io:
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
     probe.support = true;
-    let mut core_caps = core_probe.query_capabilities(program.screen_mut(), false)?;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut core_caps = core_probe.query_capabilities(program.screen_mut(), Terminator::Omit)?;
+    let mut caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
     program.screen_mut().flush()?;
     read_until(program, |event| {
         core_caps.record(event);
