@@ -241,13 +241,18 @@ impl Optimizations {
 
     /// Return the Linux console baseline.
     ///
-    /// The kernel's terminal driver
-    /// implements a narrow subset of ECMA-48 — only absolute
-    /// positioning (CHA/HPA/VPA), ECH, and ICH.
-    /// See `console_codes(4)`.
+    /// The kernel's terminal driver implements a subset of ECMA-48:
+    /// absolute positioning (CHA/HPA/VPA), ECH, the ICH/DCH and IL/DL
+    /// editing pairs and DECSTBM, and it erases with the background of the
+    /// current pen. It has no SU/SD, REP, CHT or CBT.
+    /// See `console_codes(4)` and `drivers/tty/vt/vt.c`.
     pub const fn linux() -> Self {
         Self::ECH
             .union(Self::ICH)
+            .union(Self::DCH)
+            .union(Self::IL_DL)
+            .union(Self::CSR)
+            .union(Self::BCE)
             .union(Self::CHA)
             .union(Self::HPA)
             .union(Self::VPA)
@@ -938,6 +943,10 @@ mod tests {
         let o = Optimizations::linux();
         let present = Optimizations::ECH
             | Optimizations::ICH
+            | Optimizations::DCH
+            | Optimizations::IL_DL
+            | Optimizations::CSR
+            | Optimizations::BCE
             | Optimizations::CHA
             | Optimizations::HPA
             | Optimizations::VPA;
