@@ -219,7 +219,7 @@ impl<I: Input + Copy, O: Output> UncursesBackend<I, O> {
     /// cursor position and visibility separately after the cell update.
     pub fn set_synchronized_output(&mut self, enabled: bool) {
         self.sync_output = enabled;
-        self.renderer.set_external_sync(enabled);
+        self.renderer.set_synchronized_output(enabled);
     }
 
     /// Whether synchronized output is enabled for cell updates.
@@ -576,8 +576,9 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             return Ok(());
         }
 
-        let sync_output = self.sync_output;
-        let bracket_cursor = self.cursor_visible && !sync_output;
+        // The renderer brackets the frame: synchronized, or with a visible
+        // cursor hidden meanwhile, and a frame too short to need it without.
+        self.renderer.set_cursor_visible(self.cursor_visible);
         let Self {
             writer,
             frame,
@@ -588,12 +589,6 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             ..
         } = self;
         frame.clear();
-        if sync_output {
-            Mode::SYNCHRONIZED_OUTPUT.push_set(frame);
-        } else if bracket_cursor {
-            Mode::CURSOR_VISIBLE.push_reset(frame);
-        }
-
         let start = frame.len();
         {
             // Outside raw mode the terminal driver turns a line feed into CR LF.
@@ -608,11 +603,6 @@ impl<I: Input + Copy, O: Output> Backend for UncursesBackend<I, O> {
             let cells = usize::from(canvas.width()) * usize::from(canvas.height());
             if canvas.interned() > 4 * cells + 1024 {
                 renderer.compact(canvas);
-            }
-            if sync_output {
-                Mode::SYNCHRONIZED_OUTPUT.push_reset(frame);
-            } else if bracket_cursor {
-                Mode::CURSOR_VISIBLE.push_set(frame);
             }
             // The renderer counts the frame as shown; what failed to go out
             // goes out with the next one.
@@ -917,7 +907,12 @@ fn paint_cells<'a, I: Input + Copy, O: Output>(
             // A symbol holding a control draws as a blank, never as the
             // control.
             None if symbol.chars().any(char::is_control) => Glyph::SPACE,
-            None => continue,
+            // A symbol given more columns than it draws, by a forced width,
+            // keeps them as blanks after it.
+            None => {
+                canvas.put_forced(x, y, symbol, width, pen);
+                continue;
+            }
         };
         // Ratatui models the columns a wide glyph leaves behind when it is
         // overwritten as default blanks and does not send them again, where
@@ -1227,6 +1222,12 @@ mod pty_tests {
             return;
         };
         assert_eq!(bytes, b"\x1b[8Habc!");
+        // A letter forced to two columns keeps the second as a blank.
+        let mut wide = Cell::default();
+        wide.set_symbol("X")
+            .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap()));
+        let bytes = drawn(&[(0, 7, &wide), (2, 7, &second)]).unwrap();
+        assert_eq!(bytes, b"\x1b[8HX !");
     }
 
     #[test]
@@ -1341,7 +1342,8 @@ mod pty_tests {
         backend.draw([(4, 8, &cell)].into_iter()).unwrap();
         assert!(out.take().is_empty());
         Backend::flush(&mut backend).unwrap();
-        assert_eq!(out.take(), b"\x1b[?25l\x1b[9;5Hx\x1b[?25h");
+        // Short, it goes out without hiding the cursor around it.
+        assert_eq!(out.take(), b"\x1b[9;5Hx");
         Backend::flush(&mut backend).unwrap();
         assert!(out.take().is_empty());
     }
@@ -1350,11 +1352,16 @@ mod pty_tests {
     fn draw_uses_sync_or_cursor_fallback() {
         let mut cell = Cell::default();
         cell.set_symbol("x");
-        for (sync, visible, expected) in [
-            (true, true, b"\x1b[?2026h\x1b[Hx\x1b[?2026l".as_slice()),
-            (true, false, b"\x1b[?2026h\x1b[Hx\x1b[?2026l"),
-            (false, false, b"\x1b[Hx"),
-            (false, true, b"\x1b[?25l\x1b[Hx\x1b[?25h"),
+        // A long draw goes out synchronized, or with a visible cursor hidden
+        // meanwhile; a short one, read in one piece, needs neither.
+        let long: Vec<_> = (0..80)
+            .flat_map(|x| [(x, 0, &cell), (x, 2, &cell)])
+            .collect();
+        for (sync, visible, open, close) in [
+            (true, true, "\x1b[?2026h", "\x1b[?2026l"),
+            (true, false, "\x1b[?2026h", "\x1b[?2026l"),
+            (false, false, "", ""),
+            (false, true, "\x1b[?25l", "\x1b[?25h"),
         ] {
             let (mut backend, out) = backend().expect("PTY backend");
             if visible {
@@ -1367,7 +1374,14 @@ mod pty_tests {
             backend.draw([(0, 0, &cell)].into_iter()).unwrap();
             assert!(out.take().is_empty());
             Backend::flush(&mut backend).unwrap();
-            assert_eq!(out.take(), expected, "sync={sync}, visible={visible}");
+            assert_eq!(out.take(), b"\x1b[Hx", "sync={sync}, visible={visible}");
+            backend.draw(long.iter().copied()).unwrap();
+            Backend::flush(&mut backend).unwrap();
+            let bytes = String::from_utf8(out.take()).unwrap();
+            assert!(
+                bytes.starts_with(open) && bytes.ends_with(close) && bytes.len() > 128,
+                "sync={sync}, visible={visible}: {bytes:?}"
+            );
         }
     }
 
