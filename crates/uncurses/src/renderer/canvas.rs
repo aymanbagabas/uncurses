@@ -449,6 +449,35 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Canvas<G, P, D> {
         self.atlas.glyph_of_width(cluster, width)
     }
 
+    /// Paint `text` over `width` columns from `(x, y)` with `pen`, though it
+    /// draws fewer, such as a letter a layout gave two columns: the text at
+    /// the width it draws, then blanks to the width it claims, so what
+    /// follows lands where the layout put it. Returns whether it was
+    /// painted; text with a control, or none that draws, is not.
+    pub fn put_forced(&mut self, x: u16, y: u16, text: &str, width: u8, pen: Pen) -> bool {
+        if let Some(glyph) = self.atlas.glyph_of_width(text, width) {
+            self.put(x, y, glyph, pen);
+            return true;
+        }
+        let policy = self.atlas.policy();
+        let drawn = policy.mode.grapheme_width(text, policy.eaw_wide);
+        let Some(glyph) = (0 < drawn && drawn < width)
+            .then(|| self.atlas.glyph_of_width(text, drawn))
+            .flatten()
+        else {
+            return false;
+        };
+        self.put(x, y, glyph, pen);
+        self.fill(
+            x.saturating_add(u16::from(drawn)),
+            y,
+            u16::from(width - drawn),
+            Glyph::SPACE,
+            pen,
+        );
+        true
+    }
+
     /// The text a glyph draws: empty for a continuation.
     pub fn text(&self, glyph: Glyph) -> GlyphText<'_> {
         self.atlas.text(glyph)

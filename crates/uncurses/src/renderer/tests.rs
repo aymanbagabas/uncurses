@@ -1905,6 +1905,22 @@ fn unpainted_cells_stay_unpainted_through_growth_and_borrowing() {
     assert_eq!(canvas.get(0, 0), None);
 }
 
+/// A cell given more columns than its text draws keeps them as blanks after
+/// it, so what follows lands where the layout put it.
+#[test]
+fn a_cell_wider_than_its_text_keeps_blanks_after_it() {
+    use crate::buffer::SurfaceMut;
+    use crate::cell::Cell;
+    let mut canvas = Canvas::new(4, 1);
+    canvas.set_cell((0, 0).into(), &Cell::new("X", 2));
+    canvas.set_cell((2, 0).into(), &Cell::new("Y", 1));
+    let text = |x| canvas.get(x, 0).map(|(g, _)| canvas.text(g).to_string());
+    assert_eq!(
+        [text(0), text(1), text(2)],
+        [Some("X".into()), Some(" ".into()), Some("Y".into())]
+    );
+}
+
 #[test]
 fn a_shared_canvas_repaints_after_a_resize() {
     let mut canvas = Canvas::new(10, 2);
