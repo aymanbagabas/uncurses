@@ -1,37 +1,43 @@
 //! Short paths through independent operations. The last operation is
 //! fixed. The start has no index and the cost need not be symmetric.
 
-/// Compare the original order with one grouped by the caller's key.
-/// Small batches can also afford to explore other permutations.
+/// Compare the original order with one grouped by each of the caller's
+/// keys, then improve the cheapest by exchanging neighbors. Small batches
+/// can also afford to explore other permutations.
 pub(super) fn choose<K: Ord>(
     order: &mut Vec<usize>,
+    spare: &mut Vec<usize>,
     n: usize,
-    key: impl Fn(usize) -> K,
+    keys: [&dyn Fn(usize) -> K; 2],
     cost: impl Fn(Option<usize>, usize) -> usize,
 ) {
     debug_assert!(n >= 3);
     let last = n - 1;
     order.clear();
     order.extend(0..n);
-    if n > SMALL && order[..last].is_sorted_by_key(|&i| key(i)) {
-        return;
-    }
-    order[..last].sort_unstable_by_key(|&i| key(i));
     if n <= SMALL {
+        order[..last].sort_unstable_by_key(|&i| keys[0](i));
         search(order, cost);
         return;
     }
-    let (mut row, mut grouped) = (None, None);
-    let mut saving = 0isize;
-    for (i, &j) in order.iter().enumerate() {
-        if row != grouped || i != j {
-            saving += cost(row, i) as isize - cost(grouped, j) as isize;
+    let price = |path: &[usize]| {
+        let mut from = None;
+        let mut total = 0;
+        for &i in path {
+            total += cost(from, i);
+            from = Some(i);
         }
-        (row, grouped) = (Some(i), Some(j));
-    }
-    if saving <= 0 {
-        for (i, slot) in order.iter_mut().enumerate() {
-            *slot = i;
+        total
+    };
+    let mut best = price(order);
+    for key in keys {
+        spare.clear();
+        spare.extend(0..n);
+        spare[..last].sort_unstable_by_key(|&i| key(i));
+        let seed = price(spare);
+        if seed < best {
+            best = seed;
+            std::mem::swap(order, spare);
         }
     }
     // A pair can trade places without affecting any edge beyond its
@@ -280,7 +286,7 @@ mod tests {
 
     #[test]
     fn asymmetric_routes_keep_the_last_write_and_beat_both_seeds() {
-        let mut order = Vec::new();
+        let (mut order, mut spare) = (Vec::new(), Vec::new());
         let mut state = 123u32;
         for n in [3, 6, 8, 10, SMALL, SMALL + 1, 80] {
             for _ in 0..32 {
@@ -299,7 +305,8 @@ mod tests {
                             .sum::<usize>()
                 };
                 let key = |i| (i % 3, i);
-                choose(&mut order, n, key, edge);
+                let other = |i| (i % 5, n - i);
+                choose(&mut order, &mut spare, n, [&key, &other], edge);
                 assert_eq!(order.last(), Some(&(n - 1)));
                 let mut seed: Vec<_> = (0..n).collect();
                 let result = price(&order);
@@ -308,6 +315,10 @@ mod tests {
                 assert_eq!(order, seed);
                 seed[..n - 1].sort_by_key(|&i| key(i));
                 assert!(result <= price(&seed));
+                if n > SMALL {
+                    seed[..n - 1].sort_by_key(|&i| other(i));
+                    assert!(result <= price(&seed));
+                }
                 if n <= 8 {
                     assert_eq!(result, exhaustive(&mut seed, 0, &price));
                 }

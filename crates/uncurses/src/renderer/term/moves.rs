@@ -6,6 +6,7 @@
 use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Hpa, Vpa};
 use crate::ansi::emit::{CSI_LEN, Emit, Writer, csi_len};
 use crate::renderer::Optimizations;
+use crate::renderer::term::Spot;
 
 /// The longest run of control bytes a move writes in one store.
 const MAX_CONTROLS: u16 = 7;
@@ -181,6 +182,19 @@ impl Moves {
         match self.stops {
             Some(stops) => stops.at_or_before(x).unwrap_or(0),
             None => x & !(TAB_STOP - 1),
+        }
+    }
+
+    /// The cheapest step from `from` to `to` in rows `width` columns wide,
+    /// with `then` written next.
+    #[inline(always)]
+    pub fn step_from(self, from: Spot, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
+        match from {
+            Spot::Wrapping { y } if then == Then::Glyph && to == (0, y + 1) => (0, Step::NONE),
+            _ => {
+                let (cr, at) = from.origin(width);
+                self.step(cr, at, to, width)
+            }
         }
     }
 
@@ -463,12 +477,26 @@ impl Moves {
     }
 }
 
+/// What a move leads into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// A glyph, which carries a cursor waiting to wrap onto the next row.
+    Glyph,
+    /// An edit or anything else that writes no glyph.
+    Edit,
+}
+
 /// A cursor move.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Step {
     Absolute(Cup, Option<Horizontal>),
     /// An optional carriage return, then a vertical and a horizontal step.
     Relative(bool, Option<Vertical>, Option<Horizontal>),
+}
+
+impl Step {
+    /// No move at all.
+    pub const NONE: Self = Self::Relative(false, None, None);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -676,6 +704,47 @@ mod tests {
                             "{from:?} -> {to:?} {step:?}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// From wherever the cursor stands, a step lands on its target as the
+    /// terminal moves, for what follows it: a glyph after a wait to wrap
+    /// goes on to the next row by itself, an erase there finds the target
+    /// settled, and a drifting cursor arrives whatever column it is on.
+    #[test]
+    fn steps_land_where_the_terminal_moves() {
+        use Optimizations as O;
+        let (w, h) = (9, 4);
+        let cells = || (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
+        // Each spot, with every column the cursor may really be on.
+        let spots = cells()
+            .map(|(x, y)| (Spot::At { x, y }, x))
+            .chain((0..h).map(|y| (Spot::Wrapping { y }, w - 1)))
+            .chain(cells().map(|(x, y)| (Spot::Adrift { y }, x)));
+        for optimizations in [O::empty(), O::BS, O::CHA | O::VPA | O::BS, O::TABS] {
+            let moves = Moves::new(optimizations, false);
+            for (spot, column) in spots.clone() {
+                let (Spot::At { y, .. } | Spot::Wrapping { y } | Spot::Adrift { y }) = spot;
+                for (to, then) in cells().flat_map(|to| [(to, Then::Glyph), (to, Then::Edit)]) {
+                    let (cost, step) = moves.step_from(spot, to, w, then);
+                    let step = to_vec(&step);
+                    assert_eq!(cost, step.len(), "{spot:?} -> {to:?}");
+                    let mut vt = vt100::Parser::new(h, w, 0);
+                    vt.process(".".repeat(usize::from(w * h)).as_bytes());
+                    vt.process(format!("\x1b[{};{}H", y + 1, column + 1).as_bytes());
+                    if let Spot::Wrapping { .. } = spot {
+                        vt.process(b"w");
+                    }
+                    vt.process(&step);
+                    vt.process(if then == Then::Glyph { b"g" } else { b"\x1b[X" });
+                    let landed = vt.screen().cell(to.1, to.0).unwrap().contents();
+                    let want = if then == Then::Glyph { "g" } else { "" };
+                    assert_eq!(
+                        landed, want,
+                        "{optimizations:?} {spot:?} at {column} -> {to:?} {then:?} {step:?}"
+                    );
                 }
             }
         }

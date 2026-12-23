@@ -2438,7 +2438,10 @@ fn pending_wrap_at_bottom_right_never_scrolls_the_viewport() {
     }
     let mut vt = vt100::Parser::new(3, 5, 0);
     vt.process(&buf);
-    assert_eq!(vt.screen().contents(), "    X\n    X\n    X");
+    // A glyph after a pending wrap goes on to the next row, which the
+    // emulator joins to this one in `contents`.
+    let rows: Vec<_> = vt.screen().rows(0, 5).collect();
+    assert_eq!(rows, ["    X", "    X", "    X"]);
     assert!(
         !s(&buf).contains("\x1b[?7"),
         "leave the caller's wrap mode alone"

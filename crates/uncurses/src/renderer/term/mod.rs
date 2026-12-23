@@ -55,6 +55,75 @@ pub(crate) enum Cursor {
     Adrift { y: u16 },
 }
 
+/// Where the cursor stands, as a move sets out from it: a [`Cursor`] that
+/// is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spot {
+    At {
+        x: u16,
+        y: u16,
+    },
+    /// Past the last column of row `y`, waiting to wrap: a glyph goes on to
+    /// the start of the next row, and any move returns the carriage first.
+    Wrapping {
+        y: u16,
+    },
+    /// On row `y`, in a column a carriage return settles.
+    Adrift {
+        y: u16,
+    },
+}
+
+impl Spot {
+    /// Where writing up to column `end` of row `y` leaves the cursor: there,
+    /// or, at the margin, waiting to wrap, and without autowrap on the last
+    /// column.
+    #[inline(always)]
+    pub fn after(end: u16, y: u16, width: u16, autowrap: bool) -> Self {
+        if end < width {
+            Self::At { x: end, y }
+        } else if autowrap {
+            Self::Wrapping { y }
+        } else {
+            Self::At { x: width - 1, y }
+        }
+    }
+
+    /// Where a relative move sets out from, and whether it returns the
+    /// carriage first.
+    #[inline(always)]
+    pub fn origin(self, width: u16) -> (bool, (u16, u16)) {
+        match self {
+            Self::At { x, y } => (false, (x, y)),
+            Self::Wrapping { y } => (true, (width - 1, y)),
+            Self::Adrift { y } => (true, (0, y)),
+        }
+    }
+}
+
+impl From<Spot> for Cursor {
+    fn from(spot: Spot) -> Self {
+        match spot {
+            Spot::At { x, y } => Self::At { x, y },
+            Spot::Wrapping { y } => Self::PendingWrap { y },
+            Spot::Adrift { y } => Self::Adrift { y },
+        }
+    }
+}
+
+impl Cursor {
+    /// Where the cursor stands, when known.
+    #[inline(always)]
+    pub fn spot(self) -> Option<Spot> {
+        match self {
+            Self::Unknown => None,
+            Self::At { x, y } => Some(Spot::At { x, y }),
+            Self::PendingWrap { y } => Some(Spot::Wrapping { y }),
+            Self::Adrift { y } => Some(Spot::Adrift { y }),
+        }
+    }
+}
+
 /// Whether the terminal holds an OSC 8 hyperlink open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkState {
@@ -138,9 +207,10 @@ pub(crate) struct Term {
     /// frame to compare with. A write forgets its row's; a scroll moves
     /// them with their rows.
     pub row_hashes: Vec<u64>,
-    /// Whether the blanks of each row are known to hold nothing they do not
-    /// show, such as the foreground they were drawn with, which reverse
-    /// video would bring out. Kept where the terminal restyles as a VT420.
+    /// Whether a blank in each cell is known to hold nothing it does not
+    /// show, such as the foreground it was drawn with, which reverse video
+    /// would bring out. Kept where the terminal restyles as a VT420, and
+    /// moved with the cells; elsewhere no blank is.
     bare: Vec<bool>,
     pub cursor: Cursor,
     /// The terminal's pen as the profile draws it, when known.
@@ -226,7 +296,7 @@ impl Term {
         self.bare.clear();
         if image {
             self.row_hashes.resize(usize::from(height), 0);
-            self.bare.resize(usize::from(height), false);
+            self.bare.resize(cells, false);
         }
     }
 
@@ -287,10 +357,10 @@ impl Term {
         }
     }
 
-    /// Whether no blank of row `y` holds more than it shows.
+    /// Whether a blank in cell `i` holds no more than it shows.
     #[inline(always)]
-    pub fn bare(&self, y: usize) -> bool {
-        self.bare.get(y).is_some_and(|&bare| bare)
+    pub fn bare(&self, i: usize) -> bool {
+        self.bare.get(i).is_some_and(|&bare| bare)
     }
 
     /// Whether the terminal changes only bold, underline, blink and reverse
@@ -394,32 +464,51 @@ impl Term {
 
     /// Note that cells `from..to` were erased with the terminal's pen.
     fn note_blanks(&mut self, from: usize, to: usize) {
-        let w = self.w();
         let bare = self.pen.is_some_and(|pen| !pen.hides());
-        let first = from / w;
-        for (y, held) in (first..).zip(&mut self.bare[first..=(to - 1) / w]) {
-            let whole = from <= y * w && (y + 1) * w <= to;
-            *held = bare && (whole || *held);
-        }
+        self.bare[from..to].fill(bare);
     }
 
     /// Note that `stroke` is about to be drawn: a blank keeps the fields of
-    /// the pen that writes it, and any pen of the stroke may.
+    /// the pen that writes it. An approach prints the cells before the
+    /// stroke with the terminal's pen up to its split and the stroke's
+    /// after, and text with a pen per cell may write a blank with any of
+    /// them.
     fn note_stroke(&mut self, next: &View<'_>, stroke: &Stroke, approach: Option<&Approach>) {
-        let y = usize::from(stroke.y);
-        let from = approach.map_or(stroke.x, |approach| approach.start);
-        let whole = from == 0 && stroke.end == self.width;
-        let Some(bare) = self.bare.get(y).map(|&bare| bare || whole) else {
+        if self.bare.is_empty() {
             return;
+        }
+        let row = usize::from(stroke.y) * self.w();
+        let at = |x: u16| row + usize::from(x);
+        let mut mark = |cells: std::ops::Range<usize>, bare: bool| {
+            mark_blanks(&mut self.bare[cells.clone()], &next.glyphs[cells], bare);
         };
-        let row = y * self.w();
-        let cells = |from| row + usize::from(from)..row + usize::from(stroke.end);
-        let hides = |pen: Pen| pen.hides();
-        self.bare[y] = bare
-            && !(next.glyphs[cells(from)].contains(&Glyph::SPACE)
-                && (hides(stroke.pen)
-                    || approach.is_some() && self.pen.is_none_or(hides)
-                    || next.pens[cells(stroke.x)].iter().copied().any(hides)));
+        if let Some(approach) = approach {
+            let old = self.pen.is_some_and(|pen| !pen.hides());
+            mark(at(approach.start)..at(approach.split), old);
+            mark(at(approach.split)..at(stroke.x), !stroke.pen.hides());
+        }
+        let cells = at(stroke.x)..at(stroke.end);
+        let bare = !stroke.pen.hides()
+            && (stroke.text != Text::Styled || !next.pens[cells.clone()].iter().any(|p| p.hides()));
+        mark(cells, bare);
+    }
+
+    /// Note that cells `cells` were printed again as they show, with `pen`.
+    pub(in crate::renderer) fn note_printed(&mut self, cells: std::ops::Range<usize>, pen: Pen) {
+        if self.restyles_as_vt420() && !self.bare.is_empty() {
+            let bare = &mut self.bare[cells.clone()];
+            mark_blanks(bare, &self.shown.glyphs[cells], !pen.hides());
+        }
+    }
+
+    /// Move cells `from` of the image to start at cell `to`, with what their
+    /// blanks hold.
+    fn move_shown(&mut self, from: std::ops::Range<usize>, to: usize) {
+        self.shown.glyphs.copy_within(from.clone(), to);
+        self.shown.pens.copy_within(from.clone(), to);
+        if !self.bare.is_empty() {
+            self.bare.copy_within(from, to);
+        }
     }
 
     /// Hand the band's top `count` rows to the scrollback, so the band
@@ -438,7 +527,7 @@ impl Term {
             self.shown.glyphs.drain(..cells);
             self.shown.pens.drain(..cells);
             self.row_hashes.drain(..usize::from(count));
-            self.bare.drain(..usize::from(count));
+            self.bare.drain(..cells);
         }
         self.cursor = match self.cursor {
             Cursor::At { x, y } if y >= count => Cursor::At { x, y: y - count },
@@ -446,5 +535,14 @@ impl Term {
             Cursor::Adrift { y } if y >= count => Cursor::Adrift { y: y - count },
             _ => Cursor::Unknown,
         };
+    }
+}
+
+/// Note whether each blank among `glyphs` holds no more than it shows.
+fn mark_blanks(held: &mut [bool], glyphs: &[Glyph], bare: bool) {
+    for (held, &glyph) in held.iter_mut().zip(glyphs) {
+        if glyph == Glyph::SPACE {
+            *held = bare;
+        }
     }
 }

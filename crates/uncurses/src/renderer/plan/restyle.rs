@@ -10,8 +10,8 @@
 //! A terminal with a VT420's rectangles takes four renditions there: bold,
 //! underline, blink and reverse video. Those go out the same way, each
 //! region as a rectangle, and what a blank hides matters more: no color can
-//! be named, so a blank goes into reverse video only on a row where every
-//! blank is known to hold the default foreground ([`Term::bare`]).
+//! be named, so a blank goes into reverse video only where it is known to
+//! hold the default foreground ([`Term::bare`]).
 //!
 //! [`Term::bare`]: crate::renderer::term::Term::bare
 //!
@@ -261,7 +261,7 @@ impl Pass<'_> {
         found: &mut Vec<Run>,
     ) {
         let runs = &looks.runs;
-        if runs.first().is_none_or(|run| run.bare != self.term.bare(y)) {
+        if runs.is_empty() {
             return self.find_looks(y, looks);
         }
         looks.cols = self.restyled(y);
@@ -279,7 +279,7 @@ impl Pass<'_> {
         let row = y * self.w();
         let shown = &self.term.shown;
         let rep = self.term.caps.has(Optimizations::REP);
-        let (vt420, bare) = (self.vt420(), self.term.bare(y));
+        let vt420 = self.vt420();
         let (mut key, mut repeated) = (None, 0);
         for x in cols {
             let i = row + x;
@@ -290,7 +290,9 @@ impl Pass<'_> {
             let shown = (glyph == shown.glyphs[i]).then(|| shown.pens[i]);
             let (end, blank) = (self.glyph_end(row, x + 1), glyph == Glyph::SPACE);
             let mut len = self.glyph_len(glyph);
-            let cell = (blank, shown, next);
+            // What a cell holds matters only for a blank it keeps.
+            let bare = !blank || self.term.bare(i);
+            let cell = (blank, shown, next, bare);
             if key.replace(cell) == Some(cell)
                 && let Some(run) = runs.last_mut()
             {

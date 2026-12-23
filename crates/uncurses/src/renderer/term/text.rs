@@ -404,7 +404,9 @@ impl Term {
             if let Some(blank) = blank {
                 self.blank_shown(cells.end, row + self.w(), blank);
             }
-            self.bare[usize::from(y)] = false;
+            // The cells' pens went out as the encoder chose.
+            let end = row + self.w();
+            self.bare[cells.start..end].fill(false);
         }
     }
     /// Write `cells` one glyph after another from where the cursor is,

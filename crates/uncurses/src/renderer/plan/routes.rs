@@ -3,10 +3,12 @@
 //! between strokes matter. The last operation fixes the state consumed by
 //! subsequent operations. It can be a move back to the required exit.
 
+use std::ops::Range;
+
 use super::super::canvas::View;
 use super::super::pen::PenSgr;
-use super::super::term::moves::Moves;
-use super::super::term::{Approach, Cursor, Out, Scalars, Stroke, Term, Text};
+use super::super::term::moves::{Moves, Then};
+use super::super::term::{Approach, Cursor, Out, Scalars, Spot, Stroke, Term, Text};
 use super::super::{Glyph, Pen};
 use super::path;
 use crate::ansi::emit::Sink;
@@ -16,20 +18,18 @@ const CAPACITY: usize = 1024;
 /// Enough for several batches on each of two alternating frames.
 const SCHEDULES: usize = 8;
 
+/// What a write leaves: where the cursor stands, and the pen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
-    x: u16,
-    y: u16,
+    spot: Spot,
     pen: Pen,
 }
 
 impl Head {
     fn current(term: &Term) -> Option<Self> {
-        let Cursor::At { x, y } = term.cursor else {
-            return None;
-        };
+        let spot = term.cursor.spot()?;
         let pen = term.pen.filter(|p| !p.in_table())?;
-        Some(Self { x, y, pen })
+        Some(Self { spot, pen })
     }
 }
 
@@ -44,8 +44,13 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn new(term: &Term, next: &View<'_>, target: Head, previous: Option<&Run>) -> Self {
-        let Head { x, y, pen } = target;
+    fn new(
+        term: &Term,
+        next: &View<'_>,
+        (x, y): (u16, u16),
+        pen: Pen,
+        previous: Option<&Run>,
+    ) -> Self {
         let row = usize::from(y) * term.w();
         let prev = previous.map(|r| r.stroke).filter(|s| s.y == y);
         let mut result = Self::default();
@@ -97,9 +102,16 @@ struct Run {
 }
 
 impl Run {
-    fn movable(self, width: u16) -> bool {
-        self.stroke.end < width
-            && matches!(self.stroke.text, Text::Ascii | Text::Scalars | Text::Glyphs)
+    /// Whether the run can go anywhere in its batch: its text is priced
+    /// alone, and the head it leaves follows from its extent.
+    fn plain(self) -> bool {
+        matches!(self.stroke.text, Text::Ascii | Text::Scalars | Text::Glyphs)
+    }
+
+    /// Whether a move can bring the cursor back to where the run leaves it.
+    /// None can recreate a pending wrap.
+    fn returns(self, width: u16) -> bool {
+        self.plain() && self.stroke.end < width
     }
 
     /// In a line of ASCII text, two words separated by one
@@ -121,9 +133,10 @@ impl Run {
         false
     }
 
-    fn exit(self) -> Head {
+    fn exit(self, width: u16, autowrap: bool) -> Head {
         let Stroke { end, y, pen, .. } = self.stroke;
-        Head { x: end, y, pen }
+        let spot = Spot::after(end, y, width, autowrap);
+        Head { spot, pen }
     }
 }
 
@@ -131,7 +144,7 @@ impl Run {
 pub(in crate::renderer) struct Batch {
     runs: Vec<Run>,
     plans: Vec<Schedule>,
-    order: Vec<usize>,
+    scratch: Scratch,
 }
 
 impl Batch {
@@ -165,69 +178,78 @@ impl Batch {
         if self.runs.len() == CAPACITY {
             self.flush(term, out, next);
         }
-        let target = Head {
-            x: stroke.x,
-            y: stroke.y,
-            pen: stroke.pen,
-        };
-        let prefix = Prefix::new(term, next, target, self.runs.last());
+        let at = (stroke.x, stroke.y);
+        let prefix = Prefix::new(term, next, at, stroke.pen, self.runs.last());
         let run = Run { stroke, prefix };
         if !self.runs.last_mut().is_some_and(|prev| prev.append(run)) {
             self.runs.push(run);
         }
-        // Neither wrap, cluster width nor a per-cell pen is needed
-        // to price an incoming edge. Finish the batch here so that
-        // nothing depends on that exit until the terminal executes it.
-        if !run.movable(term.width) {
+        // Neither cluster width nor a per-cell pen is needed to price an
+        // incoming edge. Finish the batch here so that nothing depends on
+        // that exit until the terminal executes it.
+        if !run.plain() {
             self.flush(term, out, next);
         }
     }
 
     pub fn flush(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>) {
-        if self.runs.is_empty() {
+        self.route(term, out, next, 0..self.runs.len());
+        self.runs.clear();
+    }
+
+    /// Write `runs` from where the cursor is.
+    fn route(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>, runs: Range<usize>) {
+        if runs.is_empty() {
             return;
         }
-        let route = Route {
-            moves: term.caps.moves,
-            width: term.width,
-            start: Head::current(term).expect("only plain moves can start a batch"),
-            runs: &self.runs,
-        };
-        if self.runs.len() == 1 || self.runs.len() == 2 && !self.runs[1].movable(term.width) {
-            for (i, run) in self.runs.iter().enumerate() {
-                let from = i.checked_sub(1);
-                let approach = route.approach(from, i).1;
+        let start = Head::current(term).expect("only plain moves can start a batch");
+        let route = Route::new(term, start, &self.runs[runs]);
+        let Some(schedule) = Self::schedule(&mut self.plans, &mut self.scratch, &route) else {
+            for (i, run) in route.runs.iter().enumerate() {
+                let approach = route.approach(i.checked_sub(1), i).1;
                 term.paint(out, next, run.stroke, Some(approach));
             }
-        } else {
-            // Keep the most recently used schedules first. Several
-            // batches can recur between edits on alternating frames.
-            let index = self
-                .plans
-                .iter()
-                .position(|s| s.matches(&route))
-                .unwrap_or_else(|| {
-                    if self.plans.len() < SCHEDULES {
-                        self.plans.push(Schedule::default());
-                    }
-                    let i = self.plans.len() - 1;
-                    self.plans[i].compile(&route, &mut self.order);
-                    i
-                });
-            if index != 0 {
-                self.plans[..=index].rotate_right(1);
-            }
-            let schedule = &self.plans[0];
-            for &(i, approach) in &schedule.code {
-                term.paint(out, next, self.runs[usize::from(i)].stroke, Some(approach));
-            }
-            if schedule.restore {
-                let exit = self.runs.last().unwrap().exit();
-                term.move_to(out, exit.x, exit.y, false);
-                term.set_pen(out, exit.pen);
-            }
+            return;
+        };
+        for &(i, approach) in &schedule.code {
+            term.paint(out, next, route.runs[usize::from(i)].stroke, Some(approach));
         }
-        self.runs.clear();
+        if schedule.restore {
+            let exit = route.exit(route.runs.len() - 1);
+            let Spot::At { x, y } = exit.spot else {
+                unreachable!("only a run that returns is restored");
+            };
+            term.move_to(out, x, y, false);
+            term.set_pen(out, exit.pen);
+        }
+    }
+
+    /// The schedule for `route`, kept or compiled, or `None` where the runs
+    /// go in the order they came.
+    fn schedule<'a>(
+        plans: &'a mut Vec<Schedule>,
+        scratch: &mut Scratch,
+        route: &Route<'_>,
+    ) -> Option<&'a Schedule> {
+        let runs = route.runs;
+        if runs.len() == 1 || runs.len() == 2 && !runs[1].returns(route.width) {
+            return None;
+        }
+        // Keep the most recently used schedules first. Several batches can
+        // recur between edits on alternating frames.
+        let index = plans
+            .iter()
+            .position(|s| s.matches(route))
+            .unwrap_or_else(|| {
+                if plans.len() < SCHEDULES {
+                    plans.push(Schedule::default());
+                }
+                let i = plans.len() - 1;
+                plans[i].compile(route, scratch);
+                i
+            });
+        plans[..=index].rotate_right(1);
+        Some(&plans[0])
     }
 }
 
@@ -236,13 +258,28 @@ impl Batch {
 struct Route<'a> {
     moves: Moves,
     width: u16,
+    autowrap: bool,
     start: Head,
     runs: &'a [Run],
 }
 
-impl Route<'_> {
+impl<'a> Route<'a> {
+    fn new(term: &Term, start: Head, runs: &'a [Run]) -> Self {
+        Self {
+            moves: term.caps.moves,
+            width: term.width,
+            autowrap: term.caps.autowrap,
+            start,
+            runs,
+        }
+    }
+
+    fn exit(&self, i: usize) -> Head {
+        self.runs[i].exit(self.width, self.autowrap)
+    }
+
     fn source(&self, from: Option<usize>) -> Head {
-        from.map_or(self.start, |i| self.runs[i].exit())
+        from.map_or(self.start, |i| self.exit(i))
     }
 
     /// An extra destination represents the original exit. It consumes
@@ -251,11 +288,12 @@ impl Route<'_> {
     fn cost(&self, from: Option<usize>, to: usize, single: bool) -> usize {
         let a = self.source(from);
         let (motion, pen) = if to == self.runs.len() {
-            let b = self.runs[to - 1].exit();
-            (
-                self.moves.step(false, (a.x, a.y), (b.x, b.y), self.width).0,
-                b.pen,
-            )
+            let b = self.exit(to - 1);
+            let Spot::At { x, y } = b.spot else {
+                unreachable!("only a run that returns is restored");
+            };
+            let step = self.moves.step_from(a.spot, (x, y), self.width, Then::Edit);
+            (step.0, b.pen)
         } else {
             (self.approach(from, to).0, self.runs[to].stroke.pen)
         };
@@ -274,26 +312,29 @@ impl Route<'_> {
             self.moves,
             self.width,
             self.source(from),
-            (stroke.x, stroke.y),
+            ((stroke.x, stroke.y), Then::Glyph),
             from.is_some_and(|i| i + 1 == to),
         )
     }
 }
 
 impl Prefix {
-    /// Land at the target, the old column, or a tab stop. Printable
-    /// suffixes are priced in UTF-8 bytes on either side of the SGR.
+    /// Land at the target, the old column, or a tab stop, with `then`
+    /// written at the target. Printable suffixes are priced in UTF-8 bytes
+    /// on either side of the SGR.
     #[inline(always)]
     fn approach(
         self,
         moves: Moves,
         width: u16,
         a: Head,
-        (x, y): (u16, u16),
+        ((x, y), then): ((u16, u16), Then),
         consecutive: bool,
     ) -> (usize, Approach) {
         let candidate = |start, split, size| {
-            let (bytes, step) = moves.step(false, (a.x, a.y), (start, y), width);
+            // Landing short of the target prints the cells between.
+            let then = if start < x { Then::Glyph } else { then };
+            let (bytes, step) = moves.step_from(a.spot, (start, y), width, then);
             (bytes + size, Approach { step, start, split })
         };
         let mut best = candidate(x, x, 0);
@@ -305,7 +346,12 @@ impl Prefix {
         } else {
             0
         };
-        for at in [a.x, stop] {
+        // A cursor on a known column may land where it is.
+        let old = match a.spot {
+            Spot::At { x, .. } => x,
+            _ => stop,
+        };
+        for at in [old, stop] {
             if let Some((bytes, split)) = self.landing(x, at, consecutive)
                 && bytes <= best.0
             {
@@ -338,16 +384,18 @@ impl Term {
                 .get(end)
                 .is_some_and(|g| !g.is_continuation())
         {
-            let target = Head {
-                x,
-                y,
-                pen: from.pen,
-            };
-            let prefix = Prefix::new(self, &self.shown.view(), target, None);
-            let (_, plan) = prefix.approach(self.caps.moves, self.width, from, (x, y), false);
+            let prefix = Prefix::new(self, &self.shown.view(), (x, y), from.pen, None);
+            let (_, plan) = prefix.approach(
+                self.caps.moves,
+                self.width,
+                from,
+                ((x, y), Then::Edit),
+                false,
+            );
             let start = end - usize::from(x - plan.start);
             out.bytes
                 .emit((plan.step, Scalars(&self.shown.glyphs[start..end])));
+            self.note_printed(start..end, from.pen);
             self.cursor = Cursor::At { x, y };
         } else {
             self.move_to(out, x, y, false);
@@ -357,7 +405,7 @@ impl Term {
 
 /// A schedule reads its payload from this frame. Only the positions and
 /// possible prefix landings affect the moves. Every interior run is
-/// movable by construction. A return also requires a movable last run.
+/// plain by construction. A return also requires a last run that returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Geometry {
     x: u16,
@@ -386,19 +434,20 @@ struct Schedule {
     layout: Vec<Geometry>,
     // Empty for monochrome batches.
     palette: Vec<Pen>,
-    source: Option<(Moves, u16, Head)>,
+    source: Option<(Moves, u16, bool, Head)>,
     restore: bool,
     code: Vec<(u16, Approach)>,
 }
 
 impl Schedule {
     fn matches(&self, route: &Route<'_>) -> bool {
-        let Some((moves, width, old)) = self.source else {
+        let Some((moves, width, autowrap, old)) = self.source else {
             return false;
         };
-        if (moves, width, old.x, old.y) != (route.moves, route.width, route.start.x, route.start.y)
+        if (moves, width, autowrap, old.spot)
+            != (route.moves, route.width, route.autowrap, route.start.spot)
             || self.layout.len() != route.runs.len()
-            || self.restore && !route.runs.last().unwrap().movable(route.width)
+            || self.restore && !route.runs.last().unwrap().returns(route.width)
         {
             return false;
         }
@@ -417,7 +466,7 @@ impl Schedule {
             })
     }
 
-    fn compile(&mut self, route: &Route<'_>, order: &mut Vec<usize>) {
+    fn compile(&mut self, route: &Route<'_>, scratch: &mut Scratch) {
         let runs = route.runs;
         let last = runs.last().unwrap().stroke.pen;
         let single = runs.iter().all(|r| r.stroke.pen == last);
@@ -427,16 +476,27 @@ impl Schedule {
         }
         self.layout.clear();
         self.layout.extend(runs.iter().map(Geometry::from));
-        self.source = Some((route.moves, route.width, route.start));
+        self.source = Some((route.moves, route.width, route.autowrap, route.start));
         let n = runs.len();
-        let flexible = runs[n - 1].movable(route.width);
-        let key = |i: usize| {
-            let s = runs[i].stroke;
-            (i == n - 1, s.pen == last, s.pen.0, s.x, s.y)
-        };
-        path::choose(order, n + usize::from(flexible), key, |a, b| {
-            route.cost(a, b, single)
-        });
+        let flexible = runs[n - 1].returns(route.width);
+        scratch.rank(route);
+        let Scratch {
+            order,
+            spare,
+            ranks,
+            ..
+        } = scratch;
+        // Each pen's strokes together, in reading order or by columns.
+        let group = |i: usize| (i == n - 1, ranks[i]);
+        let rows = |i: usize| (group(i), runs[i].stroke.y, runs[i].stroke.x);
+        let columns = |i: usize| (group(i), runs[i].stroke.x, runs[i].stroke.y);
+        path::choose(
+            order,
+            spare,
+            n + usize::from(flexible),
+            [&rows, &columns],
+            |a, b| route.cost(a, b, single),
+        );
         if flexible {
             order.pop();
         }
@@ -449,6 +509,69 @@ impl Schedule {
             }
             self.code.push((i as u16, route.approach(from, i).1));
             from = Some(i);
+        }
+    }
+}
+
+/// Buffers for compiling a schedule.
+#[derive(Clone, Debug, Default)]
+struct Scratch {
+    order: Vec<usize>,
+    spare: Vec<usize>,
+    /// Each run's place among the pens of its batch.
+    ranks: Vec<u16>,
+    /// Each pen's first and last run in reading order, and its place
+    /// among the pens in the order of their bits.
+    groups: Vec<(usize, usize, u16)>,
+}
+
+/// No more pens than this are chained by their transitions.
+const CHAINED: usize = 16;
+
+impl Scratch {
+    /// Rank the pens of a batch: the pen it ends with last, and before it
+    /// the others in the order a route through them costs least, each
+    /// chosen greedily for the SGR and the move from the last stroke of the
+    /// pen before. With many pens, they keep the order of their bits.
+    fn rank(&mut self, route: &Route<'_>) {
+        let runs = route.runs;
+        let last = runs.last().unwrap().stroke.pen;
+        self.spare.clear();
+        self.spare.extend(0..runs.len());
+        self.spare.sort_unstable_by_key(|&i| {
+            let s = runs[i].stroke;
+            (s.pen == last, s.pen.0, s.y, s.x)
+        });
+        self.groups.clear();
+        self.ranks.clear();
+        self.ranks.resize(runs.len(), 0);
+        for (k, &i) in self.spare.iter().enumerate() {
+            if k == 0 || runs[i].stroke.pen != runs[self.spare[k - 1]].stroke.pen {
+                self.groups.push((i, i, self.groups.len() as u16));
+            }
+            let group = self.groups.last_mut().unwrap();
+            group.1 = i;
+            self.ranks[i] = group.2;
+        }
+        let count = self.groups.len();
+        if !(3..=CHAINED).contains(&count) {
+            return;
+        }
+        // The last pen stays last.
+        let mut from = None;
+        for k in 0..count - 2 {
+            let next = (k..count - 1)
+                .min_by_key(|&g| route.cost(from, self.groups[g].0, false))
+                .unwrap();
+            self.groups.swap(k, next);
+            from = Some(self.groups[k].1);
+        }
+        let mut place = [0; CHAINED];
+        for (k, &(.., bits)) in self.groups.iter().enumerate() {
+            place[usize::from(bits)] = k as u16;
+        }
+        for rank in &mut self.ranks {
+            *rank = place[usize::from(*rank)];
         }
     }
 }

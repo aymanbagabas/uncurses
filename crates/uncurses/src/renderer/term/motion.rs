@@ -1,7 +1,7 @@
 //! Moving the cursor: to a cell, onto rows a band has yet to reach, and
 //! past clusters only the terminal can measure.
 
-use super::moves::TAB_STOP;
+use super::moves::{TAB_STOP, Then};
 use super::*;
 
 /// Clears every tab stop: TBC, `CSI 3 g`.
@@ -15,21 +15,21 @@ impl Term {
     /// carry the cursor to the next row for free.
     #[inline]
     pub fn move_to(&mut self, o: &mut Out<'_>, x: u16, y: u16, glyph_next: bool) {
-        let from = match self.cursor {
-            Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return,
-            Cursor::At { x: cx, y: cy } => Some((false, (cx, cy))),
-            Cursor::PendingWrap { y: cy }
-                if self.caps.autowrap && glyph_next && (x, y) == (0, cy + 1) && self.holds(y) =>
-            {
-                // The glyph wraps there itself.
-                self.cursor = Cursor::At { x, y };
-                return;
-            }
-            Cursor::PendingWrap { y: cy } => Some((true, (self.width - 1, cy))),
-            Cursor::Adrift { y: cy } => Some((true, (0, cy))),
-            Cursor::Unknown => None,
-        };
-        let step = match (from, self.addressing) {
+        if self.cursor == (Cursor::At { x, y }) {
+            return;
+        }
+        let spot = self.cursor.spot();
+        if let Some(spot) = spot
+            && self.holds(y)
+        {
+            // A glyph that follows a wait to wrap goes on to the next row itself.
+            let then = if glyph_next { Then::Glyph } else { Then::Edit };
+            o.bytes
+                .emit(self.caps.moves.step_from(spot, (x, y), self.width, then).1);
+            self.cursor = Cursor::At { x, y };
+            return;
+        }
+        let step = match (spot, self.addressing) {
             (None, Addressing::Screen | Addressing::Shared) => {
                 o.bytes.emit(Cup::new(y, x));
                 self.cursor = Cursor::At { x, y };
@@ -37,7 +37,7 @@ impl Term {
             }
             // The band starts over on the cursor's row.
             (None, Addressing::Band { .. }) => (true, (0, 0)),
-            (Some(from), _) => from,
+            (Some(spot), _) => spot.origin(self.width),
         };
         if !self.holds(y) {
             return self.feed(o, step, x, y);
@@ -55,14 +55,11 @@ impl Term {
 
     /// [`move_cost`](Self::move_cost) with `moves`.
     fn move_cost_by(&self, moves: Moves, x: u16, y: u16) -> usize {
-        let (cr, from) = match self.cursor {
-            Cursor::At { x: cx, y: cy } if (cx, cy) == (x, y) => return 0,
-            Cursor::At { x: cx, y: cy } => (false, (cx, cy)),
-            Cursor::PendingWrap { y: cy } => (true, (self.width - 1, cy)),
-            Cursor::Adrift { y: cy } => (true, (0, cy)),
-            Cursor::Unknown => return Cup::new(y, x).encoded_len(),
-        };
-        moves.step(cr, from, (x, y), self.width).0
+        match self.cursor.spot() {
+            _ if self.cursor == (Cursor::At { x, y }) => 0,
+            Some(spot) => moves.step_from(spot, (x, y), self.width, Then::Edit).0,
+            None => Cup::new(y, x).encoded_len(),
+        }
     }
     /// Give the terminal tab stops at `stops`, or one every eight columns
     /// for `None`, along the cursor's row: by setting (HTS) the stops it
@@ -202,16 +199,7 @@ impl Term {
     /// last column it waits to wrap, or without autowrap stays on it.
     #[inline(always)]
     pub(super) fn advance(&mut self, end: usize, y: u16) {
-        self.cursor = if end < self.w() {
-            Cursor::At { x: end as u16, y }
-        } else if self.caps.autowrap {
-            Cursor::PendingWrap { y }
-        } else {
-            Cursor::At {
-                x: self.width - 1,
-                y,
-            }
-        };
+        self.cursor = Spot::after(end as u16, y, self.width, self.caps.autowrap).into();
     }
     /// The first column left of `x` on row `y` that holds a cluster the
     /// terminal may draw at another width, past which no column has a name.
