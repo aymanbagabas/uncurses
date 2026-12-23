@@ -1214,7 +1214,8 @@ fn commit_rows_moves_off_released_rows() {
 fn commit_all_rows_starts_a_fresh_line_and_can_grow_again() {
     let mut screen = three_inline_rows();
     screen.commit_rows(u16::MAX).unwrap();
-    assert_eq!(screen.writer(), b"\r\n");
+    // The cursor rests on the first column of the last row already.
+    assert_eq!(screen.writer(), b"\n");
     assert_eq!(screen.size(), Size::new(10, 0));
     assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     screen.writer_mut().clear();
@@ -1537,7 +1538,10 @@ fn commit_rows_output_failures_preserve_the_logical_release() {
         for (y, row) in ["AAAA", "BBBB", "CCCC"].into_iter().enumerate() {
             screen.set_str((0, y as u16), row, Style::default());
         }
+        // Away from the last row, so the release writes more than a byte.
+        screen.set_cursor_position((2, 0));
         screen.render().unwrap();
+        screen.clear_cursor_position();
         screen.writer_mut().bytes.clear();
         if failure == "render" {
             screen.set_str((0, 0), "X", Style::default());
