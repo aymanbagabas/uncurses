@@ -65,10 +65,12 @@ jobs:
   # backends. `default` exercises the pure-Rust backend; `all-features`
   # exercises the ICU backend plus async. macOS runs only `all-features`,
   # because GitHub often has no free macOS runner, and the default build is
-  # already tested on Linux and Windows.
+  # already tested on Linux and Windows. The macOS job does not fail the
+  # run, because GitHub often cancels it when no runner picks it up.
   test:
     name: test ${{ matrix.os }} (${{ matrix.features.name }})
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
