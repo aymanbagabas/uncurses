@@ -3,10 +3,67 @@
 
 use std::ops::Range;
 
+use super::moves::Then;
+use super::wire::erase_pen;
 use super::*;
 use crate::ansi::screen::FillRect;
 use crate::renderer::pen::{Restyle, RestyleRect};
 use crate::renderer::plan::fill::Fill;
+
+/// A change to row `y` from a column on that writes no glyph and moves no
+/// cell of another row or before that column. A batch may write one ahead
+/// of the strokes it does not reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub x: u16,
+    pub y: u16,
+    pub op: EditOp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditOp {
+    /// `EL`: erase to the end of the row, from any column of `from..=x`,
+    /// each of which already looks like `blank`.
+    EraseRest { from: u16, blank: Pen },
+    /// `ECH`: erase `n` cells to blanks that look like `blank`.
+    Erase { n: u16, blank: Pen },
+    /// `ICH`: insert `n` default blanks, moving the rest of the row right.
+    /// The column and `width - n` each start a glyph.
+    Insert(u16),
+    /// `DCH`: delete `n` cells, moving the rest of the row left. The column
+    /// and the one `n` past it each start a glyph.
+    Delete(u16),
+}
+
+impl Edit {
+    /// The first column it may change.
+    pub fn first(self) -> u16 {
+        match self.op {
+            EditOp::EraseRest { from, .. } => from,
+            _ => self.x,
+        }
+    }
+
+    /// The look of the blanks it leaves, which must be erasable.
+    fn blank(self) -> Pen {
+        match self.op {
+            EditOp::EraseRest { blank, .. } | EditOp::Erase { blank, .. } => blank,
+            EditOp::Insert(_) | EditOp::Delete(_) => Pen::DEFAULT,
+        }
+    }
+
+    /// The column it is written from with the cursor at `spot`.
+    fn column(self, spot: Option<Spot>) -> u16 {
+        match (self.op, spot) {
+            (EditOp::EraseRest { from, .. }, Some(Spot::At { x, y }))
+                if y == self.y && (from..=self.x).contains(&x) =>
+            {
+                x
+            }
+            _ => self.x,
+        }
+    }
+}
 
 /// How a scroll goes out.
 #[derive(Debug, Clone, Copy)]
@@ -102,25 +159,90 @@ struct LineEdit {
 }
 
 impl Term {
-    /// Erase from column `x` to the end of row `y`, leaving blanks that look
-    /// like `blank`, which must be [erasable](Self::erasable).
-    pub fn erase_right(&mut self, o: &mut Out<'_>, x: usize, y: u16, blank: Pen) {
-        self.place(o, x as u16, y);
-        self.use_erase(o, blank);
-        o.bytes.emit(El::Right);
-        let row = usize::from(y) * self.w();
-        if !self.shown.glyphs.is_empty() {
-            self.blank_shown(row + x, row + self.w(), blank);
+    /// Make `edit`: write it, and take it into the image.
+    pub fn edit(&mut self, o: &mut Out<'_>, edit: Edit) {
+        self.take(edit);
+        self.write(o, edit);
+    }
+
+    /// Take `edit` into the image of the screen, ahead of writing it.
+    pub fn take(&mut self, edit: Edit) {
+        if self.shown.glyphs.is_empty() {
+            return;
+        }
+        let row = usize::from(edit.y) * self.w();
+        let (x, end) = (row + usize::from(edit.x), row + self.w());
+        match edit.op {
+            EditOp::EraseRest { from, blank } => {
+                self.clear_shown(row + usize::from(from), end, blank)
+            }
+            EditOp::Erase { n, blank } => self.clear_shown(x, x + usize::from(n), blank),
+            EditOp::Insert(n) => {
+                let n = usize::from(n);
+                self.move_shown(x..end - n, x + n);
+                self.clear_shown(x, x + n, Pen::DEFAULT);
+            }
+            EditOp::Delete(n) => {
+                let n = usize::from(n);
+                self.move_shown(x + n..end, x);
+                self.clear_shown(end - n, end, Pen::DEFAULT);
+            }
         }
     }
-    /// Erase `n` cells from column `x` of row `y` in place, leaving blanks
-    /// that look like `blank`, which must be [erasable](Self::erasable).
-    pub fn erase_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize, blank: Pen) {
-        self.place(o, x as u16, y);
-        self.use_erase(o, blank);
-        o.bytes.emit(Ech::new(n as u16));
-        let i = usize::from(y) * self.w() + x;
-        self.blank_shown(i, i + n, blank);
+
+    /// Write `edit`, which the image already holds, from where the cursor
+    /// is: an erase to the end starts where the cursor stands, if it may.
+    pub fn write(&mut self, o: &mut Out<'_>, edit: Edit) {
+        let x = edit.column(self.cursor.spot());
+        self.place(o, x, edit.y);
+        // Terminals give the cells an edit opens the background, or none.
+        self.use_erase(o, edit.blank());
+        let n = match edit.op {
+            EditOp::EraseRest { .. } => {
+                o.bytes.emit(El::Right);
+                self.width - x
+            }
+            EditOp::Erase { n, .. } => {
+                o.bytes.emit(Ech::new(n));
+                n
+            }
+            EditOp::Insert(n) => {
+                o.bytes.emit(Ich::new(n));
+                n
+            }
+            EditOp::Delete(n) => {
+                o.bytes.emit(Dch::new(n));
+                n
+            }
+        };
+        if self.restyles_as_vt420() && !self.bare.is_empty() {
+            let row = usize::from(edit.y) * self.w();
+            let opened = match edit.op {
+                EditOp::Delete(_) => self.width - n,
+                _ => x,
+            };
+            let opened = row + usize::from(opened);
+            self.note_blanks(opened, opened + usize::from(n));
+        }
+    }
+
+    /// What writing `edit` from `spot` with `pen` costs, but for the edit's
+    /// own sequence, and the cursor and pen it leaves.
+    pub fn edit_price(&self, edit: Edit, spot: Spot, pen: Pen) -> (usize, Spot, Pen) {
+        let x = edit.column(Some(spot));
+        let at = Spot::At { x, y: edit.y };
+        let motion = if spot == at {
+            0
+        } else {
+            let to = (x, edit.y);
+            self.caps
+                .moves
+                .step_from(spot, to, self.width, Then::Edit)
+                .0
+        };
+        let to = erase_pen(Some(pen), edit.blank());
+        let sgr = PenSgr::between(pen, to).map_or(0, PenSgr::encoded_len);
+        (motion + sgr, at, to)
     }
     /// Erase from the start of row `y` to the end of the screen, leaving
     /// blanks that look like `blank`, which must be
@@ -148,34 +270,6 @@ impl Term {
         }
         let cells = self.shown.glyphs.len();
         self.blank_shown(0, cells, Pen::DEFAULT);
-    }
-    /// Insert `n` default blanks at column `x` of row `y`, moving the rest
-    /// of the row right; the cells pushed past the edge are lost.
-    ///
-    /// Column `x` and column `width - n` must each start a glyph, so no wide
-    /// glyph is split.
-    pub fn insert_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
-        self.place(o, x as u16, y);
-        // Terminals give inserted cells the background, or none.
-        self.use_erase(o, Pen::DEFAULT);
-        o.bytes.emit(Ich::new(n as u16));
-        let row = usize::from(y) * self.w();
-        let (start, end) = (row + x, row + self.w());
-        self.move_shown(start..end - n, start + n);
-        self.blank_shown(start, start + n, Pen::DEFAULT);
-    }
-    /// Delete `n` cells at column `x` of row `y`, moving the rest of the row
-    /// left; default blanks come in at the edge.
-    ///
-    /// Columns `x` and `x + n` must each start a glyph.
-    pub fn delete_chars(&mut self, o: &mut Out<'_>, x: usize, y: u16, n: usize) {
-        self.place(o, x as u16, y);
-        self.use_erase(o, Pen::DEFAULT);
-        o.bytes.emit(Dch::new(n as u16));
-        let row = usize::from(y) * self.w();
-        let (start, end) = (row + x, row + self.w());
-        self.move_shown(start + n..end, start);
-        self.blank_shown(end - n, end, Pen::DEFAULT);
     }
     /// About the bytes [`scroll`](Self::scroll) writes to move rows
     /// `top..=bottom` by `distance` and reach the first row it opens.

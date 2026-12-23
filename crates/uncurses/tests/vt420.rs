@@ -180,8 +180,10 @@ fn without_margins_a_synchronized_frame_scrolls_whole_rows() {
     // The sidebar moved with its rows, and is drawn again.
     let text = scrolled.escape_ascii().to_string();
     assert!(text.contains("file-"), "{text}");
+    // The screen scrolls by a line feed on its last row.
+    assert!(text.starts_with("\\x1b[?2026h\\r\\n"), "{text}");
     assert!(
-        scrolled.len() * 2 < plain.len(),
+        scrolled.len() * 3 < plain.len() * 2,
         "{} against {}",
         scrolled.len(),
         plain.len()

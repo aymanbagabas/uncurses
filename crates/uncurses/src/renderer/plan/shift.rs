@@ -11,6 +11,7 @@
 
 use std::ops::Range;
 
+use super::super::term::EditOp;
 use super::super::{Glyph, Pen};
 use super::Pass;
 use super::diff::{Cells, Drawn, MOVE, Price, cost_between, last_difference};
@@ -172,17 +173,16 @@ impl Pass<'_> {
         if shift == 0 {
             return None;
         }
-        self.flush();
         let n = shift.unsigned_abs();
         // The shifted cells line up from where they land to the first one
         // the price found changed.
         let clean = match shift {
             1.. => {
-                self.term.insert_chars(&mut self.o, a, y, n);
+                self.edit(a, y, EditOp::Insert(n as u16));
                 a + n..first.map_or(w, |x| a + n + x)
             }
             _ => {
-                self.term.delete_chars(&mut self.o, a, y, n);
+                self.edit(a, y, EditOp::Delete(n as u16));
                 a..first.map_or(w - n, |x| a + x)
             }
         };

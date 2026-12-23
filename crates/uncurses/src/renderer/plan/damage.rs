@@ -3,7 +3,7 @@
 
 use super::super::canvas::{Canvas, Span};
 use super::super::renderer::Renderer;
-use super::super::term::{Out, Stroke, Text};
+use super::super::term::{Edit, EditOp, Out, Stroke, Text};
 use super::super::{Glyph, Pen, Plane, RowDamage};
 use super::MIN_ERASE;
 use super::diff::Cells;
@@ -124,7 +124,9 @@ impl Renderer {
                 x = end;
             }
             if let Some(blank) = tail {
-                self.term.erase_right(&mut out, hi, y as u16, blank);
+                let (x, y) = (hi as u16, y as u16);
+                let op = EditOp::EraseRest { from: x, blank };
+                self.term.edit(&mut out, Edit { x, y, op });
             }
         }
     }

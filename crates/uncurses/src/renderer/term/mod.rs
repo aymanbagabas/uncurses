@@ -29,7 +29,7 @@ use crate::style::{Link, StyleDiff};
 use moves::{Moves, Step, Stops};
 
 mod edits;
-pub(crate) use edits::{PaneForm, Region, Shape};
+pub(crate) use edits::{Edit, EditOp, PaneForm, Region, Shape};
 mod motion;
 pub(crate) mod moves;
 mod text;
@@ -447,6 +447,14 @@ impl Term {
     /// Blank cells `from..to` of the shown frame with the look `blank`.
     #[inline(always)]
     fn blank_shown(&mut self, from: usize, to: usize, blank: Pen) {
+        self.clear_shown(from, to, blank);
+        if from < to && !self.bare.is_empty() && self.restyles_as_vt420() {
+            self.note_blanks(from, to);
+        }
+    }
+
+    /// Note in the image that cells `from..to` show blanks like `blank`.
+    fn clear_shown(&mut self, from: usize, to: usize, blank: Pen) {
         // Without an image there is nothing to blank.
         if self.shown.glyphs.is_empty() {
             return;
@@ -456,9 +464,6 @@ impl Term {
         if from < to && !self.row_hashes.is_empty() {
             let w = self.w();
             self.row_hashes[from / w..=(to - 1) / w].fill(0);
-            if self.restyles_as_vt420() {
-                self.note_blanks(from, to);
-            }
         }
     }
 

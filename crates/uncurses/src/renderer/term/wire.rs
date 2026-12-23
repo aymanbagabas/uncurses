@@ -30,6 +30,17 @@ fn link_of(link: &Link) -> Hyperlink<'_> {
     }
 }
 
+/// The pen to erase with from `wire`: the same pen when an erase with it
+/// leaves blanks like `blank`, or the nearest one that does.
+#[inline]
+pub(super) fn erase_pen(wire: Option<Pen>, blank: Pen) -> Pen {
+    match wire {
+        Some(wire) if wire.erases_to(blank) => wire,
+        Some(wire) => wire.toward_erase(blank),
+        None => blank,
+    }
+}
+
 impl Term {
     /// Make the terminal's pen one with which an erase leaves blanks that
     /// look like `blank`, which must be [erasable](Self::erasable).
@@ -42,11 +53,7 @@ impl Term {
     /// one that does.
     #[inline]
     pub(super) fn erasing(&self, blank: Pen) -> Pen {
-        match self.pen {
-            Some(wire) if wire.erases_to(blank) => wire,
-            Some(wire) => wire.toward_erase(blank),
-            None => blank,
-        }
+        erase_pen(self.pen, blank)
     }
     /// Make the terminal's pen `to`.
     #[inline]

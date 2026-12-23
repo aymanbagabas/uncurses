@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::super::canvas::View;
 use super::super::pen::PenSgr;
 use super::super::term::moves::{Moves, Then};
-use super::super::term::{Approach, Cursor, Out, Scalars, Spot, Stroke, Term, Text};
+use super::super::term::{Approach, Cursor, Edit, Out, Scalars, Spot, Stroke, Term, Text};
 use super::super::{Glyph, Pen};
 use super::path;
 use crate::ansi::emit::Sink;
@@ -140,14 +140,21 @@ impl Run {
     }
 }
 
+/// Strokes and edits waiting to go out together, in the order they came.
 #[derive(Clone, Debug, Default)]
 pub(in crate::renderer) struct Batch {
     runs: Vec<Run>,
+    /// Each edit, after the runs that came before it.
+    edits: Vec<(usize, Edit)>,
     plans: Vec<Schedule>,
     scratch: Scratch,
 }
 
 impl Batch {
+    fn is_empty(&self) -> bool {
+        self.runs.is_empty() && self.edits.is_empty()
+    }
+
     pub fn last_pen(&self) -> Option<Pen> {
         self.runs.last().map(|r| r.stroke.pen)
     }
@@ -169,7 +176,7 @@ impl Batch {
             || term.shown.glyphs[row + usize::from(stroke.x)].is_continuation()
             || (stroke.end < term.width
                 && term.shown.glyphs[row + usize::from(stroke.end)].is_continuation())
-            || self.runs.is_empty() && Head::current(term).is_none()
+            || self.is_empty() && Head::current(term).is_none()
         {
             self.flush(term, out, next);
             term.paint(out, next, stroke, None);
@@ -181,7 +188,12 @@ impl Batch {
         let at = (stroke.x, stroke.y);
         let prefix = Prefix::new(term, next, at, stroke.pen, self.runs.last());
         let run = Run { stroke, prefix };
-        if !self.runs.last_mut().is_some_and(|prev| prev.append(run)) {
+        // No run joins one an edit came after.
+        let open = self
+            .edits
+            .last()
+            .is_none_or(|&(at, _)| at < self.runs.len());
+        if !(open && self.runs.last_mut().is_some_and(|prev| prev.append(run))) {
             self.runs.push(run);
         }
         // Neither cluster width nor a per-cell pen is needed to price an
@@ -192,9 +204,102 @@ impl Batch {
         }
     }
 
+    /// Queue `edit`, which the image takes now and the terminal when the
+    /// batch goes out. Queued strokes that reach its cells go out first.
+    pub fn edit(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>, edit: Edit) {
+        if self
+            .runs
+            .iter()
+            .any(|r| r.stroke.y == edit.y && r.stroke.end > edit.first())
+        {
+            self.flush(term, out, next);
+        }
+        if self.is_empty() && Head::current(term).is_none() {
+            return term.edit(out, edit);
+        }
+        term.take(edit);
+        self.edits.push((self.runs.len(), edit));
+    }
+
+    /// Write the batch in the [order](Order) whose estimate costs less, and
+    /// search a route only for the strokes it writes.
     pub fn flush(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>) {
-        self.route(term, out, next, 0..self.runs.len());
+        let n = self.runs.len();
+        if self.edits.is_empty() {
+            self.route(term, out, next, 0..n);
+            self.runs.clear();
+            return;
+        }
+        let start = Head::current(term).expect("edits wait only behind a known cursor and pen");
+        let edits = std::mem::take(&mut self.edits);
+        let price = |batch: &mut Self, order: Order| {
+            let mut at = (0, start);
+            for (runs, edit) in order.steps(&edits, n) {
+                at = batch.estimate(term, at, runs);
+                if let Some(edit) = edit {
+                    let (more, spot, pen) = term.edit_price(edit, at.1.spot, at.1.pen);
+                    at = (at.0 + more, Head { spot, pen });
+                }
+            }
+            at.0
+        };
+        let ahead = price(self, Order::EditsFirst);
+        let order = if ahead < price(self, Order::AsCame) {
+            Order::EditsFirst
+        } else {
+            Order::AsCame
+        };
+        for (runs, edit) in order.steps(&edits, n) {
+            self.route(term, out, next, runs);
+            if let Some(edit) = edit {
+                term.write(out, edit);
+            }
+        }
         self.runs.clear();
+        self.edits = edits;
+        self.edits.clear();
+    }
+
+    /// About what routing `runs` from `(cost, head)` comes to, by the
+    /// cheaper of their own order and the one grouped by pen, before any
+    /// search; and where it leaves the cursor and pen.
+    fn estimate(
+        &mut self,
+        term: &Term,
+        (cost, start): (usize, Head),
+        runs: Range<usize>,
+    ) -> (usize, Head) {
+        if runs.is_empty() {
+            return (cost, start);
+        }
+        let exit = self.runs[runs.end - 1].exit(term.width, term.caps.autowrap);
+        let route = Route::new(term, start, &self.runs[runs]);
+        let n = route.runs.len();
+        let price = |order: &[usize]| {
+            let mut from = None;
+            let mut total = 0;
+            for &i in order {
+                total += route.cost(from, i, false);
+                from = Some(i);
+            }
+            total
+        };
+        let order = &mut self.scratch.order;
+        order.clear();
+        order.extend(0..n);
+        let mut best = price(order);
+        if n > 2 {
+            self.scratch.rank(&route);
+            let Scratch { order, ranks, .. } = &mut self.scratch;
+            // The last run stays last, where it leaves the cursor.
+            let key = |i: usize| {
+                let s = route.runs[i].stroke;
+                (i == n - 1, ranks[i], s.y, s.x)
+            };
+            order.sort_unstable_by_key(|&i| key(i));
+            best = best.min(price(order));
+        }
+        (cost + best, exit)
     }
 
     /// Write `runs` from where the cursor is.
@@ -250,6 +355,37 @@ impl Batch {
             });
         plans[..=index].rotate_right(1);
         Some(&plans[0])
+    }
+}
+
+/// Where a batch's edits go among its strokes. Either leaves every cell the
+/// same, as no edit reaches a stroke that came before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Each edit between the strokes it came between.
+    AsCame,
+    /// Every edit first, then one route through all the strokes.
+    EditsFirst,
+}
+
+impl Order {
+    /// The batch as it goes out: each span of the `n` runs, then the edit
+    /// after it, the last span with none. Each edit came after the number
+    /// of runs it is queued with.
+    fn steps(
+        self,
+        edits: &[(usize, Edit)],
+        n: usize,
+    ) -> impl Iterator<Item = (Range<usize>, Option<Edit>)> + '_ {
+        let cut = move |k: usize| match (self, edits.get(k)) {
+            (_, None) => n,
+            (Self::AsCame, Some(&(at, _))) => at,
+            (Self::EditsFirst, Some(_)) => 0,
+        };
+        (0..=edits.len()).map(move |k| {
+            let from = k.checked_sub(1).map_or(0, cut);
+            (from..cut(k), edits.get(k).map(|&(_, edit)| edit))
+        })
     }
 }
 
@@ -579,6 +715,41 @@ impl Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::term::EditOp;
+
+    /// Either order writes every run once, in the order they came, and each
+    /// edit after the runs it came after, or after none.
+    #[test]
+    fn both_orders_write_each_run_once_around_the_edits() {
+        let edit = |x| Edit {
+            x,
+            y: 0,
+            op: EditOp::Insert(1),
+        };
+        for queued in [
+            vec![],
+            vec![0],
+            vec![0, 0],
+            vec![2, 2, 5],
+            vec![1, 3, 6],
+            vec![6],
+        ] {
+            let n = 6;
+            let edits: Vec<_> = queued.iter().map(|&at| (at, edit(at as u16))).collect();
+            for order in [Order::AsCame, Order::EditsFirst] {
+                let (mut runs, mut written) = (0, Vec::new());
+                for (span, edit) in order.steps(&edits, n) {
+                    assert_eq!(span.start, runs, "{order:?} {queued:?}");
+                    runs = span.end;
+                    written.extend(edit.map(|e| (e.x as usize, runs)));
+                }
+                assert_eq!(runs, n);
+                let after = |at| if order == Order::AsCame { at } else { 0 };
+                let want: Vec<_> = queued.iter().map(|&at| (at, after(at))).collect();
+                assert_eq!(written, want, "{order:?}");
+            }
+        }
+    }
 
     #[test]
     fn schedules_keep_only_geometry_and_instructions() {

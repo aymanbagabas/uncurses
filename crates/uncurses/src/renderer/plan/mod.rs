@@ -23,7 +23,7 @@ pub(crate) use scroll::Scrolls;
 
 use super::canvas::{Canvas, Span, View};
 use super::renderer::{Renderer, Scratch};
-use super::term::{Cursor, MIN_REPEAT, Out, Stroke, Term, Text};
+use super::term::{Cursor, Edit, EditOp, MIN_REPEAT, Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
 use crate::ansi::screen::{Ech, Rep};
 use crate::renderer::Optimizations;
@@ -474,6 +474,15 @@ impl Pass<'_> {
         self.scratch.batch.flush(self.term, &mut self.o, self.next);
     }
 
+    /// Queue `edit` with the outstanding writes.
+    #[inline]
+    pub(super) fn edit(&mut self, x: usize, y: u16, op: EditOp) {
+        let edit = Edit { x: x as u16, y, op };
+        self.scratch
+            .batch
+            .edit(self.term, &mut self.o, self.next, edit);
+    }
+
     /// Draw the changed columns `x..end`, every one of which differs but
     /// for continuations of changed glyphs, and return the column after the
     /// last one drawn, which an erase may carry past `end` up to `hi`.
@@ -489,24 +498,16 @@ impl Pass<'_> {
         while x < end {
             x = match self.classify(row, x, end, hi, tail) {
                 Run::EraseRest(from, blank) => {
-                    self.flush();
                     // Any column from where the blank tail starts erases
                     // the same; the cursor may stand on one already.
-                    let at = match self.term.cursor {
-                        Cursor::At { x: c, y: cy }
-                            if cy == y && (from..x).contains(&usize::from(c)) =>
-                        {
-                            usize::from(c)
-                        }
-                        _ => x,
-                    };
-                    self.term.erase_right(&mut self.o, at, y, blank);
+                    let from = from as u16;
+                    self.edit(x, y, EditOp::EraseRest { from, blank });
                     return self.w();
                 }
                 Run::Erase(n, blank) => {
-                    self.flush();
-                    self.term.erase_chars(&mut self.o, x, y, n, blank);
-                    x + n
+                    let n = n as u16;
+                    self.edit(x, y, EditOp::Erase { n, blank });
+                    x + usize::from(n)
                 }
                 Run::Styled(n) => {
                     self.paint_styled(x, y, row + x, n);
