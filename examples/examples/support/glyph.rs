@@ -88,7 +88,7 @@ fn run(program: &mut StdioProgram, names: &[(&str, char)], icons: &[Glyph]) -> i
     );
     screen.render()?;
 
-    while !matches!(program.read_event()?, Event::KeyPress(_)) {}
+    while !program.read_event()?.is_key_press() {}
     Ok(())
 }
 

@@ -8,7 +8,6 @@ use std::io;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::{Color, Profile};
-use uncurses::event::Event;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::style::Style;
 use uncurses::text::TextSurface;
@@ -59,7 +58,7 @@ fn draw(program: &mut StdioProgram, message: &str) -> io::Result<()> {
 
 fn wait_for_key(program: &mut StdioProgram) -> io::Result<()> {
     loop {
-        if let Event::KeyPress(_) = program.read_event()? {
+        if program.read_event()?.is_key_press() {
             return Ok(());
         }
     }
