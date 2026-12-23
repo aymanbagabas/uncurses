@@ -112,11 +112,6 @@ impl Button {
         let w = self.span * BTN_W + (self.span - 1) * GAP;
         Rect::new(x, y, w, BTN_H)
     }
-
-    fn contains(&self, x: u16, y: u16, dx: u16) -> bool {
-        let r = self.rect(dx);
-        x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
-    }
 }
 
 /// Calculator state: standard "entry / accumulator / pending op" machine.
@@ -341,7 +336,10 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
                 // then hit-test the keypad.
                 let local = program.mouse_to_origin(m);
                 let dx = margin(program.screen_mut());
-                if let Some(i) = keys.iter().position(|b| b.contains(local.x, local.y, dx)) {
+                if let Some(i) = keys
+                    .iter()
+                    .position(|b| b.rect(dx).contains(local.position()))
+                {
                     calc.press(keys[i].action);
                     pressed = Some(i); // light the key while the button is held
                     render(program, &keys, &calc, pressed);
