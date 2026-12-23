@@ -78,12 +78,13 @@ pub(crate) struct Shifts {
 /// the set as the bytes begin, and is left saying whether it does after.
 pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts, named: &mut bool) {
     let body = &out[from..];
-    // Every glyph of the set starts with one of these bytes.
+    // Every glyph of the set starts with one of these bytes, and then with
+    // one of the pairs `opens`; text such as a joiner shares only the byte.
     let candidates = body.chunks(32).any(|chunk| {
         chunk
             .iter()
             .fold(false, |any, &b| any | matches!(b, 0xc2 | 0xcf | 0xe2))
-    });
+    }) && body.windows(2).any(|pair| opens(pair[0], pair[1]));
     if !candidates && !*named {
         return;
     }
@@ -314,6 +315,18 @@ fn joins(bytes: &[u8]) -> bool {
         .is_some_and(|c| crate::text::char_width(c, false) == 0)
 }
 
+/// Whether a scalar whose UTF-8 starts with `lead` and `next` may be a glyph
+/// of the set: the first two bytes of each one [`scalar`] maps.
+#[inline]
+fn opens(lead: u8, next: u8) -> bool {
+    matches!(
+        (lead, next),
+        (0xc2, 0xa3 | 0xb0 | 0xb1 | 0xb7)
+            | (0xcf, 0x80)
+            | (0xe2, 0x89 | 0x8e | 0x90 | 0x94 | 0x96 | 0x97)
+    )
+}
+
 /// The length of the scalar `bytes` starts with, and its byte in the set,
 /// if it has one there. `h` is left out: kitty draws it as a shade.
 fn scalar(bytes: &[u8]) -> (usize, Kind) {
@@ -366,6 +379,21 @@ fn scalar(bytes: &[u8]) -> (usize, Kind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every scalar the set maps opens with a pair `opens` takes.
+    #[test]
+    fn every_glyph_of_the_set_opens_with_a_pair_the_scan_takes() {
+        for lead in [0xc2, 0xcf, 0xe2] {
+            for next in 0x80..=0xbf {
+                for last in 0x80..=0xbf {
+                    let bytes = [lead, next, last];
+                    if let (_, Kind::Glyph(_)) = scalar(&bytes) {
+                        assert!(opens(lead, next), "{bytes:x?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn shifted(text: &[u8]) -> Vec<u8> {
         shifted_from(text, &mut false)
