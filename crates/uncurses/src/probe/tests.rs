@@ -528,7 +528,7 @@ fn png_capability_needs_its_own_complete_reply_and_handles_short_writes() {
     let mut caps = probe.query_capabilities(&mut out, true).unwrap();
     let query = String::from_utf8(out).unwrap();
     let (header, rest) = query.split_once(';').unwrap();
-    assert_eq!(header, "\x1b_Ga=q,i=71,t=d,f=100");
+    assert_eq!(header, "\x1b_Ga=q,i=71,f=100");
     let (image, after) = rest.split_once("\x1b\\").unwrap();
     assert!(
         STANDARD
@@ -587,12 +587,16 @@ fn png_capability_needs_its_own_complete_reply_and_handles_short_writes() {
         assert_eq!(commands.len(), len.div_ceil(3072));
         for (i, command) in commands.iter().enumerate() {
             let (header, data) = command.split_once(';').unwrap();
-            assert_eq!(header.starts_with("\x1b_Ga=T,t=d,f=100,C=1,q=2,"), i == 0);
-            assert!(header.ends_with(if i + 1 == commands.len() {
-                "m=0"
-            } else {
-                "m=1"
-            }));
+            let last = i + 1 == commands.len();
+            assert_eq!(header.starts_with("\x1b_Ga=T,f=100,C=1,q=2"), i == 0);
+            // Only a chunk with more to come says so; a lone one says nothing.
+            let expected = match (i == 0, last) {
+                (true, true) => "\x1b_Ga=T,f=100,C=1,q=2",
+                (true, false) => "\x1b_Ga=T,f=100,C=1,q=2,m=1",
+                (false, true) => "\x1b_Gm=0",
+                (false, false) => "\x1b_Gm=1",
+            };
+            assert_eq!(header, expected);
             assert!(data.len() <= 4096);
             decoded.extend(STANDARD.decode(data).unwrap());
         }

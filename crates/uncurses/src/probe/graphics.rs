@@ -23,7 +23,8 @@ impl KittyPng {
     /// keeping or showing it. A terminal that can answers `OK` under the same
     /// image ID; one that cannot answers an error or nothing.
     pub(super) fn query(writer: &mut impl Write, id: NonZeroU32) -> io::Result<()> {
-        write!(writer, "\x1b_Ga=q,i={id},t=d,f=100;{PIXEL}\x1b\\")
+        // Direct transmission, `t=d`, is the default.
+        write!(writer, "\x1b_Ga=q,i={id},f=100;{PIXEL}\x1b\\")
     }
 
     /// The token, when `options` and `payload` are the terminal's `OK` to
@@ -63,12 +64,14 @@ impl KittyPng {
         for i in 0..count {
             let raw = chunks.next().unwrap();
             let n = STANDARD.encode_slice(raw, &mut encoded).unwrap();
-            if i == 0 {
-                writer.write_all(b"\x1b_Ga=T,t=d,f=100,C=1,q=2,")?;
-            } else {
-                writer.write_all(b"\x1b_G")?;
-            }
-            writer.write_all(if i + 1 == count { b"m=0;" } else { b"m=1;" })?;
+            // Direct transmission and a last chunk, `t=d` and `m=0`, are the
+            // defaults; only a chunk with more to come says so.
+            writer.write_all(match (i == 0, i + 1 == count) {
+                (true, true) => b"\x1b_Ga=T,f=100,C=1,q=2;".as_slice(),
+                (true, false) => b"\x1b_Ga=T,f=100,C=1,q=2,m=1;",
+                (false, true) => b"\x1b_Gm=0;",
+                (false, false) => b"\x1b_Gm=1;",
+            })?;
             writer.write_all(&encoded[..n])?;
             writer.write_all(b"\x1b\\")?;
         }

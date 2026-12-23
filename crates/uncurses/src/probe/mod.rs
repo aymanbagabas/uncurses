@@ -210,7 +210,9 @@ impl Probe {
         if self.program_status {
             writer.write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
         }
-        if let Some(id) = self.kitty_png {
+        // Apple Terminal mishandles APC strings, as the glyph probe knows.
+        let png = self.kitty_png.filter(|_| !self.apple_terminal);
+        if let Some(id) = png {
             KittyPng::query(writer, id)?;
         }
         if terminator {
@@ -218,7 +220,7 @@ impl Probe {
         }
         Ok(Capabilities {
             eaw_probe: self.eaw_width,
-            png_query: self.kitty_png,
+            png_query: png,
             queried_modes: if self.apple_terminal {
                 Vec::new()
             } else {
