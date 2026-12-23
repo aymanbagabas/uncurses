@@ -135,7 +135,7 @@ impl Pen {
         } else if self.0 & REVERSE != 0 {
             !ITALIC
         } else {
-            BG_BITS | MARKS_BLANK & !REVERSE
+            shown_on_blank(self.0)
         };
         Self(self.0 & keep)
     }
@@ -169,14 +169,14 @@ impl Pen {
         if !canonical || (self.0 | blank.0) & TABLE != 0 || blank.0 & REVERSE != 0 {
             return blank;
         }
-        Self(self.0 & !(BG_BITS | MARKS_BLANK) | blank.0)
+        Self(self.0 & !(shown_on_blank(blank.0) | BG_BITS | MARKS_BLANK) | blank.0)
     }
 
     /// Whether a blank drawn or erased with this pen holds more than it
     /// shows, such as a foreground: what reverse video would bring out.
     #[inline(always)]
     pub(super) const fn hides(self) -> bool {
-        self.0 & TABLE != 0 || self.0 & REVERSE == 0 && self.0 & HIDDEN != 0
+        self.0 & TABLE != 0 || self.0 & REVERSE == 0 && self.0 & hidden(self.0) != 0
     }
 
     /// Whether a cell that shows this pen takes `pen` whole though it keeps
@@ -290,6 +290,17 @@ fn reduce_color(bits: u64, profile: Profile) -> u64 {
 }
 
 #[inline(always)]
+/// The fields of an inline pen, not in reverse video, that a blank shows:
+/// its background and its lines, which are drawn in the foreground.
+const fn shown_on_blank(bits: u64) -> u64 {
+    let lines = MARKS_BLANK & !REVERSE;
+    if bits & lines != 0 {
+        BG_BITS | lines | FG_BITS
+    } else {
+        BG_BITS | lines
+    }
+}
+
 const fn color_bits(color: Option<Color>) -> u64 {
     let (kind, value) = match color {
         None => return 0,
@@ -592,9 +603,12 @@ pub(crate) struct Restyle {
 const VT420: u64 = attr(AttrFlags::BOLD.union(AttrFlags::SLOW_BLINK)) | REVERSE | UNDERLINE_BITS;
 const SINGLE: u64 = (UnderlineStyle::Single as u64) << UNDERLINE;
 
-/// The fields a blank drawn with a pen has and does not show, which come
-/// out when it goes into reverse video.
-const HIDDEN: u64 = !(TABLE | ITALIC | BG_BITS | MARKS_BLANK);
+/// The fields a blank drawn with the pen of `bits` has and does not show,
+/// which come out when it goes into reverse video, or its foreground when
+/// it takes a line.
+const fn hidden(bits: u64) -> u64 {
+    !(TABLE | ITALIC | REVERSE | shown_on_blank(bits))
+}
 
 impl Restyle {
     /// The change of one cell that shows `glyph` with `shown` and is painted
@@ -603,17 +617,18 @@ impl Restyle {
     /// known to hold nothing it does not show.
     #[inline]
     pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen, bare: bool, vt420: bool) -> Self {
-        const VISIBLE: u64 = BG_BITS | MARKS_BLANK;
+        let visible = |pen: Pen| shown_on_blank(pen.0) | REVERSE;
         let blank = glyph == Glyph::SPACE && next.on_blank() == next;
         let wanted = match (blank, next.0 & REVERSE != 0) {
             (false, _) => !TABLE,
             (true, true) => !(TABLE | ITALIC),
-            (true, false) => VISIBLE,
+            (true, false) => visible(next),
         };
-        // A blank out of reverse video keeps no record of the fields it does
-        // not show, so they may hold anything when reverse shows them.
+        // A blank out of reverse video, and without a line, keeps no record
+        // of the fields it does not show, so they may hold anything when
+        // reverse or a line shows them.
         let hidden = if blank && !bare && shown.0 & REVERSE == 0 {
-            wanted & !VISIBLE
+            wanted & !visible(shown)
         } else {
             0
         };
@@ -740,8 +755,14 @@ impl Restyle {
         }
         let known = self.set();
         let set = Pen(pen.0 & !known | self.value & known);
-        let uncovers =
-            glyph == Glyph::SPACE && !bare && set.0 & !pen.0 & REVERSE != 0 && HIDDEN & !known != 0;
+        let uncovers = glyph == Glyph::SPACE && !bare && {
+            // Reverse video brings out every field a blank hides, and a
+            // line its foreground, which a blank keeps only while it
+            // shows it, in reverse video or in a line.
+            let (adds, lines) = (set.0 & !pen.0, MARKS_BLANK & !REVERSE);
+            adds & REVERSE != 0 && hidden(pen.0) & !known != 0
+                || adds & lines != 0 && pen.0 & (REVERSE | lines) == 0 && FG_BITS & !known != 0
+        };
         (!uncovers).then_some(set)
     }
 
@@ -1118,10 +1139,17 @@ mod tests {
     fn a_blank_keeps_only_what_shows_on_it() {
         let red_on_blue = inline(Style::new().fg(Color::Red).bg(Color::Blue).bold().italic());
         assert_eq!(red_on_blue.on_blank(), inline(Style::new().bg(Color::Blue)));
-        let marked = inline(Style::new().fg(Color::Red).underline().strikethrough());
+        // Its lines are drawn in the foreground.
+        let marked = inline(
+            Style::new()
+                .fg(Color::Red)
+                .underline()
+                .strikethrough()
+                .bold(),
+        );
         assert_eq!(
             marked.on_blank(),
-            inline(Style::new().underline().strikethrough())
+            inline(Style::new().fg(Color::Red).underline().strikethrough())
         );
         // In reverse video the foreground is the background.
         let reversed = inline(Style::new().fg(Color::Red).reverse().bold().italic());

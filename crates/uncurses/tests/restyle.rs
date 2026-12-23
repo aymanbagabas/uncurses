@@ -163,8 +163,10 @@ fn a_box_changes_as_a_rectangle() {
         }
     };
     let [there, _] = change(restyling(), Profile::TrueColor, on);
+    // The text takes its line in place; a blank whose foreground the
+    // terminal may hold otherwise, which its line would show, is drawn.
     assert!(
-        there.starts_with(r"\x1b[2*x") && there.ends_with(r"\x1b[*x"),
+        there.starts_with(r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x"),
         "{there}"
     );
 }
@@ -179,7 +181,12 @@ fn a_vt420_changes_attributes_in_place() {
         }
     };
     let [there, back] = change(vt420(), Profile::TrueColor, on);
-    assert_eq!(there, r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x");
+    // Blanks whose foreground the terminal may hold otherwise are drawn
+    // with their line; taking it away again shows nothing.
+    assert!(
+        there.starts_with(r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x"),
+        "{there}"
+    );
     assert_eq!(back, r"\x1b[2*x\x1b[3;;9;;24$r\x1b[*x");
     // It takes no color, and terminals differ on what clears faint.
     for look in [
