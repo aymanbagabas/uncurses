@@ -282,11 +282,12 @@ impl Style {
     ///
     /// Colors, attributes, underline shape, and underline color are checked.
     pub(crate) fn is_sgr_empty(&self) -> bool {
+        // Bits no SGR names write nothing.
         self.fg.is_none()
             && self.bg.is_none()
             && self.underline_color.is_none()
             && self.underline == UnderlineStyle::None
-            && self.attrs.is_empty()
+            && self.attrs.bits() & sgr::KNOWN == 0
     }
 
     /// Inherit from `base`, returning `self` with its unset fields filled in.

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::sgr::{KNOWN, Params, RESET, SGR_LEN};
 use super::{AttrFlags, Style, UnderlineStyle};
-use crate::ansi::emit::{self, Emit, SLACK, Sink, Writer};
+use crate::ansi::emit::{Emit, SLACK, Sink, Writer};
 use crate::ansi::seq::SmallSeq;
 
 /// Write an OSC 8 state after the caller detects a link change.
@@ -135,7 +135,7 @@ unsafe impl Emit for StyleDiff {
         if clears && delta > 5 {
             let mut opener = SmallSeq::<{ SGR_LEN + SLACK }>::new();
             opener.emit(*to);
-            if opener.len() + 1 < delta {
+            if opener.len() > 2 && opener.len() + 1 < delta {
                 w.rewind(start);
                 w.array(*b"\x1b[;");
                 w.bytes(&opener.as_bytes()[2..]);
@@ -154,11 +154,13 @@ pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) ->
         from: *from,
         to: *to,
     };
-    let bytes = emit::to_vec(&diff);
+    // A transition is short: it goes out from the stack.
+    let mut bytes = SmallSeq::<{ SGR_LEN + SLACK }>::new();
+    bytes.emit(diff);
     if bytes.is_empty() {
         return Ok(false);
     }
-    w.write_all(&bytes)?;
+    w.write_all(bytes.as_bytes())?;
     Ok(true)
 }
 
@@ -195,6 +197,7 @@ pub(crate) fn convert_style(style: Style, profile: crate::color::Profile) -> Sty
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ansi::emit;
     use crate::color::Color;
 
     #[test]
@@ -274,6 +277,14 @@ mod tests {
             .underline_color(Color::Green);
         let to = Style::default().italic().underline();
         assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[;3;4m");
+    }
+
+    /// Attribute bits no SGR names write nothing, even as the whole target.
+    #[test]
+    fn a_target_of_unnamed_bits_alone_resets() {
+        let from = Style::new().fg(Color::Red).bg(Color::Blue);
+        let to = Style::new().attrs(AttrFlags::from_bits_retain(0x100));
+        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[m");
     }
 
     #[test]
