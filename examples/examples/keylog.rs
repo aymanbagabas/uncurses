@@ -162,7 +162,7 @@ impl App {
             Mode::UNICODE_CORE,
             Mode::IN_BAND_RESIZE,
         ];
-        let mut reports = probe.query_capabilities(self.program.screen_mut(), true)?;
+        let mut reports = probe.query_capabilities_terminated(self.program.screen_mut())?;
         self.program.screen_mut().flush()?;
         let mut keyboard_preference_applied = false;
         self.render()?;

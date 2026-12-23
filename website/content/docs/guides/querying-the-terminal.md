@@ -12,7 +12,7 @@ The samples on this page target the current checkout.
 1. Create `Probe::new(program.env())` before you borrow the screen.
 2. Select each query that your application needs.
 3. Write the probes through the same screen writer.
-4. Set `terminator` to `true` for the final probe to append Primary Device Attributes (DA1).
+4. Call `query_capabilities_terminated` on the final probe to append Primary Device Attributes (DA1).
 5. Flush the screen once.
 6. End the screen borrow before you read events.
 
@@ -60,7 +60,7 @@ fn main() -> std::io::Result<()> {
         probe.termcap = Some(vec!["RGB".into(), "Tc".into()]);
         let mut caps = {
             let screen = program.screen_mut();
-            let caps = probe.query_capabilities(screen, true)?;
+            let caps = probe.query_capabilities_terminated(screen)?;
             screen.flush()?;
             caps
         };
@@ -140,7 +140,7 @@ let mut probe = Probe::new(program.env());
 probe.eaw_width = program.screen().size().width >= 3;
 let mut caps = {
     let screen = program.screen_mut();
-    let caps = probe.query_capabilities(screen, true)?;
+    let caps = probe.query_capabilities_terminated(screen)?;
     if probe.eaw_width {
         screen.invalidate();
         screen.invalidate_tracked_cursor();
