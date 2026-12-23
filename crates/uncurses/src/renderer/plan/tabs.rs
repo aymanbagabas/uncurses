@@ -67,9 +67,18 @@ impl Pass<'_> {
         }
         columns.sort_by_key(|&x| std::cmp::Reverse(counts[usize::from(x)]));
         columns.truncate(MAX_STOPS);
-        // A frame that wants what the last one weighed and kept keeps it too.
+        // A frame that wants what the last one weighed and kept, and visits
+        // those columns no more often, keeps it too.
         let wanted = columns.iter().copied().fold(Stops::default(), Stops::with);
-        if self.scratch.weighed == Some((wanted, held)) {
+        let visits: u32 = columns
+            .iter()
+            .map(|&x| u32::from(counts[usize::from(x)]))
+            .sum();
+        if self
+            .scratch
+            .weighed
+            .is_some_and(|(w, h, v)| (w, h) == (wanted, held) && visits <= v)
+        {
             self.scratch.starts = starts;
             return;
         }
@@ -85,7 +94,7 @@ impl Pass<'_> {
             .map(|pair| step_between(pair, current, width).saturating_sub(1))
             .sum();
         if reach < 2 * (SET + 1) + MARGIN {
-            self.scratch.weighed = Some((wanted, held));
+            self.scratch.weighed = Some((wanted, held, visits));
             self.scratch.starts = starts;
             return;
         }
@@ -126,7 +135,7 @@ impl Pass<'_> {
                 .set_tabs(&mut self.o, (layout != default).then_some(layout));
             self.scratch.weighed = None;
         } else {
-            self.scratch.weighed = Some((wanted, held));
+            self.scratch.weighed = Some((wanted, held, visits));
         }
         self.scratch.starts = starts;
     }

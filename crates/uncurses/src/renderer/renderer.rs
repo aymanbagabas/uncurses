@@ -138,8 +138,13 @@ pub(crate) struct Scratch {
     pub slide_gains: Vec<Option<isize>>,
     /// Each stretch of a frame's changes: its first column, end and row.
     pub starts: Vec<(u16, u16, u16)>,
-    /// The columns the last frame weighed stops on and the stops it kept.
-    pub weighed: Option<(super::term::moves::Stops, Option<super::term::moves::Stops>)>,
+    /// The columns the last frame weighed stops on, the stops it kept, and
+    /// how often its changes started on those columns.
+    pub weighed: Option<(
+        super::term::moves::Stops,
+        Option<super::term::moves::Stops>,
+        u32,
+    )>,
     /// Room for writing a frame's line drawing in DEC Special Graphics.
     pub shifts: super::graphics::Shifts,
     /// This frame moved rows that it then repairs, which only a frame
