@@ -2,7 +2,7 @@
 //! now-shifted `cur_buf` so the next frame's scroll detection sees
 //! the actual content rather than stale or zeroed entries.
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::hash::hash_line;
 
 /// Recompute `old_hashes[start..end]` from cur_buf. Used after a
@@ -15,7 +15,7 @@ use crate::renderer::hash::hash_line;
 /// so every row in the range is byte-identical. Hash the first row
 /// once and broadcast the value across the range. A `debug_assert!`
 /// on the second row guards the invariant during test builds.
-pub(super) fn recompute_blank_hashes(renderer: &mut Renderer, start: usize, end: usize) {
+pub(super) fn recompute_blank_hashes(renderer: &mut CellEncoder, start: usize, end: usize) {
     let Some(cb) = renderer.cur_buf.as_ref() else {
         return;
     };

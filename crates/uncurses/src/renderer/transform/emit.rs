@@ -8,7 +8,7 @@ use super::predicates::{can_clear_with, is_rep_ascii};
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer, cost};
+use crate::renderer::{CellEncoder, RenderBuffer, cost};
 
 #[inline]
 fn same_cell(left: &Cell, right: &Cell) -> bool {
@@ -84,7 +84,7 @@ pub(super) fn cluster_end(line: &[Cell], at: usize) -> usize {
     end
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Emit a range of cells from a line, handling style transitions.
     ///
     /// Returns `true` when the emission left the cursor partway through
@@ -104,7 +104,7 @@ impl Renderer {
     /// `sequential` asks the interval to advance only by writing and by
     /// relative moves, never by naming a column. A caller sets it when
     /// the terminal's cursor may sit somewhere other than where the
-    /// frame model believes, which is what [`Renderer::repaint_tail`]
+    /// frame model believes, which is what [`CellEncoder::repaint_tail`]
     /// faces once a row carries a cluster the terminal may ligate.
     /// Under that doubt a named column, and equally a tab stop, lands
     /// where the *terminal* counts it rather than where the model does,
@@ -305,7 +305,7 @@ impl Renderer {
     /// lower-right corner.
     /// With `split_equal_runs`, the batch also stops before a cell equal to
     /// its successor, because that cell starts the equal run that
-    /// [`Renderer::emit_range`] prices against ECH and REP. The bytes and
+    /// [`CellEncoder::emit_range`] prices against ECH and REP. The bytes and
     /// the tracked cursor match a per-cell emission exactly.
     #[inline(never)]
     fn emit_plain_run(

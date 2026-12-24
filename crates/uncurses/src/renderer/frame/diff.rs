@@ -2,14 +2,14 @@
 //!
 //! Trims trailing blank rows with a single ED-below where possible,
 //! then walks the touched rows and emits the per-row diff via
-//! [`Renderer::transform_line`].
+//! [`CellEncoder::transform_line`].
 
 use std::io;
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 
-impl Renderer {
+impl CellEncoder {
     /// Run the line diff pass for the current frame.
     pub(super) fn diff_frame(
         &mut self,
