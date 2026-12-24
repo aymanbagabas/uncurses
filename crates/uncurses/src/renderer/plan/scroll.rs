@@ -29,6 +29,10 @@ const MIN_KEPT: usize = 3;
 /// The narrowest band of columns worth scrolling as a pane.
 const MIN_PANE: usize = 4;
 
+/// How many stretches of changed columns to each side of a pane may move
+/// along with it.
+const NEAR: usize = 2;
+
 /// What repairing a row may cost beyond repainting it before how much more
 /// no longer matters.
 const SLACK: usize = 8 * MOVE;
@@ -76,6 +80,17 @@ impl Offer {
             self.stretch.repaired.is_some() && self.distance > 0,
         )
     }
+}
+
+/// Columns beside a pane that move along with it.
+#[derive(Debug, Clone, Copy)]
+struct Along {
+    /// The edge of the scroll that takes them in.
+    edge: usize,
+    /// About the bytes that saves.
+    saved: isize,
+    /// Whether some of them are drawn again after.
+    repairs: bool,
 }
 
 impl Pass<'_> {
@@ -237,10 +252,10 @@ impl Pass<'_> {
                 *word |= row.get(x..w.min(x + 64)).changed();
             }
         }
+        let runs = |at: usize| set_run(&columns, at);
+        let panes: Vec<_> = std::iter::successors(runs(0), |last| runs(last.end)).collect();
         let mut votes = std::mem::take(&mut self.scratch.votes);
-        let mut at = 0;
-        while let Some(cols) = set_run(&columns, at) {
-            at = cols.end;
+        for (k, cols) in panes.iter().enumerate() {
             if cols.len() < MIN_PANE || cols.len() == w {
                 continue;
             }
@@ -255,7 +270,7 @@ impl Pass<'_> {
                 continue;
             };
             if confined {
-                self.scroll_pane(&votes, cols, distance, scrolls);
+                self.scroll_pane(&votes, &panes, k, distance, scrolls);
             } else {
                 self.scroll_around_pane(distance);
             }
@@ -264,21 +279,24 @@ impl Pass<'_> {
         self.scratch.columns = columns;
     }
 
-    /// Scroll columns `cols` of the longest stretch of rows that moved
+    /// Scroll the longest stretch of rows of pane `k` of `panes` that moved
     /// `distance` rows, when that saves bytes.
     ///
-    /// The columns beside the pane may move along where that changes
-    /// nothing, as blanks and borders do: a scroll that reaches an edge of
-    /// the screen names fewer margins.
+    /// What is beside the pane may move along. The blanks and borders up to
+    /// an edge of the screen change nothing and leave the scroll fewer
+    /// margins to name, and beyond them may stand columns that moved the
+    /// same way: the line numbers of an editor.
     fn scroll_pane(
         &mut self,
         votes: &Votes,
-        cols: Range<usize>,
+        panes: &[Range<usize>],
+        k: usize,
         distance: isize,
         scrolls: Scrolls,
     ) {
+        let cols = &panes[k];
         let (mut rows, mut from) = (0..0, 0);
-        while let Some(landed) = self.next_landed(votes, &cols, distance, from) {
+        while let Some(landed) = self.next_landed(votes, cols, distance, from) {
             from = landed.end;
             if landed.len() > rows.len() {
                 rows = landed;
@@ -287,54 +305,79 @@ impl Pass<'_> {
         if rows.is_empty() {
             return;
         }
-        let saved: usize = rows
-            .clone()
-            .filter(|&y| votes.changed(y))
-            .map(|y| self.over(y, y, cols.clone()).repair(usize::MAX))
-            .sum();
-        let left = self.moves_along(&rows, 0..cols.start, distance);
-        let right = self.moves_along(&rows, cols.end..self.w(), distance);
-        let mut best: Option<(usize, Shift, ShiftPlan)> = None;
-        for (left, right) in [(false, false), (left, false), (false, right), (left, right)] {
-            let cols = if left { 0 } else { cols.start }..if right { self.w() } else { cols.end };
-            let shift = Shift::onto(rows.clone(), cols, distance);
+        // What comes along with the edge of the pane at `own` out at each of
+        // the next panes' far edges, at that of the screen, and where it is.
+        let along = |own: usize, edge: usize| {
+            let beside = own.min(edge)..own.max(edge);
+            self.along(edge, &rows, beside, distance, scrolls)
+        };
+        let within = along(cols.start, cols.end).map_or(0, |pane| pane.saved);
+        let before = panes[..k].iter().rev().map(|pane| pane.start);
+        let after = panes[k + 1..].iter().map(|pane| pane.end);
+        let left = before.take(NEAR).chain([0, cols.start]);
+        let left: Vec<_> = left.filter_map(|x| along(cols.start, x)).collect();
+        let right = after.take(NEAR).chain([self.w(), cols.end]);
+        let right: Vec<_> = right.filter_map(|x| along(cols.end, x)).collect();
+        let mut best: Option<(usize, Shift, ShiftPlan, bool)> = None;
+        for (left, right) in left.iter().flat_map(|l| right.iter().map(move |r| (l, r))) {
+            let saved = (within + left.saved + right.saved) as usize;
+            let least = best.as_ref().map_or(0, |&(saved, ..)| saved);
+            let reached = left.edge..right.edge;
+            let shift = Shift::onto(rows.clone(), reached.clone(), distance);
             let opened = shift.moved().opened;
-            if (left || right)
-                && scrolls == Scrolls::Exact
-                && self.blanks_kept_cells(&opened, distance)
+            if saved <= least
+                || reached != *cols
+                    && scrolls == Scrolls::Exact
+                    && self.blanks_kept_cells(&opened, distance)
             {
                 continue;
             }
             let Some(plan) = self.term.plan_shift(&shift) else {
                 continue;
             };
-            let exposure = if plan.blanks() {
-                self.exposure(&opened)
-            } else {
-                0
-            };
-            let cost = plan.cost + exposure;
-            if cost < best.as_ref().map_or(saved, |&(least, ..)| least)
-                && self.owns(&shift.block)
-                && !self.cuts(&shift.block)
-            {
-                best = Some((cost, shift, plan));
+            let mut cost = plan.cost;
+            if plan.blanks() {
+                cost += self.exposure(&opened);
+            }
+            if saved > cost + least && self.owns(&shift.block) && !self.cuts(&shift.block) {
+                best = Some((saved - cost, shift, plan, left.repairs || right.repairs));
             }
         }
-        if let Some((_, shift, plan)) = best {
+        if let Some((_, shift, plan, repairs)) = best {
+            self.scratch.repaired |= repairs;
             self.shift(&shift, plan);
             self.look_again(shift.block.rows);
         }
     }
 
-    /// Whether the cells in `cols` of `rows` are to show what those
-    /// `distance` rows away do.
-    fn moves_along(&self, rows: &Range<usize>, cols: Range<usize>, distance: isize) -> bool {
-        !cols.is_empty()
-            && rows.clone().all(|y| {
-                self.source(y, distance)
-                    .is_some_and(|from| self.over(y, from, cols.clone()).same())
-            })
+    /// What it saves that the cells in `cols` of `rows` come along from
+    /// `distance` rows away, for a pane's scroll to reach `edge`. `None`
+    /// where it saves nothing but takes repairs, or takes some that
+    /// `scrolls` leaves no room for.
+    fn along(
+        &self,
+        edge: usize,
+        rows: &Range<usize>,
+        cols: Range<usize>,
+        distance: isize,
+        scrolls: Scrolls,
+    ) -> Option<Along> {
+        let mut along = Along {
+            edge,
+            saved: 0,
+            repairs: false,
+        };
+        for y in rows.clone().filter(|_| !cols.is_empty()) {
+            let from = self.source(y, distance)?;
+            let left = self.over(y, from, cols.clone()).repair(usize::MAX);
+            if left > 0 && scrolls == Scrolls::Exact {
+                return None;
+            }
+            along.repairs |= left > 0;
+            along.saved += self.over(y, y, cols.clone()).repair(usize::MAX) as isize;
+            along.saved -= left as isize;
+        }
+        (along.saved > 0 || !along.repairs).then_some(along)
     }
 
     /// Scroll the whole rows that moving `distance` rows saves the most

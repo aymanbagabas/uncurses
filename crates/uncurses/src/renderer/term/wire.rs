@@ -20,6 +20,7 @@ impl Term {
     pub(super) fn use_erase(&mut self, o: &mut Out<'_>, blank: Pen) {
         self.set_pen(o, self.erasing(blank));
     }
+
     /// The pen [`use_erase`](Self::use_erase) leaves: the terminal's own
     /// when an erase with it leaves blanks like `blank`, or the nearest
     /// one that does.
@@ -27,6 +28,7 @@ impl Term {
     pub(super) fn erasing(&self, blank: Pen) -> Pen {
         erase_pen(self.pen, blank)
     }
+
     /// Make the terminal's pen `to`.
     #[inline]
     pub(in crate::renderer) fn set_pen(&mut self, o: &mut Out<'_>, to: Pen) {
@@ -43,6 +45,7 @@ impl Term {
         }
         self.pen = Some(to);
     }
+
     /// Change to or from a pen kept in a table, through its style and link.
     #[cold]
     fn change_look(&mut self, o: &mut Out<'_>, from: Option<Pen>, to: Pen) {
@@ -67,6 +70,7 @@ impl Term {
             None => LinkState::Closed,
         };
     }
+
     /// Close the link the terminal may hold open.
     #[inline]
     fn close_link(&mut self, bytes: &mut Vec<u8>) {
@@ -75,6 +79,7 @@ impl Term {
             self.link = LinkState::Closed;
         }
     }
+
     /// Reset the terminal's pen, closing a link a frame left open. A reset
     /// is the shortest way back to the default from any pen.
     pub fn reset_pen(&mut self, bytes: &mut Vec<u8>) {

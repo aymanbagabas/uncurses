@@ -93,6 +93,7 @@ unsafe impl Emit for Ascii<'_> {
     fn max_len(&self) -> usize {
         self.0.len()
     }
+
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         w.map_bytes(self.0, |g| g.0 as u8);
@@ -108,6 +109,7 @@ unsafe impl Emit for Scalar {
     fn max_len(&self) -> usize {
         4
     }
+
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         let (word, len) = self.0.utf8();
@@ -124,6 +126,7 @@ unsafe impl Emit for Scalars<'_> {
     fn max_len(&self) -> usize {
         self.0.len() * 4
     }
+
     #[inline(always)]
     fn emit(&self, w: &mut Writer<'_>) {
         for &glyph in self.0 {
@@ -149,6 +152,7 @@ unsafe impl Emit for Glyphs<'_> {
         };
         self.glyphs.iter().map(each).sum()
     }
+
     #[inline]
     fn emit(&self, w: &mut Writer<'_>) {
         for &glyph in self.glyphs {
@@ -174,6 +178,7 @@ unsafe impl Emit for ClusterText<'_> {
     fn max_len(&self) -> usize {
         self.0.len().max(usize::from(self.1.width()))
     }
+
     #[inline]
     fn emit(&self, w: &mut Writer<'_>) {
         if self.0.is_empty() {
@@ -335,6 +340,7 @@ impl Term {
             }
         }
     }
+
     /// Write cells `from..end` of row `y` from column `from`, the last one
     /// the terminal and the canvas agree on, and let the terminal lay them
     /// out: the row holds a cluster the terminal may draw wider or narrower

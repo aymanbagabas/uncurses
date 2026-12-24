@@ -99,7 +99,8 @@ impl Term {
     }
 
     /// Write `edit`, which the image already holds, from the column it may
-    /// start from that is the cheapest to reach. The terminal's pen changes to `pen` unless it serves already.
+    /// start from that is the cheapest to reach. The terminal's pen changes
+    /// to `pen` unless it serves already.
     pub fn write(&mut self, o: &mut Out<'_>, edit: Edit, pen: Pen) {
         let from = self.cursor;
         let x = from.map_or(edit.x, |from| {
