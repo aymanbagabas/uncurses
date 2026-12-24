@@ -107,6 +107,23 @@ fn a_pane_scrolls_inside_left_and_right_margins() {
     assert!(!text.contains("file-"), "the sidebar stays: {text}");
 }
 
+/// One state in four differs, so as many rows match the one above them as
+/// the one below, and only comparing cells tells which way they went.
+#[test]
+fn a_pane_scrolls_whichever_way_its_rows_went() {
+    let frame = |offset: u16| -> Vec<String> {
+        let state = |y| ["sleeping", "running ", "running ", "running "][usize::from(y % 4)];
+        (0..H)
+            .map(|y| format!("file-{y:02} │ {}", state(y + offset)))
+            .collect()
+    };
+    for frames in [[frame(1), frame(2)], [frame(2), frame(1)]] {
+        let out = last_frame(Optimizations::modern() | Optimizations::RECT, &frames);
+        let out = out.escape_ascii().to_string();
+        assert!(out.contains("$v"), "{out}");
+    }
+}
+
 /// Numbered lines scrolled `offset` columns sideways between a title and a
 /// status line, with a scroll bar at the edge when `bar` and wide glyphs in
 /// them when `wide`.

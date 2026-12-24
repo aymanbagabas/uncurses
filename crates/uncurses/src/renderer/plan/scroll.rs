@@ -266,21 +266,21 @@ impl Pass<'_> {
                     votes.note(y, band.shown.hash(), band.next.hash());
                 }
             }
-            let Some(distance) = votes.distances().next() else {
-                continue;
-            };
-            if confined {
-                self.scroll_pane(&votes, &panes, k, distance, scrolls);
-            } else {
-                self.scroll_around_pane(distance);
-            }
+            // Of as many votes, only comparing cells tells which it was.
+            votes.distances().any(|distance| {
+                if confined {
+                    self.scroll_pane(&votes, &panes, k, distance, scrolls)
+                } else {
+                    self.scroll_around_pane(distance)
+                }
+            });
         }
         self.scratch.votes = votes;
         self.scratch.columns = columns;
     }
 
     /// Scroll the longest stretch of rows of pane `k` of `panes` that moved
-    /// `distance` rows, when that saves bytes.
+    /// `distance` rows, when that saves bytes, and return whether it does.
     ///
     /// What is beside the pane may move along. The blanks and borders up to
     /// an edge of the screen change nothing and leave the scroll fewer
@@ -293,7 +293,7 @@ impl Pass<'_> {
         k: usize,
         distance: isize,
         scrolls: Scrolls,
-    ) {
+    ) -> bool {
         let cols = &panes[k];
         let (mut rows, mut from) = (0..0, 0);
         while let Some(landed) = self.next_landed(votes, cols, distance, from) {
@@ -303,7 +303,7 @@ impl Pass<'_> {
             }
         }
         if rows.is_empty() {
-            return;
+            return false;
         }
         // What comes along with the edge of the pane at `own` out at each of
         // the next panes' far edges, at that of the screen, and where it is.
@@ -343,11 +343,13 @@ impl Pass<'_> {
                 best = Some((saved - cost, shift, plan, left.repairs || right.repairs));
             }
         }
-        if let Some((_, shift, plan, repairs)) = best {
-            self.scratch.repaired |= repairs;
-            self.shift(&shift, plan);
-            self.look_again(shift.block.rows);
-        }
+        let Some((_, shift, plan, repairs)) = best else {
+            return false;
+        };
+        self.scratch.repaired |= repairs;
+        self.shift(&shift, plan);
+        self.look_again(shift.block.rows);
+        true
     }
 
     /// What it saves that the cells in `cols` of `rows` come along from
@@ -382,23 +384,26 @@ impl Pass<'_> {
 
     /// Scroll the whole rows that moving `distance` rows saves the most
     /// bytes on, though what stood still in them is drawn again: a file
-    /// tree costs less than the text of the editor beside it.
-    fn scroll_around_pane(&mut self, distance: isize) {
+    /// tree costs less than the text of the editor beside it. Returns
+    /// whether any do.
+    fn scroll_around_pane(&mut self, distance: isize) -> bool {
         let gains = (0..self.h()).map(|y| self.mended(y, distance, usize::MAX));
         let Some((rows, gain)) = best_stretch(gains) else {
-            return;
+            return false;
         };
         let shift = Shift::onto(rows.clone(), 0..self.w(), distance);
         let Some(plan) = self.term.plan_shift(&shift) else {
-            return;
+            return false;
         };
         let cost = plan.cost + self.exposure(&shift.moved().opened);
-        if gain as usize > cost && self.owns(&shift.block) {
-            // What stood still beside the pane moves too, to be drawn again.
-            self.scratch.repaired = true;
-            self.shift(&shift, plan);
-            self.look_again(shift.block.rows);
+        if gain as usize <= cost || !self.owns(&shift.block) {
+            return false;
         }
+        // What stood still beside the pane moves too, to be drawn again.
+        self.scratch.repaired = true;
+        self.shift(&shift, plan);
+        self.look_again(shift.block.rows);
+        true
     }
 
     /// The row painted row `y` moves from, `distance` rows away.
