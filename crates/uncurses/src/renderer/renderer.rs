@@ -6,7 +6,10 @@ use super::canvas::{Canvas, Plane};
 use super::plan::Scrolls;
 use super::term::{Addressing, Caps, Cursor, LinkState, Out, Tabs, Term};
 use super::{Glyph, Optimizations, Pen, RowDamage};
-use crate::ansi::mode::Mode;
+use crate::ansi::cursor::{Decrc, Decsc};
+use crate::ansi::emit::{Encoded, Sink};
+use crate::ansi::mode::{BeginSync, EndSync, Mode};
+use crate::ansi::sequence::Control;
 use crate::color::Profile;
 use crate::layout::{Position, Size};
 use crate::text::WidthPolicy;
@@ -374,12 +377,12 @@ impl Renderer {
         // The frame left the cursor and pen as it found them, so saving them
         // first and restoring them last may be shorter than the way back.
         if returns
-            && out.len() - painted > SAVE.len() + RESTORE.len()
+            && out.len() - painted > (Decsc, Decrc).encoded_len()
             && resting.is_some_and(|pos| self.can_return_to(pos))
         {
             out.truncate(painted);
-            out.extend_from_slice(RESTORE);
-            out.splice(body..body, SAVE.iter().copied());
+            out.emit(Decrc);
+            out.splice(body..body, Decsc::BYTES.iter().copied());
         }
         if self.term.caps.has(Optimizations::GRAPHICS) {
             super::graphics::shift(out, body, &mut self.scratch.shifts, &mut self.term.graphics);
@@ -965,7 +968,7 @@ impl Renderer {
     /// The scrolls a frame may use: any that a frame presented at once
     /// hides, otherwise only those that land every row they move.
     pub(crate) fn scrolls(&self) -> Scrolls {
-        if !self.options.scroll || self.term.band() {
+        if !self.options.scroll {
             Scrolls::None
         } else if self.presentation() == Presentation::Immediate {
             Scrolls::Exact
@@ -1008,12 +1011,6 @@ fn clamp(pos: Position, size: Size) -> Position {
 /// segment.
 const ATOMIC: usize = 128;
 
-/// Save the cursor and the pen (DECSC).
-const SAVE: &[u8] = b"\x1b7";
-
-/// Restore the cursor and the pen saved last (DECRC).
-const RESTORE: &[u8] = b"\x1b8";
-
 /// The modes one frame is wrapped in, closed again before the frame ends:
 /// synchronized output, or for an unsynchronized frame a visible cursor
 /// hidden meanwhile.
@@ -1025,11 +1022,6 @@ struct Bracket {
     hide: bool,
 }
 
-/// Begins a synchronized update in the DCS form.
-const BEGIN_UPDATE: &[u8] = b"\x1bP=1s\x1b\\";
-/// Ends a synchronized update in the DCS form.
-const END_UPDATE: &[u8] = b"\x1bP=2s\x1b\\";
-
 impl Bracket {
     fn open(out: &mut Vec<u8>, sync: bool, dcs: bool, hide: bool) -> Self {
         let frame = Self {
@@ -1039,7 +1031,7 @@ impl Bracket {
             hide,
         };
         match (sync, dcs) {
-            (true, true) => out.extend_from_slice(BEGIN_UPDATE),
+            (true, true) => out.emit(BeginSync),
             (true, false) => Mode::SYNCHRONIZED_OUTPUT.push_set(out),
             _ => {}
         }
@@ -1072,7 +1064,7 @@ impl Bracket {
             Mode::CURSOR_VISIBLE.push_set(out);
         }
         match (self.sync, self.dcs) {
-            (true, true) => out.extend_from_slice(END_UPDATE),
+            (true, true) => out.emit(EndSync),
             (true, false) => Mode::SYNCHRONIZED_OUTPUT.push_reset(out),
             _ => {}
         }

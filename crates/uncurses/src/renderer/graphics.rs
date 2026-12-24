@@ -23,6 +23,11 @@
 //! stays named from one frame to the next until something else may have
 //! named another set there.
 
+use crate::ansi::c0::{self, Si, So};
+use crate::ansi::charset::G1Graphics;
+use crate::ansi::emit::Sink;
+use crate::ansi::sequence::Control;
+
 /// How the shift treats a stretch of a frame's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -45,10 +50,11 @@ const STATES: usize = 3;
 const NAMED: u8 = 1;
 const SHIFTED: u8 = 2;
 
-/// Designates DEC Special Graphics as G1.
-const DESIGNATE: &[u8] = b"\x1b)0";
-const SO: u8 = 0x0e;
-const SI: u8 = 0x0f;
+/// The bytes of naming the set, of each shift, and of a glyph of the set.
+const DESIGNATE: i64 = <G1Graphics as Control>::BYTES.len() as i64;
+const SHIFT_OUT: i64 = <So as Control>::BYTES.len() as i64;
+const SHIFT_IN: i64 = <Si as Control>::BYTES.len() as i64;
+const GLYPH: i64 = 1;
 
 /// The printable ASCII that every terminal draws as itself while G1 is in.
 const SAME: [bool; 128] = {
@@ -118,11 +124,11 @@ pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts, named: &
         let (next, end) = (step[0], end as usize);
         if next == SHIFTED && state != SHIFTED {
             if state == 0 {
-                bytes.extend_from_slice(DESIGNATE);
+                bytes.emit(G1Graphics);
             }
-            bytes.push(SO);
+            bytes.emit(So);
         } else if state == SHIFTED && next != SHIFTED {
-            bytes.push(SI);
+            bytes.emit(Si);
         }
         match (kind, last) {
             (Kind::Glyph(glyph), _) if next == SHIFTED => bytes.push(glyph),
@@ -138,7 +144,7 @@ pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts, named: &
         (state, start) = (next, end);
     }
     if state == SHIFTED {
-        bytes.push(SI);
+        bytes.emit(Si);
     }
     out.truncate(from);
     out.extend_from_slice(&space.bytes);
@@ -165,36 +171,46 @@ fn cheapest(stretches: &[(u32, Kind)], steps: &mut Vec<[u8; STATES]>, start: u8)
             Kind::Repeat(n) if after_glyph => cost[2] -= (len - i64::from(n)).max(0),
             Kind::Repeat(_) => {}
             Kind::Plain => {
-                if was[2] + 1 < was[1] {
-                    (cost[1], step[1]) = (was[2] + 1, SHIFTED);
+                if was[2] + SHIFT_IN < was[1] {
+                    (cost[1], step[1]) = (was[2] + SHIFT_IN, SHIFTED);
                 }
                 cost[2] = NEVER;
             }
             Kind::Restore => {
-                let named = was[1].min(was[2] + 1);
+                let named = was[1].min(was[2] + SHIFT_IN);
                 if named < was[0] {
-                    (cost[0], step[0]) =
-                        (named, if was[1] <= was[2] + 1 { NAMED } else { SHIFTED });
+                    (cost[0], step[0]) = (
+                        named,
+                        if was[1] <= was[2] + SHIFT_IN {
+                            NAMED
+                        } else {
+                            SHIFTED
+                        },
+                    );
                 }
                 (cost[1], cost[2]) = (NEVER, NEVER);
             }
             Kind::Glyph(_) => {
                 let (from, before) = [
-                    (was[0] + DESIGNATE.len() as i64 + 1, 0),
-                    (was[1] + 1, NAMED),
+                    (was[0] + DESIGNATE + SHIFT_OUT, 0),
+                    (was[1] + SHIFT_OUT, NAMED),
                     (was[2], SHIFTED),
                 ]
                 .into_iter()
                 .min_by_key(|&(cost, _)| cost)
                 .unwrap_or((NEVER, 0));
-                (cost[2], step[2]) = (from + 1 - len, before);
+                (cost[2], step[2]) = (from + GLYPH - len, before);
             }
         }
         steps.push(step);
     }
-    let end = [(cost[0], 0), (cost[1], NAMED), (cost[2] + 1, SHIFTED)]
-        .into_iter()
-        .min_by_key(|&(cost, _)| cost)?;
+    let end = [
+        (cost[0], 0),
+        (cost[1], NAMED),
+        (cost[2] + SHIFT_IN, SHIFTED),
+    ]
+    .into_iter()
+    .min_by_key(|&(cost, _)| cost)?;
     (end.0 < 0).then_some(end.1)
 }
 
@@ -207,7 +223,7 @@ fn scan(body: &[u8], stretches: &mut Vec<(u32, Kind)>) -> bool {
         let rest = &body[at..];
         let (len, kind) = match rest[0] {
             0x1b => escape(rest),
-            SO | SI => (1, Kind::Restore),
+            c0::SO | c0::SI => (1, Kind::Restore),
             // Printable ASCII, as far as it stays of one kind.
             b @ 0x20..=0x7e => {
                 let same = SAME[usize::from(b)];

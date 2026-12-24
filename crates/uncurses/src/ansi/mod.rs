@@ -105,6 +105,7 @@ pub mod program_status;
 pub mod progress;
 pub mod screen;
 pub mod seq;
+pub(crate) mod sequence;
 pub mod sgr;
 pub mod status;
 pub mod strip;

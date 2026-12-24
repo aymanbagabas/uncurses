@@ -21,359 +21,161 @@
 
 use std::io::{self, Write};
 
-use super::emit::{self, CSI_LEN, CSI2_LEN, CsiSelective, Emit, Sink, Writer, count_csi};
+use super::emit::{self, Sink};
+use super::sequence::{Control, controls, csi, sequences, spell};
 
-count_csi! {
+sequences! {
     /// Erase character cells at the cursor with ECH, `ESC [ <n> X`.
-    Ech = b'X';
+    pub Ech(n: NonZeroU16) = [CSI (count(n)) X];
     /// Repeat the preceding graphic character with REP, `ESC [ <n> b`.
-    Rep = b'b';
+    pub Rep(n: NonZeroU16) = [CSI (count(n)) b];
     /// Insert blank characters at the cursor with ICH, `ESC [ <n> @`.
-    Ich = b'@';
+    pub Ich(n: NonZeroU16) = [CSI (count(n)) @];
     /// Delete characters at the cursor with DCH, `ESC [ <n> P`.
-    Dch = b'P';
+    pub Dch(n: NonZeroU16) = [CSI (count(n)) P];
     /// Insert blank columns at the cursor with DECIC, `ESC [ <n> ' }`, on
     /// every row of the scroll region.
-    Decic = b'\'', b'}';
+    pub Decic(n: NonZeroU16) = [CSI (count(n)) "'}"];
     /// Delete columns at the cursor with DECDC, `ESC [ <n> ' ~`, on every
     /// row of the scroll region.
-    Decdc = b'\'', b'~';
+    pub Decdc(n: NonZeroU16) = [CSI (count(n)) "'~"];
     /// Insert blank lines at the cursor row with IL, `ESC [ <n> L`.
-    Il = b'L';
+    pub Il(n: NonZeroU16) = [CSI (count(n)) L];
     /// Delete lines at the cursor row with DL, `ESC [ <n> M`.
-    Dl = b'M';
+    pub Dl(n: NonZeroU16) = [CSI (count(n)) M];
     /// Scroll the region up with SU, `ESC [ <n> S`.
-    Su = b'S';
+    pub Su(n: NonZeroU16) = [CSI (count(n)) S];
     /// Scroll the region down with SD, `ESC [ <n> T`.
-    Sd = b'T';
-}
+    pub Sd(n: NonZeroU16) = [CSI (count(n)) T];
 
-/// Erase part of the cursor's line with EL, `ESC [ <p> K`.
-///
-/// ```rust
-/// use uncurses::ansi::emit::to_vec;
-/// use uncurses::ansi::screen::El;
-///
-/// assert_eq!(to_vec(&El::Right), b"\x1b[K");
-/// assert_eq!(to_vec(&El::All), b"\x1b[2K");
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(u8)]
-pub enum El {
-    /// From the cursor to the end of the line; the default.
-    #[default]
-    Right = 0,
-    /// From the start of the line to the cursor.
-    Left = 1,
-    /// The whole line.
-    All = 2,
-}
+    /// Erase part of the cursor's line with EL, `ESC [ <p> K`.
+    ///
+    /// ```rust
+    /// use uncurses::ansi::emit::to_vec;
+    /// use uncurses::ansi::screen::El;
+    ///
+    /// assert_eq!(to_vec(&El::Right), b"\x1b[K");
+    /// assert_eq!(to_vec(&El::All), b"\x1b[2K");
+    /// ```
+    pub enum El(part) {
+        /// From the cursor to the end of the line; the default.
+        #[default]
+        Right = 0,
+        /// From the start of the line to the cursor.
+        Left = 1,
+        /// The whole line.
+        All = 2,
+    } = [CSI (choice(part)) K];
 
-/// Erase part of the display with ED, `ESC [ <p> J`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(u8)]
-pub enum Ed {
-    /// From the cursor to the end of the screen; the default.
-    #[default]
-    Below = 0,
-    /// From the start of the screen to the cursor.
-    Above = 1,
-    /// The whole screen.
-    All = 2,
-    /// The scrollback, on terminals that keep one.
-    Scrollback = 3,
-}
+    /// Erase part of the display with ED, `ESC [ <p> J`.
+    pub enum Ed(part) {
+        /// From the cursor to the end of the screen; the default.
+        #[default]
+        Below = 0,
+        /// From the start of the screen to the cursor.
+        Above = 1,
+        /// The whole screen.
+        All = 2,
+        /// The scrollback, on terminals that keep one.
+        Scrollback = 3,
+    } = [CSI (choice(part)) J];
 
-// SAFETY: `Writer::csi_selective` writes at most `CSI_LEN` bytes.
-unsafe impl Emit for El {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.csi_selective(*self as u32, b'K');
-    }
-}
+    /// Set the top and bottom scroll margins with DECSTBM,
+    /// `ESC [ <top+1> ; <bottom+1> r`.
+    ///
+    /// Rows are zero-based and inclusive; the screen's first and last are
+    /// left out.
+    pub ScrollRegion {
+        /// Zero-based top row.
+        pub top: u16,
+        /// Zero-based bottom row, inclusive, or `None` for the last.
+        pub bottom: Option<u16>,
+    } = [CSI (first(top); last(bottom)) r];
 
-// SAFETY: `Writer::csi_selective` writes at most `CSI_LEN` bytes.
-unsafe impl Emit for Ed {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.csi_selective(*self as u32, b'J');
-    }
-}
+    /// Set the left and right margins with DECSLRM, `ESC [ <l> ; <r> s`.
+    ///
+    /// Columns are zero-based and inclusive; the screen's first and last are
+    /// left out, though never both, since a bare `ESC [ s` saves the cursor.
+    /// Only a terminal with
+    /// [`Mode::LEFT_RIGHT_MARGIN`](crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN)
+    /// set reads it as margins; otherwise it saves the cursor.
+    pub Margins {
+        /// Zero-based left column.
+        pub left: u16,
+        /// Zero-based right column, inclusive, or `None` for the last.
+        pub right: Option<u16>,
+    } = [CSI (margin(left, right); last(right)) s];
 
-/// Set the top and bottom scroll margins with DECSTBM,
-/// `ESC [ <top+1> ; <bottom+1> r`.
-///
-/// Rows are zero-based and inclusive; the screen's first and last are left
-/// out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ScrollRegion {
-    /// Zero-based top row.
-    pub top: u16,
-    /// Zero-based bottom row, inclusive, or `None` for the last.
-    pub bottom: Option<u16>,
+    /// Copy a rectangle of cells, glyphs and renditions alike, with DECCRA,
+    /// `ESC [ <t> ; <l> ; <b> ; <r> ; ; <t'> ; <l'> $ v`, as if through a
+    /// buffer, so the source and target may overlap. The page parameters are
+    /// left out, and so is every other parameter that is its default: the
+    /// screen's first row and column, and its last. VT420 and up: Primary DA
+    /// reports `28`.
+    ///
+    /// All coordinates are zero-based and the corners inclusive.
+    pub CopyRect {
+        /// Zero-based top row of the source.
+        pub top: u16,
+        /// Zero-based left column of the source.
+        pub left: u16,
+        /// Zero-based bottom row of the source, inclusive, or `None` for the
+        /// screen's last.
+        pub bottom: Option<u16>,
+        /// Zero-based right column of the source, inclusive, or `None` for
+        /// the screen's last.
+        pub right: Option<u16>,
+        /// Zero-based row the source's top lands on.
+        pub to_top: u16,
+        /// Zero-based column the source's left lands on.
+        pub to_left: u16,
+    } = [CSI (
+        first(top); first(left); last(bottom); last(right); default();
+        first(to_top); first(to_left)
+    ) "$v"];
+
+    /// Fill a rectangle with one character, drawn with the active rendition,
+    /// with DECFRA, `ESC [ <c> ; <t> ; <l> ; <b> ; <r> $ x`. A corner on the
+    /// screen's edge is left out. VT420 and up: Primary DA reports `28`.
+    ///
+    /// All coordinates are zero-based and the corners inclusive.
+    pub FillRect {
+        /// The character, as its code point.
+        pub glyph: u16,
+        /// Zero-based top row.
+        pub top: u16,
+        /// Zero-based left column.
+        pub left: u16,
+        /// Zero-based bottom row, inclusive, or `None` for the screen's last.
+        pub bottom: Option<u16>,
+        /// Zero-based right column, inclusive, or `None` for the screen's
+        /// last.
+        pub right: Option<u16>,
+    } = [CSI (number(glyph); first(top); first(left); last(bottom); last(right)) "$x"];
 }
 
 impl ScrollRegion {
-    /// The number of bytes the sequence takes.
-    #[inline(always)]
-    pub const fn encoded_len(self) -> usize {
-        let top = emit::param_len(self.top as u32 + 1);
-        match self.bottom {
-            Some(_) => 4 + top + last_len(self.bottom),
-            None => 3 + top,
-        }
-    }
+    /// The whole screen, `CSI r`, which also homes the cursor.
+    pub const SCREEN: Self = Self {
+        top: 0,
+        bottom: None,
+    };
 }
 
-// SAFETY: `Writer::csi_pair` writes at most `CSI2_LEN` bytes.
-unsafe impl Emit for ScrollRegion {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI2_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        let top = u32::from(self.top) + 1;
-        match self.bottom {
-            Some(bottom) => w.csi_pair(top, u32::from(bottom) + 1, b'r'),
-            None => w.csi(top, b'r'),
-        }
-    }
-}
-
-/// The length of a last row or column, which is left out for the screen's.
-#[inline(always)]
-const fn last_len(last: Option<u16>) -> usize {
-    match last {
-        Some(n) => emit::decimal_len(n as u32 + 1),
-        None => 0,
+controls! {
+    /// Set a tab stop at the cursor's column with HTS, `ESC H`.
+    pub(crate) Hts = [ESC H];
+    /// Clear every tab stop with TBC, `CSI 3 g`.
+    pub(crate) ClearTabs = [CSI 3 g];
+    /// How DECCARA and DECRARA read their corners, set with DECSACE.
+    pub(crate) enum Decsace {
+        /// From the first corner to the last through whole rows, as text is
+        /// selected; the default.
+        Stream = [CSI * x],
+        /// As a rectangle.
+        Rectangle = [CSI 2 * x],
     }
 }
-
-/// Set the left and right margins with DECSLRM, `ESC [ <l> ; <r> s`.
-///
-/// Columns are zero-based and inclusive; the screen's first and last are
-/// left out, though never both, since a bare `ESC [ s` saves the cursor.
-/// Only a terminal with
-/// [`Mode::LEFT_RIGHT_MARGIN`](crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN)
-/// set reads it as margins; otherwise it saves the cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Margins {
-    /// Zero-based left column.
-    pub left: u16,
-    /// Zero-based right column, inclusive, or `None` for the last.
-    pub right: Option<u16>,
-}
-
-impl Margins {
-    /// The number of bytes the sequence takes.
-    #[inline(always)]
-    pub const fn encoded_len(self) -> usize {
-        let left = self.left as u32 + 1;
-        match self.right {
-            Some(_) => 4 + emit::param_len(left) + last_len(self.right),
-            None => 3 + emit::decimal_len(left),
-        }
-    }
-}
-
-// SAFETY: writes `CSI` and two numbers below 100 000 with a separator and
-// a final byte.
-unsafe impl Emit for Margins {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI2_LEN
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.bytes(b"\x1b[");
-        let left = u32::from(self.left) + 1;
-        match self.right {
-            Some(right) => {
-                w.param_then(left, b';');
-                w.decimal_then(u32::from(right) + 1, b's');
-            }
-            None => w.decimal_then(left, b's'),
-        }
-    }
-}
-
-/// Copy a rectangle of cells, glyphs and renditions alike, with DECCRA,
-/// `ESC [ <t> ; <l> ; <b> ; <r> ; ; <t'> ; <l'> $ v`, as if through a
-/// buffer, so the source and target may overlap. The page parameters are
-/// left out, and so is every other parameter that is its default: the
-/// screen's first row and column, and its last. VT420 and up: Primary DA
-/// reports `28`.
-///
-/// All coordinates are zero-based and the corners inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CopyRect {
-    /// Zero-based top row of the source.
-    pub top: u16,
-    /// Zero-based left column of the source.
-    pub left: u16,
-    /// Zero-based bottom row of the source, inclusive, or `None` for the
-    /// screen's last.
-    pub bottom: Option<u16>,
-    /// Zero-based right column of the source, inclusive, or `None` for the
-    /// screen's last.
-    pub right: Option<u16>,
-    /// Zero-based row the source's top lands on.
-    pub to_top: u16,
-    /// Zero-based column the source's left lands on.
-    pub to_left: u16,
-}
-
-impl CopyRect {
-    /// The parameters, the source page left to its default.
-    const fn params(self) -> Params<7> {
-        Params([
-            first(self.top),
-            first(self.left),
-            last(self.bottom),
-            last(self.right),
-            None,
-            first(self.to_top),
-            first(self.to_left),
-        ])
-    }
-
-    /// The number of bytes the sequence takes.
-    #[inline(always)]
-    pub const fn encoded_len(self) -> usize {
-        4 + self.params().encoded_len()
-    }
-}
-
-// SAFETY: writes `CSI`, seven numbers below 100 000 with their separators,
-// and `$v`: at most 2 + 7 * 6 + 2 bytes.
-unsafe impl Emit for CopyRect {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        2 + 7 * 6 + 2
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.bytes(b"\x1b[");
-        self.params().emit(w);
-        w.bytes(b"$v");
-    }
-}
-
-/// The parameters of a rectangle sequence, `None` where the terminal takes
-/// its default. They go out as far as the last one given: one left off the
-/// end is the default as well.
-struct Params<const N: usize>([Option<u32>; N]);
-
-impl<const N: usize> Params<N> {
-    /// The bytes the parameters and their separators take.
-    const fn encoded_len(&self) -> usize {
-        let (mut len, mut given, mut i) = (0, 0, 0);
-        while i < N {
-            if let Some(n) = self.0[i] {
-                len += emit::decimal_len(n);
-                given = i + 1;
-            }
-            i += 1;
-        }
-        len + given.saturating_sub(1)
-    }
-
-    fn emit(&self, w: &mut Writer<'_>) {
-        let given = self
-            .0
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |i| i + 1);
-        for (i, param) in self.0[..given].iter().enumerate() {
-            if i > 0 {
-                w.byte(b';');
-            }
-            if let Some(n) = *param {
-                w.decimal(n);
-            }
-        }
-    }
-}
-
-/// A zero-based first row or column, left out at the first.
-const fn first(at: u16) -> Option<u32> {
-    match at {
-        0 => None,
-        at => Some(at as u32 + 1),
-    }
-}
-
-/// A zero-based last row or column, left out at the screen's.
-const fn last(at: Option<u16>) -> Option<u32> {
-    match at {
-        Some(at) => Some(at as u32 + 1),
-        None => None,
-    }
-}
-
-/// Fill a rectangle with one character, drawn with the active rendition,
-/// with DECFRA, `ESC [ <c> ; <t> ; <l> ; <b> ; <r> $ x`. A corner on the
-/// screen's edge is left out. VT420 and up: Primary DA reports `28`.
-///
-/// All coordinates are zero-based and the corners inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FillRect {
-    /// The character, as its code point.
-    pub glyph: u16,
-    /// Zero-based top row.
-    pub top: u16,
-    /// Zero-based left column.
-    pub left: u16,
-    /// Zero-based bottom row, inclusive, or `None` for the screen's last.
-    pub bottom: Option<u16>,
-    /// Zero-based right column, inclusive, or `None` for the screen's last.
-    pub right: Option<u16>,
-}
-
-impl FillRect {
-    /// The parameters: the character, then the rectangle.
-    const fn params(self) -> Params<5> {
-        Params([
-            Some(self.glyph as u32),
-            first(self.top),
-            first(self.left),
-            last(self.bottom),
-            last(self.right),
-        ])
-    }
-
-    /// The number of bytes the sequence takes.
-    #[inline(always)]
-    pub const fn encoded_len(self) -> usize {
-        4 + self.params().encoded_len()
-    }
-}
-
-// SAFETY: writes `CSI`, five numbers below 100 000 with their separators,
-// and `$x`: at most 2 + 5 * 6 + 2 bytes.
-unsafe impl Emit for FillRect {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        2 + 5 * 6 + 2
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.bytes(b"\x1b[");
-        self.params().emit(w);
-        w.bytes(b"$x");
-    }
-}
-
-emit::display_via_emit!(El, Ed, ScrollRegion, Margins, CopyRect, FillRect);
 
 /// Erase `n` character cells at the cursor with ECH.
 ///
@@ -457,42 +259,42 @@ pub fn push_decdc(buf: &mut Vec<u8>, n: u16) {
 ///
 /// `n == 0` emits `ESC [ K` (cursor through end of line), `1` erases start through cursor, and `2` erases the entire line. Other values are emitted as provided.
 pub fn write_el<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    emit::write_to(w, &CsiSelective(n, b'K'))
+    emit::write_to(w, &csi![(choice(n)) K])
 }
 
 /// Push the EL bytes of [`write_el`] onto the end of `buf`.
 #[inline]
 pub fn push_el(buf: &mut Vec<u8>, n: u16) {
-    buf.emit(CsiSelective(n, b'K'));
+    buf.emit(csi![(choice(n)) K]);
 }
 
 /// Erase in display with ED, `ESC [ <n> J`.
 ///
 /// `n == 0` emits `ESC [ J` (cursor through end of screen), `1` erases start through cursor, `2` erases the visible screen, and `3` requests scrollback/display clearing where supported.
 pub fn write_ed<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    emit::write_to(w, &CsiSelective(n, b'J'))
+    emit::write_to(w, &csi![(choice(n)) J])
 }
 
 /// Push the ED bytes of [`write_ed`] onto the end of `buf`.
 #[inline]
 pub fn push_ed(buf: &mut Vec<u8>, n: u16) {
-    buf.emit(CsiSelective(n, b'J'));
+    buf.emit(csi![(choice(n)) J]);
 }
 
 /// Erase from cursor through end of line: exact bytes `ESC [ K` (`EL 0`).
-pub const ERASE_LINE_RIGHT: &[u8] = b"\x1b[K";
+pub const ERASE_LINE_RIGHT: &[u8] = spell!(CSI K);
 /// Erase from start of line through cursor: exact bytes `ESC [ 1 K` (`EL 1`).
-pub const ERASE_LINE_LEFT: &[u8] = b"\x1b[1K";
+pub const ERASE_LINE_LEFT: &[u8] = spell!(CSI 1 K);
 /// Erase the entire current line: exact bytes `ESC [ 2 K` (`EL 2`).
-pub const ERASE_ENTIRE_LINE: &[u8] = b"\x1b[2K";
+pub const ERASE_ENTIRE_LINE: &[u8] = spell!(CSI 2 K);
 /// Erase from cursor through end of screen: exact bytes `ESC [ J` (`ED 0`).
-pub const ERASE_SCREEN_BELOW: &[u8] = b"\x1b[J";
+pub const ERASE_SCREEN_BELOW: &[u8] = spell!(CSI J);
 /// Erase from start of screen through cursor: exact bytes `ESC [ 1 J` (`ED 1`).
-pub const ERASE_SCREEN_ABOVE: &[u8] = b"\x1b[1J";
+pub const ERASE_SCREEN_ABOVE: &[u8] = spell!(CSI 1 J);
 /// Erase the visible screen: exact bytes `ESC [ 2 J` (`ED 2`).
-pub const ERASE_ENTIRE_SCREEN: &[u8] = b"\x1b[2J";
+pub const ERASE_ENTIRE_SCREEN: &[u8] = spell!(CSI 2 J);
 /// Erase the display including scrollback where supported: exact bytes `ESC [ 3 J` (`ED 3`).
-pub const ERASE_ENTIRE_DISPLAY: &[u8] = b"\x1b[3J";
+pub const ERASE_ENTIRE_DISPLAY: &[u8] = spell!(CSI 3 J);
 
 /// Write [`ERASE_LINE_RIGHT`], `ESC [ K`, erasing from cursor through end of line.
 pub fn write_erase_to_eol<W: Write>(w: &mut W) -> io::Result<()> {
@@ -607,32 +409,27 @@ pub fn push_scroll_region(buf: &mut Vec<u8>, top: u16, bottom: u16) {
 
 /// Reset top/bottom margins to the full screen with exact bytes `ESC [ r`.
 pub fn write_reset_scroll_region<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b[r")
+    emit::write_to(w, &ScrollRegion::SCREEN)
 }
 
 /// Push the bytes of [`write_reset_scroll_region`] onto the end of `buf`.
 #[inline]
 pub fn push_reset_scroll_region(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b[r");
+    buf.emit(ScrollRegion::SCREEN);
 }
 
 /// Set left and right margins with DECSLRM, `ESC [ <left> ; <right> s`.
 ///
 /// Arguments are emitted as one-based terminal parameters where `0` means omitted/default. When both are `0`, this emits `ESC [ s`, the same byte sequence as the alternate save-cursor form outside DECSLRM context.
 pub fn write_set_left_right_margins<W: Write>(w: &mut W, left: u16, right: u16) -> io::Result<()> {
-    match (left, right) {
-        (0, 0) => w.write_all(b"\x1b[s"),
-        (l, 0) => write!(w, "\x1b[{l}s"),
-        (0, r) => write!(w, "\x1b[;{r}s"),
-        (l, r) => write!(w, "\x1b[{l};{r}s"),
-    }
+    emit::write_to(w, &csi![(choice(left); choice(right)) s])
 }
 
 /// Set tab stops every eight columns: exact bytes `ESC [ ? 5 W` (DECST8C).
-pub const SET_TAB_EVERY_8_COLUMNS: &[u8] = b"\x1b[?5W";
+pub const SET_TAB_EVERY_8_COLUMNS: &[u8] = spell!(CSI ? 5 W);
 
 /// Set a horizontal tab stop at the current column: exact bytes `ESC H` (HTS 7-bit form).
-pub const HORIZONTAL_TAB_SET: &[u8] = b"\x1bH";
+pub const HORIZONTAL_TAB_SET: &[u8] = Hts::BYTES;
 
 /// Write [`HORIZONTAL_TAB_SET`], `ESC H`, to set a tab stop at the current cursor column.
 pub fn write_hts<W: Write>(w: &mut W) -> io::Result<()> {
@@ -643,10 +440,7 @@ pub fn write_hts<W: Write>(w: &mut W) -> io::Result<()> {
 ///
 /// `n == 0` emits `ESC [ g` and clears the current-column tab stop. `n == 3` clears all tab stops; other values are emitted as provided.
 pub fn write_tbc<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => w.write_all(b"\x1b[g"),
-        _ => write!(w, "\x1b[{n}g"),
-    }
+    emit::write_to(w, &csi![(choice(n)) g])
 }
 
 /// Reset tab stops to one every eight columns without DECST8C.

@@ -57,10 +57,12 @@
 
 pub(crate) mod diff;
 mod parse;
+pub(crate) mod rendition;
 pub(crate) mod sgr;
 
 pub use diff::StyleDiff;
 pub(crate) use parse::{read_style, read_style_groups};
+use rendition::Rendition;
 #[cfg(test)]
 pub(crate) use sgr::RESET;
 
@@ -69,6 +71,7 @@ use std::io::{self, Write};
 
 use bitflags::bitflags;
 
+use crate::ansi::hyperlink::{CloseLink, Hyperlink};
 use crate::color::Color;
 
 #[cfg(test)]
@@ -120,9 +123,9 @@ pub struct Link {
 impl std::fmt::Display for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if f.alternate() {
-            f.write_str("\x1b]8;;\x1b\\")
+            CloseLink.fmt(f)
         } else {
-            write!(f, "\x1b]8;{};{}\x1b\\", self.params, self.url)
+            Hyperlink::from(self).fmt(f)
         }
     }
 }
@@ -282,12 +285,7 @@ impl Style {
     ///
     /// Colors, attributes, underline shape, and underline color are checked.
     pub(crate) fn is_sgr_empty(&self) -> bool {
-        // Bits no SGR names write nothing.
-        self.fg.is_none()
-            && self.bg.is_none()
-            && self.underline_color.is_none()
-            && self.underline == UnderlineStyle::None
-            && self.attrs.bits() & sgr::KNOWN == 0
+        Rendition::of(self) == Rendition::DEFAULT
     }
 
     /// Inherit from `base`, returning `self` with its unset fields filled in.

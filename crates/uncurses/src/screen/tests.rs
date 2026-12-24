@@ -3250,9 +3250,11 @@ fn turning_sync_output_off_between_frames_stops_repaired_scrolls() {
 }
 
 #[test]
-fn scroll_detection_stays_off_inline() {
-    // Detection is fullscreen-only. Inline, the rows above belong to the
-    // user's real scrollback, and a physical scroll would move it.
+fn inline_frames_scroll_by_lines_and_keep_the_rows_around() {
+    // Inline, the rows above the band are the user's scrollback. Lines
+    // deleted and inserted inside the band move the band's rows alone, and
+    // the insert puts back what the delete moved below it; a scroll of a
+    // region or the whole screen would move the rows above.
     const W: u16 = 40;
     const H: u16 = 12;
     let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
@@ -3276,32 +3278,53 @@ fn scroll_detection_stays_off_inline() {
     screen.set_scroll_optimize(true);
     screen.set_synchronized_output(true);
 
+    // Three rows of the shell above the band, and one more row below it
+    // that something else writes on.
+    let mut vt = vt100::Parser::new(H + 4, W, 0);
+    vt.process(b"shell 1\r\nshell 2\r\nshell 3\r\n");
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
-    let mut vt = vt100::Parser::new(H, W, 0);
     vt.process(screen.writer());
+    vt.process(b"\x1b7\x1b[16;1Hbelow\x1b8");
     screen.writer_mut().clear();
 
     paint(&mut screen, 3);
     screen.render().unwrap();
     screen.flush().unwrap();
     let out = s(screen.writer());
+    let finals = csi_finals(&out);
+    assert!(finals.contains(&'M') && finals.contains(&'L'), "{out:?}");
     assert!(
-        !scrolled(&out),
-        "inline frames must not scroll even when synchronized: {out:?}"
+        !finals.iter().any(|f| "STr".contains(*f)) && !out.contains("\x1bM"),
+        "{out:?}"
     );
     vt.process(out.as_bytes());
+    for (y, shell) in ["shell 1", "shell 2", "shell 3"].into_iter().enumerate() {
+        assert_eq!(
+            vt.screen().contents_between(y as u16, 0, y as u16, W),
+            shell
+        );
+    }
+    assert_eq!(vt.screen().contents_between(H + 3, 0, H + 3, W), "below");
     for y in 0..H {
         let want: String = (0..W)
             .map(|x| screen.cell((x, y).into()).unwrap().content().to_owned())
             .collect();
         assert_eq!(
-            vt.screen().contents_between(y, 0, y, W),
+            vt.screen().contents_between(y + 3, 0, y + 3, W),
             want,
             "row {y}: {out:?}"
         );
     }
+}
+
+/// The final bytes of the CSI sequences in `out`.
+fn csi_finals(out: &str) -> Vec<char> {
+    out.split("\x1b[")
+        .skip(1)
+        .filter_map(|seq| seq.chars().find(|c| ('@'..='~').contains(c)))
+        .collect()
 }
 
 #[test]

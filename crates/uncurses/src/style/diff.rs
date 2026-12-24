@@ -1,7 +1,7 @@
 //! Style diffing for compact visual transitions.
 //!
 //! [`write_style_diff`] compares visual [`Style`] values and emits their SGR delta.
-//! [`push_link_diff`] compares borrowed links and appends their OSC 8 delta.
+//! [`write_link`] writes the OSC 8 state of a borrowed link.
 //! Each function writes only when its own state changes.
 //!
 //! The SGR core uses targeted reset parameters when
@@ -11,17 +11,15 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use super::sgr::{KNOWN, Params, RESET, SGR_LEN};
-use super::{AttrFlags, Style, UnderlineStyle};
-use crate::ansi::emit::{Emit, SLACK, Sink, Writer};
-use crate::ansi::seq::SmallSeq;
+use super::rendition::{Change, Rendition};
+use super::{Link, Style};
+use crate::ansi::emit;
+use crate::ansi::hyperlink::LinkTo;
+use crate::ansi::sequence::encodes_as;
 
 /// Write an OSC 8 state after the caller detects a link change.
-pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<super::Link>>) -> io::Result<()> {
-    match link {
-        Some(link) => crate::ansi::hyperlink::write_hyperlink(w, &link.url, &link.params),
-        None => w.write_all(crate::ansi::hyperlink::HYPERLINK_RESET),
-    }
+pub(crate) fn write_link<W: Write>(w: &mut W, link: Option<&Arc<Link>>) -> io::Result<()> {
+    emit::write_to(w, &LinkTo(link.map(Arc::as_ref)))
 }
 
 /// The shortest SGR sequence this crate knows that changes the terminal from
@@ -58,110 +56,19 @@ pub struct StyleDiff {
     pub to: Style,
 }
 
-// SAFETY: one `Params` sequence; see `SGR_LEN` for the widest transition.
-unsafe impl Emit for StyleDiff {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        SGR_LEN
-    }
-
-    #[inline]
-    fn emit(&self, w: &mut Writer<'_>) {
-        let Self { from, to } = self;
-        if from == to {
-            return;
-        }
-        if to.is_sgr_empty() {
-            w.bytes(RESET);
-            return;
-        }
-        if from.is_sgr_empty() {
-            to.emit(w);
-            return;
-        }
-
-        const INTENSITY: u16 = AttrFlags::BOLD.bits() | AttrFlags::FAINT.bits();
-        const BLINK: u16 = AttrFlags::SLOW_BLINK.bits() | AttrFlags::RAPID_BLINK.bits();
-        let (from_attrs, to_attrs) = (from.attrs.bits() & KNOWN, to.attrs.bits() & KNOWN);
-        let removed = from_attrs & !to_attrs;
-        let mut added = to_attrs & !from_attrs;
-
-        let start = w.written();
-        let mut p = Params::open(w);
-        // `22` and `25` each clear a pair, so whatever half the target keeps
-        // is set again right after.
-        for (pair, clear) in [(INTENSITY, 22), (BLINK, 25)] {
-            if removed & pair != 0 {
-                p.code(clear);
-                p.set_attrs(to_attrs & pair);
-                added &= !pair;
-            }
-        }
-        p.clear_attrs(removed & !(INTENSITY | BLINK));
-        p.set_attrs(added);
-
-        if from.underline != to.underline {
-            match to.underline {
-                UnderlineStyle::None => p.code(24),
-                shape => p.underline(shape),
-            }
-        }
-        for (from, to, base) in [(from.fg, to.fg, 30), (from.bg, to.bg, 40)] {
-            if from != to {
-                match to {
-                    Some(color) => p.color(color, base),
-                    None => p.code(base + 9),
-                }
-            }
-        }
-        if from.underline_color != to.underline_color {
-            match to.underline_color {
-                Some(color) => p.underline_color(color),
-                None => p.code(59),
-            }
-        }
-        p.close();
-
-        // When most of the source goes away, resetting and setting the whole
-        // target can be shorter. A delta that clears nothing sets a subset of
-        // the target's parameters, so only a clearing delta can lose, and
-        // the shortest reset, `CSI ; 1 m`, takes five bytes.
-        let clears = removed != 0
-            || (from.underline != UnderlineStyle::None && to.underline == UnderlineStyle::None)
-            || (from.fg.is_some() && to.fg.is_none())
-            || (from.bg.is_some() && to.bg.is_none())
-            || (from.underline_color.is_some() && to.underline_color.is_none());
-        let delta = w.written() - start;
-        if clears && delta > 5 {
-            let mut opener = SmallSeq::<{ SGR_LEN + SLACK }>::new();
-            opener.emit(*to);
-            if opener.len() > 2 && opener.len() + 1 < delta {
-                w.rewind(start);
-                w.array(*b"\x1b[;");
-                w.bytes(&opener.as_bytes()[2..]);
-            }
-        }
-    }
-}
+encodes_as!(StyleDiff, diff => {
+    Change::between(Rendition::of(&diff.from), Rendition::of(&diff.to))
+});
 
 /// Write a compact SGR sequence that transitions from `from` to `to`.
 ///
 /// Returns `Ok(true)` if any bytes were written and `Ok(false)` if the two
 /// styles have identical SGR state. The emitted bytes, when present, are one
-/// `CSI ... m` sequence. [`push_link_diff`] handles the separate OSC 8 delta.
+/// `CSI ... m` sequence. [`write_link`] handles the separate OSC 8 state.
 pub(crate) fn write_style_diff<W: Write>(w: &mut W, from: &Style, to: &Style) -> io::Result<bool> {
-    let diff = StyleDiff {
-        from: *from,
-        to: *to,
-    };
-    // A transition is short: it goes out from the stack.
-    let mut bytes = SmallSeq::<{ SGR_LEN + SLACK }>::new();
-    bytes.emit(diff);
-    if bytes.is_empty() {
-        return Ok(false);
-    }
-    w.write_all(bytes.as_bytes())?;
-    Ok(true)
+    let (from, to) = (Rendition::of(from), Rendition::of(to));
+    emit::write_to(w, &Change::between(from, to))?;
+    Ok(from != to)
 }
 
 /// Convert a style to fit a color capability profile.
@@ -197,174 +104,82 @@ pub(crate) fn convert_style(style: Style, profile: crate::color::Profile) -> Sty
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ansi::emit;
+    use crate::ansi::emit::{Encoded, to_vec};
     use crate::color::Color;
+    use crate::style::{AttrFlags, UnderlineStyle};
 
+    /// Each transition takes the parameters it must and no more, and starts
+    /// over with an empty one where that is shorter.
     #[test]
-    fn test_diff_no_change() {
-        let mut buf = Vec::new();
-        let s = Style::default().bold();
-        let wrote = write_style_diff(&mut buf, &s, &s).unwrap();
-        assert!(!wrote);
-        assert!(buf.is_empty());
+    fn a_transition_takes_the_fewest_parameters() {
+        let new = Style::new;
+        let lined = || new().italic().underline();
+        for (from, to, params) in [
+            (new().bold(), new(), ""),
+            (new().bold(), new().bold().italic().fg(Color::Red), "3;31"),
+            // Going to faint from a plain selection adds the attribute.
+            (
+                new().fg(Color::BrightWhite).bg(Color::Blue),
+                new().faint().bg(Color::Blue),
+                "2;39",
+            ),
+            (new().bold().italic(), new().italic(), "22"),
+            (new().italic().blink(), new().italic(), "25"),
+            // What clears bold clears faint, which is set again: longer than
+            // a reset, but for the color that a reset would take along.
+            (new().bold().faint(), new().faint(), ";2"),
+            (
+                new().bold().faint().fg(Color::Red),
+                new().faint().fg(Color::Red),
+                "22;2",
+            ),
+            (
+                lined()
+                    .fg(Color::Red)
+                    .bg(Color::Blue)
+                    .underline_color(Color::Green),
+                lined(),
+                ";3;4",
+            ),
+            (
+                new().fg(Color::Red).bg(Color::Black),
+                new().fg(Color::Blue).bg(Color::Indexed(7)),
+                "34;48;5;7",
+            ),
+            // A bit no SGR names writes nothing, even as the whole target.
+            (
+                new().fg(Color::Red).bg(Color::Blue),
+                new().attrs(AttrFlags::from_bits_retain(0x100)),
+                "",
+            ),
+        ] {
+            let sgr = StyleDiff { from, to };
+            assert_eq!(sgr.to_string(), format!("\x1b[{params}m"), "{sgr:?}");
+        }
+        let same = StyleDiff {
+            from: lined(),
+            to: lined(),
+        };
+        assert_eq!(same.to_string(), "");
     }
 
+    /// The renderer names the first sixteen colors of the palette, but for
+    /// a foreground that bold would brighten.
     #[test]
-    fn test_diff_to_empty() {
-        let mut buf = Vec::new();
-        let from = Style::default().bold();
-        let wrote = write_style_diff(&mut buf, &from, &Style::default()).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[m");
-    }
-
-    #[test]
-    fn test_diff_add_italic() {
-        let mut buf = Vec::new();
-        let from = Style::default().bold();
-        let to = Style::default().bold().italic();
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[3m");
-    }
-
-    #[test]
-    fn test_diff_add_italic_and_fg_single_csi() {
-        let mut buf = Vec::new();
-        let from = Style::default().bold();
-        let to = Style::default().bold().italic().fg(Color::Red);
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        // Combined into a single CSI ... m
-        assert_eq!(buf, b"\x1b[3;31m");
-    }
-
-    #[test]
-    fn test_diff_remove_bold_uses_sgr22() {
-        let mut buf = Vec::new();
-        let from = Style::default().bold().italic();
-        let to = Style::default().italic();
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        // SGR 22 turns off bold; italic is preserved (no diff needed for it).
-        assert_eq!(buf, b"\x1b[22m");
-    }
-
-    #[test]
-    fn test_diff_remove_bold_keep_faint_uses_sgr22_then_2() {
-        // The color makes a reset longer, so the delta shows.
-        let mut buf = Vec::new();
-        let from = Style::default().bold().faint().fg(Color::Red);
-        let to = Style::default().faint().fg(Color::Red);
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[22;2m");
-    }
-
-    #[test]
-    fn a_reset_replaces_a_longer_delta() {
-        // `22;2` against `0;2`: clearing both halves and setting one again
-        // is longer than starting over.
-        let from = Style::default().bold().faint();
-        let to = Style::default().faint();
-        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[;2m");
-        // Clearing three colors to keep two attributes.
-        let from = Style::default()
-            .italic()
-            .underline()
-            .fg(Color::Red)
-            .bg(Color::Blue)
-            .underline_color(Color::Green);
-        let to = Style::default().italic().underline();
-        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[;3;4m");
-    }
-
-    /// Attribute bits no SGR names write nothing, even as the whole target.
-    #[test]
-    fn a_target_of_unnamed_bits_alone_resets() {
-        let from = Style::new().fg(Color::Red).bg(Color::Blue);
-        let to = Style::new().attrs(AttrFlags::from_bits_retain(0x100));
-        assert_eq!(emit::to_vec(&StyleDiff { from, to }), b"\x1b[m");
-    }
-
-    #[test]
-    fn test_diff_add_faint_only() {
-        // Going from a plain selection (bg+fg, no bold/faint) to a faint
-        // divider must emit SGR 2. Previously the "add" loop skipped
-        // bold/faint unconditionally, so the faint never reached the wire.
-        let mut buf = Vec::new();
-        let from = Style::default().fg(Color::BrightWhite).bg(Color::Blue);
-        let to = Style::default().faint().bg(Color::Blue);
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[2;39m");
-    }
-
-    #[test]
-    fn test_diff_add_bold_only() {
-        let mut buf = Vec::new();
-        let from = Style::default().italic();
-        let to = Style::default().italic().bold();
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[1m");
-    }
-
-    #[test]
-    fn test_diff_add_slow_blink_only() {
-        let mut buf = Vec::new();
-        let from = Style::default().italic();
-        let mut to = Style::default();
-        to.attrs |= AttrFlags::ITALIC | AttrFlags::SLOW_BLINK;
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[5m");
-    }
-
-    #[test]
-    fn test_diff_remove_blink_uses_sgr25() {
-        let mut buf = Vec::new();
-        let mut from = Style::default();
-        from.attrs |= AttrFlags::SLOW_BLINK;
-        from.attrs |= AttrFlags::ITALIC;
-        let mut to = Style::default();
-        to.attrs |= AttrFlags::ITALIC;
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[25m");
-    }
-
-    #[test]
-    fn test_diff_fg_change() {
-        let mut buf = Vec::new();
-        let from = Style::default().fg(Color::Red);
-        let to = Style::default().fg(Color::Blue);
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[34m");
-    }
-
-    #[test]
-    fn test_diff_fg_and_bg_change_single_csi() {
-        let mut buf = Vec::new();
-        let from = Style::default().fg(Color::Red).bg(Color::Black);
-        let to = Style::default().fg(Color::Blue).bg(Color::Indexed(7));
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        assert!(wrote);
-        assert_eq!(buf, b"\x1b[34;48;5;7m");
-    }
-
-    #[test]
-    fn test_diff_adds_hyperlink_after_sgr() {
-        let mut buf = Vec::new();
-        let from = Style::default();
-        let to = Style::default().bold();
-        let wrote = write_style_diff(&mut buf, &from, &to).unwrap();
-        let link = super::super::test_link("https://example.com", "");
-        write_link(&mut buf, Some(&link)).unwrap();
-        assert!(wrote);
-        // SGR opener first, then OSC 8 hyperlink start.
-        assert_eq!(buf, b"\x1b[1m\x1b]8;;https://example.com\x1b\\");
+    fn a_terse_rendition_names_the_first_colors_of_the_palette() {
+        let terse = |style: Style| {
+            let to = Rendition::of(&style).terse();
+            emit::display(&Change::between(Rendition::DEFAULT, to)).to_string()
+        };
+        let colored = |n| {
+            let color = Color::Indexed(n);
+            Style::new().fg(color).bg(color)
+        };
+        assert_eq!(terse(colored(3)), "\x1b[33;43m");
+        assert_eq!(terse(colored(12)), "\x1b[94;104m");
+        assert_eq!(terse(colored(16)), "\x1b[38;5;16;48;5;16m");
+        assert_eq!(terse(colored(3).bold()), "\x1b[1;38;5;3;43m");
+        assert_eq!(terse(colored(12).bold()), "\x1b[1;94;104m");
     }
 
     #[test]
@@ -383,7 +198,8 @@ mod tests {
     }
 
     /// Reading a transition back with this crate's own SGR reader, starting
-    /// from its source, lands on its target. Random pairs cover every
+    /// from its source, lands on its target, whatever view of the colors it
+    /// takes, and in as many bytes as it was priced at. Random pairs cover every
     /// attribute (including bits SGR cannot express), every underline shape,
     /// every color kind, and the empty style at both ends.
     #[test]
@@ -433,7 +249,7 @@ mod tests {
         // SGR carries only the known attributes, and the reader takes the
         // first sixteen palette indices as the named colors they are.
         fn known(mut style: Style) -> Style {
-            style.attrs = AttrFlags::from_bits_retain(style.attrs.bits() & KNOWN);
+            style.attrs &= AttrFlags::from_bits_retain(0xFF);
             for color in [&mut style.fg, &mut style.bg, &mut style.underline_color] {
                 if let Some(Color::Indexed(n)) = *color {
                     *color = Color::from_named(n).or(*color);
@@ -445,16 +261,24 @@ mod tests {
         let mut state = 0x9e37_79b9_7f4a_7c15;
         for _ in 0..100_000 {
             let (from, to) = (style(&mut state), style(&mut state));
-            let bytes = emit::to_vec(&StyleDiff { from, to });
-            assert!(bytes.len() <= SGR_LEN, "{from:?} -> {to:?}");
-            let mut read = from;
-            if let Some(body) = bytes.strip_prefix(b"\x1b[") {
-                let body = body.strip_suffix(b"m").expect("one SGR sequence");
-                read_style(Params::from_raw(body), &mut read);
-            } else {
-                assert!(bytes.is_empty());
+            let looks = (Rendition::of(&from), Rendition::of(&to));
+            let terse = (looks.0.terse(), looks.1.terse());
+            for change in [
+                Change::between(looks.0, looks.1),
+                Change::between(terse.0, terse.1),
+                Change::reset_to(terse.1),
+            ] {
+                let bytes = to_vec(&change);
+                assert_eq!(change.encoded_len(), bytes.len(), "{change:?}");
+                let mut read = from;
+                if let Some(body) = bytes.strip_prefix(b"\x1b[") {
+                    let body = body.strip_suffix(b"m").expect("one SGR sequence");
+                    read_style(Params::from_raw(body), &mut read);
+                } else {
+                    assert!(bytes.is_empty());
+                }
+                assert_eq!(known(read), known(to), "{from:?} -> {to:?}: {bytes:?}");
             }
-            assert_eq!(known(read), known(to), "{from:?} -> {to:?}: {bytes:?}");
         }
     }
 }

@@ -7,6 +7,7 @@ use super::moves::Then;
 use super::wire::erase_pen;
 use super::*;
 use crate::ansi::screen::FillRect;
+use crate::ansi::sequence::wire;
 use crate::renderer::pen::{Restyle, RestyleRect};
 use crate::renderer::plan::fill::Fill;
 
@@ -65,19 +66,153 @@ impl Edit {
     }
 }
 
-/// How a scroll goes out.
+/// How a scroll goes out: each form holds the sequences it writes, which
+/// are what it is priced by.
 #[derive(Debug, Clone, Copy)]
 enum ScrollForm {
-    /// `DECSTBM`, `SU` or `SD`, and the region reset.
-    Region,
-    /// Lines deleted, then lines inserted.
+    /// A scroll inside a region, which leaves the cursor at the top.
+    Region(InRegion),
+    /// Lines deleted, then lines inserted, each from the first column of
+    /// its row, which is where it leaves the cursor.
     Lines([Option<LineEdit>; 2]),
     /// Line feeds on the last row, or reverse indexes on the first, which
     /// scroll the whole screen as a terminal scrolls its own output.
-    Edge,
+    Edge(u16, Feeds),
     /// `SU` or `SD` with no region, which scroll the whole screen and leave
     /// the cursor where it is.
-    Whole,
+    Whole(Pan),
+}
+
+/// Rows moved up with `SU`, or down with `SD`.
+#[derive(Debug, Clone, Copy)]
+enum Pan {
+    Up(u16),
+    Down(u16),
+}
+
+impl Pan {
+    /// The pan that moves rows up by a positive `distance`, down by a
+    /// negative one.
+    fn by(distance: isize) -> Self {
+        let n = distance.unsigned_abs() as u16;
+        if distance > 0 {
+            Self::Up(n)
+        } else {
+            Self::Down(n)
+        }
+    }
+}
+
+wire! {
+    Pan {
+        Self::Up(n) => Su::new(n),
+        Self::Down(n) => Sd::new(n),
+    }
+}
+
+/// `DECSTBM`, a pan, and the region reset to the whole screen.
+#[derive(Debug, Clone, Copy)]
+struct InRegion {
+    region: ScrollRegion,
+    pan: Pan,
+}
+
+wire! {
+    InRegion {
+        Self { region, pan } => (region, pan, ScrollRegion::SCREEN),
+    }
+}
+
+/// Left and right margins, then a scroll inside them and a region, and the
+/// margins and the region reset: resetting mode 69 resets the margins.
+#[derive(Debug, Clone, Copy)]
+struct InMargins {
+    margins: Margins,
+    scroll: InRegion,
+}
+
+wire! {
+    InMargins {
+        Self { margins, scroll } => (
+            SetMode(Mode::LEFT_RIGHT_MARGIN),
+            margins,
+            scroll.region,
+            scroll.pan,
+            ResetMode(Mode::LEFT_RIGHT_MARGIN),
+            ScrollRegion::SCREEN,
+        ),
+    }
+}
+
+/// Columns deleted with `DECDC`, or inserted with `DECIC`.
+#[derive(Debug, Clone, Copy)]
+enum ColumnOp {
+    Delete(u16),
+    Insert(u16),
+}
+
+impl ColumnOp {
+    /// The columns that move by `by`: left for a positive one.
+    fn by(by: isize) -> Self {
+        let n = by.unsigned_abs() as u16;
+        if by > 0 {
+            Self::Delete(n)
+        } else {
+            Self::Insert(n)
+        }
+    }
+}
+
+wire! {
+    ColumnOp {
+        Self::Delete(n) => Decdc::new(n),
+        Self::Insert(n) => Decic::new(n),
+    }
+}
+
+/// Line feeds at the bottom margin, or reverse indexes at the top.
+#[derive(Debug, Clone, Copy)]
+enum Feeds {
+    Down(u16),
+    Up(u16),
+}
+
+wire! {
+    Feeds {
+        Self::Down(n) => Lf.times(n),
+        Self::Up(n) => Ri.times(n),
+    }
+}
+
+/// What confines a slide: margins, a region, or both, set before it and
+/// reset after.
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    margins: Option<Margins>,
+    region: Option<ScrollRegion>,
+}
+
+impl Bounds {
+    /// What sets them.
+    fn open(self) -> impl Encoded {
+        let margins = self
+            .margins
+            .map(|margins| (SetMode(Mode::LEFT_RIGHT_MARGIN), margins));
+        (margins, self.region)
+    }
+
+    /// What resets them: the margins' mode, and the region, which homes
+    /// the cursor.
+    fn close(self) -> impl Encoded {
+        (
+            self.margins.map(|_| ResetMode(Mode::LEFT_RIGHT_MARGIN)),
+            self.region.map(|_| ScrollRegion::SCREEN),
+        )
+    }
+
+    fn any(self) -> bool {
+        self.margins.is_some() || self.region.is_some()
+    }
 }
 
 /// The cells `DECCARA` changes: a rectangle, or, as text is selected, the
@@ -155,7 +290,20 @@ pub(crate) enum PaneForm {
 #[derive(Debug, Clone, Copy)]
 struct LineEdit {
     row: usize,
-    insert: bool,
+    op: LineOp,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LineOp {
+    Delete(u16),
+    Insert(u16),
+}
+
+wire! {
+    LineOp {
+        Self::Delete(n) => Dl::new(n),
+        Self::Insert(n) => Il::new(n),
+    }
 }
 
 impl Term {
@@ -241,7 +389,7 @@ impl Term {
                 .0
         };
         let to = erase_pen(Some(pen), edit.blank());
-        let sgr = PenSgr::between(pen, to).map_or(0, PenSgr::encoded_len);
+        let sgr = pen.cost_to(to);
         (motion + sgr, at, to)
     }
     /// Erase from the start of row `y` to the end of the screen, leaving
@@ -272,13 +420,23 @@ impl Term {
         self.blank_shown(0, cells, Pen::DEFAULT);
     }
     /// About the bytes [`scroll`](Self::scroll) writes to move rows
-    /// `top..=bottom` by `distance` and reach the first row it opens.
-    pub fn scroll_cost(&self, top: usize, bottom: usize, distance: isize) -> usize {
-        self.scroll_plan(top, bottom, distance).0
+    /// `top..=bottom` by `distance` and reach the first row it opens, or
+    /// `None` when the terminal has no way to move them.
+    pub fn scroll_cost(&self, top: usize, bottom: usize, distance: isize) -> Option<usize> {
+        self.scroll_plan(top, bottom, distance)
+            .map(|(cost, _)| cost)
     }
     /// The cheapest form of a scroll, priced with the move from where it
     /// leaves the cursor to the first row it opens, where drawing resumes.
-    fn scroll_plan(&self, top: usize, bottom: usize, distance: isize) -> (usize, ScrollForm) {
+    ///
+    /// A band scrolls only by deleting and inserting lines, always both:
+    /// its rows have no addresses, and what lies below it is not its own.
+    fn scroll_plan(
+        &self,
+        top: usize,
+        bottom: usize,
+        distance: isize,
+    ) -> Option<(usize, ScrollForm)> {
         let (n, height) = (distance.unsigned_abs(), usize::from(self.height));
         let opened = if distance > 0 { bottom + 1 - n } else { top };
         let between = |from: usize, to: usize| {
@@ -289,70 +447,79 @@ impl Term {
                 .0
         };
         let reach = |row: usize| between(row, opened);
+        let band = self.band();
+        let pan = Pan::by(distance);
         let mut best: Option<(usize, ScrollForm)> = None;
         let mut offer = |cost: usize, form| {
             if best.is_none_or(|(least, _)| cost < least) {
                 best = Some((cost, form));
             }
         };
-        if self.caps.has(Optimizations::CSR | Optimizations::SU_SD) {
-            // The region, the scroll, and the reset to the whole screen,
-            // which leaves the cursor at the top.
-            let region = ScrollRegion {
-                top: top as u16,
-                bottom: self.last_row(bottom),
+        if self.caps.has(Optimizations::CSR | Optimizations::SU_SD) && !band {
+            let scroll = InRegion {
+                region: ScrollRegion {
+                    top: top as u16,
+                    bottom: self.last_row(bottom),
+                },
+                pan,
             };
-            let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
-            offer(
-                region.encoded_len() + scroll + 3 + reach(0),
-                ScrollForm::Region,
-            );
+            offer(scroll.encoded_len() + reach(0), ScrollForm::Region(scroll));
         }
-        if self.caps.has(Optimizations::IL_DL) {
+        if self.caps.has(Optimizations::IL_DL) && self.holds(bottom as u16) {
             // Lines deleted where rows leave the block and inserted where
             // rows enter it; below the block, the insert undoes what the
-            // delete moved, so a block that ends at the bottom needs one.
-            let below = (bottom + 1 < height).then(|| bottom + 1 - n);
+            // delete moved, so a block that ends at the screen's foot needs
+            // one.
+            let below = (bottom + 1 < height || band).then(|| bottom + 1 - n);
             let (delete, insert) = if distance > 0 {
                 (Some(top), below)
             } else {
                 (below, Some(top))
             };
+            let n = n as u16;
             let edits = [
-                delete.map(|row| LineEdit { row, insert: false }),
-                insert.map(|row| LineEdit { row, insert: true }),
+                delete.map(|row| LineEdit {
+                    row,
+                    op: LineOp::Delete(n),
+                }),
+                insert.map(|row| LineEdit {
+                    row,
+                    op: LineOp::Insert(n),
+                }),
             ];
-            let edit = Il::new(n as u16).map_or(0, Il::encoded_len);
             let (mut cost, mut at) = (0, None);
-            for row in edits.iter().flatten().map(|e| e.row) {
-                cost += edit
+            for edit in edits.iter().flatten() {
+                cost += edit.op.encoded_len()
                     + match at {
-                        None => self.move_cost(0, row as u16),
-                        Some(from) => between(from, row),
+                        None => self.move_cost(0, edit.row as u16),
+                        Some(from) => between(from, edit.row),
                     };
-                at = Some(row);
+                at = Some(edit.row);
             }
             offer(cost + reach(at.unwrap_or(0)), ScrollForm::Lines(edits));
         }
-        if top == 0 && bottom + 1 == height && !self.band() {
-            // A line feed on the last row, or a reverse index on the first,
-            // scrolls the screen a row; the canvas keeps the margins at the
-            // screen's edges. Either leaves the cursor on that row.
-            let (edge, each) = if distance > 0 {
-                (height - 1, 1)
+        if top == 0 && bottom + 1 == height && !band {
+            // On any terminal, a line feed on the last row or a reverse
+            // index on the first scrolls the screen a row: the canvas keeps
+            // the margins at the screen's edges. Either leaves the cursor
+            // on that row.
+            let (edge, feeds) = if distance > 0 {
+                (height - 1, Feeds::Down(n as u16))
             } else {
-                (0, 2)
+                (0, Feeds::Up(n as u16))
             };
             offer(
-                self.move_cost(0, edge as u16) + each * n + reach(edge),
-                ScrollForm::Edge,
+                self.move_cost(0, edge as u16) + feeds.encoded_len() + reach(edge),
+                ScrollForm::Edge(edge as u16, feeds),
             );
             if self.caps.has(Optimizations::SU_SD) {
-                let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
-                offer(scroll + self.move_cost(0, opened as u16), ScrollForm::Whole);
+                offer(
+                    pan.encoded_len() + self.move_cost(0, opened as u16),
+                    ScrollForm::Whole(pan),
+                );
             }
         }
-        best.expect("a scroll is planned only with a way to write it")
+        best
     }
     /// The cheapest way to move columns `left..=right` of rows
     /// `top..=bottom` by `distance` rows, priced with the move to the first
@@ -380,28 +547,42 @@ impl Term {
             .caps
             .has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD)
         {
-            let margins = Margins {
-                left: left as u16,
-                right: self.last_column(right),
-            };
-            let region = ScrollRegion {
-                top: top as u16,
-                bottom: self.last_row(bottom),
-            };
-            let scroll = Su::new(n as u16).map_or(0, Su::encoded_len);
+            let scroll = self.in_margins((top, bottom), (left, right), distance);
+            // The region reset leaves the cursor at the top.
             let reach = self
                 .caps
                 .moves
                 .step(false, (0, 0), (left as u16, opened), self.width)
                 .0;
-            // Mode 69 set and reset, the margins, the region, the scroll,
-            // and the region reset.
-            let cost = 2 * 6 + margins.encoded_len() + region.encoded_len() + scroll + 3 + reach;
+            let cost = scroll.encoded_len() + reach;
             if best.is_none_or(|(least, _)| cost < least) {
                 best = Some((cost, PaneForm::Margins));
             }
         }
         best
+    }
+
+    /// The scroll inside margins that moves columns `left..=right` of rows
+    /// `top..=bottom` by `distance` rows.
+    fn in_margins(
+        &self,
+        (top, bottom): (usize, usize),
+        (left, right): (usize, usize),
+        distance: isize,
+    ) -> InMargins {
+        InMargins {
+            margins: Margins {
+                left: left as u16,
+                right: self.last_column(right),
+            },
+            scroll: InRegion {
+                region: ScrollRegion {
+                    top: top as u16,
+                    bottom: self.last_row(bottom),
+                },
+                pan: Pan::by(distance),
+            },
+        }
     }
 
     /// Move columns `left..=right` of rows `top..=bottom` by `distance`
@@ -425,23 +606,8 @@ impl Term {
             PaneForm::Margins => {
                 // Opened cells take the background, or none.
                 self.use_erase(o, Pen::DEFAULT);
-                let margins = Margins {
-                    left: left as u16,
-                    right: self.last_column(right),
-                };
-                let region = ScrollRegion {
-                    top: top as u16,
-                    bottom: self.last_row(bottom),
-                };
-                let set: &[u8] = b"\x1b[?69h";
-                if distance > 0 {
-                    o.bytes.emit((set, margins, region, Su::new(n as u16)));
-                } else {
-                    o.bytes.emit((set, margins, region, Sd::new(n as u16)));
-                }
-                // Resetting mode 69 resets the margins; the region reset
-                // homes the cursor.
-                o.bytes.emit(*b"\x1b[?69l\x1b[r");
+                o.bytes
+                    .emit(self.in_margins((top, bottom), (left, right), distance));
                 self.cursor = Cursor::At { x: 0, y: 0 };
             }
         }
@@ -474,17 +640,16 @@ impl Term {
     /// About the bytes [`slide`](Self::slide) writes to move columns `cols`
     /// of rows `rows` by `by` columns.
     pub fn slide_cost(&self, rows: &Range<usize>, cols: &Range<usize>, by: isize) -> usize {
-        let n = by.unsigned_abs() as u16;
-        let (margins, region) = self.slide_bounds(rows, cols);
-        // Mode 69 set and reset, and the region reset.
-        margins.map_or(0, |margins| 2 * 6 + margins.encoded_len())
-            + region.map_or(0, |region| region.encoded_len() + 3)
-            + if margins.is_none() && region.is_none() {
-                self.move_cost(cols.start as u16, self.slide_row())
-            } else {
-                Cup::new(rows.start as u16, cols.start as u16).encoded_len()
-            }
-            + Decdc::new(n).map_or(0, Decdc::encoded_len)
+        let bounds = self.slide_bounds(rows, cols);
+        let reach = if bounds.any() {
+            Cup::new(rows.start as u16, cols.start as u16).encoded_len()
+        } else {
+            self.move_cost(cols.start as u16, self.slide_row())
+        };
+        bounds.open().encoded_len()
+            + reach
+            + ColumnOp::by(by).encoded_len()
+            + bounds.close().encoded_len()
     }
 
     /// Move columns `cols` of rows `rows` by `by` columns, left for a
@@ -496,14 +661,11 @@ impl Term {
     /// glyph may cross an edge of what moves.
     pub fn slide(&mut self, o: &mut Out<'_>, rows: Range<usize>, cols: Range<usize>, by: isize) {
         let n = by.unsigned_abs();
-        let (margins, region) = self.slide_bounds(&rows, &cols);
+        let bounds = self.slide_bounds(&rows, &cols);
         // Opened cells take the background, or none.
         self.use_erase(o, Pen::DEFAULT);
-        if let Some(margins) = margins {
-            o.bytes.emit((*b"\x1b[?69h", margins));
-        }
-        o.bytes.emit(region);
-        let y = if margins.is_some() || region.is_some() {
+        o.bytes.emit(bounds.open());
+        let y = if bounds.any() {
             // Both home the cursor, though not every terminal to one place.
             self.cursor = Cursor::Unknown;
             rows.start as u16
@@ -511,18 +673,11 @@ impl Term {
             self.slide_row()
         };
         self.move_to(o, cols.start as u16, y, false);
-        if by > 0 {
-            o.bytes.emit(Decdc::new(n as u16));
-        } else {
-            o.bytes.emit(Decic::new(n as u16));
-        }
-        if margins.is_some() {
-            o.bytes.extend_from_slice(b"\x1b[?69l");
-            self.cursor = Cursor::Unknown;
-        }
-        if region.is_some() {
-            o.bytes.extend_from_slice(b"\x1b[r");
+        o.bytes.emit((ColumnOp::by(by), bounds.close()));
+        if bounds.region.is_some() {
             self.cursor = Cursor::At { x: 0, y: 0 };
+        } else if bounds.margins.is_some() {
+            self.cursor = Cursor::Unknown;
         }
         let w = self.w();
         for row in rows.map(|y| y * w) {
@@ -539,19 +694,16 @@ impl Term {
 
     /// The margins and the region that confine a slide to columns `cols` of
     /// rows `rows`, where the edges of the screen do not.
-    fn slide_bounds(
-        &self,
-        rows: &Range<usize>,
-        cols: &Range<usize>,
-    ) -> (Option<Margins>, Option<ScrollRegion>) {
+    fn slide_bounds(&self, rows: &Range<usize>, cols: &Range<usize>) -> Bounds {
         let right = self.last_column(cols.end - 1);
-        let margins = right.map(|_| Margins { left: 0, right });
         let bottom = self.last_row(rows.end - 1);
-        let region = (rows.start > 0 || bottom.is_some()).then_some(ScrollRegion {
-            top: rows.start as u16,
-            bottom,
-        });
-        (margins, region)
+        Bounds {
+            margins: right.map(|_| Margins { left: 0, right }),
+            region: (rows.start > 0 || bottom.is_some()).then_some(ScrollRegion {
+                top: rows.start as u16,
+                bottom,
+            }),
+        }
     }
 
     /// The row a slide of the whole screen goes out from: any does, so the
@@ -760,37 +912,28 @@ impl Term {
     /// on its first.
     pub fn scroll(&mut self, o: &mut Out<'_>, top: usize, bottom: usize, distance: isize) {
         let n = distance.unsigned_abs();
+        let (_, form) = self
+            .scroll_plan(top, bottom, distance)
+            .expect("a scroll is planned only with a way to write it");
         // Opened rows take the background, or none.
         self.use_erase(o, Pen::DEFAULT);
-        match self.scroll_plan(top, bottom, distance).1 {
-            ScrollForm::Whole => {
-                if distance > 0 {
-                    o.bytes.emit(Su::new(n as u16));
-                } else {
-                    o.bytes.emit(Sd::new(n as u16));
-                }
+        match form {
+            ScrollForm::Whole(pan) => {
+                o.bytes.emit(pan);
                 // A cursor waiting to wrap, or adrift, may not wait or drift
                 // the same way after the screen moves under it.
                 if !matches!(self.cursor, Cursor::At { .. }) {
                     self.cursor = Cursor::Unknown;
                 }
             }
-            ScrollForm::Edge => {
-                let edge = if distance > 0 { self.height - 1 } else { 0 };
+            ScrollForm::Edge(edge, feeds) => {
                 self.move_to(o, 0, edge, false);
-                for _ in 0..n {
-                    o.bytes
-                        .extend_from_slice(if distance > 0 { b"\n" } else { b"\x1bM" });
-                }
+                o.bytes.emit(feeds);
             }
             ScrollForm::Lines(edits) => {
-                for LineEdit { row, insert } in edits.into_iter().flatten() {
+                for LineEdit { row, op } in edits.into_iter().flatten() {
                     self.move_to(o, 0, row as u16, false);
-                    if insert {
-                        o.bytes.emit(Il::new(n as u16));
-                    } else {
-                        o.bytes.emit(Dl::new(n as u16));
-                    }
+                    o.bytes.emit(op);
                     // Some terminals return the carriage; it is there already.
                     self.cursor = Cursor::At {
                         x: 0,
@@ -798,16 +941,8 @@ impl Term {
                     };
                 }
             }
-            ScrollForm::Region => {
-                let region = ScrollRegion {
-                    top: top as u16,
-                    bottom: self.last_row(bottom),
-                };
-                if distance > 0 {
-                    o.bytes.emit((region, Su::new(n as u16), *b"\x1b[r"));
-                } else {
-                    o.bytes.emit((region, Sd::new(n as u16), *b"\x1b[r"));
-                }
+            ScrollForm::Region(scroll) => {
+                o.bytes.emit(scroll);
                 // Setting a region homes the cursor: to the top of the
                 // region on some terminals, the top of the screen on most.
                 // The reset to the whole screen ends at the top either way.

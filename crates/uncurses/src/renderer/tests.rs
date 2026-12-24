@@ -795,9 +795,9 @@ fn a_blank_tail_is_erased_instead_of_written() {
     h.canvas.put_str(0, 0, &"x".repeat(80), Pen::DEFAULT);
     h.render();
     h.canvas.fill(10, 0, 70, Glyph::SPACE, blue);
-    // The cursor waits past the last column, and an absolute move to the
-    // first row leaves its row out.
-    assert_eq!(h.render(), b"\x1b[;11H\x1b[44m\x1b[K");
+    // The cursor waits past the last column, and naming the column ends
+    // the wait.
+    assert_eq!(h.render(), b"\x1b[11G\x1b[44m\x1b[K");
     h.assert_shown("blank tail");
 }
 
@@ -835,8 +835,8 @@ fn a_long_blank_run_inside_a_row_is_erased_in_place() {
     h.canvas.put_str(0, 0, &row, Pen::DEFAULT);
     h.render();
     h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
-    // From past the full row: an absolute move, its first row left out.
-    assert_eq!(h.render(), b"\x1b[;11H\x1b[30X");
+    // From past the full row, naming the column ends the wait.
+    assert_eq!(h.render(), b"\x1b[11G\x1b[30X");
     h.assert_shown("interior blanks");
 }
 

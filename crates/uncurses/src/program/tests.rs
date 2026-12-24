@@ -1620,11 +1620,11 @@ fn reset_puts_back_the_tab_stops_the_renderer_set() {
             .screen_mut()
             .set_optimizations(Optimizations::modern() | host);
         // A pane from column 21, or a column at the left edge, whose rows
-        // change frame after frame.
+        // change frame after frame, none into a row the last frame showed.
         for frame in 0..4u16 {
             for y in 0..16 {
                 let column = if pane { 21 } else { 0 };
-                let letter = char::from(b'a' + ((y + frame) % 26) as u8);
+                let letter = char::from(b'a' + ((2 * y + frame) % 26) as u8);
                 let text = String::from(letter).repeat(19);
                 program
                     .screen_mut()

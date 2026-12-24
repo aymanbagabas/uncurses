@@ -14,7 +14,6 @@ use super::diff::{MOVE, glyph_bytes};
 use super::scroll::band_hash;
 use super::{Pass, View};
 use crate::renderer::canvas::Span;
-use crate::renderer::pen::PenSgr;
 use crate::renderer::term::Addressing;
 use crate::renderer::{Glyph, Optimizations, Pen};
 
@@ -146,7 +145,7 @@ impl Pass<'_> {
             return PEN;
         }
         let profile = self.term.caps.profile;
-        PenSgr::between(from.reduced(profile), to.reduced(profile)).map_or(0, PenSgr::encoded_len)
+        from.reduced(profile).cost_to(to.reduced(profile))
     }
 
     /// Copy row `y`, and the rows after it that the same block carries,

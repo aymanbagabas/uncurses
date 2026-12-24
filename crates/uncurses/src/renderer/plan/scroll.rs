@@ -56,8 +56,8 @@ impl Pass<'_> {
     /// Scroll a block of rows that moved, when that is cheaper than
     /// repainting them.
     pub(super) fn scroll_moved_rows(&mut self, changed: usize, scrolls: Scrolls) {
-        let caps = self.term.caps;
-        if !caps.has(Optimizations::CSR | Optimizations::SU_SD) && !caps.has(Optimizations::IL_DL) {
+        // A screen scrolls whole on any terminal; a band only by lines.
+        if self.term.band() && !self.term.caps.has(Optimizations::IL_DL) {
             return;
         }
         // Two changed rows can never cast two votes for a common
@@ -103,8 +103,10 @@ impl Pass<'_> {
                 continue;
             }
             let (top, bottom) = region(block.first, block.last, distance);
-            let cost = self.term.scroll_cost(top, bottom, distance)
-                + self.exposure_cost(block.first, block.last, distance);
+            let Some(cost) = self.term.scroll_cost(top, bottom, distance) else {
+                continue;
+            };
+            let cost = cost + self.exposure_cost(block.first, block.last, distance);
             // Repainting a changed row takes at least a move and a cell,
             // which settles most blocks without pricing their rows.
             let floor = block.changed * (MOVE + 1);
@@ -166,8 +168,10 @@ impl Pass<'_> {
     /// the pane is drawn again, when `scrolls` allows for repairs.
     pub(super) fn scroll_panes(&mut self, scrolls: Scrolls) {
         let caps = self.term.caps;
-        let confined = caps.has(Optimizations::RECT)
-            || caps.has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD);
+        // Rectangles and margins name rows, which a band's have not.
+        let confined = !self.term.band()
+            && (caps.has(Optimizations::RECT)
+                || caps.has(Optimizations::SLRM | Optimizations::CSR | Optimizations::SU_SD));
         let whole =
             caps.has(Optimizations::CSR | Optimizations::SU_SD) || caps.has(Optimizations::IL_DL);
         if !confined && !(whole && scrolls == Scrolls::Repaired) {
@@ -278,8 +282,10 @@ impl Pass<'_> {
             return;
         };
         let (top, bottom) = region(first, last, distance);
-        let cost = self.term.scroll_cost(top, bottom, distance)
-            + self.exposure_cost(first, last, distance);
+        let Some(cost) = self.term.scroll_cost(top, bottom, distance) else {
+            return;
+        };
+        let cost = cost + self.exposure_cost(first, last, distance);
         if gain as usize > cost && self.owned(top * w..(bottom + 1) * w) {
             let block = Block {
                 first,

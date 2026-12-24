@@ -6,7 +6,6 @@
 use std::ops::Range;
 
 use super::super::canvas::View;
-use super::super::pen::PenSgr;
 use super::super::term::moves::{Moves, Then};
 use super::super::term::{Approach, Cursor, Edit, Out, Scalars, Spot, Stroke, Term, Text};
 use super::super::{Glyph, Pen};
@@ -437,7 +436,7 @@ impl<'a> Route<'a> {
             // The initial SGR is common to all orders.
             motion
         } else {
-            motion + PenSgr::between(a.pen, pen).map_or(0, PenSgr::encoded_len)
+            motion + a.pen.cost_to(pen)
         }
     }
 

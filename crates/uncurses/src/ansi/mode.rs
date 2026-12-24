@@ -28,6 +28,7 @@
 use std::io::{self, Write};
 
 use super::emit::{self, Emit, MAX_DIGITS, Sink, Writer};
+use super::sequence::{Decimal, controls, encodes_as};
 
 /// A terminal mode addressable by ANSI SM/RM or DECSET/DECRST.
 ///
@@ -289,51 +290,37 @@ impl Mode {
         }
     }
 
-    /// The bytes before the mode number: `CSI ?` or `CSI`.
+    /// The bytes before the mode number.
     #[inline(always)]
-    fn emit_introducer(self, w: &mut Writer<'_>) {
-        // Both prefixes go out in one three-byte store; the ANSI form
-        // advances past two of them, and the number overwrites the third.
-        w.word(
-            u64::from_le_bytes(*b"\x1b[?\0\0\0\0\0"),
-            self.introducer_len(),
-        );
-    }
-
-    #[inline(always)]
-    const fn introducer_len(self) -> usize {
+    const fn introducer(self) -> Introducer {
         match self {
-            Mode::Dec(_) => 3,
-            Mode::Ansi(_) => 2,
+            Mode::Dec(_) => Introducer::Private,
+            Mode::Ansi(_) => Introducer::Ansi,
         }
     }
 }
 
-/// The most bytes one single-mode sequence takes.
-const MODE_LEN: usize = 3 + MAX_DIGITS + 3;
-
-macro_rules! single_mode {
-    ($($ty:ident => $final:expr;)+) => {$(
-        // SAFETY: an introducer, five digits, and at most two final bytes.
-        unsafe impl Emit for $ty {
-            #[inline(always)]
-            fn max_len(&self) -> usize {
-                MODE_LEN
-            }
-            #[inline(always)]
-            fn emit(&self, w: &mut Writer<'_>) {
-                self.0.emit_introducer(w);
-                w.decimal(u32::from(self.0.number()));
-                w.bytes($final);
-            }
-        }
-    )+};
+controls! {
+    /// What a mode sequence begins with.
+    enum Introducer {
+        /// `CSI`, for an ANSI mode.
+        Ansi = [CSI],
+        /// `CSI ?`, for a DEC private one.
+        Private = [CSI ?],
+    }
 }
 
-single_mode! {
-    SetMode => b"h";
-    ResetMode => b"l";
-    RequestMode => b"$p";
+encodes_as!(SetMode, set => (set.0.introducer(), Decimal(set.0.number()), b'h'));
+encodes_as!(ResetMode, reset => (reset.0.introducer(), Decimal(reset.0.number()), b'l'));
+encodes_as!(RequestMode, ask => (ask.0.introducer(), Decimal(ask.0.number()), *b"$p"));
+
+controls! {
+    /// Begin a synchronized update in its DCS form, `DCS = 1 s ST`, which
+    /// some terminals read in place of setting
+    /// [`Mode::SYNCHRONIZED_OUTPUT`].
+    pub(crate) BeginSync = [DCS = 1 s ST];
+    /// End a synchronized update in its DCS form, `DCS = 2 s ST`.
+    pub(crate) EndSync = [DCS = 2 s ST];
 }
 
 /// Write the DEC group, then the ANSI group, of a mode list.
@@ -347,7 +334,7 @@ fn emit_modes(modes: &[Mode], final_byte: u8, w: &mut Writer<'_>) {
         let Some(first) = group.peek() else {
             continue;
         };
-        first.emit_introducer(w);
+        first.introducer().emit(w);
         for mode in group {
             w.decimal_then(u32::from(mode.number()), b';');
         }
@@ -391,13 +378,7 @@ unsafe impl Emit for ResetModes<'_> {
     }
 }
 
-emit::display_via_emit!(
-    SetMode,
-    ResetMode,
-    RequestMode,
-    SetModes<'_>,
-    ResetModes<'_>
-);
+emit::display_via_emit!(SetModes<'_>, ResetModes<'_>);
 
 /// Set one or more modes.
 ///
@@ -489,11 +470,8 @@ pub fn write_request_mode<W: Write>(w: &mut W, mode: Mode) -> io::Result<()> {
 ///
 /// DEC modes emit `ESC [ ? <mode> ; <setting> $ y`; ANSI modes emit `ESC [ <mode> ; <setting> $ y`. Use when synthesizing input reports or testing parsers.
 pub fn write_report_mode<W: Write>(w: &mut W, mode: Mode, setting: ModeSetting) -> io::Result<()> {
-    let v = setting.value();
-    match mode {
-        Mode::Dec(n) => write!(w, "\x1b[?{n};{v}$y"),
-        Mode::Ansi(n) => write!(w, "\x1b[{n};{v}$y"),
-    }
+    let (number, setting) = (Decimal(mode.number()), Decimal(setting.value()));
+    emit::write_to(w, &(mode.introducer(), number, b';', setting, *b"$y"))
 }
 
 #[cfg(test)]

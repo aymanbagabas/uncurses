@@ -3,12 +3,15 @@
 //! Every candidate is priced by the bytes it writes, from the encoded
 //! lengths of the typed sequences, and the cheapest wins.
 
-use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Hpa, Vpa};
-use crate::ansi::emit::{CSI_LEN, Emit, Writer, csi_len};
+use crate::ansi::c0::{Bs, Cr, Ht, Lf};
+use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Hpa, Ri, Vpa};
+use crate::ansi::emit::Encoded;
+use crate::ansi::sequence::wire;
 use crate::renderer::Optimizations;
 use crate::renderer::term::Spot;
 
-/// The longest run of control bytes a move writes in one store.
+/// The most control bytes a move repeats: from eight on, a sequence with
+/// a count is shorter.
 const MAX_CONTROLS: u16 = 7;
 
 /// The columns between default tab stops.
@@ -190,11 +193,39 @@ impl Moves {
     #[inline(always)]
     pub fn step_from(self, from: Spot, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
         match from {
+            Spot::At { x, y } => self.step(false, (x, y), to, width),
             Spot::Wrapping { y } if then == Then::Glyph && to == (0, y + 1) => (0, Step::NONE),
-            _ => {
-                let (cr, at) = from.origin(width);
-                self.step(cr, at, to, width)
-            }
+            Spot::Wrapping { y } => self.out_of_wrap(y, to, width),
+            Spot::Adrift { y } => self.step(true, (0, y), to, width),
+        }
+    }
+
+    /// The cheapest step to `(x, y)` from the end of row `from`, waiting to
+    /// wrap. A carriage return ends the wait, and so does naming a column,
+    /// in every terminal; a move between rows first does not in all of them.
+    #[inline]
+    fn out_of_wrap(self, from: u16, (x, y): (u16, u16), width: u16) -> (usize, Step) {
+        let (len, step) = self.step(true, (width - 1, from), (x, y), width);
+        let mut best = Shortest(len, step);
+        if let Some(column) = self.column(x) {
+            let (v, vertical) = self.vertical(from, y);
+            best.offer_priced(
+                column.encoded_len() + v,
+                Step::ColumnFirst(column, vertical),
+            );
+        }
+        (best.0, best.1)
+    }
+
+    /// The move that names column `x`, if the terminal has one.
+    #[inline(always)]
+    fn column(self, x: u16) -> Option<Column> {
+        if self.cha {
+            Some(Column::Cha(x))
+        } else if self.hpa {
+            Some(Column::Hpa(x))
+        } else {
+            None
         }
     }
 
@@ -209,11 +240,11 @@ impl Moves {
         (x, y): (u16, u16),
         width: u16,
     ) -> (usize, Step) {
-        let absolute = Cup::new(y, x);
         let mut best = if self.relative {
-            (usize::MAX, Step::Relative(false, None, None))
+            // A band has no row addresses.
+            Shortest(usize::MAX, Step::NONE)
         } else {
-            (absolute.encoded_len(), Step::Absolute(absolute, None))
+            Shortest::of(Step::Absolute(Cup::new(y, x), None))
         };
         // There are two possible origins for a relative move. Keeping
         // the column requires a settled cursor. Returning to column zero
@@ -222,16 +253,17 @@ impl Moves {
         if !from_left {
             let (v, vertical) = self.vertical(cy, y);
             let (h, horizontal) = self.horizontal(cx, x, width);
-            if v + h < best.0 {
-                best = (v + h, Step::Relative(false, vertical, horizontal));
-            }
+            best.offer_priced(v + h, Step::Relative(false, vertical, horizontal));
         }
+        // From the left a tab or two may reach the column, and a return
+        // and a tab are the least that takes.
         let reachable = self.stops.is_some() || x <= TAB_STOP * MAX_CONTROLS;
-        if from_left || self.relative || (self.tabs && reachable && best.0 > 2) {
+        let tab_from_left = Cr.encoded_len() + Ht.encoded_len();
+        if from_left || self.relative || (self.tabs && reachable && best.0 > tab_from_left) {
             let (h, horizontal) = self.horizontal(0, x, width);
-            let home = Cup::new(y, 0);
-            if !self.relative && home.encoded_len() + h < best.0 {
-                best = (home.encoded_len() + h, Step::Absolute(home, horizontal));
+            if !self.relative {
+                let home = Cup::new(y, 0);
+                best.offer_priced(home.encoded_len() + h, Step::Absolute(home, horizontal));
             }
             let reset = cr || cx != 0;
             let (v, vertical) = Self {
@@ -239,12 +271,10 @@ impl Moves {
                 ..self
             }
             .vertical(cy, y);
-            let cost = usize::from(reset) + v + h;
-            if cost < best.0 {
-                best = (cost, Step::Relative(reset, vertical, horizontal));
-            }
+            let cr = reset.then_some(Cr).encoded_len();
+            best.offer_priced(cr + v + h, Step::Relative(reset, vertical, horizontal));
         }
-        best
+        (best.0, best.1)
     }
 
     /// The cheapest move within a row `width` columns wide, from column
@@ -255,21 +285,19 @@ impl Moves {
         if from == to {
             return (0, None);
         }
-        let mut best = if to > from {
-            (csi_len(u32::from(to - from)), Forward(to - from))
+        let mut best = Shortest::of(if to > from {
+            Forward(to - from)
         } else {
-            (csi_len(u32::from(from - to)), Back(from - to))
-        };
-        if to < from && self.bs && from - to <= MAX_CONTROLS && usize::from(from - to) < best.0 {
-            best = (usize::from(from - to), Backspace(from - to));
+            Back(from - to)
+        });
+        if to < from && self.bs && from - to <= MAX_CONTROLS {
+            best.offer(Backspace(from - to));
         }
-        if to == 0 && 1 < best.0 {
-            best = (1, Return);
+        if to == 0 {
+            best.offer(Return);
         }
-        // CHA and HPA name a column alike; either serves.
-        if (self.cha || self.hpa) && Cha(to).encoded_len() < best.0 {
-            let column = if self.cha { Column(to) } else { Position(to) };
-            best = (Cha(to).encoded_len(), column);
+        if let Some(column) = self.column(to) {
+            best.offer(To(column));
         }
         if let Some(stops) = self.stops.filter(|_| self.tabs) {
             return self.horizontal_by(stops, from, to, width, best);
@@ -298,23 +326,12 @@ impl Moves {
             if to == last && at < last && tabs < limit && stop(at) == last {
                 (at, tabs) = (last, tabs + 1);
             }
-            let rest = to - at;
-            let run = TabRun::new(tabs, self.cht);
-            let cost = run.cost()
-                + if rest > 0 {
-                    csi_len(u32::from(rest))
-                } else {
-                    0
-                };
-            if tabs > 0 && cost < best.0 {
-                best = (
-                    cost,
-                    Tabs {
-                        run,
-                        forward: rest,
-                        back: 0,
-                    },
-                );
+            if tabs > 0 {
+                best.offer(Tabs {
+                    run: TabRun::new(tabs, self.cht),
+                    forward: to - at,
+                    back: 0,
+                });
             }
             // One tab more, past `to`, then back.
             let past = stop(at);
@@ -324,39 +341,19 @@ impl Moves {
                 && past - to <= MAX_CONTROLS
                 && (past < reach || past == last)
             {
-                let run = TabRun::new(tabs + 1, self.cht);
-                let cost = run.cost() + usize::from(past - to);
-                if cost < best.0 {
-                    best = (
-                        cost,
-                        Tabs {
-                            run,
-                            forward: 0,
-                            back: past - to,
-                        },
-                    );
-                }
+                best.offer(Tabs {
+                    run: TabRun::new(tabs + 1, self.cht),
+                    forward: 0,
+                    back: past - to,
+                });
             }
         }
         // Back by stops to the last one at or before `to`, then forward.
         if self.cbt && to < from && from <= reach && to / 8 < from.div_ceil(8) {
-            let stops = (from - 1) / 8 - to / 8 + 1;
-            let rest = to % 8;
-            let cost = csi_len(u32::from(stops))
-                + if rest > 0 {
-                    csi_len(u32::from(rest))
-                } else {
-                    0
-                };
-            if cost < best.0 {
-                best = (
-                    cost,
-                    BackTabs {
-                        stops,
-                        forward: rest,
-                    },
-                );
-            }
+            best.offer(BackTabs {
+                stops: (from - 1) / 8 - to / 8 + 1,
+                forward: to % 8,
+            });
         }
         (best.0, Some(best.1))
     }
@@ -370,7 +367,7 @@ impl Moves {
         from: u16,
         to: u16,
         width: u16,
-        mut best: (usize, Horizontal),
+        mut best: Shortest<Horizontal>,
     ) -> (usize, Option<Horizontal>) {
         use Horizontal::*;
         let last = width.saturating_sub(1);
@@ -387,61 +384,30 @@ impl Moves {
             if to == last && at < last && tabs < limit && next(at) == last {
                 (at, tabs) = (last, tabs + 1);
             }
-            let rest = to - at;
-            let run = TabRun::new(tabs, self.cht);
-            let cost = run.cost()
-                + if rest > 0 {
-                    csi_len(u32::from(rest))
-                } else {
-                    0
-                };
-            if tabs > 0 && cost < best.0 {
-                best = (
-                    cost,
-                    Tabs {
-                        run,
-                        forward: rest,
-                        back: 0,
-                    },
-                );
+            if tabs > 0 {
+                best.offer(Tabs {
+                    run: TabRun::new(tabs, self.cht),
+                    forward: to - at,
+                    back: 0,
+                });
             }
             // One tab more, past `to`, then back.
             let past = next(at);
             if self.bs && tabs < limit && past > to && past - to <= MAX_CONTROLS {
-                let run = TabRun::new(tabs + 1, self.cht);
-                let cost = run.cost() + usize::from(past - to);
-                if cost < best.0 {
-                    best = (
-                        cost,
-                        Tabs {
-                            run,
-                            forward: 0,
-                            back: past - to,
-                        },
-                    );
-                }
+                best.offer(Tabs {
+                    run: TabRun::new(tabs + 1, self.cht),
+                    forward: 0,
+                    back: past - to,
+                });
             }
         } else if self.cbt {
             // Back by stops to the last one at or before `to`, or the first
             // column, then forward.
             let at = stops.at_or_before(to).unwrap_or(0);
-            let back = stops.count(at + 1, from) + 1;
-            let rest = to - at;
-            let cost = csi_len(u32::from(back))
-                + if rest > 0 {
-                    csi_len(u32::from(rest))
-                } else {
-                    0
-                };
-            if cost < best.0 {
-                best = (
-                    cost,
-                    BackTabs {
-                        stops: back,
-                        forward: rest,
-                    },
-                );
-            }
+            best.offer(BackTabs {
+                stops: stops.count(at + 1, from) + 1,
+                forward: to - at,
+            });
         }
         (best.0, Some(best.1))
     }
@@ -453,25 +419,24 @@ impl Moves {
         if from == to {
             return (0, None);
         }
-        let mut best = if to > from {
-            (csi_len(u32::from(to - from)), Down(to - from))
+        let mut best = Shortest::of(if to > from {
+            Down(to - from)
         } else {
-            (csi_len(u32::from(from - to)), Up(from - to))
-        };
-        // A reverse index moves up a row in two bytes, and scrolls only at
-        // the top margin; the canvas leaves the margins at the screen's
-        // edges, so from below the first row it only moves. A band's rows
-        // may start above the screen, where no row is below the margin.
-        if from > to && from - to == 1 && !self.relative && 2 < best.0 {
-            best = (2, ReverseIndex);
+            Up(from - to)
+        });
+        // A reverse index moves up a row, and scrolls only at the top
+        // margin; the canvas leaves the margins at the screen's edges, so
+        // from below the first row it only moves. A band's rows may start
+        // above the screen, where no row is below the margin.
+        if from == to + 1 && !self.relative {
+            best.offer(ReverseIndex);
         }
         // Without ONLCR a line feed moves down and keeps the column.
-        if to > from && !self.onlcr && to - from <= MAX_CONTROLS && usize::from(to - from) < best.0
-        {
-            best = (usize::from(to - from), LineFeed(to - from));
+        if to > from && !self.onlcr && to - from <= MAX_CONTROLS {
+            best.offer(LineFeed(to - from));
         }
-        if self.vpa && Vpa(to).encoded_len() < best.0 {
-            best = (Vpa(to).encoded_len(), Row(to));
+        if self.vpa {
+            best.offer(Row(to));
         }
         (best.0, Some(best.1))
     }
@@ -492,6 +457,9 @@ pub(crate) enum Step {
     Absolute(Cup, Option<Horizontal>),
     /// An optional carriage return, then a vertical and a horizontal step.
     Relative(bool, Option<Vertical>, Option<Horizontal>),
+    /// A column named first, then a vertical step: out of a wait to wrap,
+    /// naming the column ends the wait in every terminal.
+    ColumnFirst(Column, Option<Vertical>),
 }
 
 impl Step {
@@ -499,15 +467,35 @@ impl Step {
     pub const NONE: Self = Self::Relative(false, None, None);
 }
 
+wire! {
+    Step {
+        Self::Absolute(cup, h) => (cup, h),
+        Self::Relative(cr, v, h) => (cr.then_some(Cr), v, h),
+        Self::ColumnFirst(column, v) => (column, v),
+    }
+}
+
+/// A move to a column by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Column {
+    Cha(u16),
+    /// For a terminal without `CHA`.
+    Hpa(u16),
+}
+
+wire! {
+    Column {
+        Self::Cha(x) => Cha(x),
+        Self::Hpa(x) => Hpa(x),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Horizontal {
     Forward(u16),
     Back(u16),
     Backspace(u16),
-    /// `CHA`.
-    Column(u16),
-    /// `HPA`, for a terminal without `CHA`.
-    Position(u16),
+    To(Column),
     Return,
     /// Forward by tab stops, then a move forward or backspaces.
     Tabs {
@@ -522,45 +510,42 @@ pub(crate) enum Horizontal {
     },
 }
 
-/// Forward tab stops, written as tabs or as one `CHT`, whichever is
-/// shorter and allowed.
+wire! {
+    Horizontal {
+        Self::Forward(n) => Cuf::new(n),
+        Self::Back(n) => Cub::new(n),
+        Self::Backspace(n) => Bs.times(n),
+        Self::To(column) => column,
+        Self::Return => Cr,
+        Self::Tabs { run, forward, back } => (run, Cuf::new(forward), Bs.times(back)),
+        Self::BackTabs { stops, forward } => (Cbt::new(stops), Cuf::new(forward)),
+    }
+}
+
+/// Forward tab stops, written as tabs or as one `CHT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TabRun {
-    stops: u16,
-    cht: bool,
+pub(crate) enum TabRun {
+    Tabs(u16),
+    Cht(u16),
 }
 
 impl TabRun {
     /// `stops` tab stops, as a `CHT` when `cht` allows one and it is
     /// shorter, or the stops are more than tabs are written for.
     fn new(stops: u16, cht: bool) -> Self {
-        let cht = cht && (stops > MAX_CONTROLS || csi_len(u32::from(stops)) < usize::from(stops));
-        Self { stops, cht }
-    }
-
-    fn cost(self) -> usize {
-        if self.cht {
-            csi_len(u32::from(self.stops))
+        let (tabs, csi) = (Self::Tabs(stops), Self::Cht(stops));
+        if cht && (stops > MAX_CONTROLS || csi.encoded_len() < tabs.encoded_len()) {
+            csi
         } else {
-            usize::from(self.stops)
+            tabs
         }
     }
 }
 
-// SAFETY: tabs up to `MAX_CONTROLS`, or one sequence within `CSI_LEN`.
-unsafe impl Emit for TabRun {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI_LEN
-    }
-
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        if self.cht {
-            Cht::new(self.stops).emit(w);
-        } else {
-            controls(w, b'\t', self.stops);
-        }
+wire! {
+    TabRun {
+        Self::Tabs(n) => Ht.times(n),
+        Self::Cht(n) => Cht::new(n),
     }
 }
 
@@ -570,92 +555,41 @@ pub(crate) enum Vertical {
     Up(u16),
     LineFeed(u16),
     Row(u16),
-    /// `ESC M`, up one row.
     ReverseIndex,
 }
 
-/// `n` copies of a control byte, up to [`MAX_CONTROLS`], as one store.
-#[inline(always)]
-fn controls(w: &mut Writer<'_>, byte: u8, n: u16) {
-    debug_assert!(n <= MAX_CONTROLS);
-    w.word(u64::from(byte) * 0x0101_0101_0101_0101, usize::from(n));
-}
-
-// SAFETY: CUP or a carriage return and a vertical step, followed by
-// at most one horizontal step. Both origins fit within CSI2_LEN.
-unsafe impl Emit for Step {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        crate::ansi::emit::CSI2_LEN + HORIZONTAL_LEN
-    }
-
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Absolute(cup, h) => {
-                cup.emit(w);
-                h.emit(w);
-            }
-            Self::Relative(cr, v, h) => {
-                if cr {
-                    w.byte(b'\r');
-                }
-                v.emit(w);
-                h.emit(w);
-            }
-        }
+wire! {
+    Vertical {
+        Self::Down(n) => Cud::new(n),
+        Self::Up(n) => Cuu::new(n),
+        Self::LineFeed(n) => Lf.times(n),
+        Self::Row(y) => Vpa(y),
+        Self::ReverseIndex => Ri,
     }
 }
 
-/// The longest horizontal step: stops forward or back, then a forward move
-/// or backspaces.
-const HORIZONTAL_LEN: usize = 2 * CSI_LEN;
+/// The shortest move offered so far, and its length.
+#[derive(Debug, Clone, Copy)]
+struct Shortest<T>(usize, T);
 
-// SAFETY: each arm writes one sequence within `CSI_LEN`, or tabs and then
-// such a sequence or backspaces.
-unsafe impl Emit for Horizontal {
+impl<T: Encoded> Shortest<T> {
     #[inline(always)]
-    fn max_len(&self) -> usize {
-        HORIZONTAL_LEN
+    fn of(first: T) -> Self {
+        Self(first.encoded_len(), first)
     }
 
+    /// Keep `candidate` if it is shorter.
     #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Forward(n) => Cuf::new(n).emit(w),
-            Self::Back(n) => Cub::new(n).emit(w),
-            Self::Column(x) => Cha(x).emit(w),
-            Self::Position(x) => Hpa(x).emit(w),
-            Self::Return => w.byte(b'\r'),
-            Self::Backspace(n) => controls(w, 0x08, n),
-            Self::Tabs { run, forward, back } => {
-                run.emit(w);
-                Cuf::new(forward).emit(w);
-                controls(w, 0x08, back);
-            }
-            Self::BackTabs { stops, forward } => {
-                Cbt::new(stops).emit(w);
-                Cuf::new(forward).emit(w);
-            }
-        }
-    }
-}
-
-// SAFETY: each arm writes one sequence within `CSI_LEN`.
-unsafe impl Emit for Vertical {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        CSI_LEN
+    fn offer(&mut self, candidate: T) {
+        self.offer_priced(candidate.encoded_len(), candidate);
     }
 
+    /// Keep `candidate`, whose length is `len`, if it is shorter.
     #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        match *self {
-            Self::Down(n) => Cud::new(n).emit(w),
-            Self::Up(n) => Cuu::new(n).emit(w),
-            Self::LineFeed(n) => controls(w, b'\n', n),
-            Self::Row(y) => Vpa(y).emit(w),
-            Self::ReverseIndex => w.array(*b"\x1bM"),
+    fn offer_priced(&mut self, len: usize, candidate: T) {
+        debug_assert_eq!(len, candidate.encoded_len());
+        if len < self.0 {
+            *self = Self(len, candidate);
         }
     }
 }

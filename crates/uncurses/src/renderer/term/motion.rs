@@ -4,10 +4,10 @@
 use super::moves::{TAB_STOP, Then};
 use super::*;
 
-/// Clears every tab stop: TBC, `CSI 3 g`.
-const CLEAR_TABS: &[u8] = b"\x1b[3g";
-/// Sets a stop at the cursor's column: HTS, `ESC H`.
-const SET_TAB: &[u8] = crate::ansi::screen::HORIZONTAL_TAB_SET;
+use crate::ansi::c0::Lf;
+use crate::ansi::emit::Encoded;
+use crate::ansi::screen::{ClearTabs, Hts};
+use crate::ansi::sequence::Control;
 
 impl Term {
     /// Move the cursor to `(x, y)` with the cheapest sequence. With
@@ -72,12 +72,10 @@ impl Term {
         // No tab moves while the stops change.
         self.tabs = Tabs::Unknown;
         self.count_stops();
-        if clear {
-            o.bytes.extend_from_slice(CLEAR_TABS);
-        }
+        o.bytes.emit(clear.then_some(ClearTabs));
         for x in set.iter() {
             self.move_to(o, x, y, false);
-            o.bytes.extend_from_slice(SET_TAB);
+            o.bytes.emit(Hts);
         }
         self.tabs = stops.map_or(Tabs::Default, Tabs::Set);
         self.count_stops();
@@ -92,10 +90,10 @@ impl Term {
             .moves
             .with_stops(None, false, self.caps.optimizations);
         let y = self.cursor_row();
-        let mut cost = if clear { CLEAR_TABS.len() } else { 0 };
+        let mut cost = clear.then_some(ClearTabs).encoded_len();
         let mut from = None;
         for x in set.iter() {
-            cost += SET_TAB.len()
+            cost += Hts.encoded_len()
                 + match from {
                     Some(from) => moves.horizontal(from, x, self.width).0,
                     None => self.move_cost_by(moves, x, y),
@@ -173,8 +171,7 @@ impl Term {
         let (_, down, column, reprint) = printed.filter(|p| p.0 < moved.0).unwrap_or(moved);
         o.bytes.emit(down);
         self.use_erase(o, Pen::DEFAULT);
-        o.bytes
-            .extend(std::iter::repeat_n(b'\n', usize::from(y - last)));
+        o.bytes.emit(Lf.times(y - last));
         match self.reprint(pen, y, column, x).filter(|_| reprint) {
             Some(cells) => o.bytes.emit(Scalars(cells)),
             None => o.bytes.emit(moves.horizontal(column, x, width).1),

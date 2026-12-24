@@ -67,9 +67,11 @@ impl Pass<'_> {
     /// Slide the columns of a block of rows that moved sideways together,
     /// when that saves bytes.
     pub(super) fn slide_columns(&mut self, scrolls: Scrolls) {
-        // Columns past a cluster of uncertain width cannot be named.
+        // Columns past a cluster of uncertain width cannot be named, nor
+        // the rows of a band.
         if !self.term.caps.has(Optimizations::HSCROLL)
             || (self.flow && self.o.clusters.any_uncertain())
+            || self.term.band()
         {
             return;
         }

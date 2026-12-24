@@ -25,16 +25,13 @@ use std::ops::Range;
 use super::Pass;
 use super::copy::REPEAT;
 use super::diff::{MOVE, first_difference, last_difference};
+use crate::ansi::emit::{Encoded, Sink};
+use crate::ansi::screen::Decsace;
 use crate::color::Profile;
 use crate::renderer::canvas::Span;
 use crate::renderer::pen::Restyle;
 use crate::renderer::term::{Region, Shape};
 use crate::renderer::{Glyph, Optimizations, Pen};
-
-/// What makes a region of several rows a rectangle (`DECSACE`,
-/// `CSI 2 * x`), and then a run of cells again (`CSI * x`).
-const RECTANGLE: &[u8] = b"\x1b[2*x";
-const TEXT: &[u8] = b"\x1b[*x";
 
 /// The most distinct changes a region is searched for, and the most
 /// stretches of a row: past that, no change serves enough of it.
@@ -147,21 +144,21 @@ impl Pass<'_> {
         for (y, looks) in rows.iter_mut().enumerate().take(end).skip(top) {
             self.find_looks(y, looks);
         }
-        let (mut rectangles, mut found) = (false, Vec::new());
+        // The terminal reads corners as text until told otherwise, and is
+        // told so again before the frame ends.
+        let (mut extent, mut found) = (Decsace::Stream, Vec::new());
         for y in top..end {
             while !rows[y].cols.is_empty()
-                && let Some(block) = self.best_block(y, top, &rows[..end], rectangles)
+                && let Some(block) = self.best_block(y, top, &rows[..end], extent)
             {
-                match self.shape(&block.region) {
-                    Shape::Rectangle if !rectangles => {
-                        self.o.bytes.extend_from_slice(RECTANGLE);
-                        rectangles = true;
-                    }
-                    Shape::Text if rectangles => {
-                        self.o.bytes.extend_from_slice(TEXT);
-                        rectangles = false;
-                    }
-                    _ => {}
+                let wanted = match self.shape(&block.region) {
+                    Shape::Rectangle => Decsace::Rectangle,
+                    Shape::Text => Decsace::Stream,
+                    Shape::Either => extent,
+                };
+                if wanted != extent {
+                    self.o.bytes.emit(wanted);
+                    extent = wanted;
                 }
                 self.term
                     .restyle_region(&mut self.o, &block.region, block.change);
@@ -172,8 +169,8 @@ impl Pass<'_> {
                 }
             }
         }
-        if rectangles {
-            self.o.bytes.extend_from_slice(TEXT);
+        if extent != Decsace::Stream {
+            self.o.bytes.emit(Decsace::Stream);
         }
         self.scratch.restyled = rows;
     }
@@ -383,11 +380,11 @@ impl Pass<'_> {
     }
 
     /// The region with cells of row `y` that saves the most, if one does.
-    fn best_block(&self, y: usize, top: usize, rows: &[Looks], rectangles: bool) -> Option<Block> {
+    fn best_block(&self, y: usize, top: usize, rows: &[Looks], extent: Decsace) -> Option<Block> {
         let mut best = Best {
             block: None,
             rows,
-            rectangles,
+            extent,
         };
         let own = rows[y].cols.clone();
         let group = y + rows[y..].iter().take_while(|r| !r.cols.is_empty()).count();
@@ -532,7 +529,11 @@ impl Pass<'_> {
             }
         }
         match self.shape(&region) {
-            Shape::Rectangle if !best.rectangles => bytes += RECTANGLE.len() + TEXT.len(),
+            // Into rectangles and, before the frame ends, out again. Out
+            // early only moves that change sooner.
+            Shape::Rectangle if best.extent == Decsace::Stream => {
+                bytes += (Decsace::Rectangle, Decsace::Stream).encoded_len();
+            }
             Shape::Text if self.vt420() => return,
             _ => {}
         }
@@ -596,8 +597,8 @@ struct Best<'a> {
     block: Option<Block>,
     /// What every row holds.
     rows: &'a [Looks],
-    /// Whether a region is a rectangle as things stand.
-    rectangles: bool,
+    /// How the terminal reads corners as things stand.
+    extent: Decsace,
 }
 
 /// The columns from the first of any of `rows` to the last.

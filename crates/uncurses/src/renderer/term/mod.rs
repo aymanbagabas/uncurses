@@ -13,19 +13,21 @@ use std::sync::Arc;
 
 use super::canvas::{Planes, View};
 use super::clusters::Clusters;
-use super::pen::{PenSgr, PenTable};
+use super::pen::PenTable;
 use super::{Glyph, Pen};
-use crate::ansi::cursor::Cup;
-use crate::ansi::emit::{Emit, Sink, Writer};
-use crate::ansi::hyperlink::{HYPERLINK_RESET, Hyperlink};
+use crate::ansi::c0::{Cr, Lf};
+use crate::ansi::cursor::{Cup, Ri};
+use crate::ansi::emit::{Emit, Encoded, Sink, Writer};
+use crate::ansi::hyperlink::{CloseLink, LinkTo};
+use crate::ansi::mode::{Mode, ResetMode, SetMode};
 use crate::ansi::screen::{
     CopyRect, Dch, Decdc, Decic, Dl, Ech, Ed, El, Ich, Il, Margins, Rep, ScrollRegion, Sd, Su,
 };
 use crate::color::Profile;
 use crate::renderer::Optimizations;
 use crate::style::diff::convert_style;
+use crate::style::rendition::{Change, Rendition};
 use crate::style::sgr::SGR_LEN;
-use crate::style::{Link, StyleDiff};
 use moves::{Moves, Step, Stops};
 
 mod edits;

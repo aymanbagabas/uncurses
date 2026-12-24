@@ -214,7 +214,7 @@ unsafe impl Emit for Styled<'_> {
         let mut wire = self.wire.get();
         for (&glyph, &pen) in self.glyphs.iter().zip(self.pens) {
             let to = wire.for_cell(glyph, pen);
-            PenSgr::between(wire, to).emit(w);
+            wire.to(to).emit(w);
             wire = to;
             Scalar(glyph).emit(w);
         }
@@ -274,7 +274,7 @@ impl Term {
             debug_assert!(self.pen.is_some_and(|p| !p.in_table()) && !pen.in_table());
             let before = row + usize::from(start)..row + usize::from(split);
             let after = before.end..cells.start;
-            let change = PenSgr::between(self.pen.unwrap(), pen);
+            let change = self.pen.unwrap().to(pen);
             self.pen = Some(pen);
             Some((
                 step,
@@ -392,7 +392,7 @@ impl Term {
         let row = usize::from(y) * self.w();
         let cells = row + cells.start..row + cells.end;
         self.retrace(o, next, cells.clone());
-        o.bytes.push(b'\r');
+        o.bytes.emit(Cr);
         self.cursor = Cursor::At { x: 0, y };
         if !self.shown.glyphs.is_empty() {
             self.copy_shown(

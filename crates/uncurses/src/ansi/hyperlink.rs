@@ -23,7 +23,9 @@
 
 use std::io::{self, Write};
 
-use super::emit::{self, Emit, Sink, Writer};
+use super::emit::{self, Sink};
+use super::sequence::{Control, controls, encodes_as, spell, wire};
+use crate::style::Link;
 
 /// Open an OSC 8 hyperlink, `ESC ] 8 ; <params> ; <url> ESC \\`.
 ///
@@ -38,29 +40,38 @@ pub struct Hyperlink<'a> {
     pub params: &'a str,
 }
 
-// SAFETY: the framing is nine bytes and the text is copied verbatim.
-unsafe impl Emit for Hyperlink<'_> {
-    #[inline(always)]
-    fn max_len(&self) -> usize {
-        9 + self.url.len() + self.params.len()
-    }
-    #[inline(always)]
-    fn emit(&self, w: &mut Writer<'_>) {
-        w.array(*b"\x1b]8;");
-        w.bytes(self.params.as_bytes());
-        w.byte(b';');
-        w.bytes(self.url.as_bytes());
-        w.array(*b"\x1b\\");
+encodes_as!(Hyperlink<'_>, link => (spell!(OSC 8 ;), link.params, b';', link.url, spell!(ST)));
+
+impl<'a> From<&'a Link> for Hyperlink<'a> {
+    fn from(link: &'a Link) -> Self {
+        Self {
+            url: &link.url,
+            params: &link.params,
+        }
     }
 }
 
-emit::display_via_emit!(Hyperlink<'_>);
+/// Make `Some` link the open one, or close it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LinkTo<'a>(pub Option<&'a Link>);
+
+wire! {
+    LinkTo<'_> {
+        LinkTo(Some(link)) => Hyperlink::from(link),
+        LinkTo(None) => CloseLink,
+    }
+}
 
 /// Bytes that reset the current OSC 8 hyperlink: `ESC ] 8 ; ; ESC \`.
 ///
 /// Writing this empty-URI OSC 8 sequence closes any hyperlink opened by
 /// [`write_hyperlink`]; writing it with no hyperlink open is a harmless no-op.
-pub const HYPERLINK_RESET: &[u8] = b"\x1b]8;;\x1b\\";
+pub const HYPERLINK_RESET: &[u8] = CloseLink::BYTES;
+
+controls! {
+    /// Close the open OSC 8 hyperlink, `OSC 8 ; ; ST`.
+    pub(crate) CloseLink = [OSC 8 ; ; ST];
+}
 
 /// Begin an OSC 8 hyperlink with `ESC ] 8 ; <params> ; <url> ESC \`.
 ///
