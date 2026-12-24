@@ -12,6 +12,11 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::ansi::cursor::Cuf;
+use crate::ansi::emit::{holds, seq};
+use crate::ansi::kitty::{KittyKeyboardMode, push_set_kitty_keyboard};
+use crate::ansi::screen::{ClearTabs, Hts, SET_TAB_EVERY_8_COLUMNS};
+use crate::ansi::xterm::SET_MODIFY_OTHER_KEYS_2;
 use crate::event::ProgramStatusCapabilities;
 use crate::probe::tests::probe_without_queries;
 use crate::probe::{Capabilities, Probe};
@@ -1582,13 +1587,14 @@ fn reset_lnm_emits_ansi_mode_20_reset() {
 
 #[test]
 fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
-    let portable = "\r\x1b[3g\x1b[8C\x1bH\x1b[8C\x1bH\r";
+    let stop = (Cuf::new(8), Hts);
+    let portable = seq!["\r", ClearTabs, stop, stop, "\r"];
     // kitty's environment names no release, and only some take DECST8C.
     for (term, expected) in [
-        ("xterm-ghostty", "\x1b[?5W"),
-        ("xterm-kitty", portable),
-        ("tmux-256color", portable),
-        ("screen-256color", portable),
+        ("xterm-ghostty", SET_TAB_EVERY_8_COLUMNS),
+        ("xterm-kitty", &portable),
+        ("tmux-256color", &portable),
+        ("screen-256color", &portable),
     ] {
         for tabs in [false, true] {
             let buf = RefCell::new(Vec::new());
@@ -1604,14 +1610,15 @@ fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
                 .screen_mut()
                 .set_optimizations(Optimizations::from_term(term).with_tabs(tabs));
             program.reset_tab_stops().unwrap();
-            assert_eq!(written(&buf), expected, "TERM={term}, tabs={tabs}");
+            assert_eq!(*buf.borrow(), expected, "TERM={term}, tabs={tabs}");
         }
     }
 }
 
 #[test]
 fn reset_puts_back_the_tab_stops_the_renderer_set() {
-    let portable = format!("\r\x1b[3g{}\r", "\x1b[8C\x1bH".repeat(4));
+    let stop = (Cuf::new(8), Hts);
+    let portable = seq!["\r", ClearTabs, stop, stop, stop, stop, "\r"];
     for pane in [false, true] {
         let buf = RefCell::new(Vec::new());
         let mut program = Program::for_test(&buf, (40, 16));
@@ -1636,12 +1643,7 @@ fn reset_puts_back_the_tab_stops_the_renderer_set() {
         buf.borrow_mut().clear();
         program.reset().unwrap();
         program.screen_mut().flush().unwrap();
-        assert_eq!(
-            written(&buf).contains(&portable),
-            pane,
-            "{:?}",
-            written(&buf)
-        );
+        assert_eq!(holds(&buf.borrow(), &portable), pane, "{:?}", written(&buf));
         assert!(!program.screen().renderer().sets_tab_stops());
     }
 }
@@ -3264,8 +3266,13 @@ fn keyboard_adoption_does_not_wait_or_override_a_choice() {
         }
         assert!(app.adopt_keyboard(&caps, flags).unwrap());
         let wire = written(&out);
-        assert_eq!(wire.contains("\x1b[=1;1u"), kitty);
-        assert_eq!(wire.contains("\x1b[>4;2m"), !kitty);
+        let mut expected = Vec::new();
+        if kitty {
+            push_set_kitty_keyboard(&mut expected, flags, KittyKeyboardMode::Set);
+        } else {
+            expected.extend_from_slice(SET_MODIFY_OTHER_KEYS_2);
+        }
+        assert_eq!(*out.borrow(), expected);
         caps.record(&Event::KittyKeyboardEnhancements(flags));
         assert!(!app.adopt_keyboard(&caps, flags).unwrap());
         assert_eq!(written(&out), wire);

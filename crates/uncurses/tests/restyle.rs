@@ -6,10 +6,12 @@
 #[path = "support/emu.rs"]
 mod emu;
 
+use std::fmt::Display;
+
 use emu::{Attrs, Cell, Emu};
 use uncurses::color::{Color, Profile};
 use uncurses::renderer::{Canvas, Glyph, Optimizations, Pen, Placement, Renderer};
-use uncurses::style::{Link, Style};
+use uncurses::style::{Link, Style, StyleDiff};
 
 const W: u16 = 40;
 const H: u16 = 12;
@@ -114,6 +116,31 @@ fn paint(canvas: &mut Canvas, look: impl Fn(u16, u16, Style) -> Style) {
     }
 }
 
+/// The background of a selected row.
+const SELECTED: Color = Color::Rgb(62, 68, 81);
+
+/// The way back from `style`, which names what it takes away: the bold that
+/// both sides have is what keeps it from being a reset.
+fn off(style: Style) -> StyleDiff {
+    StyleDiff {
+        from: style.bold(),
+        to: Style::new().bold(),
+    }
+}
+
+/// DECCARA with the cells of `area`, given as the terminal numbers them, in
+/// `style`: a style alone, or one on its way from another.
+fn deccara(area: &str, style: impl Display) -> String {
+    let sgr = style.to_string();
+    let parameters = sgr.trim_start_matches("\x1b[").trim_end_matches('m');
+    format!(r"\x1b[{area};{parameters}$r")
+}
+
+/// [`deccara`] taken as a rectangle, and the stream after it.
+fn deccara_box(area: &str, style: impl Display) -> String {
+    format!(r"\x1b[2*x{}\x1b[*x", deccara(area, style))
+}
+
 /// The bytes that take the words from one look to another and back.
 fn change(
     optimizations: Optimizations,
@@ -133,7 +160,7 @@ fn change(
 #[test]
 fn a_screen_dims_in_one_sequence() {
     let [dim, _] = change(restyling(), Profile::TrueColor, |_, _, style| style.faint());
-    assert_eq!(dim, r"\x1b[;;;;2$r");
+    assert_eq!(dim, deccara(";;;", Style::new().faint()));
 }
 
 #[test]
@@ -142,15 +169,15 @@ fn a_selection_changes_in_place() {
     let within = |x: u16, y: u16| (3, 9) <= (y, x) && (y, x) < (8, 21);
     let on = |x, y, style: Style| {
         if within(x, y) {
-            style.bg(Color::Rgb(62, 68, 81))
+            style.bg(SELECTED)
         } else {
             style
         }
     };
     let [there, back] = change(restyling(), Profile::TrueColor, on);
-    assert_eq!(there, r"\x1b[4;10;9;21;48;2;62;68;81$r");
+    assert_eq!(there, deccara("4;10;9;21", Style::new().bg(SELECTED)));
     // The rest of those rows has no background to lose.
-    assert_eq!(back, r"\x1b[4;;9;;49$r");
+    assert_eq!(back, deccara("4;;9;", off(Style::new().bg(SELECTED))));
 }
 
 #[test]
@@ -166,7 +193,7 @@ fn a_box_changes_as_a_rectangle() {
     // The text takes its line in place; a blank whose foreground the
     // terminal may hold otherwise, which its line would show, is drawn.
     assert!(
-        there.starts_with(r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x"),
+        there.starts_with(&deccara_box("3;5;9;30", Style::new().underline())),
         "{there}"
     );
 }
@@ -184,10 +211,10 @@ fn a_vt420_changes_attributes_in_place() {
     // Blanks whose foreground the terminal may hold otherwise are drawn
     // with their line; taking it away again shows nothing.
     assert!(
-        there.starts_with(r"\x1b[2*x\x1b[3;5;9;30;4$r\x1b[*x"),
+        there.starts_with(&deccara_box("3;5;9;30", Style::new().underline())),
         "{there}"
     );
-    assert_eq!(back, r"\x1b[2*x\x1b[3;;9;;24$r\x1b[*x");
+    assert_eq!(back, deccara_box("3;;9;", off(Style::new().underline())));
     // It takes no color, and terminals differ on what clears faint.
     for look in [
         |_, _, style: Style| style.bg(Color::Indexed(4)),

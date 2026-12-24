@@ -395,6 +395,10 @@ fn scalar(bytes: &[u8]) -> (usize, Kind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ansi::cursor::{Cuf, Decrc};
+    use crate::ansi::emit::{assert_sent, seq};
+    use crate::ansi::hyperlink::Hyperlink;
+    use crate::ansi::screen::{FillRect, Rep};
 
     /// Every scalar the set maps opens with a pair `opens` takes.
     #[test]
@@ -426,18 +430,32 @@ mod tests {
     #[test]
     fn a_border_and_the_moves_inside_it_go_out_in_one_shift() {
         assert_eq!(
-            shifted("┌──┐\r\n│\x1b[2C│\r\n└──┘ ok".as_bytes()),
-            b"\x1b)0\x0elqqk\r\nx\x1b[2Cx\r\nmqqj \x0fok",
+            shifted(&seq!["┌──┐\r\n│", Cuf::new(2), "│\r\n└──┘ ok"]),
+            seq![
+                G1Graphics,
+                So,
+                "lqqk\r\nx",
+                Cuf::new(2),
+                "x\r\nmqqj ",
+                Si,
+                "ok"
+            ],
         );
     }
 
     #[test]
     fn text_between_glyphs_brings_g0_back_only_where_it_must() {
         // Capitals draw as themselves either way; lowercase does not.
-        assert_eq!(shifted("││ OK ││".as_bytes()), b"\x1b)0\x0exx OK xx\x0f");
+        assert_sent!(
+            shifted("││ OK ││".as_bytes()),
+            G1Graphics,
+            So,
+            "xx OK xx",
+            Si
+        );
         assert_eq!(
             shifted("──── ok ────".as_bytes()),
-            b"\x1b)0\x0eqqqq \x0fok \x0eqqqq\x0f",
+            seq![G1Graphics, So, "qqqq ", Si, "ok ", So, "qqqq", Si],
         );
     }
 
@@ -449,43 +467,62 @@ mod tests {
     #[test]
     fn a_restored_cursor_names_g1_again() {
         assert_eq!(
-            shifted("────\x1b8────".as_bytes()),
-            b"\x1b)0\x0eqqqq\x0f\x1b8\x1b)0\x0eqqqq\x0f",
+            shifted(&seq!["────", Decrc, "────"]),
+            seq![
+                G1Graphics, So, "qqqq", Si, Decrc, G1Graphics, So, "qqqq", Si
+            ],
         );
     }
 
     #[test]
     fn strings_and_fills_go_out_with_g0_in() {
+        let link = Hyperlink {
+            url: "http://x",
+            params: "",
+        };
+        let fill = FillRect {
+            glyph: b'x'.into(),
+            top: 0,
+            left: 0,
+            bottom: Some(1),
+            right: Some(1),
+        };
         assert_eq!(
-            shifted("───\x1b]8;;http://x\x1b\\───".as_bytes()),
-            b"\x1b)0\x0eqqq\x0f\x1b]8;;http://x\x1b\\\x0eqqq\x0f",
+            shifted(&seq!["───", link, "───"]),
+            seq![G1Graphics, So, "qqq", Si, link, So, "qqq", Si],
         );
         assert_eq!(
-            shifted("───\x1b[120;1;1;2;2$x───".as_bytes()),
-            b"\x1b)0\x0eqqq\x0f\x1b[120;1;1;2;2$x\x0eqqq\x0f",
+            shifted(&seq!["───", fill, "───"]),
+            seq![G1Graphics, So, "qqq", Si, fill, So, "qqq", Si],
         );
     }
 
     #[test]
     fn a_repeat_follows_its_glyph_in_the_same_set() {
         assert_eq!(
-            shifted("││\x1b[9b││".as_bytes()),
-            b"\x1b)0\x0exx\x1b[9bxx\x0f"
+            shifted(&seq!["││", Rep::new(9), "││"]),
+            seq![G1Graphics, So, "xx", Rep::new(9), "xx", Si]
         );
         // A short repeat of a glyph sent as one byte is its copies.
-        assert_eq!(shifted("┌─\x1b[2b┐".as_bytes()), b"\x1b)0\x0elqqqk\x0f");
+        assert_sent!(
+            shifted(&seq!["┌─", Rep::new(2), "┐"]),
+            G1Graphics,
+            So,
+            "lqqqk",
+            Si
+        );
     }
 
     #[test]
     fn a_glyph_a_mark_joins_stays_in_utf8() {
         assert_eq!(
             shifted("┌───┐\u{301}".as_bytes()),
-            "\x1b)0\x0elqqq\x0f┐\u{301}".as_bytes()
+            seq![G1Graphics, So, "lqqq", Si, "┐\u{301}"]
         );
         // kitty draws `h` as a shade, so the newline symbol stays.
         assert_eq!(
             shifted("──␤──".as_bytes()),
-            "\x1b)0\x0eqq\x0f␤\x0eqq\x0f".as_bytes()
+            seq![G1Graphics, So, "qq", Si, "␤", So, "qq", Si]
         );
     }
 
@@ -494,15 +531,15 @@ mod tests {
         let mut named = false;
         assert_eq!(
             shifted_from("───".as_bytes(), &mut named),
-            b"\x1b)0\x0eqqq\x0f"
+            seq![G1Graphics, So, "qqq", Si]
         );
         assert!(named);
-        assert_eq!(shifted_from("───".as_bytes(), &mut named), b"\x0eqqq\x0f");
+        assert_sent!(shifted_from("───".as_bytes(), &mut named), So, "qqq", Si);
         // A frame without glyphs leaves it named, unless it restores a
         // cursor saved with another set.
         assert_eq!(shifted_from(b"ok", &mut named), b"ok");
         assert!(named);
-        assert_eq!(shifted_from(b"\x1b8", &mut named), b"\x1b8");
+        assert_sent!(shifted_from(&seq![Decrc], &mut named), Decrc);
         assert!(!named);
     }
 }

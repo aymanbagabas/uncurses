@@ -597,7 +597,8 @@ impl<T: Encoded> Shortest<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ansi::emit::to_vec;
+    use crate::ansi::emit::{assert_sent, seq, to_vec};
+    use crate::ansi::screen::Ech;
 
     /// Every step costs what it writes, and a band's steps never name a row.
     #[test]
@@ -667,12 +668,15 @@ mod tests {
                     assert_eq!(cost, step.len(), "{spot:?} -> {to:?}");
                     let mut vt = vt100::Parser::new(h, w, 0);
                     vt.process(".".repeat(usize::from(w * h)).as_bytes());
-                    vt.process(format!("\x1b[{};{}H", y + 1, column + 1).as_bytes());
+                    vt.process(&seq![Cup::new(y, column)]);
                     if let Spot::Wrapping { .. } = spot {
                         vt.process(b"w");
                     }
                     vt.process(&step);
-                    vt.process(if then == Then::Glyph { b"g" } else { b"\x1b[X" });
+                    vt.process(&match then {
+                        Then::Glyph => seq!["g"],
+                        Then::Edit => seq![Ech::new(1)],
+                    });
                     let landed = vt.screen().cell(to.1, to.0).unwrap().contents();
                     let want = if then == Then::Glyph { "g" } else { "" };
                     assert_eq!(
@@ -812,7 +816,7 @@ mod tests {
         assert_eq!(to_vec(&cooked.step(false, (0, 3), (0, 5), 80).1), b"\n\n");
         assert_eq!(
             to_vec(&cooked.step(false, (10, 3), (10, 5), 80).1),
-            b"\x1b[2B"
+            seq![Cud::new(2)]
         );
         let tabs = Moves::new(
             Optimizations::xterm() | Optimizations::TABS | Optimizations::BS,
@@ -832,7 +836,7 @@ mod tests {
         );
         assert_eq!(
             to_vec(&tabs.step(false, (79, 23), (8, 0), 80).1),
-            b"\x1b[H\t"
+            seq![Cup::new(0, 0), "\t"]
         );
         assert_eq!(to_vec(&tabs.step(false, (79, 3), (8, 3), 80).1), b"\r\t");
         let cooked = Moves::new(Optimizations::TABS | Optimizations::ONLCR, false);
@@ -846,8 +850,8 @@ mod tests {
         );
         // The last stop is the last column.
         assert_eq!(to_vec(&tabs.step(false, (72, 0), (78, 0), 80).1), b"\t\x08");
-        assert_eq!(to_vec(&moves.step(false, (4, 7), (0, 6), 80).1), b"\x1bM\r");
+        assert_sent!(to_vec(&moves.step(false, (4, 7), (0, 6), 80).1), Ri, "\r");
         let vpa = Moves::new(Optimizations::modern(), false);
-        assert_eq!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), b"\x1b[6d");
+        assert_sent!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), Vpa(5));
     }
 }

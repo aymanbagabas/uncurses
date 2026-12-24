@@ -146,6 +146,34 @@ pub fn to_vec<E: Emit + ?Sized>(value: &E) -> Vec<u8> {
     out
 }
 
+/// The bytes of typed values in a row, for a test to feed or to look for.
+#[cfg(test)]
+macro_rules! seq {
+    ($($value:expr),+ $(,)?) => { $crate::ansi::emit::to_vec(&($($value,)+)) };
+}
+#[cfg(test)]
+pub(crate) use seq;
+
+/// Assert that `$out` holds the bytes of the typed values in a row. A
+/// failure prints both sides escaped.
+#[cfg(test)]
+macro_rules! assert_sent {
+    ($out:expr, $($value:expr),+ $(,)?) => {
+        assert_eq!(
+            $out.escape_ascii().to_string(),
+            $crate::ansi::emit::seq![$($value),+].escape_ascii().to_string(),
+        )
+    };
+}
+#[cfg(test)]
+pub(crate) use assert_sent;
+
+/// Whether `wanted` is somewhere in `out`.
+#[cfg(test)]
+pub(crate) fn holds(out: &[u8], wanted: &[u8]) -> bool {
+    out.windows(wanted.len()).any(|w| w == wanted)
+}
+
 /// Format `value` as text.
 ///
 /// Every sequence in this crate is ASCII, and text values are `str`, so the

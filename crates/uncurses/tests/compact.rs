@@ -4,6 +4,10 @@
 #[path = "support/emu.rs"]
 mod emu;
 
+use emu::count;
+use uncurses::ansi::c0::{SI, SO};
+use uncurses::ansi::charset::write_select_charset;
+use uncurses::ansi::cursor::Cha;
 use uncurses::renderer::{Canvas, Optimizations, Placement, Renderer};
 use uncurses::style::Style;
 
@@ -61,20 +65,16 @@ fn boxed(text: &str) -> Vec<String> {
     rows
 }
 
-fn count(out: &[u8], text: &str) -> usize {
-    out.windows(text.len())
-        .filter(|w| *w == text.as_bytes())
-        .count()
-}
-
 #[test]
 fn a_box_goes_out_in_dec_special_graphics() {
     let mut shown = Shown::new(Optimizations::modern() | Optimizations::GRAPHICS);
     let out = shown.show(&boxed("OK"));
     // Capitals draw as themselves in either set: named once, shifted in and
     // out once, and no glyph of the box in UTF-8.
-    assert_eq!(count(&out, "\x1b)0"), 1);
-    assert_eq!((count(&out, "\x0e"), count(&out, "\x0f")), (1, 1));
+    let mut named = Vec::new();
+    write_select_charset(&mut named, b')', b'0').unwrap();
+    assert_eq!(count(&out, &named[..]), 1);
+    assert_eq!((count(&out, SO), count(&out, SI)), (1, 1));
     assert_eq!(count(&out, "│") + count(&out, "─"), 0);
     let plain = Shown::new(Optimizations::modern()).show(&boxed("OK"));
     assert!(out.len() < plain.len());
@@ -123,7 +123,7 @@ fn a_pane_that_misses_the_default_stops_gets_one() {
     assert!(ours < theirs, "{ours} against {theirs}");
     let last = shown.show(&panes(4));
     let text = last.escape_ascii().to_string();
-    assert_eq!(count(&last, "\x1b[22G") + count(&last, "D"), 0, "{text}");
+    assert_eq!(count(&last, Cha(PANE)) + count(&last, "D"), 0, "{text}");
     // A pane that moves takes its stop along, clearing the old one with
     // every other: one stop is never cleared alone.
     for start in 0..4 {

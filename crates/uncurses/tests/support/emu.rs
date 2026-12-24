@@ -5,7 +5,14 @@
 //! REP, tab controls, DECSC and grapheme clusters, as xterm documents them.
 //! Anything it does not understand is recorded, never skipped silently.
 
+use uncurses::ansi::emit::{Emit, to_vec};
 use uncurses::text::char_width;
+
+/// How many times `wanted` is in `out`.
+pub fn count(out: &[u8], wanted: impl Emit) -> usize {
+    let wanted = to_vec(&wanted);
+    out.windows(wanted.len()).filter(|w| *w == wanted).count()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Col {

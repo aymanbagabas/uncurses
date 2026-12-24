@@ -8,10 +8,18 @@
 use std::sync::Arc;
 
 use super::{Canvas, Glyph, Pen, Placement};
+use crate::ansi::c0::Bs;
+use crate::ansi::cursor::{Cha, Cub, Cuf, Cup, Decrc, Decsc, Ri};
+use crate::ansi::emit::{assert_sent, holds, seq};
+use crate::ansi::hyperlink::CloseLink;
+use crate::ansi::mode::{Mode, ResetMode, SetMode};
+use crate::ansi::screen::{Dch, Dl, Ech, Ed, El, Ich, Il, Rep, ScrollRegion, Sd, Su};
+use crate::ansi::sequence::spell;
 use crate::color::{Color, Profile};
 use crate::renderer::Optimizations;
 use crate::renderer::Renderer;
-use crate::style::{Link, Style, UnderlineStyle};
+use crate::style::sgr::RESET;
+use crate::style::{Link, Style, StyleDiff, UnderlineStyle};
 
 /// A canvas and the emulator its output feeds.
 struct Harness {
@@ -340,7 +348,7 @@ fn expand_repeats(bytes: &[u8]) -> Vec<u8> {
                     + 2
                     + bytes[i + 2..]
                         .windows(2)
-                        .position(|w| w == b"\x1b\\")
+                        .position(|w| w == spell!(ST))
                         .unwrap()
                     + 2;
                 out.extend_from_slice(&bytes[i..end]);
@@ -545,16 +553,26 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
     // place decides which is shorter: a delete at the top and an insert
     // above the status bar going up, the region coming back. Either opens
     // a default blank row, so the status bar's reverse pen is reset first.
+    const LOG: ScrollRegion = ScrollRegion {
+        top: 0,
+        bottom: Some(10),
+    };
     for (optimizations, up, down) in [
         (
             Optimizations::default(),
-            &b"\x1b[m\x1b[H\x1b[M\x1b[11H\x1b[L"[..],
-            &b"\x1b[m\x1b[;11r\x1b[T\x1b[r"[..],
+            seq![
+                RESET,
+                Cup::new(0, 0),
+                Dl::new(1),
+                Cup::new(10, 0),
+                Il::new(1)
+            ],
+            seq![RESET, LOG, Sd::new(1), ScrollRegion::SCREEN],
         ),
         (
             Optimizations::default().difference(Optimizations::IL_DL),
-            b"\x1b[m\x1b[;11r\x1b[S\x1b[r",
-            b"\x1b[m\x1b[;11r\x1b[T\x1b[r",
+            seq![RESET, LOG, Su::new(1), ScrollRegion::SCREEN],
+            seq![RESET, LOG, Sd::new(1), ScrollRegion::SCREEN],
         ),
     ] {
         let mut h = Harness::new(60, 12);
@@ -569,7 +587,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         // The moved lines are scrolled, not repainted, and the status bar
         // is left alone.
         let text = String::from_utf8_lossy(&bytes);
-        assert!(bytes.starts_with(up), "{text:?}");
+        assert!(bytes.starts_with(&up), "{text:?}");
         assert!(bytes.len() < 90, "{} bytes: {text:?}", bytes.len());
 
         // Moving back down scrolls the other way.
@@ -577,7 +595,7 @@ fn a_log_that_grows_by_a_line_scrolls_its_region() {
         let bytes = h.render().to_vec();
         h.assert_shown("scrolled back");
         let text = String::from_utf8_lossy(&bytes);
-        assert!(bytes.starts_with(down), "{text:?}");
+        assert!(bytes.starts_with(&down), "{text:?}");
     }
 }
 
@@ -619,7 +637,7 @@ fn the_whole_screen_scrolls_from_its_edges() {
     paint(&mut h, 10);
     assert_eq!(paint(&mut h, 11), b"\r\nwhiskey quebec");
     h.assert_shown("up");
-    assert_eq!(paint(&mut h, 10), b"\x1b[H\x1bMkilo bravo");
+    assert_sent!(paint(&mut h, 10), Cup::new(0, 0), Ri, "kilo bravo");
     h.assert_shown("down");
 }
 
@@ -671,25 +689,36 @@ fn the_pen_carries_over_between_renders() {
     let mut h = Harness::new(20, 2);
     let red = h.canvas.pen(&Style::new().fg(Color::Red));
     h.canvas.put_str(0, 0, "a", red);
-    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[J\x1b[31ma");
+    assert_sent!(
+        h.render(),
+        RESET,
+        Cup::new(0, 0),
+        Ed::Below,
+        Style::new().fg(Color::Red),
+        "a"
+    );
     h.canvas.put_str(1, 0, "b", red);
     assert_eq!(h.render(), b"b");
     h.assert_shown("carried pen");
     // Handing the terminal back resets the pen once.
     h.out.clear();
     h.renderer.reset_pen(&mut h.out);
-    assert_eq!(h.out, b"\x1b[m");
+    assert_sent!(h.out, RESET);
     h.out.clear();
     h.renderer.reset_pen(&mut h.out);
     assert!(h.out.is_empty());
     h.canvas.put_str(2, 0, "c", red);
-    assert_eq!(h.render(), b"\x1b[31mc");
+    assert_sent!(h.render(), Style::new().fg(Color::Red), "c");
     // A pen someone else set is not trusted, nor a link they may have
     // opened.
-    h.vt.process(b"\x1b[1;4m");
+    h.vt.process(&seq![Style::new().bold().underline()]);
     h.renderer.forget_pen();
     h.canvas.put_str(3, 0, "d", red);
-    assert_eq!(h.render(), b"\x1b[;31m\x1b]8;;\x1b\\d");
+    let again = StyleDiff {
+        from: Style::new().bold(),
+        to: Style::new().fg(Color::Red),
+    };
+    assert_sent!(h.render(), again, CloseLink, "d");
     h.assert_shown("after someone else's pen");
 }
 
@@ -703,7 +732,14 @@ fn pens_a_profile_draws_alike_need_no_change() {
     let b = h.canvas.pen(&Style::new().fg(Color::Rgb(254, 1, 1)));
     h.canvas.put_str(0, 0, "a", a);
     h.canvas.put_str(1, 0, "b", b);
-    assert_eq!(h.render(), b"\x1b[m\x1b[H\x1b[J\x1b[38;5;196mab");
+    assert_sent!(
+        h.render(),
+        RESET,
+        Cup::new(0, 0),
+        Ed::Below,
+        Style::new().fg(Color::Indexed(196)),
+        "ab"
+    );
     h.assert_shown("reduced pens");
 }
 
@@ -773,7 +809,7 @@ fn a_single_change_writes_a_move_and_the_glyph() {
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
     h.render();
     h.canvas.put_str(40, 12, "x", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\x1b[13;41Hx");
+    assert_sent!(h.render(), Cup::new(12, 40), "x");
     h.assert_shown("single change");
 }
 
@@ -797,7 +833,7 @@ fn a_blank_tail_is_erased_instead_of_written() {
     h.canvas.fill(10, 0, 70, Glyph::SPACE, blue);
     // The cursor waits past the last column, and naming the column ends
     // the wait.
-    assert_eq!(h.render(), b"\x1b[11G\x1b[44m\x1b[K");
+    assert_sent!(h.render(), Cha(10), Style::new().bg(Color::Blue), El::Right);
     h.assert_shown("blank tail");
 }
 
@@ -810,7 +846,7 @@ fn a_cleared_frame_is_one_erase() {
     }
     h.render();
     h.canvas.clear();
-    assert_eq!(h.render(), b"\x1b[H\x1b[J");
+    assert_sent!(h.render(), Cup::new(0, 0), Ed::Below);
     h.assert_shown("cleared");
 }
 
@@ -824,7 +860,7 @@ fn rows_that_went_blank_at_the_bottom_are_one_erase() {
     for y in 4..10 {
         h.canvas.fill(0, y, 40, Glyph::SPACE, Pen::DEFAULT);
     }
-    assert_eq!(h.render(), b"\x1b[5H\x1b[J");
+    assert_sent!(h.render(), Cup::new(4, 0), Ed::Below);
     h.assert_shown("bottom blank");
 }
 
@@ -836,7 +872,7 @@ fn a_long_blank_run_inside_a_row_is_erased_in_place() {
     h.render();
     h.canvas.fill(10, 0, 30, Glyph::SPACE, Pen::DEFAULT);
     // From past the full row, naming the column ends the wait.
-    assert_eq!(h.render(), b"\x1b[11G\x1b[30X");
+    assert_sent!(h.render(), Cha(10), Ech::new(30));
     h.assert_shown("interior blanks");
 }
 
@@ -885,7 +921,7 @@ fn the_cursor_is_placed_from_where_rendering_left_it() {
     h.renderer.invalidate_tracked_cursor();
     h.out.clear();
     h.renderer.place_cursor(&h.canvas, &mut h.out, 11, 3);
-    assert_eq!(h.out, b"\x1b[4;12H");
+    assert_sent!(h.out, Cup::new(3, 11));
 }
 
 #[test]
@@ -893,11 +929,11 @@ fn an_assumed_blank_screen_redraws_only_what_is_not_blank() {
     let mut h = Harness::new(20, 3);
     h.canvas.put_str(2, 1, "kept", Pen::DEFAULT);
     h.render();
-    h.vt.process(b"\x1b[2J");
+    h.vt.process(&seq![Ed::All]);
     h.renderer.assume_blank();
     // The pen is taken back, and a link closed: the erase came from
     // someone else.
-    assert_eq!(h.render(), b"\x1b[2;3H\x1b[m\x1b]8;;\x1b\\kept");
+    assert_sent!(h.render(), Cup::new(1, 2), RESET, CloseLink, "kept");
     h.assert_shown("after clear");
 }
 
@@ -967,7 +1003,7 @@ fn compacting_keeps_live_pens_and_retires_the_rest() {
     let red = h.canvas.pen(&Style::new().fg(Color::Red));
     h.canvas.put_str(0, 0, "y", red);
     let bytes = String::from_utf8_lossy(h.render()).into_owned();
-    assert!(bytes.contains("\x1b]8;;\x1b\\"), "{bytes:?}");
+    assert!(bytes.contains(&CloseLink.to_string()), "{bytes:?}");
     h.assert_shown("after compacting");
 
     let other = Canvas::new(1, 1).linked_pen(&Style::new(), &link("https://other.example"));
@@ -1101,7 +1137,7 @@ fn a_kept_pen_is_set_again_after_an_outside_erase() {
     let red = h.canvas.pen(&Style::new().fg(Color::Red));
     h.canvas.put_str(0, 0, "ab", red);
     h.render();
-    h.vt.process(b"\x1b[m\x1b[2J");
+    h.vt.process(&seq![RESET, Ed::All]);
     h.renderer.assume_blank();
     h.render();
     h.assert_shown("after an outside erase");
@@ -1198,7 +1234,7 @@ fn reduced_pens_follow_the_canvas_through_resizes_and_released_rows() {
         blue
     );
     assert!(
-        !h.out.windows(3).any(|w| w == b"\x1b[K"),
+        !holds(&h.out, &seq![El::Right]),
         "{:?}",
         h.out.escape_ascii().to_string()
     );
@@ -1229,7 +1265,7 @@ fn a_band_shrinks_to_nothing_without_an_image() {
 #[test]
 fn without_autowrap_the_last_column_holds_the_cursor() {
     let mut h = Harness::new(10, 2);
-    h.vt.process(b"\x1b[?7l");
+    h.vt.process(&seq![ResetMode(Mode::AUTO_WRAP)]);
     h.renderer.set_autowrap(false);
     h.canvas.put_str(0, 0, "abcdefghij", Pen::DEFAULT);
     h.render();
@@ -1268,13 +1304,16 @@ fn a_frame_that_repairs_a_scroll_stays_synchronized() {
     // The rows scrolled with a line feed at the foot, and the side column
     // they carried is drawn again.
     assert!(out.len() < 128 && text.contains("A\\r\\nB"), "{text}");
-    assert!(out.starts_with(b"\x1b[?2026h"), "{text}");
+    assert!(
+        out.starts_with(&seq![SetMode(Mode::SYNCHRONIZED_OUTPUT)]),
+        "{text}"
+    );
     h.assert_shown("after a repaired scroll");
     h.renderer.set_external_sync(true);
     rows(&mut h, 2);
     let out = h.render().to_vec();
     assert!(
-        !out.windows(6).any(|w| w == b"\x1b[?202"),
+        !holds(&out, b"2026"),
         "{:?}",
         out.escape_ascii().to_string()
     );
@@ -1287,7 +1326,7 @@ fn forgotten_cells_are_drawn_again_from_the_image() {
     let mut h = Harness::new(10, 2);
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
     h.render();
-    h.vt.process(b"\x1b[1;2HX");
+    h.vt.process(&seq![Cup::new(0, 1), "X"]);
     h.renderer.forget_cells(1, 0, 1);
     h.render();
     h.assert_shown("forgotten cell");
@@ -1300,7 +1339,7 @@ fn forgotten_cells_are_drawn_again_from_the_image() {
 fn rows_a_shared_screen_gains_are_drawn() {
     let mut h = Harness::new(4, 2);
     h.renderer.set_placement(Placement::Shared);
-    h.vt.process(b"\x1b[2;1H####");
+    h.vt.process(&seq![Cup::new(1, 0), "####"]);
     h.canvas.resize(4, 1);
     h.canvas.put_str(0, 0, "ab", Pen::DEFAULT);
     h.render();
@@ -1379,7 +1418,7 @@ fn fuzz_random_frames_with_resizes() {
                 h.renderer.reset_pen(&mut h.out);
                 h.feed();
                 if next(&mut state).is_multiple_of(2) {
-                    h.vt.process(b"\x1b[1;7;41m");
+                    h.vt.process(&seq![Style::new().bold().reverse().bg(Color::Red)]);
                     h.renderer.forget_pen();
                 }
             }
@@ -1404,11 +1443,7 @@ fn fuzz_painting_over_a_shared_screen() {
         h.renderer.set_placement(Placement::Shared);
         h.canvas.unpaint();
         let fill: Vec<u8> = (0..height)
-            .flat_map(|y| {
-                let mut row = format!("\x1b[{};1H", y + 1).into_bytes();
-                row.extend(std::iter::repeat_n(b'#', usize::from(width)));
-                row
-            })
+            .flat_map(|y| seq![Cup::new(y, 0), "#".repeat(width.into()).as_str()])
             .collect();
         h.vt.process(&fill);
         h.renderer
@@ -1418,7 +1453,7 @@ fn fuzz_painting_over_a_shared_screen() {
         for frame in 0..100 {
             if next(&mut state).is_multiple_of(37) {
                 // Someone else resets the pen and erases the screen.
-                h.vt.process(b"\x1b[m\x1b[2J");
+                h.vt.process(&seq![RESET, Ed::All]);
                 h.renderer.assume_blank();
             }
             for _ in 0..(next(&mut state) % 6) {
@@ -1461,10 +1496,8 @@ fn an_erase_pays_only_against_what_changed() {
     h.canvas.clear();
     h.canvas
         .put_str(1, 0, "NORMAL  19  19,200 cells/frame      ", bar);
-    assert_eq!(
-        h.render(),
-        b"\x1b[2GNORMAL  19  19,200 cells/frame      \x1b[m "
-    );
+    let reading = "NORMAL  19  19,200 cells/frame      ";
+    assert_sent!(h.render(), Cha(1), reading, RESET, " ");
     h.assert_shown("status");
 }
 
@@ -1477,7 +1510,7 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.render();
     h.canvas.clear();
     h.canvas.put_str(0, 0, "hello", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\rhello\x1b[K");
+    assert_sent!(h.render(), "\rhello", El::Right);
     h.assert_shown("tail");
     // A blank unchanged where the tail starts goes with the rest, erased
     // from where the run leaves the cursor rather than stepped past.
@@ -1485,7 +1518,7 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
     h.render();
     h.canvas.clear();
     h.canvas.put_str(0, 0, "ABCDEFGH", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\rABCDEFGH\x1b[K");
+    assert_sent!(h.render(), "\rABCDEFGH", El::Right);
     h.assert_shown("tail from the cursor");
 }
 
@@ -1495,8 +1528,11 @@ fn a_run_stops_for_the_blanks_that_end_the_row() {
 #[test]
 fn blanks_inside_a_row_take_the_cheapest_form() {
     for (optimizations, expected) in [
-        (Optimizations::xterm(), &b"\rab\x1b[20X\x1b[20Ccd"[..]),
-        (Optimizations::modern(), &b"\rab \x1b[19bcd"[..]),
+        (
+            Optimizations::xterm(),
+            seq!["\rab", Ech::new(20), Cuf::new(20), "cd"],
+        ),
+        (Optimizations::modern(), seq!["\rab ", Rep::new(19), "cd"]),
     ] {
         let mut h = Harness::new(80, 2);
         h.renderer
@@ -1523,7 +1559,18 @@ fn tabs_move_forward_to_the_stops() {
     for x in [7, 32, 39, 55, 158] {
         h.canvas.put_str(x, 0, "y", Pen::DEFAULT);
     }
-    assert_eq!(h.render(), b"\r\t\x08y\t\t\ty\t\x08y\t\t\x08y\x1b[102Cy");
+    assert_sent!(
+        h.render(),
+        "\r\t",
+        Bs,
+        "y\t\t\ty\t",
+        Bs,
+        "y\t\t",
+        Bs,
+        "y",
+        Cuf::new(102),
+        "y"
+    );
     h.assert_shown("tabs");
 }
 
@@ -1574,8 +1621,8 @@ fn links_at_text(bytes: &[u8], open: &mut Option<String>) -> Vec<(u8, Option<Str
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i..].starts_with(b"\x1b]8;") {
-            let end = i + bytes[i..].windows(2).position(|w| w == b"\x1b\\").unwrap();
+        if bytes[i..].starts_with(spell!(OSC 8 ;)) {
+            let end = i + bytes[i..].windows(2).position(|w| w == spell!(ST)).unwrap();
             let body = String::from_utf8_lossy(&bytes[i + 4..end]).into_owned();
             let url = body
                 .split_once(';')
@@ -1765,11 +1812,7 @@ fn fuzz_profiles_shared_screens_and_stretches() {
             h.renderer.set_placement(Placement::Shared);
             h.canvas.unpaint();
             let fill: Vec<u8> = (0..height)
-                .flat_map(|y| {
-                    let mut row = format!("\x1b[{};1H", y + 1).into_bytes();
-                    row.extend(std::iter::repeat_n(b'#', usize::from(width)));
-                    row
-                })
+                .flat_map(|y| seq![Cup::new(y, 0), "#".repeat(width.into()).as_str()])
                 .collect();
             h.vt.process(&fill);
         }
@@ -1821,7 +1864,7 @@ fn fuzz_profiles_shared_screens_and_stretches() {
 #[should_panic(expected = "REP reaches the last column")]
 fn the_strict_check_catches_a_repeat_to_the_edge() {
     let mut h = Harness::new(6, 1);
-    h.out = b"\x1b[Hab\x1b[4b".to_vec();
+    h.out = seq![Cup::new(0, 0), "ab", Rep::new(4)];
     h.strict_check();
 }
 
@@ -1847,7 +1890,7 @@ fn line_edits_scroll_without_su_sd() {
     h.assert_shown("vt100 preset scroll");
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        !text.contains("\x1b[S") && !text.contains("\x1b[2S") && !text.contains("\x1b[T"),
+        !['S', 'T'].iter().any(|scroll| text.contains(*scroll)),
         "SU/SD written to a terminal without them: {text:?}"
     );
 }
@@ -1949,10 +1992,10 @@ fn typing_into_a_line_shifts_the_rest() {
     h.canvas.put_str(0, 0, "hello world", Pen::DEFAULT);
     h.render();
     h.canvas.put_str(0, 0, "hello big world", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\x1b[5D\x1b[4@big");
+    assert_sent!(h.render(), Cub::new(5), Ich::new(4), "big");
     h.assert_shown("inserted");
     h.canvas.put_str(0, 0, "hello world    ", Pen::DEFAULT);
-    assert_eq!(h.render(), b"\x1b[3D\x1b[4P");
+    assert_sent!(h.render(), Cub::new(3), Dch::new(4));
     h.assert_shown("deleted");
 }
 
@@ -1966,20 +2009,24 @@ fn shifts_are_found_past_blanks_and_chance_matches() {
         (
             "ab cdefghijklmnop",
             "abX cdefghijklmnop",
-            &b"\rab\x1b[@X"[..],
+            seq!["\rab", Ich::new(1), "X"],
         ),
-        ("abX cdefghijklmnop", "ab cdefghijklmnop ", b"\rab\x1b[P"),
+        (
+            "abX cdefghijklmnop",
+            "ab cdefghijklmnop ",
+            seq!["\rab", Dch::new(1)],
+        ),
         // "word" takes "lowered_" before it; its "o" matches one by chance.
         (
             "  *counts.entry(word).or_insert(0) += 1;",
             "  *counts.entry(lowered_word).or_insert(0) += 1;",
-            b"\x1b[24D\x1b[8@lowered_",
+            seq![Cub::new(24), Ich::new(8), "lowered_"],
         ),
         // A shift that lines up two cells of a row written again anyway.
         (
             "it writes moved and a",
             "next that draws draws of rows of only writes blank keeps rows drew elit",
-            b"\rnext that draws draws of rows of only writes blank keeps rows drew elit",
+            seq!["\rnext that draws draws of rows of only writes blank keeps rows drew elit"],
         ),
     ] {
         let mut h = Harness::new(80, 2);
@@ -2006,10 +2053,10 @@ fn a_run_of_one_glyph_is_repeated() {
     h.renderer
         .set_optimizations(Optimizations::modern() | Optimizations::ONLCR);
     h.canvas.put_str(0, 0, &"=".repeat(30), Pen::DEFAULT);
-    assert!(h.render().ends_with(b"=\x1b[29b"));
+    assert!(h.render().ends_with(&seq!["=", Rep::new(29)]));
     h.assert_shown("ascii");
     h.canvas.put_str(0, 1, &"─".repeat(40), Pen::DEFAULT);
-    assert!(h.render().ends_with("─\x1b[38b─".as_bytes()));
+    assert!(h.render().ends_with(&seq!["─", Rep::new(38), "─"]));
     h.assert_shown("box drawing");
 }
 
@@ -2022,7 +2069,7 @@ fn a_repeat_can_cross_an_unchanged_ascii_byte() {
     h.render();
     h.canvas.put_str(0, 0, "=======", Pen::DEFAULT);
     // Neither changed half would pay for REP alone.
-    assert_eq!(h.render(), b"\r=\x1b[6b");
+    assert_sent!(h.render(), "\r=", Rep::new(6));
     h.assert_shown("repeat across an unchanged cell");
 }
 
@@ -2032,7 +2079,7 @@ fn a_box_edge_repeats_between_its_corners() {
     h.renderer.set_optimizations(Optimizations::modern());
     h.render();
     h.canvas.put_str(0, 0, "┌────────┐", Pen::DEFAULT);
-    assert_eq!(h.render(), "┌─\x1b[7b┐".as_bytes());
+    assert_sent!(h.render(), "┌─", Rep::new(7), "┐");
     h.assert_shown("interior REP");
 }
 
@@ -2070,7 +2117,14 @@ fn a_move_can_finish_by_printing_on_either_side_of_the_pen_change() {
     h.canvas.put_str(0, 0, "X", red);
     h.canvas.put_str(3, 0, "Y", blue);
     h.canvas.put_str(6, 0, "Z", red);
-    assert_eq!(h.render(), b"\rXab\x1b[34mY\x1b[31mcdZ");
+    assert_sent!(
+        h.render(),
+        "\rXab",
+        Style::new().fg(Color::Blue),
+        "Y",
+        Style::new().fg(Color::Red),
+        "cdZ"
+    );
     h.assert_shown("reprinted gaps");
 }
 
@@ -2150,7 +2204,14 @@ fn a_gap_can_straddle_the_pen_change_and_contain_a_wide_scalar() {
     h.canvas.put_str(0, 0, "X", red);
     h.canvas.put_str(3, 0, "Y", blue);
     h.canvas.put_str(6, 0, "Z", blue);
-    assert_eq!(h.render(), "\r\x1b[31mXa\x1b[34mbY界Z".as_bytes());
+    assert_sent!(
+        h.render(),
+        "\r",
+        Style::new().fg(Color::Red),
+        "Xa",
+        Style::new().fg(Color::Blue),
+        "bY界Z"
+    );
     h.assert_shown("unchanged glyphs on both sides of SGR");
 }
 
@@ -2306,7 +2367,7 @@ fn swapping_planes_keeps_history_and_returns_the_original_allocations() {
         grid.planes.pens[3].reduced(Profile::Ansi256)
     );
     assert!(out.ends_with(b"!"));
-    assert!(!out.windows(6).any(|s| s == b"\x1b[H\x1b[J"));
+    assert!(!holds(&out, &seq![Cup::new(0, 0), Ed::Below]));
 }
 
 #[test]
@@ -2342,7 +2403,7 @@ fn caret_skips_foreign_text_styled_text_and_partial_wide_cells() {
         h.renderer.place_cursor(&h.canvas, &mut h.out, a, 0);
         h.out.clear();
         h.renderer.place_cursor(&h.canvas, &mut h.out, b, 0);
-        assert_eq!(h.out, b"\x1b[C");
+        assert_sent!(h.out, Cuf::new(1));
     }
 }
 
@@ -2360,18 +2421,23 @@ fn a_parked_caret_is_saved_and_restored_where_that_is_shorter() {
         .linked_pen(&Style::new(), &link("https://example.com"));
     let mut tick = |x, y, text: &str, pen| {
         h.canvas.put_str(x, y, text, pen);
-        let out = h.render().escape_ascii().to_string();
+        let out = h.render().to_vec();
         h.assert_shown(text);
-        assert_eq!(h.vt.screen().cursor_position(), (9, 40), "{out}");
-        assert!(h.vt.screen().fgcolor() == vt100::Color::Default, "{out}");
+        assert_eq!(h.vt.screen().cursor_position(), (9, 40), "{text}");
+        assert!(h.vt.screen().fgcolor() == vt100::Color::Default, "{text}");
         out
     };
     tick(0, 0, "first", Pen::DEFAULT);
-    let saved = |out: &str| out.starts_with(r"\x1b7") && out.ends_with(r"\x1b8");
-    assert_eq!(
+    let saved = |out: &[u8]| out.starts_with(&seq![Decsc]) && out.ends_with(&seq![Decrc]);
+    // One restore stands for the move and the reset.
+    let red_fg = Style::new().fg(Color::Red);
+    assert_sent!(
         tick(79, 23, "1", red),
-        r"\x1b7\x1b[24;80H\x1b[31m1\x1b8",
-        "one restore stands for the move and the reset"
+        Decsc,
+        Cup::new(23, 79),
+        red_fg,
+        "1",
+        Decrc
     );
     assert!(saved(&tick(70, 23, "2", Pen::DEFAULT)));
     // Beside the caret the way back is shorter, and a link has to be closed
@@ -2382,7 +2448,7 @@ fn a_parked_caret_is_saved_and_restored_where_that_is_shorter() {
     h.renderer.set_placement(Placement::Inline);
     h.render();
     h.canvas.put_str(79, 23, "5", red);
-    assert!(!h.render().windows(2).any(|w| w == b"\x1b7"));
+    assert!(!holds(h.render(), &seq![Decsc]));
 }
 
 #[test]

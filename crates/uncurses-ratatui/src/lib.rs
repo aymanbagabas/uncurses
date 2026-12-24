@@ -1034,7 +1034,26 @@ mod pty_tests {
     use uncurses::libc;
     use uncurses::terminal::{EnvList, Terminal};
 
+    use uncurses::ansi::cursor::{Cuf, Cup, push_restore_cursor, push_save_cursor};
+    use uncurses::ansi::mode::{Mode, ResetMode, SetMode};
+    use uncurses::ansi::screen::{El, ScrollRegion, Sd, Su};
+    use uncurses::style::Style;
+
     use super::UncursesBackend;
+
+    /// `inner` with the cursor saved before it and restored after.
+    fn kept(inner: Vec<u8>) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_save_cursor(&mut out);
+        out.extend(inner);
+        push_restore_cursor(&mut out);
+        out
+    }
+
+    /// The bytes of typed values in a row.
+    macro_rules! seq {
+        ($($value:expr),+ $(,)?) => { uncurses::ansi::emit::to_vec(&($($value,)+)) };
+    }
 
     struct Recorded {
         tty: &'static File,
@@ -1167,7 +1186,7 @@ mod pty_tests {
             return;
         };
         let mut vt = vt100::Parser::new(10, 20, 0);
-        vt.process(b"\x1b[5;5Hgap");
+        vt.process(&seq![Cup::new(4, 4), "gap"]);
         vt.process(&bytes);
         for (x, y) in [(2, 4), (3, 4), (7, 4), (7, 5)] {
             let cell = vt.screen().cell(y, x).unwrap();
@@ -1175,7 +1194,13 @@ mod pty_tests {
             assert_eq!(cell.fgcolor(), vt100::Color::Idx(1));
         }
         assert_eq!(vt.screen().rows(4, 3).nth(4).unwrap(), "gap");
-        assert_eq!(bytes.windows(5).filter(|w| *w == b"\x1b[31m").count(), 1);
+        assert_eq!(
+            bytes
+                .windows(5)
+                .filter(|w| *w == seq![Style::new().fg(uncurses::color::Color::Red)])
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1183,15 +1208,15 @@ mod pty_tests {
         let area = Rect::new(0, 7, 3, 1);
         let previous = Buffer::empty(area);
         for (text, expected) in [
-            ("👨‍👩‍👧‍👦!", "\x1b[8H👨‍👩‍👧‍👦\x1b[8;3H!"),
-            ("❤️!", "\x1b[8H❤️\x1b[8;3H!"),
+            ("👨‍👩‍👧‍👦!", seq![Cup::new(7, 0), "👨‍👩‍👧‍👦", Cup::new(7, 2), "!"]),
+            ("❤️!", seq![Cup::new(7, 0), "❤️", Cup::new(7, 2), "!"]),
         ] {
             let mut current = Buffer::empty(area);
             current.set_string(0, 7, text, Color::Reset);
             let Some(bytes) = drawn(&previous.diff(&current)) else {
                 return;
             };
-            assert_eq!(bytes, expected.as_bytes());
+            assert_eq!(bytes, expected);
         }
     }
 
@@ -1207,7 +1232,17 @@ mod pty_tests {
         let Some(bytes) = drawn(&previous.diff(&current)) else {
             return;
         };
-        assert_eq!(bytes, "\x1b[8H界語!\x1b[2C界\x1b[C語\r\n語".as_bytes());
+        assert_eq!(
+            bytes,
+            seq![
+                Cup::new(7, 0),
+                "界語!",
+                Cuf::new(2),
+                "界",
+                Cuf::new(1),
+                "語\r\n語"
+            ]
+        );
     }
 
     #[test]
@@ -1221,13 +1256,13 @@ mod pty_tests {
         let Some(bytes) = drawn(&[(0, 7, &first), (3, 7, &second)]) else {
             return;
         };
-        assert_eq!(bytes, b"\x1b[8Habc!");
+        assert_eq!(bytes, seq![Cup::new(7, 0), "abc!"]);
         // A letter forced to two columns keeps the second as a blank.
         let mut wide = Cell::default();
         wide.set_symbol("X")
             .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(2).unwrap()));
         let bytes = drawn(&[(0, 7, &wide), (2, 7, &second)]).unwrap();
-        assert_eq!(bytes, b"\x1b[8HX !");
+        assert_eq!(bytes, seq![Cup::new(7, 0), "X !"]);
     }
 
     #[test]
@@ -1343,7 +1378,7 @@ mod pty_tests {
         assert!(out.take().is_empty());
         Backend::flush(&mut backend).unwrap();
         // Short, it goes out without hiding the cursor around it.
-        assert_eq!(out.take(), b"\x1b[9;5Hx");
+        assert_eq!(out.take(), seq![Cup::new(8, 4), "x"]);
         Backend::flush(&mut backend).unwrap();
         assert!(out.take().is_empty());
     }
@@ -1358,10 +1393,25 @@ mod pty_tests {
             .flat_map(|x| [(x, 0, &cell), (x, 2, &cell)])
             .collect();
         for (sync, visible, open, close) in [
-            (true, true, "\x1b[?2026h", "\x1b[?2026l"),
-            (true, false, "\x1b[?2026h", "\x1b[?2026l"),
-            (false, false, "", ""),
-            (false, true, "\x1b[?25l", "\x1b[?25h"),
+            (
+                true,
+                true,
+                seq![SetMode(Mode::SYNCHRONIZED_OUTPUT)],
+                seq![ResetMode(Mode::SYNCHRONIZED_OUTPUT)],
+            ),
+            (
+                true,
+                false,
+                seq![SetMode(Mode::SYNCHRONIZED_OUTPUT)],
+                seq![ResetMode(Mode::SYNCHRONIZED_OUTPUT)],
+            ),
+            (false, false, vec![], vec![]),
+            (
+                false,
+                true,
+                seq![ResetMode(Mode::CURSOR_VISIBLE)],
+                seq![SetMode(Mode::CURSOR_VISIBLE)],
+            ),
         ] {
             let (mut backend, out) = backend().expect("PTY backend");
             if visible {
@@ -1374,13 +1424,18 @@ mod pty_tests {
             backend.draw([(0, 0, &cell)].into_iter()).unwrap();
             assert!(out.take().is_empty());
             Backend::flush(&mut backend).unwrap();
-            assert_eq!(out.take(), b"\x1b[Hx", "sync={sync}, visible={visible}");
+            assert_eq!(
+                out.take(),
+                seq![Cup::new(0, 0), "x"],
+                "sync={sync}, visible={visible}"
+            );
             backend.draw(long.iter().copied()).unwrap();
             Backend::flush(&mut backend).unwrap();
-            let bytes = String::from_utf8(out.take()).unwrap();
+            let bytes = out.take();
             assert!(
-                bytes.starts_with(open) && bytes.ends_with(close) && bytes.len() > 128,
-                "sync={sync}, visible={visible}: {bytes:?}"
+                bytes.starts_with(&open) && bytes.ends_with(&close) && bytes.len() > 128,
+                "sync={sync}, visible={visible}: {}",
+                bytes.escape_ascii()
             );
         }
     }
@@ -1470,13 +1525,27 @@ mod pty_tests {
         backend.scroll_region_up(0..1, 2).unwrap();
         assert_eq!(
             out.take(),
-            b"\x1b7\x1b[;2r\x1b[S\x1b[T\x1b[S\x1b[T\x1b[r\x1b8"
+            kept(seq![
+                ScrollRegion {
+                    top: 0,
+                    bottom: Some(1)
+                },
+                Su::new(1),
+                Sd::new(1),
+                Su::new(1),
+                Sd::new(1),
+                ScrollRegion::SCREEN,
+            ])
         );
         backend.scroll_region_up(3..4, 1).unwrap();
         backend.scroll_region_down(0..1, 1).unwrap();
         assert_eq!(
             out.take(),
-            b"\x1b7\x1b[4H\x1b[2K\x1b8\x1b7\x1b[H\x1b[2K\x1b8"
+            [
+                kept(seq![Cup::new(3, 0), El::All]),
+                kept(seq![Cup::new(0, 0), El::All]),
+            ]
+            .concat()
         );
     }
 
@@ -1847,7 +1916,7 @@ mod pty_tests {
             .unwrap();
         let bytes = out.take();
         assert!(
-            !bytes.windows(2).any(|w| w == b"\x1b]"),
+            !bytes.windows(3).any(|w| w == b"]52"),
             "{:?}",
             String::from_utf8_lossy(&bytes)
         );
@@ -1946,7 +2015,10 @@ mod pty_tests {
         assert_matches_buffer(&drawn, &vt);
         let text = String::from_utf8_lossy(&bytes);
         // A line feed on the last row moves the list up.
-        assert!(text.starts_with("\x1b[?2026h\r\n"), "{text:?}");
+        assert!(
+            bytes.starts_with(&seq![SetMode(Mode::SYNCHRONIZED_OUTPUT), "\r\n"]),
+            "{text:?}"
+        );
         assert!(bytes.len() < 80, "{} bytes: {text:?}", bytes.len());
     }
 }

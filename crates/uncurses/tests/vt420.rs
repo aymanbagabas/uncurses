@@ -5,12 +5,26 @@
 #[path = "support/emu.rs"]
 mod emu;
 
+use emu::count;
+use uncurses::ansi::cursor::Cup;
+use uncurses::ansi::emit::to_vec;
+use uncurses::ansi::mode::{Mode, ResetMode, SetMode};
+use uncurses::ansi::screen::{Decdc, Decic, Margins, ScrollRegion};
 use uncurses::renderer::{Canvas, Optimizations, Placement, Renderer};
 use uncurses::style::Style;
 
 const W: u16 = 40;
 const H: u16 = 12;
 const SIDEBAR: u16 = 10;
+const MARGINS: Mode = Mode::LEFT_RIGHT_MARGIN;
+
+/// The region of rows `top` to `bottom`.
+fn rows(top: u16, bottom: u16) -> ScrollRegion {
+    ScrollRegion {
+        top,
+        bottom: Some(bottom),
+    }
+}
 
 /// Row `y` of a frame whose pane is scrolled `offset` lines: a sidebar
 /// entry that stays, a border, and a line of the pane.
@@ -85,12 +99,12 @@ fn a_pane_scrolls_by_copying_its_cells() {
 #[test]
 fn a_pane_scrolls_inside_left_and_right_margins() {
     let out = scroll_pane(Optimizations::modern() | Optimizations::SLRM);
-    let out = out.escape_ascii().to_string();
+    let text = out.escape_ascii().to_string();
     assert!(
-        out.contains("\\x1b[?69h") && out.contains("\\x1b[?69l"),
-        "{out}"
+        count(&out, SetMode(MARGINS)) > 0 && count(&out, ResetMode(MARGINS)) > 0,
+        "{text}"
     );
-    assert!(!out.contains("file-"), "the sidebar stays: {out}");
+    assert!(!text.contains("file-"), "the sidebar stays: {text}");
 }
 
 /// Numbered lines scrolled `offset` columns sideways between a title and a
@@ -125,26 +139,34 @@ fn sideways(offset: usize, bar: bool, wide: bool) -> Vec<String> {
 #[test]
 fn a_block_of_rows_slides_sideways() {
     let with = |more, frames: &[_]| last_frame(Optimizations::modern() | more, frames);
-    for (from, to, slide) in [(0, 8, "\x1b[8'~"), (8, 0, "\x1b[8'}"), (3, 4, "\x1b['~")] {
+    for (from, to, slide) in [
+        (0, 8, to_vec(&Decdc::new(8))),
+        (8, 0, to_vec(&Decic::new(8))),
+        (3, 4, to_vec(&Decdc::new(1))),
+    ] {
         let frames = [from, to].map(|offset| sideways(offset, false, false));
         let slid = with(Optimizations::HSCROLL, &frames);
         let text = slid.escape_ascii().to_string();
-        assert_eq!(count(&slid, slide), 1, "{text}");
-        assert_eq!(count(&slid, "\x1b[2;11r"), 1, "the title stays: {text}");
+        assert_eq!(count(&slid, &slide[..]), 1, "{text}");
+        assert_eq!(count(&slid, rows(1, H - 2)), 1, "the title stays: {text}");
         assert!(slid.len() < with(Optimizations::empty(), &frames).len());
     }
     // Margins keep the scroll bar where it is.
     let frames = [0, 8].map(|offset| sideways(offset, true, false));
     let slid = with(Optimizations::HSCROLL | Optimizations::SLRM, &frames);
     let text = slid.escape_ascii().to_string();
-    assert_eq!(count(&slid, "\x1b[;39s"), 1, "{text}");
+    let left_of_bar = Margins {
+        left: 0,
+        right: Some(W - 2),
+    };
+    assert_eq!(count(&slid, left_of_bar), 1, "{text}");
     assert_eq!(count(&slid, "|"), 0, "{text}");
     // Rows that all move need no region.
     let frames = [letters(0), letters(5)].map(|row| vec![row; usize::from(H)]);
     let slid = with(Optimizations::HSCROLL, &frames);
     let text = slid.escape_ascii().to_string();
-    assert_eq!(count(&slid, "\x1b[5'~"), 1, "{text}");
-    assert_eq!(count(&slid, "\x1b[r"), 0, "{text}");
+    assert_eq!(count(&slid, Decdc::new(5)), 1, "{text}");
+    assert_eq!(count(&slid, ScrollRegion::SCREEN), 0, "{text}");
 }
 
 #[test]
@@ -181,7 +203,8 @@ fn without_margins_a_synchronized_frame_scrolls_whole_rows() {
     let text = scrolled.escape_ascii().to_string();
     assert!(text.contains("file-"), "{text}");
     // The screen scrolls by a line feed on its last row.
-    assert!(text.starts_with("\\x1b[?2026h\\r\\n"), "{text}");
+    let begin = to_vec(&(SetMode(Mode::SYNCHRONIZED_OUTPUT), "\r\n"));
+    assert!(scrolled.starts_with(&begin), "{text}");
     assert!(
         scrolled.len() * 3 < plain.len() * 2,
         "{} against {}",
@@ -205,16 +228,9 @@ fn rows_that_slide_apart_take_no_region_of_one_row() {
     let caps = Optimizations::modern().difference(Optimizations::DCH) | Optimizations::HSCROLL;
     let out = last_frame(caps, &[frame(0), frame(1)]);
     let text = out.escape_ascii().to_string();
-    for top in 1..=H {
-        assert_eq!(count(&out, &format!("\x1b[{top};{top}r")), 0, "{text}");
+    for y in 0..H {
+        assert_eq!(count(&out, rows(y, y)), 0, "{text}");
     }
-    assert_eq!(count(&out, "\x1b[;1r"), 0, "{text}");
-}
-
-fn count(out: &[u8], text: &str) -> usize {
-    out.windows(text.len())
-        .filter(|w| *w == text.as_bytes())
-        .count()
 }
 
 /// Text that never repeats within `W` columns, from letter `start` on.
@@ -272,8 +288,9 @@ fn cells_left_to_other_writers_are_not_copied() {
     renderer.set_placement(Placement::Shared);
     renderer.set_optimizations(Optimizations::modern() | Optimizations::RECT);
     let mut term = emu::Emu::new(usize::from(W), usize::from(H), false);
-    for y in 1..=H {
-        term.feed(format!("\x1b[{y};31Hother {y:02}").as_bytes());
+    for y in 0..H {
+        let other = format!("other {:02}", y + 1);
+        term.feed(&to_vec(&(Cup::new(y, 30), other.as_str())));
     }
     let pen = canvas.pen(&Style::new());
     for y in 0..H {
