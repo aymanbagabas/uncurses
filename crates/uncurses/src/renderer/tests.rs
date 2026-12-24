@@ -2089,6 +2089,27 @@ fn scrolling_can_cross_an_edited_row() {
     assert!(n < 190, "wrote {n} bytes");
 }
 
+/// An erase of the rest of a row goes out from any column of blanks before
+/// it, so what follows it on a route used again starts from there too.
+#[test]
+fn a_route_serves_again_from_another_column() {
+    let mut h = Harness::new(40, 4);
+    h.onlcr = false;
+    h.renderer.set_optimizations(Optimizations::xterm());
+    for x in [6, 8, 5] {
+        for (mark, tail) in [("a", "and a tail"), ("b", "          ")] {
+            h.canvas.put_str(10, 2, mark, Pen::DEFAULT);
+            h.canvas.put_str(0, 1, "text", Pen::DEFAULT);
+            h.canvas.put_str(12, 1, tail, Pen::DEFAULT);
+            h.out.clear();
+            h.renderer.place_cursor(&h.canvas, &mut h.out, x, 1);
+            h.feed();
+            h.render();
+            h.assert_shown("the same writes from another column");
+        }
+    }
+}
+
 #[test]
 fn a_route_ends_wherever_is_cheapest() {
     let mut h = Harness::new(40, 10);

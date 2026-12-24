@@ -306,6 +306,16 @@ impl Writer<'_> {
         }
     }
 
+    /// Write the first `len` bytes of `a`, at most all of them.
+    ///
+    /// The store covers all of `a`, so the value's bound counts it whole.
+    #[inline(always)]
+    pub fn first_of<const N: usize>(&mut self, a: &[u8; N], len: usize) {
+        self.array(*a);
+        // SAFETY: back over bytes `array` just wrote.
+        self.pos = unsafe { self.pos.sub(N - len.min(N)) };
+    }
+
     /// Write the low `len` bytes of `word` in little-endian order.
     ///
     /// The store covers eight bytes; the ones past `len` fall in space that

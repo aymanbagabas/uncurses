@@ -38,17 +38,15 @@ pub(in crate::renderer) const MIN_REPEAT: usize = 6;
 #[inline]
 fn write_text<'a, E: Emit>(
     bytes: &mut Vec<u8>,
-    prefix: impl Emit,
     glyphs: &'a [Glyph],
     repeatable: usize,
     literal: impl Fn(&'a [Glyph]) -> E,
     minimum: usize,
 ) {
     if repeatable < minimum {
-        bytes.emit((prefix, literal(glyphs)));
+        bytes.emit(literal(glyphs));
         return;
     }
-    let mut head = Some(prefix);
     let mut start = 0;
     let mut i = 0;
     while i + minimum <= repeatable {
@@ -76,12 +74,12 @@ fn write_text<'a, E: Emit>(
             && let Some(rep) = Rep::new(n as u16 - 1)
             && rep.encoded_len() < (n - 1) * size
         {
-            bytes.emit((head.take(), literal(&glyphs[start..=i]), rep));
+            bytes.emit((literal(&glyphs[start..=i]), rep));
             start = i + n;
         }
         i += n;
     }
-    bytes.emit((head, literal(&glyphs[start..])));
+    bytes.emit(literal(&glyphs[start..]));
 }
 
 /// Single-byte glyphs, written as their low bytes.
@@ -220,19 +218,18 @@ unsafe impl Emit for Styled<'_> {
 }
 
 impl Term {
-    /// Write `stroke` of `next` and take it into the image. A scheduled
-    /// `approach` already includes the move and any safe overprint on
-    /// either side of the pen change.
+    /// Write `stroke` of `next` and take it into the image, by way of
+    /// `lead` where the stroke was scheduled.
     #[inline]
     pub(in crate::renderer) fn paint(
         &mut self,
         o: &mut Out<'_>,
         next: &View<'_>,
         stroke: Stroke,
-        approach: Option<Approach>,
+        lead: Option<&Lead>,
     ) {
         if self.restyles_as_vt420() {
-            self.note_stroke(next, &stroke, approach.as_ref());
+            self.note_stroke(next, &stroke, lead);
         }
         let Stroke {
             x,
@@ -257,18 +254,12 @@ impl Term {
         let guard = uncertain.is_some_and(|scalars| {
             self.caps.autowrap && (self.band() || usize::from(x) + 2 * scalars >= self.w())
         });
-        let prefix = if let Some(Approach { step, start, split }) = approach {
-            debug_assert!(self.pen.is_some_and(|p| !p.in_table()) && !pen.in_table());
-            let before = row + usize::from(start)..row + usize::from(split);
-            let after = before.end..cells.start;
-            let change = self.pen.unwrap().to(pen);
+        if let Some(lead) = lead {
+            let (start, split) = (row + usize::from(lead.start), row + usize::from(lead.split));
+            let (before, after) = (start..split, split..cells.start);
+            o.bytes
+                .emit(lead.over(&next.glyphs[before], &next.glyphs[after]));
             self.pen = Some(pen);
-            Some((
-                step,
-                Scalars(&next.glyphs[before]),
-                change,
-                Scalars(&next.glyphs[after]),
-            ))
         } else {
             // Line feeds onto rows a band has yet to reach need a pen that
             // leaves default blanks; when the stroke's own pen does, it
@@ -278,8 +269,7 @@ impl Term {
             }
             self.move_to(o, x, y, !guard);
             self.set_pen(o, pen);
-            None
-        };
+        }
         let pens = &next.pens[cells];
         self.shown.write(x.into(), y.into(), glyphs, pens);
         self.advance(end, y);
@@ -290,36 +280,28 @@ impl Term {
             0
         };
         match text {
-            Text::Ascii => write_text(o.bytes, prefix, glyphs, repeatable, Ascii, MIN_REPEAT),
-            Text::Scalars => write_text(o.bytes, prefix, glyphs, repeatable, Scalars, 3),
+            Text::Ascii => write_text(o.bytes, glyphs, repeatable, Ascii, MIN_REPEAT),
+            Text::Scalars => write_text(o.bytes, glyphs, repeatable, Scalars, 3),
             // A repeat would copy only a cluster's last code point.
-            Text::Glyphs => o.bytes.emit((
-                prefix,
-                Glyphs {
-                    glyphs,
-                    clusters: o.clusters,
-                },
-            )),
+            Text::Glyphs => o.bytes.emit(Glyphs {
+                glyphs,
+                clusters: o.clusters,
+            }),
             Text::Styled => {
                 let wire = std::cell::Cell::new(pen);
-                o.bytes.emit((
-                    prefix,
-                    Styled {
-                        glyphs,
-                        pens,
-                        wire: &wire,
-                    },
-                ));
+                o.bytes.emit(Styled {
+                    glyphs,
+                    pens,
+                    wire: &wire,
+                });
                 self.pen = Some(wire.get());
             }
             Text::Clipped => {
-                o.bytes.emit(prefix);
                 o.bytes.extend(std::iter::repeat_n(b' ', glyphs.len()));
             }
             Text::Cluster(index) if uncertain.is_some() => {
                 // The terminal decides how far it advances. Its columns are
                 // erased first, so none drawn narrower keeps what it held.
-                o.bytes.emit(prefix);
                 let width = end - x;
                 // Measured two columns or fewer, it is drawn no narrower.
                 if width > 2 && self.caps.has(Optimizations::ECH) && pen.on_blank().erasable(false)
@@ -335,8 +317,7 @@ impl Term {
                 self.cursor = self.lost_column(y);
             }
             Text::Cluster(index) => {
-                o.bytes
-                    .emit((prefix, ClusterText(o.clusters.get(index), glyphs[0])));
+                o.bytes.emit(ClusterText(o.clusters.get(index), glyphs[0]));
             }
         }
     }

@@ -10,10 +10,10 @@ use fearless_simd::{Level, Simd, dispatch, prelude::*, u8x64};
 
 use super::super::Pen;
 use super::super::canvas::View;
-use super::super::term::moves::Then;
+use super::super::term::moves::{Moves, Then};
 use super::super::term::{
-    Cursor, Edit, EditOp, Known, LANES, Out, Places, Stroke, Table, Target, Targets, Term, Text,
-    Ways,
+    Cursor, Edit, EditOp, Known, LANES, Lead, Out, Places, Stroke, Table, Target, Targets, Term,
+    Text, Ways,
 };
 use super::path::{Legs, Tour};
 
@@ -22,7 +22,7 @@ const CAPACITY: usize = 1024;
 
 /// Where the terminal stands: its cursor, and its pen by its place in the
 /// palette.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
     cursor: Cursor,
     pen: u8,
@@ -62,7 +62,7 @@ impl Goal {
 }
 
 /// One write of a batch: at `target`, with `pen`, leaving `head`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Op {
     target: Target,
     pen: Pen,
@@ -72,7 +72,7 @@ struct Op {
     work: Work,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     /// A stroke, and an erase that goes on from its end with its pen, which
     /// takes neither a move nor a pen change there.
@@ -295,14 +295,23 @@ impl Batch {
             palette: &mut self.palette,
             ways: &mut term.ways,
         };
-        self.router.find(&self.ops, prices, start, goal);
-        for &i in &self.router.order {
-            let after = before.replace(i).is_some_and(|before| before + 1 == i);
-            let op = &self.ops[usize::from(i)];
+        let ends = Ends {
+            start,
+            goal,
+            moves: term.caps.moves,
+            width: term.width,
+        };
+        let route = self.router.route(&mut self.ops, prices, ends);
+        for (i, lead) in &mut route.legs {
+            let after = before.replace(*i).is_some_and(|before| before + 1 == *i);
+            let op = &route.ops[usize::from(*i)];
             match op.work {
                 Work::Draw { stroke, tail } => {
-                    let approach = term.approach(op.target, after);
-                    term.paint(out, next, stroke, approach);
+                    if lead.is_none() {
+                        *lead = term.lead(op.target, after, stroke.pen);
+                    }
+                    debug_assert_eq!(*lead, term.lead(op.target, after, stroke.pen));
+                    term.paint(out, next, stroke, lead.as_ref());
                     if let Some(edit) = tail {
                         term.write(out, edit, op.pen);
                     }
@@ -310,10 +319,63 @@ impl Batch {
                 Work::Edit(edit) => term.write(out, edit, op.pen),
             }
         }
-        for op in self.ops.drain(..) {
+        for op in &route.ops {
             self.rows[usize::from(op.target.y)] = Row::default();
         }
+        self.ops.clear();
         self.palette.tidy();
+    }
+}
+
+/// What the way through a batch depends on, but for its writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ends {
+    start: Head,
+    goal: Goal,
+    moves: Moves,
+    width: u16,
+}
+
+/// The way through a batch: its writes in the order they go out, each with
+/// what leads to it once that was worked out.
+#[derive(Debug, Clone)]
+struct Route {
+    ends: Ends,
+    /// What it took from the start it was found for to its first write.
+    entry: u8,
+    ops: Vec<Op>,
+    legs: Vec<(u16, Option<Lead>)>,
+}
+
+impl Route {
+    /// The writes whose order is not worth finding again for one byte.
+    const WORTH: usize = 16;
+
+    /// Whether this is a way through `ops` between `ends` too: the same
+    /// writes, and a start that takes hardly more to its first one than when
+    /// it was found, so it is about as short as it was then.
+    fn serves(&mut self, ops: &[Op], prices: &mut Prices<'_>, ends: Ends) -> bool {
+        let Ends { start, .. } = ends;
+        if (Ends { start, ..self.ends }) != ends || self.ops != ops {
+            return false;
+        }
+        if self.ends.start != start {
+            let op = |i: u16| &ops[usize::from(i)];
+            let spare = (ops.len() / Self::WORTH) as u8;
+            if prices.entry(start, op(self.legs[0].0)) > self.entry.saturating_add(spare) {
+                return false;
+            }
+            // An edit leaves the pen it finds, and may leave the cursor
+            // where it found it, so what leads on from there changes too.
+            for (i, lead) in &mut self.legs {
+                *lead = None;
+                if op(*i).stroke().is_some() {
+                    break;
+                }
+            }
+            self.ends = ends;
+        }
+        true
     }
 }
 
@@ -322,6 +384,9 @@ impl Batch {
 struct Router {
     level: Level,
     order: Vec<u16>,
+    /// The last routes found, the latest first. No write holds the text it
+    /// writes, so a clock or a spinner takes one route tick after tick.
+    routes: Vec<Route>,
     /// The turn each write takes, by its pen.
     turns: Vec<u8>,
     targets: Targets,
@@ -337,6 +402,7 @@ impl Default for Router {
         Self {
             level: Level::new(),
             order: Vec::new(),
+            routes: Vec::with_capacity(Self::ROUTES),
             turns: Vec::new(),
             targets: Targets::default(),
             pens: Places::default(),
@@ -353,12 +419,58 @@ struct Prices<'a> {
     ways: &'a mut Ways,
 }
 
+impl Prices<'_> {
+    /// The bytes from `start` to `op`.
+    fn entry(&mut self, start: Head, op: &Op) -> u8 {
+        let landing = op.target.land(self.ways, start.cursor, false);
+        landing
+            .cost
+            .saturating_add(self.palette.change(start.pen, op.head.pen))
+    }
+}
+
 impl Router {
-    /// Order `ops` from `start` to `goal`.
-    fn find(&mut self, ops: &[Op], prices: &mut Prices<'_>, start: Head, goal: Goal) {
+    /// How many routes to keep: enough for the few batches of each of two
+    /// frames in turn.
+    const ROUTES: usize = 8;
+
+    /// The way through `ops` between `ends`, as it was found before or now.
+    fn route(&mut self, ops: &mut Vec<Op>, prices: &mut Prices<'_>, ends: Ends) -> &mut Route {
+        let again = |route: &mut Route| route.serves(ops, prices, ends);
+        if let Some(at) = self.routes.iter_mut().position(again) {
+            self.routes[..=at].rotate_right(1);
+        } else {
+            self.order(ops, prices, ends);
+            // The route unused the longest leaves its room to the new one.
+            let spare = if self.routes.len() == Self::ROUTES {
+                self.routes.pop()
+            } else {
+                None
+            };
+            let (mut room, mut legs) = spare.map(|r| (r.ops, r.legs)).unwrap_or_default();
+            room.clear();
+            legs.clear();
+            legs.extend(self.order.iter().map(|&i| (i, None)));
+            let ops = std::mem::replace(ops, room);
+            let entry = prices.entry(ends.start, &ops[usize::from(legs[0].0)]);
+            self.routes.insert(
+                0,
+                Route {
+                    ends,
+                    entry,
+                    ops,
+                    legs,
+                },
+            );
+        }
+        &mut self.routes[0]
+    }
+
+    /// Order `ops` from one of `ends` to the other.
+    fn order(&mut self, ops: &[Op], prices: &mut Prices<'_>, ends: Ends) {
         self.order.clear();
         self.order.extend(0..ops.len() as u16);
-        let free = ops.len() - usize::from(goal == Goal::Last);
+        let free = ops.len() - usize::from(ends.goal == Goal::Last);
         // Writes in hardly a pen twice, as of a gradient, have the pens to
         // price and nothing to gain from it.
         if free < 2 || prices.palette.full() {
@@ -368,13 +480,13 @@ impl Router {
         if free > WINDOW {
             // More than fit side by side: the writes of a pen come together
             // first, so that those worth joining are close.
-            self.take_turns(&ops[..free], prices, start);
+            self.take_turns(&ops[..free], prices, ends.start);
             let turns = &self.turns;
             self.order[..free].sort_by_key(|&i| turns[usize::from(i)]);
         }
         for at in (0..free).step_by(WINDOW) {
             let window = at..free.min(at + WINDOW);
-            dispatch!(self.level, s => self.shorten(s, ops, window, prices, start, goal));
+            dispatch!(self.level, s => self.shorten(s, ops, window, prices, ends));
         }
     }
 
@@ -387,8 +499,7 @@ impl Router {
         ops: &[Op],
         window: Range<usize>,
         prices: &mut Prices<'_>,
-        start: Head,
-        goal: Goal,
+        Ends { start, goal, .. }: Ends,
     ) {
         let op = |i: &u16| &ops[usize::from(*i)];
         let before = window.start.checked_sub(1).map(|at| self.order[at]);

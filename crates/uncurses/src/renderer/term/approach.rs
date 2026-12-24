@@ -7,15 +7,97 @@ use fearless_simd::{Simd, prelude::*, u8x64};
 use super::super::lanes::{load, ones};
 use super::moves::{Then, Way};
 use super::*;
+use crate::ansi::emit::SLACK;
+use crate::ansi::seq::SmallSeq;
 
 /// The way to a cell: a move to column `start` of its row, then the cells
 /// from there on printed again, with the old pen up to column `split` and
 /// with the new one from it on.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::renderer) struct Approach {
-    pub step: Step,
+struct Approach {
+    step: Step,
+    start: u16,
+    split: u16,
+}
+
+/// An approach and the change of pen it crosses, as the bytes they go out in:
+/// what brings the terminal to a stroke, time after time for the stroke that
+/// comes again by the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::renderer) struct Lead {
     pub start: u16,
     pub split: u16,
+    /// The bytes of the move, and of the move and the change.
+    step: u8,
+    len: u8,
+    bytes: [u8; Self::MOST],
+}
+
+impl Lead {
+    /// Both true colors after a move to a cell take 50 bytes.
+    const MOST: usize = 58;
+
+    /// The bytes of `approach` and `change`, if they are few enough to keep.
+    fn new(approach: Approach, change: Change) -> Option<Self> {
+        const ROOM: usize = 192;
+        let Approach { step, start, split } = approach;
+        if (step, change).max_len() + SLACK > ROOM {
+            return None;
+        }
+        let mut text = SmallSeq::<ROOM>::new();
+        text.emit(step);
+        let step = text.len() as u8;
+        text.emit(change);
+        let mut bytes = [0; Self::MOST];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        Some(Self {
+            start,
+            split,
+            step,
+            len: text.len() as u8,
+            bytes,
+        })
+    }
+
+    /// These bytes, with what is printed again before and after the change.
+    #[inline(always)]
+    pub fn over<'a>(&'a self, before: &'a [Glyph], after: &'a [Glyph]) -> Arrival<'a> {
+        Arrival {
+            lead: self,
+            before: Scalars(before),
+            after: Scalars(after),
+        }
+    }
+}
+
+/// A [`Lead`] going out over the cells it prints again.
+pub(in crate::renderer) struct Arrival<'a> {
+    lead: &'a Lead,
+    before: Scalars<'a>,
+    after: Scalars<'a>,
+}
+
+// SAFETY: the kept bytes in two parts, each stored whole, and the cells.
+unsafe impl Emit for Arrival<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        2 * Lead::MOST + self.before.max_len() + self.after.max_len()
+    }
+
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let (step, len) = (self.lead.step.into(), self.lead.len.into());
+        if self.before.0.is_empty() {
+            w.first_of(&self.lead.bytes, len);
+        } else {
+            w.first_of(&self.lead.bytes, step);
+            self.before.emit(w);
+            w.bytes(&self.lead.bytes[step..len]);
+        }
+        self.after.emit(w);
+    }
 }
 
 /// The most columns before a write worth printing again: `CUF` crosses up
@@ -333,13 +415,21 @@ impl Targets {
 }
 
 impl Term {
-    /// The way from where the cursor is to `target`, `after` as in
-    /// [`Target::from`].
-    pub(in crate::renderer) fn approach(
+    /// What brings the terminal from where it stands to `target` with
+    /// `pen`, `after` as in [`Target::from`].
+    pub(in crate::renderer) fn lead(
         &mut self,
         target: Target,
         after: bool,
-    ) -> Option<Approach> {
+        pen: Pen,
+    ) -> Option<Lead> {
+        let change = self.pen.filter(|wire| !wire.in_table())?.to(pen);
+        Lead::new(self.approach(target, after)?, change)
+    }
+
+    /// The way from where the cursor is to `target`, `after` as in
+    /// [`Target::from`].
+    fn approach(&mut self, target: Target, after: bool) -> Option<Approach> {
         let from = self.cursor?;
         let Landing { cost, start, way } = target.land(&mut self.ways, from, after);
         let to = (start, target.y);

@@ -44,7 +44,7 @@ mod text;
 mod ways;
 mod wire;
 
-pub(in crate::renderer) use approach::{Approach, Target, Targets};
+pub(in crate::renderer) use approach::{Lead, Target, Targets};
 pub(crate) use block::{Block, By, Moved, Shift, moved};
 pub(crate) use edits::{Edit, EditOp};
 use image::Image;
@@ -363,21 +363,21 @@ impl Term {
     }
 
     /// Note that `stroke` is about to be drawn: a blank keeps the fields of
-    /// the pen that writes it. An approach prints the cells before the
+    /// the pen that writes it. A lead prints the cells before the
     /// stroke with the terminal's pen up to its split and the stroke's
     /// after, and text with a pen per cell may write a blank with any of
     /// them.
-    fn note_stroke(&mut self, next: &View<'_>, stroke: &Stroke, approach: Option<&Approach>) {
+    fn note_stroke(&mut self, next: &View<'_>, stroke: &Stroke, lead: Option<&Lead>) {
         let row = usize::from(stroke.y) * self.w();
         let at = |x: u16| row + usize::from(x);
         let mut mark = |cells: Range<usize>, bare: bool| {
             self.shown
                 .note_text(cells.clone(), &next.glyphs[cells], bare);
         };
-        if let Some(approach) = approach {
+        if let Some(lead) = lead {
             let old = self.pen.is_some_and(|pen| !pen.hides());
-            mark(at(approach.start)..at(approach.split), old);
-            mark(at(approach.split)..at(stroke.x), !stroke.pen.hides());
+            mark(at(lead.start)..at(lead.split), old);
+            mark(at(lead.split)..at(stroke.x), !stroke.pen.hides());
         }
         let cells = at(stroke.x)..at(stroke.end);
         let bare = !stroke.pen.hides()
