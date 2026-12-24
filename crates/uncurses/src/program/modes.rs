@@ -658,6 +658,38 @@ impl<I: Input, O: Write> Program<I, O> {
         self.screen.flush()
     }
 
+    /// Adopt enhanced keys once, using the replies already collected.
+    ///
+    /// Prefers Kitty, then xterm modifyOtherKeys mode 2. Silence keeps the
+    /// legacy decoder and sends nothing. Try again when a late reply arrives.
+    /// A prior selection, including an explicit disable, always wins. Returns
+    /// true only when this call makes a selection. The same session restoration
+    /// and alternate-screen handling apply as for the explicit setters.
+    ///
+    /// # Errors
+    ///
+    /// Returns the output error if the chosen mode could not be flushed.
+    pub fn adopt_keyboard(
+        &mut self,
+        caps: &crate::probe::Capabilities,
+        flags: kitty::KittyKeyboardFlags,
+    ) -> io::Result<bool> {
+        if self.state.kitty_keyboard_chosen
+            || self.state.modify_other_keys_chosen
+            || flags.is_empty()
+        {
+            return Ok(false);
+        }
+        if caps.kitty_keyboard().is_some() {
+            self.set_kitty_keyboard(Some(flags))?;
+        } else if caps.modify_other_keys().is_some() {
+            self.set_modify_other_keys(crate::event::ModifyOtherKeysMode::Mode2)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     /// Set the xterm modifyOtherKeys mode (`CSI > 4 ; n m`) and flush.
     /// Passing [`ModifyOtherKeysMode::Disabled`] resets it (`CSI > 4 m`).
     /// The mode is recorded so [`Program::finish`](super::Program::finish)

@@ -11,9 +11,9 @@ use std::io;
 
 use crate::cell::Cell;
 use crate::layout::Position;
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 
-impl Renderer {
+impl CellEncoder {
     /// Plan the relative cursor move (no emit). Returns the combined
     /// cost and the two leg plans so the outer planner can pick a
     /// winner across multiple prefix candidates and emit only the
@@ -64,7 +64,7 @@ impl Renderer {
     }
 }
 
-/// Combined two-leg plan returned by [`Renderer::relative_cursor_plan`].
+/// Combined two-leg plan returned by [`CellEncoder::relative_cursor_plan`].
 pub(super) struct RelativePlan {
     pub(super) cost: usize,
     pub(super) vertical: super::axis::VerticalPlan,

@@ -7,10 +7,10 @@
 
 use std::io;
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 
-impl Renderer {
+impl CellEncoder {
     /// Run the frame epilogue: cursor snap on inline resizes plus pen
     /// reset.
     pub(super) fn finalize_frame(

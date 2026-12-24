@@ -21,6 +21,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 async = ["dep:futures-core"]
 
 [dependencies]
+hashbrown.workspace = true
 base64.workspace = true
 bitflags.workspace = true
 compact_str.workspace = true
@@ -33,6 +34,8 @@ icu_properties.workspace = true
 
 [dev-dependencies]
 icu_properties_data.workspace = true
+
+vt100 = "0.15"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

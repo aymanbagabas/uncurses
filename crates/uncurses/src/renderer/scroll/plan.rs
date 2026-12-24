@@ -12,14 +12,14 @@ use std::io;
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{CellEncoder, RenderBuffer};
 
 use super::emit::{scroll_down, scroll_idl, scroll_up};
 use super::verify::{recompute_blank_hashes, shift_old_hashes_down, shift_old_hashes_up};
 
 pub(super) fn scrolln(
     out: &mut Vec<u8>,
-    renderer: &mut Renderer,
+    renderer: &mut CellEncoder,
     new_buf: &mut RenderBuffer,
     n: i32,
     top: usize,

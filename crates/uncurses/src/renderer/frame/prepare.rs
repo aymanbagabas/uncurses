@@ -9,14 +9,14 @@ use std::io;
 const SCROLL_OPTIMIZE_MIN_TOUCHED_LINES: usize = 2;
 const SCROLL_OPTIMIZE_TOUCHED_DIVISOR: usize = 8;
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 use crate::renderer::hash::hash_line;
 use crate::renderer::scroll;
 
-impl Renderer {
+impl CellEncoder {
     /// Run the pre-diff phase. Returns whether the surface size
-    /// changed this frame so [`Renderer::finalize_frame`] knows
+    /// changed this frame so [`CellEncoder::finalize_frame`] knows
     /// whether to snap the cursor back to the inline bottom-left.
     pub(super) fn prepare_frame(
         &mut self,

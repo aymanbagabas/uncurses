@@ -390,7 +390,7 @@ impl RenderBuffer {
     ///
     /// Unlike [`Self::set_cell`], this does not compare against the
     /// existing cell — the touched span is extended unconditionally and
-    /// `Renderer::sync_front` filters unchanged
+    /// `CellEncoder::sync_front` filters unchanged
     /// cells by value equality. Callers must not change
     /// [`Cell::width`] through this handle; use [`Self::set_cell`] for
     /// wide-cell writes that need continuation-column accounting.
@@ -503,7 +503,11 @@ impl Bounded for RenderBuffer {
 }
 
 impl Surface for RenderBuffer {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.buffer.cell(pos)
     }
 }
@@ -513,7 +517,11 @@ impl SurfaceMut for RenderBuffer {
         RenderBuffer::set_cell(self, pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         RenderBuffer::cell_mut(self, pos)
     }
 

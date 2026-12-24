@@ -153,8 +153,8 @@ pub struct ProgramOptions {
     ///
     /// `None` detects the profile from the environment and output terminal.
     /// `Some(profile)` uses the supplied profile, including for redirected output.
-    /// [`apply_defaults`](Program::apply_defaults) can later upgrade it
-    /// to truecolor when the terminal reports direct-color support.
+    /// [`apply_defaults`](Program::apply_defaults) only upgrades an automatically
+    /// detected color profile when the terminal confirms direct color.
     pub color_profile: Option<Profile>,
     /// How to read the ambiguous legacy keys.
     ///
@@ -524,12 +524,12 @@ where
     ///   [`set_backspace_mode`](Self::set_backspace_mode) selects a mode.
     /// - A measured East Asian Ambiguous width updates
     ///   [`Screen::set_ambiguous_wide`]. Rewrite existing text after a change.
-    /// - An `RGB` or `Tc` termcap reply upgrades the color profile to true
-    ///   color.
+    /// - An `RGB` or `Tc` reply can upgrade detected ANSI colors to truecolor.
+    ///   Explicit program options and color-disabled profiles are preserved.
     ///
-    /// Each call sets ambiguous width and upgrades the color profile when the
-    /// record reports `RGB` or `Tc`. Call [`Screen::set_ambiguous_wide`] or
-    /// [`Screen::set_color_profile`] after it to choose your own values.
+    /// Each call applies the available measurements. Call
+    /// [`Screen::set_ambiguous_wide`] or [`Screen::set_color_profile`] after
+    /// it to choose your own values.
     ///
     /// Adoption happens only while the application has taken no position of
     /// its own. Calling a mode's `enable_*` or `disable_*` method, in either
@@ -578,7 +578,10 @@ where
         }
         // The profile, not the record, answers "can I send 24-bit color":
         // the environment can establish it just as well.
-        if caps.supports_termcap("RGB") || caps.supports_termcap("Tc") {
+        if self.options.color_profile.is_none()
+            && self.screen.color_profile() > Profile::Ascii
+            && (caps.supports_termcap("RGB") || caps.supports_termcap("Tc"))
+        {
             self.screen
                 .set_color_profile(crate::color::Profile::TrueColor);
         }
