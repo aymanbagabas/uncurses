@@ -141,7 +141,7 @@ impl Atlas {
 
     /// The text a glyph draws: empty for a continuation.
     pub fn text(&self, glyph: Glyph) -> GlyphText<'_> {
-        match glyph.cluster_index().filter(|_| glyph != Glyph::UNKNOWN) {
+        match glyph.cluster_index() {
             Some(index) => GlyphText::Cluster(self.clusters.get(index)),
             None => {
                 let (word, len) = glyph.utf8();
@@ -178,7 +178,6 @@ impl Atlas {
         let slot = |glyph: Glyph| {
             glyph
                 .cluster_index()
-                .filter(|_| glyph != Glyph::UNKNOWN)
                 .and_then(|i| i.checked_sub(base))
                 .map(|i| i as usize)
         };

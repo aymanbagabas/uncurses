@@ -47,7 +47,10 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Drop for Edit<'_, G, P
         let glyph = frame.planes.glyphs[i];
         // An unpainted cell reads as a blank: left a blank, it stays
         // unpainted.
-        if glyph == Glyph::UNKNOWN && *cell == Cell::BLANK {
+        if glyph == Glyph::UNKNOWN {
+            if *cell != Cell::BLANK {
+                frame.set_cell(*pos, cell);
+            }
             return;
         }
         if cell.width() != glyph.width() || cell.content() != &*frame.text(glyph) {
@@ -140,8 +143,7 @@ impl<G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> SurfaceMut for Canvas<
                 // again: comparing the text finds it without a lookup.
                 match held.cluster_index() {
                     Some(index)
-                        if held != Glyph::UNKNOWN
-                            && held.width() == width
+                        if held.width() == width
                             && !text.is_empty()
                             && self.atlas.clusters.holds(index, text) =>
                     {

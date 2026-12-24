@@ -5,10 +5,10 @@
 
 use std::ops::Range;
 
+use super::super::Pen;
 use super::super::canvas::View;
 use super::super::term::moves::{Moves, Then};
 use super::super::term::{Approach, Cursor, Edit, Out, Scalars, Stroke, Term, Text};
-use super::super::{Glyph, Pen};
 use super::path;
 use crate::ansi::emit::Sink;
 
@@ -59,11 +59,7 @@ impl Prefix {
         for n in 1..=x.min(result.bytes.len() as u16) {
             let i = row + usize::from(x - n);
             let (g, p) = (next.glyphs[i], next.pens[i]);
-            if g == Glyph::UNKNOWN
-                || g.cluster_index().is_some()
-                || term.shown.glyphs[i] != g
-                || term.shown.pens[i] != p
-            {
+            if g.cluster_index().is_some() || term.shown.glyphs[i] != g || term.shown.pens[i] != p {
                 break;
             }
             if g.is_continuation() {

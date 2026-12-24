@@ -85,8 +85,7 @@ impl Renderer {
                     let mut ascii = glyph.is_ascii();
                     while end < hi {
                         let g = next.glyphs[row + end];
-                        if g == Glyph::UNKNOWN
-                            || g.cluster_index().is_some()
+                        if g.cluster_index().is_some()
                             || g.is_continuation()
                             || next.pens[row + end] != raw
                             || (erased && g == Glyph::SPACE && raw == Pen::DEFAULT)

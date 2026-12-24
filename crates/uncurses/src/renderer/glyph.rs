@@ -42,12 +42,13 @@ impl Glyph {
     pub const SPACE: Self = Self(b' ' as u32);
 
     /// A column whose content is not known, such as every column before the
-    /// first frame. Nothing a writer stores is equal to it: its lead byte
-    /// never starts UTF-8. It takes one column, so it owns no continuation.
-    pub(crate) const UNKNOWN: Self = Self(0xBFFF_FFFF);
+    /// first frame: a cluster no atlas ever holds. It is no scalar, so it
+    /// carries no bytes to write, and nothing a writer stores is equal to
+    /// it. It takes one column, so it owns no continuation.
+    pub(crate) const UNKNOWN: Self = Self((Self::MAX_CLUSTER + 1) << 8 | 0x81);
 
     /// The longest cluster index a glyph can hold.
-    pub(crate) const MAX_CLUSTER: u32 = (1 << 24) - 1;
+    pub(crate) const MAX_CLUSTER: u32 = (1 << 24) - 2;
 
     /// The widest cluster a glyph can hold.
     pub const MAX_WIDTH: u8 = 0x3F;
@@ -302,7 +303,7 @@ mod tests {
         assert_eq!(Glyph::CONTINUATION.width(), 0);
         assert_eq!(Glyph::CONTINUATION.utf8().1, 0);
         assert!(!Glyph::CONTINUATION.is_ascii());
-        assert_eq!(Glyph::UNKNOWN.cluster_index(), None);
+        assert_eq!(Glyph::UNKNOWN.utf8().1, 0);
         // It owns no continuation that a resize or a paint could rebuild.
         assert_eq!(Glyph::UNKNOWN.width(), 1);
     }

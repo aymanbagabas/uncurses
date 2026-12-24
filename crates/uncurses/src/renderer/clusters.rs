@@ -106,11 +106,13 @@ impl Clusters {
     }
 
     /// Whether `glyph` is a cluster a terminal may draw at another width. A
-    /// stale index may be anything, so it counts as uncertain.
+    /// stale index may be anything, so it counts as uncertain, and a cell
+    /// not known takes its one column.
     #[inline]
     pub fn uncertain(&self, glyph: Glyph) -> bool {
         glyph
             .cluster_index()
+            .filter(|&index| index <= Glyph::MAX_CLUSTER)
             .is_some_and(|index| self.entry(index).is_none_or(|entry| entry.uncertain))
     }
 
