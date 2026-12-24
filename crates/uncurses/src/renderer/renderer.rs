@@ -146,6 +146,8 @@ pub(crate) struct Scratch {
     pub slides: Vec<super::plan::slide::RowSlides>,
     /// What the slide being weighed saves on each row, if it may move.
     pub slide_gains: Vec<Option<isize>>,
+    /// And of those priced before the rest, with their rows.
+    pub slide_priced: Vec<(usize, Option<isize>)>,
     /// Each stretch of a frame's changes.
     pub changes: Vec<super::plan::tabs::Change>,
     /// The tab stops the last frame weighed.

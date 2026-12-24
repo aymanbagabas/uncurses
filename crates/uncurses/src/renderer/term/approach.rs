@@ -148,17 +148,22 @@ impl Target {
     /// from.
     #[inline]
     pub fn land(&self, ways: &mut Ways, from: Cursor, after: bool) -> Landing {
-        let (cost, way) = ways.cheapest(from, (self.x, self.y), self.then);
-        let mut best = Landing {
-            cost,
-            way,
+        let here = Landing {
+            cost: 0,
+            way: Way::Kept,
             start: self.x,
         };
+        if from == (self.x, self.y).into() {
+            return here;
+        }
+        let row = ways.row(from, self.y, self.then);
+        let (cost, way) = ways.along(&row, self.x);
+        let mut best = Landing { cost, way, ..here };
         let mut offer = |start: u16| {
             if let Some(bytes) = self.from(start, after)
-                && bytes < best.cost
+                && row.least().saturating_add(bytes) < best.cost
             {
-                let (cost, way) = ways.cheapest(from, (start, self.y), self.then);
+                let (cost, way) = ways.along(&row, start);
                 let cost = cost.saturating_add(bytes);
                 if cost < best.cost {
                     best = Landing { cost, way, start };

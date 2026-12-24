@@ -117,9 +117,14 @@ impl Pass<'_> {
             if x + LINED_UP >= w {
                 return 0;
             }
-            (0..LINED_UP).fold(u64::MAX, |lands, i| {
-                lands & to.get(x + i + 1..w).matching(from.cell(x + i))
-            })
+            let mut lands = u64::MAX;
+            for x in x..x + LINED_UP {
+                lands &= to.get(x + 1..w).matching(from.cell(x));
+                if lands == 0 {
+                    break;
+                }
+            }
+            lands
         };
         let (left, right) = (lands(row.next, row.shown), lands(row.shown, row.next));
         (left | right != 0).then_some(RowSlides {
@@ -164,14 +169,20 @@ impl Pass<'_> {
         }
         // The rows that voted are the ones to gain: when they would not pay
         // for the slide, no other row is looked at.
-        let gains = voters()
-            .filter_map(|slides| self.slide_gain(usize::from(slides.y), &(start..end), by, true));
-        if gains.sum::<isize>() <= MOVE as isize {
-            return None;
-        }
-        let full = self.slide_of(start..w, by, repaired);
-        let pane = margins.then(|| self.slide_of(start..end, by, repaired));
-        [full, pane.flatten()]
+        let mut priced = std::mem::take(&mut self.scratch.slide_priced);
+        priced.clear();
+        priced.extend(voters().map(|slides| {
+            let y = usize::from(slides.y);
+            (y, self.slide_gain(y, &(start..end), by))
+        }));
+        let pays = priced.iter().filter_map(|&(_, gain)| gain).sum::<isize>() > MOVE as isize;
+        let full = pays.then(|| {
+            let priced = if margins { &[] } else { &*priced };
+            self.slide_of(start..w, by, repaired, priced)
+        });
+        let pane = (pays && margins).then(|| self.slide_of(start..end, by, repaired, &priced));
+        self.scratch.slide_priced = priced;
+        [full.flatten(), pane.flatten()]
             .into_iter()
             .flatten()
             .max_by_key(|slide| slide.saved)
@@ -180,12 +191,30 @@ impl Pass<'_> {
     /// The rows whose columns `cols` are worth sliding `by`, if any: the
     /// stretch that saves the most, reaching past rows it leaves alone to
     /// an edge of the screen where it can, or every row, which needs no
-    /// region.
-    fn slide_of(&mut self, cols: Range<usize>, by: isize, repaired: bool) -> Option<Slide> {
+    /// region. The rows `priced` already, from the top, are not looked at
+    /// again.
+    ///
+    /// Unless the frame is presented at once, a row that would take more to
+    /// draw than it did must not slide, so nothing that moves has to be put
+    /// back.
+    fn slide_of(
+        &mut self,
+        cols: Range<usize>,
+        by: isize,
+        repaired: bool,
+        priced: &[(usize, Option<isize>)],
+    ) -> Option<Slide> {
         let h = self.h();
         let mut gains = std::mem::take(&mut self.scratch.slide_gains);
         gains.clear();
-        gains.extend((0..h).map(|y| self.slide_gain(y, &cols, by, repaired)));
+        let mut priced = priced.iter().copied().peekable();
+        gains.extend((0..h).map(|y| {
+            let gain = match priced.next_if(|&(row, _)| row == y) {
+                Some((_, gain)) => gain,
+                None => self.slide_gain(y, &cols, by),
+            };
+            gain.filter(|&gain| repaired || gain >= 0)
+        }));
         // The best rows, out to the edges of the screen where the rows
         // between lose nothing. Rows short of the screen take a scroll
         // region, which xterm takes only of two rows or more.
@@ -226,50 +255,49 @@ impl Pass<'_> {
     /// drawing the row, or `None` when the row must not slide.
     ///
     /// A slide moves nothing the canvas does not know, and splits no wide
-    /// glyph. Unless the frame is presented at once, it also leaves no more to
-    /// draw than there was, so nothing it moves has to be put back.
-    fn slide_gain(
-        &self,
-        y: usize,
-        cols: &Range<usize>,
-        by: isize,
-        repaired: bool,
-    ) -> Option<isize> {
+    /// glyph.
+    fn slide_gain(&self, y: usize, cols: &Range<usize>, by: isize) -> Option<isize> {
         let (w, row) = (self.w(), self.row(y));
-        let Moved { from, to, .. } = moved(cols, by);
+        let Moved { from, .. } = moved(cols, by);
         // Where what stays starts and ends, and where the block does.
         let splits = |x: usize| x < w && row.shown.cell(x).0.is_continuation();
         let gap = if by > 0 { from.start } else { from.end };
-        debug_assert_eq!(to.len(), from.len());
         if [cols.start, gap, cols.end].into_iter().any(splits)
             || !self.owned(y * w + cols.start..y * w + cols.end)
         {
             return None;
         }
+        let after = slid(row, cols, by);
         let mut before = 0;
         if self.damage[y].changed() {
             before = drawing(row.get(cols.clone()), cols.end == w);
-            // The row pass may shift the row on its own instead.
-            let caps = self.term.caps;
-            let n = by.unsigned_abs() as u16;
-            let shift = if by > 0 {
-                Dch::new(n)
-                    .filter(|_| caps.has(Optimizations::DCH))
-                    .map(|s| s.encoded_len())
-            } else {
-                Ich::new(n)
-                    .filter(|_| caps.has(Optimizations::ICH))
-                    .map(|s| s.encoded_len())
-            };
-            if before > 0 {
-                if let Some(sequence) = shift {
-                    before = before.min(sequence + slid(row, &(cols.start..w), by));
-                }
-                before += reach(cols.start);
-            }
         }
-        let gain = before as isize - slid(row, cols, by) as isize;
-        (repaired || gain >= 0).then_some(gain)
+        if before > 0 {
+            // The row pass may shift the row on its own instead.
+            if let Some(shift) = self.row_shift(by) {
+                let shifted = if cols.end == w {
+                    after
+                } else {
+                    slid(row, &(cols.start..w), by)
+                };
+                before = before.min(shift + shifted);
+            }
+            before += reach(cols.start);
+        }
+        Some(before as isize - after as isize)
+    }
+
+    /// The bytes of the sequence that shifts the rest of one row `by`, where
+    /// the terminal has it.
+    fn row_shift(&self, by: isize) -> Option<usize> {
+        let (caps, n) = (self.term.caps, by.unsigned_abs() as u16);
+        if by > 0 {
+            let dch = Dch::new(n).filter(|_| caps.has(Optimizations::DCH));
+            dch.map(|dch| dch.encoded_len())
+        } else {
+            let ich = Ich::new(n).filter(|_| caps.has(Optimizations::ICH));
+            ich.map(|ich| ich.encoded_len())
+        }
     }
 }
 

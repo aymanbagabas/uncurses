@@ -302,23 +302,44 @@ impl Ways {
     /// The cheapest way to `(x, y)` from `from`, with `then` written there,
     /// and what it takes: the same as [`Moves::step`].
     #[inline]
-    pub fn cheapest(&mut self, from: Cursor, to @ (x, y): (u16, u16), then: Then) -> (u8, Way) {
-        if Way::Wrap.leads(from, to, then) {
+    pub fn cheapest(&mut self, from: Cursor, to: (u16, u16), then: Then) -> (u8, Way) {
+        let row = self.row(from, to.1, then);
+        self.along(&row, to.0)
+    }
+
+    /// What the ways from `from` take to row `y`, with `then` written there.
+    #[inline(always)]
+    pub fn row(&mut self, from: Cursor, y: u16, then: Then) -> ToRow {
+        let row = from.row();
+        let left = matches!(from, Cursor::At { x: 0, .. });
+        ToRow {
+            from,
+            wraps: Way::Wrap.leads(from, (0, y), then),
+            // To the start of a row below, the carriage returns first.
+            starts: Way::Kept.leads(from, (0, y), then),
+            kept: self.down(row, y, left),
+            returned: 1 + self.down(row, y, true),
+            named: self.named_row(y),
+        }
+    }
+
+    /// The cheapest way there and on to column `x`.
+    #[inline(always)]
+    pub fn along(&mut self, row: &ToRow, x: u16) -> (u8, Way) {
+        if row.wraps && x == 0 {
             return (0, Way::Wrap);
         }
-        let row = from.row();
         let mut best = (NEVER, Way::Kept);
-        if Way::Kept.leads(from, to, then) {
-            let left = matches!(from, Cursor::At { x: 0, .. });
-            best.0 = (self.down(row, y, left)).saturating_add(self.across(from, x));
+        if row.starts || x > 0 {
+            best.0 = row.kept.saturating_add(self.across(row.from, x));
         }
-        // A return and one more byte are the least any of the rest takes.
-        if best.0 > 2 {
-            let (row_named, across) = (self.named_row(y), self.across(Cursor::HOME, x));
+        // From the first column, and by the column's number.
+        if best.0 > row.returned.min(row.named) {
+            let across = self.across(Cursor::HOME, x);
             for (cost, way) in [
-                (1 + self.down(row, y, true) + across, Way::Returned),
-                (row_named.saturating_add(across), Way::NamedRow),
-                (row_named.saturating_add(self.named_column(x)), Way::Named),
+                (row.returned.saturating_add(across), Way::Returned),
+                (row.named.saturating_add(across), Way::NamedRow),
+                (row.named.saturating_add(self.named_column(x)), Way::Named),
             ] {
                 if cost < best.0 {
                     best = (cost, way);
@@ -326,5 +347,29 @@ impl Ways {
             }
         }
         best
+    }
+}
+
+/// What the ways from a cursor to a row take, before they go along it.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::renderer) struct ToRow {
+    from: Cursor,
+    /// Whether the wrap it waits for leads to the first column, and whether
+    /// the kept column may.
+    wraps: bool,
+    starts: bool,
+    kept: u8,
+    returned: u8,
+    named: u8,
+}
+
+impl ToRow {
+    /// No way there takes less, wherever on the row it leads.
+    #[inline(always)]
+    pub fn least(&self) -> u8 {
+        if self.wraps {
+            return 0;
+        }
+        self.kept.min(self.returned).min(self.named)
     }
 }
