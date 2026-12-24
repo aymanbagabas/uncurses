@@ -23,6 +23,11 @@ const MAX_OFFSET: usize = 8;
 /// The longest period a repeating row is copied across with.
 const MAX_PERIOD: usize = 16;
 
+/// The bytes a row takes to draw at the least for a copy that leaves some
+/// of it to be looked for: about a move and what the copy opens on it, and
+/// its share of the copy.
+const LEAST: usize = 16;
+
 impl Pass<'_> {
     /// Whether this frame copies rows, once the hashes it finds them by are
     /// taken: rows wait in the batch while those below them are weighed. A
@@ -67,9 +72,10 @@ impl Pass<'_> {
     /// from rows the terminal shows, when that costs less than drawing
     /// them. The damage of those rows is then what is still to draw.
     pub(super) fn copy_rows(&mut self, y: usize) {
-        if !(self.copy_whole(y) || self.copy_shifted(y)) {
-            self.copy_periodic(y);
-        }
+        // Other copies leave parts of each row to draw, so only a row that
+        // takes more than those is looked at for one.
+        let _copied = self.copy_whole(y)
+            || self.repaint_cost(y) >= LEAST && (self.copy_shifted(y) || self.copy_periodic(y));
     }
 
     /// Copy `block` to `to` if that costs less than `saved`, and set the
@@ -168,12 +174,12 @@ impl Pass<'_> {
     /// Draw one period of a row that repeats every few columns, and copy
     /// it across the row, doubling with each copy, when that costs less
     /// than drawing the row.
-    fn copy_periodic(&mut self, y: usize) {
+    fn copy_periodic(&mut self, y: usize) -> bool {
         let w = self.w();
         let row = self.row(y).next;
         let most = MAX_PERIOD.min(w / 4);
         if most < 2 {
-            return;
+            return false;
         }
         // One cell of the row rules out most of the periods.
         let x = row.telling(0..w - most);
@@ -182,7 +188,7 @@ impl Pass<'_> {
         // A single repeated scalar is REP's; a period starts a glyph.
         let period = (1..=most).find(repeats).filter(|&p| p > 1);
         let Some(p) = period.filter(|&p| !row.cell(p).0.is_continuation()) else {
-            return;
+            return false;
         };
         let whole = w / p * p;
         // Each copy takes what the last ones left, as far as it reaches.
@@ -193,7 +199,7 @@ impl Pass<'_> {
             .map(|(block, to)| self.term.copy(&block, to).encoded_len())
             .sum();
         if self.redraw_cost(y, 0..p) + copied >= self.redraw_cost(y, 0..w) {
-            return;
+            return false;
         }
         let first = Span {
             lo: 0,
@@ -205,5 +211,6 @@ impl Pass<'_> {
             self.term.copy_rect(&mut self.o, &block, to);
         }
         self.look_again(y..y + 1);
+        true
     }
 }
