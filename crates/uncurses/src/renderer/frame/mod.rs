@@ -1,6 +1,6 @@
 //! Frame rendering pipeline.
 //!
-//! The top-level [`Renderer::render`] orchestrator splits frame
+//! The top-level [`CellEncoder::render`] orchestrator splits frame
 //! production into four phases that each live in their own submodule:
 //!
 //! - [`prepare`] – pre-frame setup: cur_buf initialisation, resize
@@ -20,15 +20,15 @@ pub(super) mod prepare;
 
 use std::io;
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 
-impl Renderer {
+impl CellEncoder {
     /// Force a full clear/redraw on the next render.
     ///
     /// # Behavior
     ///
-    /// Sets a pending flag consumed by [`Renderer::render`]. The next
+    /// Sets a pending flag consumed by [`CellEncoder::render`]. The next
     /// render emits the layout-appropriate clear, marks the new buffer
     /// fully touched, and then resumes normal diffing.
     pub fn request_clear(&mut self) {
@@ -76,7 +76,7 @@ impl Renderer {
     ///
     /// The staging buffer is populated by `sync_front`. This method
     /// temporarily moves it out to avoid mutable aliasing, renders it
-    /// through [`Renderer::render`], clears its touched flags, and stores
+    /// through [`CellEncoder::render`], clears its touched flags, and stores
     /// it back for reuse by the next frame.
     pub(crate) fn render_back(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         // Swap back_buf out so the existing pipeline can borrow it as

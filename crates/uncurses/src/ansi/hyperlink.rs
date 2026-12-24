@@ -23,6 +23,39 @@
 
 use std::io::{self, Write};
 
+use super::emit::{self, Emit, Sink, Writer};
+
+/// Open an OSC 8 hyperlink, `ESC ] 8 ; <params> ; <url> ESC \\`.
+///
+/// Text written after it links to `url` until [`HYPERLINK_RESET`] closes
+/// the link. `params` holds `key=value` pairs separated by `:`, such as
+/// `id=docs`; leave it empty for none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hyperlink<'a> {
+    /// The link target.
+    pub url: &'a str,
+    /// The OSC 8 parameters.
+    pub params: &'a str,
+}
+
+// SAFETY: the framing is nine bytes and the text is copied verbatim.
+unsafe impl Emit for Hyperlink<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        9 + self.url.len() + self.params.len()
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.array(*b"\x1b]8;");
+        w.bytes(self.params.as_bytes());
+        w.byte(b';');
+        w.bytes(self.url.as_bytes());
+        w.array(*b"\x1b\\");
+    }
+}
+
+emit::display_via_emit!(Hyperlink<'_>);
+
 /// Bytes that reset the current OSC 8 hyperlink: `ESC ] 8 ; ; ESC \`.
 ///
 /// Writing this empty-URI OSC 8 sequence closes any hyperlink opened by
@@ -34,16 +67,12 @@ pub const HYPERLINK_RESET: &[u8] = b"\x1b]8;;\x1b\\";
 /// `params` and `url` are emitted verbatim. The hyperlink applies to following
 /// printable text until [`HYPERLINK_RESET`] is written.
 pub fn write_hyperlink<W: Write>(w: &mut W, url: &str, params: &str) -> io::Result<()> {
-    write!(w, "\x1b]8;{params};{url}\x1b\\")
+    emit::write_to(w, &Hyperlink { url, params })
 }
 
 /// Append the [`write_hyperlink`] sequence to `buf`.
 pub fn push_hyperlink(buf: &mut Vec<u8>, url: &str, params: &str) {
-    buf.extend_from_slice(b"\x1b]8;");
-    buf.extend_from_slice(params.as_bytes());
-    buf.push(b';');
-    buf.extend_from_slice(url.as_bytes());
-    buf.extend_from_slice(b"\x1b\\");
+    buf.emit(Hyperlink { url, params });
 }
 
 /// Parse an OSC 8 body into `(params, url)`.

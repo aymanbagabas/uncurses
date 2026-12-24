@@ -30,7 +30,7 @@
 
 use std::io;
 
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{CellEncoder, RenderBuffer};
 
 use super::plan::scrolln;
 
@@ -40,7 +40,7 @@ use super::plan::scrolln;
 /// [`super::plan::scrolln`].
 pub(crate) fn apply_scrolls(
     out: &mut Vec<u8>,
-    renderer: &mut Renderer,
+    renderer: &mut CellEncoder,
     new_buf: &mut RenderBuffer,
 ) -> io::Result<()> {
     let height = renderer.last_height as usize;
@@ -119,8 +119,8 @@ mod tests {
     use crate::renderer::Optimizations;
     use crate::renderer::hash::hash_line;
 
-    fn make_renderer(width: u16, height: u16, opts: Optimizations) -> Renderer {
-        let mut r = Renderer::new();
+    fn make_renderer(width: u16, height: u16, opts: Optimizations) -> CellEncoder {
+        let mut r = CellEncoder::new();
         r.set_optimizations(opts);
         r.last_width = width;
         r.last_height = height;

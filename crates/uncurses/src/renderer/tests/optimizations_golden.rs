@@ -20,8 +20,8 @@ use crate::color::Color;
 use crate::renderer::RenderBuffer;
 use crate::style::Style;
 
-fn renderer_with(opts: Optimizations) -> Renderer {
-    let mut r = Renderer::new();
+fn renderer_with(opts: Optimizations) -> CellEncoder {
+    let mut r = CellEncoder::new();
     r.set_optimizations(opts);
     // These pin which sequences a capability set produces, so scroll
     // detection has to be reachable. It runs only on a synchronized frame.
@@ -29,7 +29,7 @@ fn renderer_with(opts: Optimizations) -> Renderer {
     r
 }
 
-fn render_to_vec(renderer: &mut Renderer, buf: &mut RenderBuffer) -> Vec<u8> {
+fn render_to_vec(renderer: &mut CellEncoder, buf: &mut RenderBuffer) -> Vec<u8> {
     let mut out = Vec::new();
     renderer.render(&mut out, buf).unwrap();
     out
@@ -53,7 +53,7 @@ fn assert_golden(actual: Vec<u8>, expected: &[u8]) {
 #[track_caller]
 fn assert_both(
     opts: Optimizations,
-    scenario: fn(&mut Renderer) -> Vec<u8>,
+    scenario: fn(&mut CellEncoder) -> Vec<u8>,
     with_line_discipline: &[u8],
     without_line_discipline: &[u8],
 ) {
@@ -67,7 +67,11 @@ fn assert_both(
 /// it is a viable tab or backspace. Still run both ways, so a change that
 /// makes one of them viable has to be looked at.
 #[track_caller]
-fn assert_both_same(opts: Optimizations, scenario: fn(&mut Renderer) -> Vec<u8>, expected: &[u8]) {
+fn assert_both_same(
+    opts: Optimizations,
+    scenario: fn(&mut CellEncoder) -> Vec<u8>,
+    expected: &[u8],
+) {
     assert_both(opts, scenario, expected, expected);
 }
 
@@ -150,7 +154,7 @@ fn tabs_off_advances_with_cuf_and_overwrite() {
 
 #[test]
 fn multiplexer_profiles_use_cuf_for_long_jumps_and_tabs_for_short_jumps() {
-    fn scenario(r: &mut Renderer) -> Vec<u8> {
+    fn scenario(r: &mut CellEncoder) -> Vec<u8> {
         let mut buf = RenderBuffer::new(80, 1);
         buf.set_cell((0, 0), &Cell::new("|", 1));
         buf.set_cell((48, 0), &Cell::new("X", 1));
@@ -420,7 +424,7 @@ fn bce_off_with_colored_blanks_paints_explicit_run() {
 // preset.
 // ===========================================================================
 
-fn scenario_paragraph_edit(r: &mut Renderer) -> Vec<u8> {
+fn scenario_paragraph_edit(r: &mut CellEncoder) -> Vec<u8> {
     let mut buf = RenderBuffer::new(40, 6);
     set_text(&mut buf, 0, "hello world");
     set_text(&mut buf, 2, "aaaaaaaa");
@@ -497,7 +501,7 @@ fn preset_none_paragraph_edit() {
 /// A row filled with a 30-character run of the same glyph. REP turns
 /// this into a single `\x1b[Nb` whereas without REP the run is
 /// emitted verbatim.
-fn scenario_long_run(r: &mut Renderer) -> Vec<u8> {
+fn scenario_long_run(r: &mut CellEncoder) -> Vec<u8> {
     let mut buf = RenderBuffer::new(40, 1);
     for x in 0..30u16 {
         buf.set_cell((x, 0), &Cell::new("=", 1));
@@ -552,7 +556,7 @@ fn preset_vt100_long_run_falls_back_to_literal() {
 /// Sparse-glyphs scenario: glyphs land on tab stops at columns 8, 16,
 /// 24, 32. With TABS on the cursor advances via `\t`; without TABS
 /// the advance is CUF.
-fn scenario_sparse_glyphs(r: &mut Renderer) -> Vec<u8> {
+fn scenario_sparse_glyphs(r: &mut CellEncoder) -> Vec<u8> {
     let mut buf = RenderBuffer::new(40, 1);
     buf.set_cell((8, 0), &Cell::new("A", 1));
     buf.set_cell((16, 0), &Cell::new("B", 1));
@@ -598,7 +602,7 @@ fn preset_vt100_sparse_glyphs() {
 /// Plain runs beside every case that splits them: a pen change, a link,
 /// a wide cell, an equal run priced against ECH and REP, the right
 /// margin, and the fullscreen lower-right corner.
-fn scenario_mixed_plain_runs(r: &mut Renderer) -> Vec<u8> {
+fn scenario_mixed_plain_runs(r: &mut CellEncoder) -> Vec<u8> {
     r.set_fullscreen(true);
     let link = crate::style::test_link("https://x", "");
     let bold = Style::new().bold();

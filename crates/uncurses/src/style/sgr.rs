@@ -13,73 +13,8 @@
 
 use std::io::{self, Write};
 
-use super::{AttrFlags, Style, UnderlineStyle};
-use crate::ansi::seq::SmallSeq;
-
-/// A byte sink for SGR parameters.
-///
-/// [`SmallSeq`] stages a sequence for a generic writer. `Vec<u8>` takes the
-/// bytes directly, so a frame buffer needs no staging copy.
-pub(super) trait SgrBuf {
-    fn len(&self) -> usize;
-    fn push(&mut self, b: u8);
-    fn extend_from_slice(&mut self, s: &[u8]);
-    fn push_u8(&mut self, n: u8);
-    fn truncate(&mut self, len: usize);
-}
-
-impl<const N: usize> SgrBuf for SmallSeq<N> {
-    #[inline]
-    fn len(&self) -> usize {
-        SmallSeq::len(self)
-    }
-    #[inline]
-    fn push(&mut self, b: u8) {
-        SmallSeq::push(self, b);
-    }
-    #[inline]
-    fn extend_from_slice(&mut self, s: &[u8]) {
-        SmallSeq::extend_from_slice(self, s);
-    }
-    #[inline]
-    fn push_u8(&mut self, n: u8) {
-        SmallSeq::push_u8(self, n);
-    }
-    #[inline]
-    fn truncate(&mut self, len: usize) {
-        debug_assert_eq!(len, 0);
-        self.clear();
-    }
-}
-
-impl SgrBuf for Vec<u8> {
-    #[inline]
-    fn len(&self) -> usize {
-        Vec::len(self)
-    }
-    #[inline]
-    fn push(&mut self, b: u8) {
-        Vec::push(self, b);
-    }
-    #[inline]
-    fn extend_from_slice(&mut self, s: &[u8]) {
-        Vec::extend_from_slice(self, s);
-    }
-    #[inline]
-    fn push_u8(&mut self, n: u8) {
-        if n >= 100 {
-            self.extend_from_slice(&[b'0' + n / 100, b'0' + n / 10 % 10, b'0' + n % 10]);
-        } else if n >= 10 {
-            self.extend_from_slice(&[b'0' + n / 10, b'0' + n % 10]);
-        } else {
-            Vec::push(self, b'0' + n);
-        }
-    }
-    #[inline]
-    fn truncate(&mut self, len: usize) {
-        Vec::truncate(self, len);
-    }
-}
+use super::{Style, UnderlineStyle};
+use crate::ansi::emit::{self, Emit, Writer};
 use crate::color::Color;
 
 /// SGR reset sequence (`ESC [ m`).
@@ -87,17 +22,190 @@ use crate::color::Color;
 /// This clears SGR attributes and colors. It does not close OSC 8 hyperlinks.
 pub(crate) const RESET: &[u8] = b"\x1b[m";
 
-/// SGR-shaped buffer big enough for the worst-case style emission:
-/// `Style::default()` → fully decorated truecolor fg/bg/underline-color
-/// plus all attrs and underline style, with introducer and final byte.
-pub(super) type SgrSeq = SmallSeq<100>;
+/// The most bytes one SGR sequence for a style or a transition takes.
+///
+/// The widest transition clears intensity and blink and re-sets both halves
+/// (`22;1;2;25;5;6;`, 18), changes four more attributes (12), sets a styled
+/// underline (`4:2;`, 4), two true colors (`38;2;255;255;255;`, 17 each), and
+/// an underline color (`58:2::255:255:255;`, 18), behind the introducer.
+pub(crate) const SGR_LEN: usize = 2 + 18 + 12 + 4 + 17 + 17 + 18;
 
-/// Push a `;` separator if any parameter bytes have already been
-/// written past `body_start` (the offset at which parameters begin).
-#[inline]
-pub(super) fn push_sep<B: SgrBuf>(buf: &mut B, body_start: usize) {
-    if buf.len() > body_start {
-        buf.push(b';');
+/// The SGR code that sets each attribute, indexed by its [`AttrFlags`](super::AttrFlags) bit.
+const SET_CODES: [u8; 8] = [1, 2, 3, 5, 6, 7, 8, 9];
+
+/// The SGR code that clears each attribute, indexed by its
+/// [`AttrFlags`](super::AttrFlags) bit. Bold and faint share `22`, and the two blinks share `25`.
+const CLEAR_CODES: [u8; 8] = [22, 22, 23, 25, 25, 27, 28, 29];
+
+/// The attributes `SET_CODES` and `CLEAR_CODES` cover.
+pub(crate) const KNOWN: u16 = 0xFF;
+
+/// The underline parameter of each [`UnderlineStyle`], with its `;`, as a
+/// little-endian word and its length. `None` is never written this way.
+const UNDERLINE: [(u32, usize); 6] = [
+    (0, 0),
+    (u32::from_le_bytes(*b"4;\0\0"), 2),
+    (u32::from_le_bytes(*b"4:2;"), 4),
+    (u32::from_le_bytes(*b"4:3;"), 4),
+    (u32::from_le_bytes(*b"4:4;"), 4),
+    (u32::from_le_bytes(*b"4:5;"), 4),
+];
+
+/// A `CSI ... m` sequence under construction.
+///
+/// Every parameter goes out followed by `;`, so each is one store with no
+/// test for whether a separator is due. [`close`](Self::close) turns the last
+/// `;` into the final `m`, or removes the introducer when no parameter
+/// followed it.
+pub(crate) struct Params<'w, 'a> {
+    w: &'w mut Writer<'a>,
+    start: usize,
+}
+
+impl<'w, 'a> Params<'w, 'a> {
+    #[inline(always)]
+    pub(crate) fn open(w: &'w mut Writer<'a>) -> Self {
+        let start = w.written();
+        w.array(*b"\x1b[");
+        Self { w, start }
+    }
+
+    /// One numeric parameter.
+    #[inline(always)]
+    pub(crate) fn code(&mut self, n: u8) {
+        self.w.decimal_u8_then(n, b';');
+    }
+
+    /// The parameters that set every attribute in `attrs`, in bit order.
+    #[inline(always)]
+    pub(crate) fn set_attrs(&mut self, attrs: u16) {
+        for_each_bit(attrs, |bit| self.code(SET_CODES[bit]));
+    }
+
+    /// The parameters that clear every attribute in `attrs`, in bit order.
+    /// Shared codes must be filtered out by the caller.
+    #[inline(always)]
+    pub(crate) fn clear_attrs(&mut self, attrs: u16) {
+        for_each_bit(attrs, |bit| self.code(CLEAR_CODES[bit]));
+    }
+
+    /// The parameter that sets an underline shape; nothing for `None`.
+    #[inline(always)]
+    pub(crate) fn underline(&mut self, ul: UnderlineStyle) {
+        let (word, len) = UNDERLINE[ul as usize];
+        self.w.word(u64::from(word), len);
+    }
+
+    /// The parameters of a foreground (`base` 30) or background (`base` 40)
+    /// color.
+    #[inline(always)]
+    pub(crate) fn color(&mut self, color: Color, base: u8) {
+        if let Some(i) = color.named_index() {
+            // 30..=37 and 90..=97, or 40..=47 and 100..=107.
+            self.code(if i < 8 { base + i } else { base + 52 + i });
+            return;
+        }
+        let tens = b'0' + base / 10;
+        match color {
+            Color::Indexed(n) => {
+                self.w.array([tens, b'8', b';', b'5', b';']);
+                self.code(n);
+            }
+            Color::Rgb(r, g, b) => {
+                self.w.array([tens, b'8', b';', b'2', b';']);
+                self.w.rgb_then(r, g, b, b';');
+            }
+            _ => unreachable!("named colors return above"),
+        }
+    }
+
+    /// The colon-form parameter of an underline color.
+    ///
+    /// Terminals that do not know `58` skip the whole `58:...` token. The
+    /// semicolon form would let them read `5` or `2` as attributes of their
+    /// own (slow blink, faint).
+    #[inline(always)]
+    pub(crate) fn underline_color(&mut self, color: Color) {
+        match color {
+            Color::Rgb(r, g, b) => {
+                self.w.array(*b"58:2::");
+                self.w.decimal_u8_then(r, b':');
+                self.w.decimal_u8_then(g, b':');
+                self.code(b);
+            }
+            Color::Indexed(n) => {
+                self.w.array(*b"58:5:");
+                self.code(n);
+            }
+            named => {
+                self.w.array(*b"58:5:");
+                self.code(named.named_index().unwrap_or(0));
+            }
+        }
+    }
+
+    /// The writer, for parameters written straight into it, each followed
+    /// by `;`.
+    #[inline(always)]
+    pub(crate) fn writer(&mut self) -> &mut Writer<'a> {
+        self.w
+    }
+
+    /// Finish the sequence.
+    #[inline(always)]
+    pub(crate) fn close(self) {
+        let end = self.w.written();
+        if end == self.start + 2 {
+            self.w.rewind(self.start);
+        } else {
+            self.w.rewind(end - 1);
+            self.w.byte(b'm');
+        }
+    }
+}
+
+/// Call `f` with the index of every set bit of `bits`, lowest first.
+#[inline(always)]
+fn for_each_bit(mut bits: u16, mut f: impl FnMut(usize)) {
+    while bits != 0 {
+        f(bits.trailing_zeros() as usize);
+        bits &= bits - 1;
+    }
+}
+
+/// A style writes its SGR opener: one `CSI ... m` with every attribute, the
+/// underline shape, and the colors it sets, or nothing when it sets none.
+///
+/// ```rust
+/// use uncurses::ansi::emit::to_vec;
+/// use uncurses::color::Color;
+/// use uncurses::style::Style;
+///
+/// let style = Style::default().bold().fg(Color::Rgb(10, 20, 30));
+/// assert_eq!(to_vec(&style), b"\x1b[1;38;2;10;20;30m");
+/// ```
+// SAFETY: `Params` writes at most `SGR_LEN` bytes for one style.
+unsafe impl Emit for Style {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        SGR_LEN
+    }
+
+    #[inline]
+    fn emit(&self, w: &mut Writer<'_>) {
+        let mut p = Params::open(w);
+        p.set_attrs(self.attrs.bits() & KNOWN);
+        p.underline(self.underline);
+        if let Some(fg) = self.fg {
+            p.color(fg, 30);
+        }
+        if let Some(bg) = self.bg {
+            p.color(bg, 40);
+        }
+        if let Some(ul) = self.underline_color {
+            p.underline_color(ul);
+        }
+        p.close();
     }
 }
 
@@ -111,145 +219,7 @@ pub(super) fn push_sep<B: SgrBuf>(buf: &mut B, body_start: usize) {
 ///
 /// Returns any I/O error from `w` and does not panic.
 pub(crate) fn write_style<W: Write>(w: &mut W, style: &Style) -> io::Result<()> {
-    let mut seq = SgrSeq::new();
-    fill_style(&mut seq, style);
-    seq.write_to(w)
-}
-
-/// Append the full SGR sequence for `style` to `buf`.
-///
-/// Appends nothing when the style has no SGR state.
-#[inline]
-pub(super) fn fill_style<B: SgrBuf>(buf: &mut B, style: &Style) {
-    let start = buf.len();
-    buf.extend_from_slice(b"\x1b[");
-    let body_start = buf.len();
-    push_attr_params(buf, body_start, style.attrs);
-    push_underline_param(buf, body_start, style.underline);
-    if let Some(fg) = style.fg {
-        push_sep(buf, body_start);
-        push_fg_params(buf, fg);
-    }
-    if let Some(bg) = style.bg {
-        push_sep(buf, body_start);
-        push_bg_params(buf, bg);
-    }
-    if let Some(ul) = style.underline_color {
-        push_sep(buf, body_start);
-        push_underline_color_params(buf, ul);
-    }
-    if buf.len() == body_start {
-        buf.truncate(start);
-        return;
-    }
-    buf.push(b'm');
-}
-
-fn push_attr_params<B: SgrBuf>(buf: &mut B, body_start: usize, attrs: AttrFlags) {
-    let codes: [(AttrFlags, &[u8]); 8] = [
-        (AttrFlags::BOLD, b"1"),
-        (AttrFlags::FAINT, b"2"),
-        (AttrFlags::ITALIC, b"3"),
-        (AttrFlags::SLOW_BLINK, b"5"),
-        (AttrFlags::RAPID_BLINK, b"6"),
-        (AttrFlags::REVERSE, b"7"),
-        (AttrFlags::CONCEAL, b"8"),
-        (AttrFlags::STRIKETHROUGH, b"9"),
-    ];
-    for (flag, code) in codes {
-        if attrs.contains(flag) {
-            push_sep(buf, body_start);
-            buf.extend_from_slice(code);
-        }
-    }
-}
-
-fn push_underline_param<B: SgrBuf>(buf: &mut B, body_start: usize, ul: UnderlineStyle) {
-    let token: &[u8] = match ul {
-        UnderlineStyle::None => return,
-        UnderlineStyle::Single => b"4",
-        UnderlineStyle::Double => b"4:2",
-        UnderlineStyle::Curly => b"4:3",
-        UnderlineStyle::Dotted => b"4:4",
-        UnderlineStyle::Dashed => b"4:5",
-    };
-    push_sep(buf, body_start);
-    buf.extend_from_slice(token);
-}
-
-pub(super) fn push_fg_params<B: SgrBuf>(buf: &mut B, color: Color) {
-    if let Some(i) = color.named_index() {
-        let code = if i >= 8 { 90 + i - 8 } else { 30 + i };
-        buf.push_u8(code);
-        return;
-    }
-    match color {
-        Color::Indexed(idx) => {
-            buf.extend_from_slice(b"38;5;");
-            buf.push_u8(idx);
-        }
-        Color::Rgb(r, g, b) => {
-            buf.extend_from_slice(b"38;2;");
-            buf.push_u8(r);
-            buf.push(b';');
-            buf.push_u8(g);
-            buf.push(b';');
-            buf.push_u8(b);
-        }
-        // Named colors are handled above via `named_index`.
-        _ => {}
-    }
-}
-
-pub(super) fn push_bg_params<B: SgrBuf>(buf: &mut B, color: Color) {
-    if let Some(i) = color.named_index() {
-        let code = if i >= 8 { 100 + i - 8 } else { 40 + i };
-        buf.push_u8(code);
-        return;
-    }
-    match color {
-        Color::Indexed(idx) => {
-            buf.extend_from_slice(b"48;5;");
-            buf.push_u8(idx);
-        }
-        Color::Rgb(r, g, b) => {
-            buf.extend_from_slice(b"48;2;");
-            buf.push_u8(r);
-            buf.push(b';');
-            buf.push_u8(g);
-            buf.push(b';');
-            buf.push_u8(b);
-        }
-        // Named colors are handled above via `named_index`.
-        _ => {}
-    }
-}
-
-pub(super) fn push_underline_color_params<B: SgrBuf>(buf: &mut B, color: Color) {
-    // ITU T.416 colon subparam form: terminals that don't recognise the
-    // `58` extension treat the whole `58:…` token as a single unknown
-    // param and skip it. The legacy semicolon form `58;5;n` would let
-    // unsupporting parsers re-interpret `5`/`n` as standalone SGR
-    // codes, leaking spurious attributes (slow blink, etc.).
-    match color {
-        Color::Indexed(idx) => {
-            buf.extend_from_slice(b"58:5:");
-            buf.push_u8(idx);
-        }
-        Color::Rgb(r, g, b) => {
-            buf.extend_from_slice(b"58:2::");
-            buf.push_u8(r);
-            buf.push(b':');
-            buf.push_u8(g);
-            buf.push(b':');
-            buf.push_u8(b);
-        }
-        // Named colors: emit their `0..=15` palette index in the `58:5:n` form.
-        named => {
-            buf.extend_from_slice(b"58:5:");
-            buf.push_u8(named.named_index().unwrap_or(0));
-        }
-    }
+    emit::write_to(w, style)
 }
 
 #[cfg(test)]

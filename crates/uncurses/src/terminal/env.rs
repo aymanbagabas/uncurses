@@ -145,6 +145,15 @@ impl EnvList {
         }
     }
 
+    /// A local xterm with truecolor, whatever the process environment says.
+    /// Capability detection reads `TERM`, `COLORTERM`, and SSH and
+    /// multiplexer variables, so a fixture built from the process would test
+    /// the machine running it.
+    #[cfg(test)]
+    pub(crate) fn xterm() -> Self {
+        Self::from_pairs([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")])
+    }
+
     /// Build an environment from `(key, value)` pairs.
     ///
     /// Pair order and duplicate keys are preserved. Later duplicates shadow

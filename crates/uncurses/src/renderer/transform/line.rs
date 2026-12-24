@@ -7,9 +7,9 @@ use super::predicates::can_clear_with;
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer, cost};
+use crate::renderer::{CellEncoder, RenderBuffer, cost};
 
-impl Renderer {
+impl CellEncoder {
     /// Transform a single line — the core diff algorithm.
     ///
     /// Compares old vs new cells and writes the minimal escape sequence to update.
