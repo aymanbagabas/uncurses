@@ -35,7 +35,7 @@ pub(super) fn not_local(width: u16, from: Position, to: Position) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Renderer;
+    use super::super::CellEncoder;
     use super::super::caps::Optimizations;
     use super::super::tabstops::TabStops;
     use crate::cell::Cell;
@@ -44,8 +44,8 @@ mod tests {
     use crate::renderer::frame::emit::PenPolicy;
     use crate::style::Style;
 
-    fn renderer() -> Renderer {
-        let mut r = Renderer::new();
+    fn renderer() -> CellEncoder {
+        let mut r = CellEncoder::new();
         // Mark both axes as already-known so a fresh planner call
         // doesn't force CUP on the very first move.
         r.cur.x = Some(0);
@@ -61,30 +61,30 @@ mod tests {
     /// terminal state, never by a `$TERM` baseline, so every test that
     /// exercises them has to ask for them and pair the result with the
     /// fallback the planner picks when the host withholds them.
-    fn with_line_discipline(mut r: Renderer) -> Renderer {
+    fn with_line_discipline(mut r: CellEncoder) -> CellEncoder {
         r.opts = r.opts.with_tabs(true).with_bs(true);
         r
     }
 
-    fn moved(r: &mut Renderer, from: Position, to: Position) -> Vec<u8> {
+    fn moved(r: &mut CellEncoder, from: Position, to: Position) -> Vec<u8> {
         let mut buf = Vec::new();
         r.write_optimal_move(&mut buf, from, to, None).unwrap();
         buf
     }
 
-    fn abs() -> Renderer {
+    fn abs() -> CellEncoder {
         let mut r = renderer();
         r.relative_cursor = false;
         r
     }
 
-    fn rel() -> Renderer {
+    fn rel() -> CellEncoder {
         let mut r = renderer();
         r.relative_cursor = true;
         r
     }
 
-    fn fs_abs() -> Renderer {
+    fn fs_abs() -> CellEncoder {
         let mut r = abs();
         r.fullscreen = true;
         r
@@ -181,7 +181,7 @@ mod tests {
     fn back_tab_wins_for_aligned_left_move() {
         let from = Position { y: 5, x: 100 };
         let to = Position { y: 5, x: 96 };
-        let tabbed = |r: Renderer| {
+        let tabbed = |r: CellEncoder| {
             let mut r = r;
             r.tabs = TabStops::default_for(120);
             r
@@ -199,7 +199,7 @@ mod tests {
     fn tab_move_wins_over_cuf() {
         // Width small enough that not_local short-circuits, so CUP
         // isn't forced and tab gets to compete on byte-count.
-        let narrow = |r: Renderer| {
+        let narrow = |r: CellEncoder| {
             let mut r = r;
             r.last_width = 16;
             r.tabs = TabStops::default_for(16);
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn custom_tab_stops_replace_default_eight() {
-        let stop_at_4 = |r: Renderer| {
+        let stop_at_4 = |r: CellEncoder| {
             let mut r = r;
             let mut ts = TabStops::default_for(80);
             ts.clear();

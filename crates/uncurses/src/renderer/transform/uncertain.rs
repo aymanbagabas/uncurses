@@ -19,10 +19,10 @@ use super::predicates::can_clear_with;
 use crate::ansi;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{CellEncoder, RenderBuffer};
 use crate::text::WidthMode;
 
-impl Renderer {
+impl CellEncoder {
     /// The column to repaint a row from, when it holds a cluster the
     /// terminal may measure differently than this does.
     ///
@@ -78,7 +78,7 @@ impl Renderer {
     /// position for as long as that cluster stands, whichever frame drew
     /// it.
     ///
-    /// [`Renderer::width_is_uncertain`] can only hold under
+    /// [`CellEncoder::width_is_uncertain`] can only hold under
     /// [`WidthMode::Wc`], so any other policy skips the scan rather than
     /// walking the row to a foregone answer.
     pub(super) fn uncertain_from(&self, line: &[Cell]) -> Option<usize> {
@@ -167,7 +167,7 @@ impl Renderer {
         // column only the terminal knows. Dropping the tracked column has
         // the next frame address this row absolutely, and the only column
         // it addresses here is the cluster or one left of it, where the
-        // two still agree. [`Renderer::cursor_known`] reports false until
+        // two still agree. [`CellEncoder::cursor_known`] reports false until
         // then, which is what it already means: a position the renderer
         // placed but cannot name.
         self.cur.x = None;

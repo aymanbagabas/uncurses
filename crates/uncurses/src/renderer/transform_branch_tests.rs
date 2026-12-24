@@ -1,4 +1,4 @@
-use super::{Optimizations, RenderBuffer, Renderer};
+use super::{CellEncoder, Optimizations, RenderBuffer};
 use crate::cell::Cell;
 use crate::color::Color;
 use crate::style::Style;
@@ -9,8 +9,8 @@ fn opts_with(mut f: impl FnMut(&mut Optimizations)) -> Optimizations {
     opts
 }
 
-fn renderer(width: u16, height: u16, opts: Optimizations) -> Renderer {
-    let mut renderer = Renderer::new();
+fn renderer(width: u16, height: u16, opts: Optimizations) -> CellEncoder {
+    let mut renderer = CellEncoder::new();
     renderer.set_optimizations(opts);
     renderer.set_relative_cursor(false);
     renderer.last_width = width;
@@ -35,7 +35,7 @@ fn set_text(buf: &mut RenderBuffer, y: u16, text: &str) {
     }
 }
 
-fn transform_output(renderer: &mut Renderer, new_buf: &RenderBuffer) -> Vec<u8> {
+fn transform_output(renderer: &mut CellEncoder, new_buf: &RenderBuffer) -> Vec<u8> {
     let mut out = Vec::new();
     renderer
         .transform_line(&mut out, new_buf, 0, 0, new_buf.width().saturating_sub(1))
@@ -404,7 +404,7 @@ fn clear_bottom_skips_ed_without_bce_for_styled_blank() {
 /// cluster instead.
 #[test]
 fn a_difference_on_a_continuation_re_emits_its_cluster() {
-    let mut renderer = Renderer::new();
+    let mut renderer = CellEncoder::new();
     renderer.set_optimizations(Optimizations::none());
     let mut buf = RenderBuffer::new(24, 1);
     for x in (0..24).step_by(2) {
@@ -441,7 +441,7 @@ fn a_difference_on_a_continuation_re_emits_its_cluster() {
 /// glyph. Inserting there starts inside that glyph and destroys it.
 #[test]
 fn an_insert_starts_past_the_cluster_that_owns_its_column() {
-    let mut renderer = Renderer::new();
+    let mut renderer = CellEncoder::new();
     renderer.set_optimizations(Optimizations::none());
     let mut buf = RenderBuffer::new(8, 1);
     buf.set_cell((0, 0), &Cell::new("\u{4e16}", 2));
@@ -474,7 +474,7 @@ fn an_insert_starts_past_the_cluster_that_owns_its_column() {
 /// declaring it impossible.
 #[test]
 fn a_row_opening_on_an_unowned_continuation_renders() {
-    let mut renderer = Renderer::new();
+    let mut renderer = CellEncoder::new();
     renderer.set_optimizations(Optimizations::none());
     let mut buf = RenderBuffer::new(10, 1);
     for x in (0..10).step_by(2) {
