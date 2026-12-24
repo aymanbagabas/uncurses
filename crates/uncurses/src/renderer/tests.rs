@@ -2001,6 +2001,23 @@ fn a_gap_that_came_to_have_its_own_pen_is_not_printed_again() {
     h.assert_shown("the first tab stop now has its own pen");
 }
 
+/// A band reaches each row by a line feed, so the writes of one go out
+/// before those of the next. They still leave the pen the next starts with.
+#[test]
+fn a_row_ends_with_the_pen_the_next_one_starts_with() {
+    let mut h = Harness::new(20, 3);
+    h.renderer.set_placement(Placement::Inline);
+    let color = Style::new().fg(Color::Rgb(97, 175, 239));
+    let border = h.canvas.pen(&color);
+    for y in 0..3 {
+        h.canvas.put_str(0, y, "|", border);
+        h.canvas.put_str(2, y, "text", Pen::DEFAULT);
+        h.canvas.put_str(19, y, "|", border);
+    }
+    let next = seq!["text", Cuf::new(13), color, "|\r\n|"];
+    assert!(holds(h.render(), &next), "{}", h.out.escape_ascii());
+}
+
 #[test]
 fn a_gap_can_straddle_the_pen_change_and_contain_a_wide_scalar() {
     let mut h = Harness::new(40, 1);

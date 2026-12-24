@@ -51,11 +51,11 @@ impl Goal {
         most: 0,
     };
 
-    /// Something at `cell`, with a pen of its own.
-    fn at(cell: (u16, u16)) -> Self {
+    /// Something at `cell`, with `pen` if that has a price.
+    fn at(cell: (u16, u16), pen: Option<Pen>) -> Self {
         Self::Rest {
             cell: Some(cell),
-            pen: None,
+            pen: pen.filter(|pen| !pen.in_table()),
             most: usize::MAX,
         }
     }
@@ -217,7 +217,7 @@ impl Batch {
         // its own, a row a band has yet to reach takes line feeds, and a pen
         // of the table has no price.
         if pen.in_table() || !term.holds(y) || splits(x) || splits(end) || !self.open(term) {
-            self.flush(term, out, next, Goal::at((x, y)));
+            self.flush(term, out, next, Goal::at((x, y), Some(pen)));
             return term.paint(out, next, stroke, None);
         }
         let before = self.ops.last().and_then(Op::stroke);
@@ -256,7 +256,7 @@ impl Batch {
     pub fn edit(&mut self, term: &mut Term, out: &mut Out<'_>, next: &View<'_>, edit: Edit) {
         let row = self.row(edit.y);
         if row.end > edit.first() {
-            self.flush(term, out, next, Goal::at((edit.x, edit.y)));
+            self.flush(term, out, next, Goal::at((edit.x, edit.y), None));
         }
         if !self.open(term) {
             return term.edit(out, edit);
