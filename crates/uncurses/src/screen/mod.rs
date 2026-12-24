@@ -85,6 +85,7 @@
 //!    └─────────────────────────────┘
 //! ```
 
+mod above;
 mod commit;
 #[cfg(test)]
 mod tests;
@@ -95,7 +96,6 @@ mod tests;
 /// [`Renderer::set_optimizations`] without depending on renderer internals.
 pub use crate::renderer::Optimizations;
 
-use std::borrow::Cow;
 use std::io::{self, Write};
 
 use crate::buffer::{Bounded, Surface, SurfaceMut};
@@ -104,7 +104,7 @@ use crate::color::Profile;
 use crate::layout::{Position, Rect, Size};
 pub use crate::renderer::{Canvas, Drift, History, Placement, Renderer};
 use crate::renderer::{Glyph, Pen, Plane, RowDamage};
-use crate::text::{TextSurface, WidthMode, WidthPolicy};
+use crate::text::{TextSurface, WidthMode};
 
 /// A canvas rendered to a writer. See the [module documentation](self).
 ///
@@ -331,65 +331,20 @@ impl<W: Write, G: Plane<Glyph>, P: Plane<Pen>, D: Plane<RowDamage>> Screen<W, G,
         if content.is_empty() {
             return Ok(());
         }
-        let (width, policy) = (self.canvas.width(), self.canvas.width_policy());
-        let content = normalize_insert_above(content, policy.mode, policy.eaw_wide);
-        let escaped = content.contains('\x1b');
-        // The lines are measured with a stop every eight columns; where the
-        // renderer set stops of its own, the tabs go out as those spaces.
-        let content = if self.renderer.sets_tab_stops() && content.contains('\t') {
-            Cow::Owned(
-                content
-                    .split('\n')
-                    .map(|line| expand_tabs(line, width, policy))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        } else {
-            content
+        let layout = above::Layout {
+            width: self.canvas.width(),
+            policy: self.canvas.width_policy(),
+            expand_tabs: self.renderer.sets_tab_stops(),
         };
-        let height = self
-            .renderer
-            .last_size()
-            .map_or(self.canvas.height(), |size| size.height);
+        let height = (self.renderer.last_size()).map_or(self.canvas.height(), |size| size.height);
         let y = self.renderer.tracked_cursor().unwrap_or_default().y;
-        // The feeds below scroll with the pen's background.
+        // The lines it feeds scroll in with the pen's background.
         self.renderer.reset_pen(&mut self.queue);
-        let out = &mut self.queue;
-
-        out.push(b'\r');
-        let bottom = height.saturating_sub(1);
-        if y < bottom {
-            crate::ansi::cursor::push_cud(out, bottom - y);
-        } else if y > bottom {
-            // An immediate cursor move can enter rows of a pending growth.
-            crate::ansi::cursor::push_cuu(out, y - bottom);
-        }
-
-        let lines: Vec<&str> = content.split('\n').collect();
-        let sizes: Vec<_> = lines
-            .iter()
-            .map(|line| rows_taken(line, width, policy))
-            .collect();
-        let offset = sizes
-            .iter()
-            .fold(0u16, |sum, &(rows, _)| sum.saturating_add(rows));
-        out.extend(std::iter::repeat_n(b'\n', usize::from(offset)));
-        let up = offset.saturating_add(height).saturating_sub(1);
-        if up > 0 {
-            crate::ansi::cursor::push_cuu(out, up);
-        }
-        crate::ansi::screen::push_insert_lines(out, offset);
-        for (line, &(_, column)) in lines.iter().zip(&sizes) {
-            out.extend_from_slice(line.as_bytes());
-            if width == 0 || column != usize::from(width) {
-                out.extend_from_slice(crate::ansi::screen::ERASE_LINE_RIGHT);
-            }
-            out.extend_from_slice(b"\r\n");
-        }
+        above::insert(&mut self.queue, content, layout, y, height);
         self.renderer.set_tracked_cursor(Position::ORIGIN);
         // Content with sequences of its own may leave its pen, or a link,
         // behind; plain text leaves the reset one.
-        if escaped {
+        if content.contains(|c| matches!(c, '\x1b' | '\u{80}'..='\u{9f}')) {
             self.renderer.forget_pen();
         }
         self.flush()
@@ -531,118 +486,6 @@ impl<W, G, P, D> std::ops::DerefMut for Screen<W, G, P, D> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.canvas
     }
-}
-
-/// The rows `line` takes when printed from the first column of a row
-/// `width` wide, and the column it ends on.
-fn rows_taken(line: &str, width: u16, policy: WidthPolicy) -> (u16, usize) {
-    let mut rows = 1u16;
-    let mut column = 0usize;
-    let width = usize::from(width);
-    let mut advance = |mut column: usize, cells: usize| {
-        if cells == 0 {
-            return column;
-        }
-        if width > 0 && column > 0 && column + cells > width {
-            rows = rows.saturating_add(1);
-            column = 0;
-        }
-        column += cells;
-        if width > 0 && column > width {
-            rows = rows.saturating_add(((column - 1) / width) as u16);
-            column = (column - 1) % width + 1;
-        }
-        column
-    };
-    for token in crate::ansi::text::tokenize(line.as_bytes(), policy.mode, policy.eaw_wide) {
-        match token.kind {
-            // A tab preserves pending wrap instead of starting a new row.
-            crate::ansi::text::TokenKind::Control
-                if token.control == b'\t' && width > 0 && column < width =>
-            {
-                let interval = usize::from(crate::renderer::term::moves::TAB_STOP);
-                column = ((column / interval + 1) * interval).min(width - 1);
-            }
-            crate::ansi::text::TokenKind::Text => {
-                if policy.mode == WidthMode::Grapheme {
-                    column = advance(column, usize::from(token.width));
-                } else {
-                    // Code-point terminals can wrap within a joined cluster.
-                    for ch in std::str::from_utf8(token.bytes).unwrap().chars() {
-                        column = advance(
-                            column,
-                            usize::from(crate::text::char_width(ch, policy.eaw_wide)),
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (rows, column)
-}
-
-/// `line` with each tab spelled as the spaces to the stop it reaches at one
-/// every eight columns, as [`rows_taken`] measures it, for a terminal
-/// holding other stops.
-fn expand_tabs(line: &str, width: u16, policy: WidthPolicy) -> String {
-    use crate::ansi::text::{TokenKind, tokenize};
-    let mut out = String::with_capacity(line.len());
-    for token in tokenize(line.as_bytes(), policy.mode, policy.eaw_wide) {
-        let text = std::str::from_utf8(token.bytes).unwrap_or_default();
-        if token.kind == TokenKind::Control && token.control == b'\t' {
-            let (_, column) = rows_taken(&out, width, policy);
-            let interval = usize::from(crate::renderer::term::moves::TAB_STOP);
-            if width > 0 && column < usize::from(width) {
-                let stop = ((column / interval + 1) * interval).min(usize::from(width) - 1);
-                out.extend(std::iter::repeat_n(' ', stop - column));
-            }
-        } else {
-            out.push_str(text);
-        }
-    }
-    out
-}
-
-fn normalize_insert_above(content: &str, mode: WidthMode, eaw_wide: bool) -> Cow<'_, str> {
-    use crate::ansi::text::{TokenKind, tokenize};
-
-    if !content
-        .chars()
-        .any(|ch| ('\u{80}'..='\u{9f}').contains(&ch))
-    {
-        return Cow::Borrowed(content);
-    }
-    let mut output = Vec::with_capacity(content.len());
-    for token in tokenize(content.as_bytes(), mode, eaw_wide) {
-        match token.kind {
-            TokenKind::Text => output.extend_from_slice(token.bytes),
-            TokenKind::Control if token.bytes.len() == 2 => {
-                output.extend_from_slice(&[0x1b, token.control - 0x40]);
-            }
-            TokenKind::Control => output.extend_from_slice(token.bytes),
-            TokenKind::Escape => {
-                let mut sequence = token.bytes;
-                let string = matches!(
-                    sequence,
-                    [0xc2, 0x90 | 0x98 | 0x9d | 0x9e | 0x9f, ..]
-                        | [0x1b, b'P' | b'X' | b']' | b'^' | b'_', ..]
-                );
-                if let [0xc2, control @ 0x80..=0x9f, rest @ ..] = sequence {
-                    output.extend_from_slice(&[0x1b, control - 0x40]);
-                    sequence = rest;
-                }
-                // Only string framing changes; encoded controls inside the payload stay opaque.
-                if string && let Some(payload) = sequence.strip_suffix(&[0xc2, 0x9c]) {
-                    output.extend_from_slice(payload);
-                    output.extend_from_slice(b"\x1b\\");
-                } else {
-                    output.extend_from_slice(sequence);
-                }
-            }
-        }
-    }
-    Cow::Owned(String::from_utf8(output).unwrap())
 }
 
 impl<W, G, P, D> Bounded for Screen<W, G, P, D> {

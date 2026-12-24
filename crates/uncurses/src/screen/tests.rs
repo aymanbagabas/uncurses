@@ -6,12 +6,12 @@
 //! exercised and the emitted bytes inspected without a terminal.
 use super::*;
 
-use crate::ansi::c0::Lf;
-use crate::ansi::cursor::{Cuf, Cup, Cuu, Decrc, Decsc, Ri};
+use crate::ansi::c0::{Cr, Lf};
+use crate::ansi::cursor::{Cud, Cuf, Cup, Cuu, Decrc, Decsc, Ri};
 use crate::ansi::emit::{assert_sent, holds, seq, to_vec};
 use crate::ansi::hyperlink::CloseLink;
 use crate::ansi::mode::{BeginSync, EndSync, Mode, ResetMode, SetMode};
-use crate::ansi::screen::{Dl, Ed, El, Ich};
+use crate::ansi::screen::{Dl, Ed, El, Ich, Il};
 use crate::ansi::sequence::Control;
 use crate::color::{Color, Profile};
 use crate::style::RESET;
@@ -1033,7 +1033,16 @@ fn insert_above_before_height_shrink_uses_rendered_geometry() {
     let mut screen = three_inline_rows();
     screen.resize_height(1);
     screen.insert_above("log").unwrap();
-    assert_eq!(s(screen.writer()), "\r\n\x1b[3A\x1b[Llog\x1b[K\r\n");
+    assert_sent!(
+        screen.writer(),
+        Cr,
+        Lf,
+        Cuu::new(3),
+        Il::ONE,
+        "log",
+        El::Right,
+        "\r\n"
+    );
     screen.writer_mut().clear();
     screen.render().unwrap();
     assert_sent!(screen.writer(), "\n", Ed::Below, Cuu::new(1));
@@ -1087,7 +1096,8 @@ fn insert_above_keeps_pending_height_and_cells_until_render() {
 
                 // A second insertion must still use the displayed three rows.
                 screen.insert_above("next").unwrap();
-                assert_eq!(s(screen.writer()), "\r\x1b[2B\n\x1b[3A\x1b[Lnext\x1b[K\r\n");
+                let room = (Cr, Cud::new(2), Lf, Cuu::new(3), Il::ONE);
+                assert_sent!(screen.writer(), room, "next", El::Right, "\r\n");
                 display.replay(screen.writer());
                 assert_eq!(display.row(4), "log");
                 assert_eq!(display.row(5), "next");
@@ -1156,7 +1166,7 @@ fn insert_above_before_growth_from_rendered_zero_height_keeps_the_anchor() {
         screen.resize_height(2);
         screen.set_str((0, 0), "new", Style::default());
         screen.insert_above("log").unwrap();
-        assert_eq!(s(screen.writer()), "\r\n\x1b[Llog\x1b[K\r\n");
+        assert_sent!(screen.writer(), Cr, Lf, Il::ONE, "log", El::Right, "\r\n");
         display.replay(screen.writer());
         assert_eq!(display.row(5), "log");
         assert_eq!((display.x, display.y), (0, 6));
@@ -1275,7 +1285,8 @@ fn insert_above_after_cursor_move_into_pending_growth_keeps_displayed_rows() {
     screen.writer_mut().clear();
 
     screen.insert_above("log").unwrap();
-    assert_eq!(s(screen.writer()), "\r\x1b[2A\n\x1b[3A\x1b[Llog\x1b[K\r\n");
+    let room = (Cr, Cuu::new(2), Lf, Cuu::new(3), Il::ONE);
+    assert_sent!(screen.writer(), room, "log", El::Right, "\r\n");
     display.replay(screen.writer());
     assert_eq!(display.row(4), "log");
     assert_eq!(display.row(5), "aaaa");
@@ -1691,6 +1702,19 @@ fn ambiguous_width_changes_invalidate_only_when_the_policy_changes() {
     assert!(screen.writer().is_empty());
 }
 
+/// What inserts `content` above a band two rows tall with the cursor at its
+/// origin, as `rows` rows, the last of them erased after it or not.
+fn inserted(rows: u16, content: &str, erase: bool) -> Vec<u8> {
+    let room = (
+        Cr,
+        Cud::ONE,
+        Lf.times(rows),
+        Cuu::new(rows + 1),
+        Il::new(rows),
+    );
+    seq![room, content, erase.then_some(El::Right), "\r\n"]
+}
+
 #[test]
 fn insert_above_counts_wrapped_rows_and_protects_the_right_edge() {
     let styled = "\x1b[1;38;2;255;121;198mstyled\x1b[m ".repeat(10);
@@ -1733,29 +1757,15 @@ fn insert_above_counts_wrapped_rows_and_protects_the_right_edge() {
         let mut screen = Screen::new(Vec::new(), (width, 2)).with_eaw_wide(wide);
         screen.set_grapheme_clusters(grapheme);
         screen.insert_above(content).unwrap();
-        let mut expected = format!("\r\x1b[B{}\x1b[{}A", "\n".repeat(rows), rows + 1);
-        if rows == 1 {
-            expected.push_str("\x1b[L");
-        } else {
-            expected.push_str(&format!("\x1b[{rows}L"));
-        }
-        expected.push_str(content);
-        if erase {
-            expected.push_str("\x1b[K");
-        }
-        expected.push_str("\r\n");
         assert_eq!(
-            s(screen.writer()),
-            expected,
+            screen.writer().escape_ascii().to_string(),
+            inserted(rows, content, erase).escape_ascii().to_string(),
             "width={width}, wide={wide}, grapheme={grapheme}, content={content:?}"
         );
     }
     let mut screen = Screen::new(Vec::new(), (80, 2));
     screen.insert_above(&utf8_styled).unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        format!("\r\x1b[B\n\x1b[2A\x1b[L{styled}\x1b[K\r\n")
-    );
+    assert_eq!(*screen.writer(), inserted(1, &styled, true));
 }
 
 #[test]
@@ -1763,8 +1773,8 @@ fn insert_above_normalizes_utf8_csi_at_the_right_edge() {
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("\u{9b}1mxxxxxxxxxx\u{9b}m").unwrap();
     assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\x1b[2A\x1b[L\x1b[1mxxxxxxxxxx\x1b[m\r\n"
+        *screen.writer(),
+        inserted(1, "\x1b[1mxxxxxxxxxx\x1b[m", false)
     );
 }
 
@@ -1783,9 +1793,10 @@ fn insert_above_normalizes_string_framing_and_preserves_payloads() {
                 let input = format!("{head}{payload}{end}xxxxxxxxxx");
                 let mut screen = Screen::new(Vec::new(), (10, 2));
                 screen.insert_above(&input).unwrap();
+                let sent = format!("{seven_bit}{payload}\x1b\\xxxxxxxxxx");
                 assert_eq!(
-                    s(screen.writer()),
-                    format!("\r\x1b[B\n\x1b[2A\x1b[L{seven_bit}{payload}\x1b\\xxxxxxxxxx\r\n"),
+                    *screen.writer(),
+                    inserted(1, &sent, false),
                     "input={input:?}"
                 );
             }
@@ -1793,10 +1804,8 @@ fn insert_above_normalizes_string_framing_and_preserves_payloads() {
     }
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("\u{9d}0;Ü✅\x07xxxxxxxxxx").unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\x1b[2A\x1b[L\x1b]0;Ü✅\x07xxxxxxxxxx\r\n"
-    );
+    let sent = "\x1b]0;Ü✅\x07xxxxxxxxxx";
+    assert_eq!(*screen.writer(), inserted(1, sent, false));
 }
 
 #[test]
@@ -1823,14 +1832,11 @@ fn insert_above_preserves_utf8_and_incomplete_sequences() {
     ] {
         let mut screen = Screen::new(Vec::new(), (10, 2));
         screen.insert_above(input).unwrap();
-        let expected = format!(
-            "\r\x1b[B{}\x1b[{}A{}{emitted}{}\r\n",
-            "\n".repeat(rows),
-            rows + 1,
-            if rows == 1 { "\x1b[L" } else { "\x1b[2L" },
-            if erase { "\x1b[K" } else { "" },
+        assert_eq!(
+            *screen.writer(),
+            inserted(rows, emitted, erase),
+            "input={input:?}"
         );
-        assert_eq!(s(screen.writer()), expected, "input={input:?}");
     }
 }
 
@@ -1840,11 +1846,12 @@ fn insert_above_normalizes_each_standalone_encoded_control() {
         let input = char::from(control).to_string();
         let mut screen = Screen::new(Vec::new(), (10, 2));
         screen.insert_above(&input).unwrap();
-        let expected = format!(
-            "\r\x1b[B\n\x1b[2A\x1b[L\x1b{}\x1b[K\r\n",
-            char::from(control - 0x40)
+        let sent = format!("\x1b{}", char::from(control - 0x40));
+        assert_eq!(
+            *screen.writer(),
+            inserted(1, &sent, true),
+            "control={control:02x}"
         );
-        assert_eq!(s(screen.writer()), expected, "control={control:02x}");
     }
 }
 
@@ -1855,10 +1862,7 @@ fn insert_above_tabs_follow_session_stops_with_cursor_tabs_disabled_or_enabled()
         let options = screen.optimizations().with_tabs(tabs);
         screen.set_optimizations(options);
         screen.insert_above("a\t123456789").unwrap();
-        assert_eq!(
-            s(screen.writer()),
-            "\r\x1b[B\n\n\x1b[3A\x1b[2La\t123456789\x1b[K\r\n"
-        );
+        assert_eq!(*screen.writer(), inserted(2, "a\t123456789", true));
     }
 }
 
@@ -1866,10 +1870,8 @@ fn insert_above_tabs_follow_session_stops_with_cursor_tabs_disabled_or_enabled()
 fn insert_above_preserves_empty_lines() {
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("a\n").unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\n\x1b[3A\x1b[2La\x1b[K\r\n\x1b[K\r\n"
-    );
+    let lines = to_vec(&("a", El::Right, "\r\n"));
+    assert_eq!(*screen.writer(), inserted(2, &s(&lines), true));
 }
 
 #[test]
