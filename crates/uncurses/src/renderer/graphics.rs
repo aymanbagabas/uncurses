@@ -26,7 +26,65 @@
 use crate::ansi::c0::{self, Si, So};
 use crate::ansi::charset::G1Graphics;
 use crate::ansi::emit::Sink;
-use crate::ansi::sequence::Control;
+use crate::ansi::params::ControlSequence;
+use crate::ansi::sequence::{Control, spell};
+
+/// Declare the glyphs of the set, each by the byte that draws it.
+macro_rules! graphics {
+    ($($glyph:literal = $byte:literal,)+) => {
+        const SET: &[char] = &[$($glyph),+];
+
+        /// The byte that draws `c` while the set is in.
+        fn in_set(c: char) -> Option<u8> {
+            match c {
+                $($glyph => Some($byte),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+// `h`, the newline symbol, is left out: kitty draws it as a shade.
+graphics! {
+    '─' = b'q', '│' = b'x', '┌' = b'l', '┐' = b'k', '└' = b'm', '┘' = b'j',
+    '├' = b't', '┤' = b'u', '┬' = b'w', '┴' = b'v', '┼' = b'n',
+    '⎺' = b'o', '⎻' = b'p', '⎼' = b'r', '⎽' = b's',
+    '◆' = b'`', '▒' = b'a', '␉' = b'b', '␌' = b'c', '␍' = b'd', '␊' = b'e', '␋' = b'i',
+    '°' = b'f', '±' = b'g', '≤' = b'y', '≥' = b'z', '≠' = b'|',
+    'π' = b'{', '£' = b'}', '·' = b'~',
+}
+
+/// The bytes that the UTF-8 of a glyph of the set starts with.
+const LEADS: [u8; 3] = [0xc2, 0xcf, 0xe2];
+
+/// For each of [`LEADS`], the second bytes that follow it in the set: bit
+/// `b & 63` for byte `b`.
+const SECONDS: [u64; LEADS.len()] = {
+    let mut seconds = [0; LEADS.len()];
+    let mut i = 0;
+    while i < SET.len() {
+        let mut utf8 = [0; 4];
+        SET[i].encode_utf8(&mut utf8);
+        let mut lead = 0;
+        while LEADS[lead] != utf8[0] {
+            lead += 1;
+        }
+        seconds[lead] |= 1 << (utf8[1] & 63);
+        i += 1;
+    }
+    seconds
+};
+
+/// Whether `body` may hold a glyph of the set. Text such as a joiner shares
+/// the first byte of one, and only that.
+fn may_draw(body: &[u8]) -> bool {
+    let leads = |chunk: &[u8]| (chunk.iter()).fold(false, |any, b| any | LEADS.contains(b));
+    let opens = |pair: &[u8]| {
+        (LEADS.iter().zip(SECONDS))
+            .any(|(&lead, seconds)| pair[0] == lead && seconds >> (pair[1] & 63) & 1 != 0)
+    };
+    body.chunks(32).any(leads) && body.windows(2).any(opens)
+}
 
 /// How the shift treats a stretch of a frame's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,40 +99,58 @@ enum Kind {
     Glyph(u8),
     /// A repeat (REP) of what came before it, this many times: the same in
     /// either set, or after a glyph of the set the glyph's copies.
-    Repeat(u16),
+    Repeat(u32),
 }
 
-/// The states between stretches: G0 in before G1 is named, G0 in after,
-/// and G1 in.
-const STATES: usize = 3;
-const NAMED: u8 = 1;
-const SHIFTED: u8 = 2;
+/// What the terminal draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Charset {
+    /// G0, with anything in G1.
+    Text,
+    /// G0, with the set in G1.
+    Named,
+    /// The set, in G1.
+    Graphics,
+}
 
-/// The bytes of naming the set, of each shift, and of a glyph of the set.
-const DESIGNATE: i64 = <G1Graphics as Control>::BYTES.len() as i64;
-const SHIFT_OUT: i64 = <So as Control>::BYTES.len() as i64;
-const SHIFT_IN: i64 = <Si as Control>::BYTES.len() as i64;
-const GLYPH: i64 = 1;
+use Charset::{Graphics, Named, Text};
 
-/// The printable ASCII that every terminal draws as itself while G1 is in.
-const SAME: [bool; 128] = {
-    let mut same = [false; 128];
-    let mut b = 0x20;
-    while b < 0x5f {
-        same[b] = !matches!(b as u8, b'+' | b',' | b'-' | b'.' | b'0');
-        b += 1;
+impl Charset {
+    const ALL: [Self; 3] = [Text, Named, Graphics];
+
+    /// The bytes it takes to go from one to another.
+    fn change(self, to: Self) -> u32 {
+        const DESIGNATE: u32 = <G1Graphics as Control>::BYTES.len() as u32;
+        const SHIFT_OUT: u32 = <So as Control>::BYTES.len() as u32;
+        const SHIFT_IN: u32 = <Si as Control>::BYTES.len() as u32;
+        match (self, to) {
+            (Text, Text) | (Named, Named) | (Graphics, Graphics) => 0,
+            (Text, Graphics) => DESIGNATE + SHIFT_OUT,
+            (Named, Graphics) => SHIFT_OUT,
+            (Graphics, Named) => SHIFT_IN,
+            // Only a restored cursor brings another G1 back.
+            (Text, Named) | (Named | Graphics, Text) => NEVER,
+        }
     }
-    same
-};
+}
+
+/// More bytes than a frame has.
+const NEVER: u32 = u32::MAX / 4;
+
+/// A stretch of a frame's bytes.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    end: u32,
+    kind: Kind,
+}
 
 /// Reusable space for [`shift`].
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shifts {
-    /// Each stretch's end and kind.
-    stretches: Vec<(u32, Kind)>,
-    /// For each stretch, the state before it that reaches each state after
-    /// it the cheapest.
-    steps: Vec<[u8; STATES]>,
+    stretches: Vec<Stretch>,
+    /// For each stretch, by the charset it goes out in, the one before it
+    /// on the cheapest way there.
+    ways: Vec<[Charset; 3]>,
     bytes: Vec<u8>,
 }
 
@@ -84,312 +160,213 @@ pub(crate) struct Shifts {
 /// the set as the bytes begin, and is left saying whether it does after.
 pub(crate) fn shift(out: &mut Vec<u8>, from: usize, space: &mut Shifts, named: &mut bool) {
     let body = &out[from..];
-    // Every glyph of the set starts with one of these bytes, and then with
-    // one of the pairs `opens`; text such as a joiner shares only the byte.
-    let candidates = body.chunks(32).any(|chunk| {
-        chunk
-            .iter()
-            .fold(false, |any, &b| any | matches!(b, 0xc2 | 0xcf | 0xe2))
-    }) && body.windows(2).any(|pair| opens(pair[0], pair[1]));
-    if !candidates && !*named {
+    let draws = may_draw(body);
+    if !draws && !*named {
         return;
     }
-    space.stretches.clear();
-    let glyphs = scan(body, &mut space.stretches);
-    let start = if *named { NAMED } else { 0 };
-    let cheapest = glyphs
-        .then(|| cheapest(&space.stretches, &mut space.steps, start))
-        .flatten();
-    let Some(end) = cheapest else {
+    scan(body, &mut space.stretches);
+    let start = if *named { Named } else { Text };
+    let Some(end) = draws.then(|| space.route(start)).flatten() else {
         // Unchanged, G1 still holds the set unless something restored
         // another.
-        *named &= !space
-            .stretches
-            .iter()
-            .any(|&(_, kind)| kind == Kind::Restore);
+        *named &= !(space.stretches.iter()).any(|s| s.kind == Kind::Restore);
         return;
     };
-    *named = end != 0;
-    // Walk back the cheapest states, then write the bytes again.
-    let mut state = end;
-    for step in space.steps.iter_mut().rev() {
-        let before = step[usize::from(state)];
-        step[0] = state;
-        state = before;
-    }
-    let bytes = &mut space.bytes;
-    bytes.clear();
-    let (mut state, mut start, mut last) = (start, 0, None);
-    for (&(end, kind), step) in space.stretches.iter().zip(&space.steps) {
-        let (next, end) = (step[0], end as usize);
-        if next == SHIFTED && state != SHIFTED {
-            if state == 0 {
-                bytes.emit(G1Graphics);
-            }
-            bytes.emit(So);
-        } else if state == SHIFTED && next != SHIFTED {
-            bytes.emit(Si);
-        }
-        match (kind, last) {
-            (Kind::Glyph(glyph), _) if next == SHIFTED => bytes.push(glyph),
-            (Kind::Repeat(n), Some(glyph)) if next == SHIFTED && usize::from(n) < end - start => {
-                bytes.extend(std::iter::repeat_n(glyph, usize::from(n)));
-            }
-            _ => bytes.extend_from_slice(&body[start..end]),
-        }
-        last = match kind {
-            Kind::Glyph(glyph) if next == SHIFTED => Some(glyph),
-            _ => None,
-        };
-        (state, start) = (next, end);
-    }
-    if state == SHIFTED {
-        bytes.emit(Si);
-    }
+    *named = end != Text;
+    space.write(body, start, end);
     out.truncate(from);
     out.extend_from_slice(&space.bytes);
 }
 
-/// The state the cheapest bytes from state `start` end in, with `steps`
-/// holding how each state is reached, or `None` when shifting saves
-/// nothing.
-fn cheapest(stretches: &[(u32, Kind)], steps: &mut Vec<[u8; STATES]>, start: u8) -> Option<u8> {
-    const NEVER: i64 = i64::MAX / 4;
-    steps.clear();
-    // The bytes saved so far, negative, in each state.
-    let mut cost = [NEVER; STATES];
-    cost[usize::from(start)] = 0;
-    let (mut at, mut glyph) = (0, false);
-    for &(end, kind) in stretches {
-        let (was, len) = (cost, i64::from(end - at));
-        at = end;
-        let mut step = [0, NAMED, SHIFTED];
-        let after_glyph = std::mem::replace(&mut glyph, matches!(kind, Kind::Glyph(_)));
-        match kind {
-            Kind::Same => {}
-            // After a glyph sent in the set, its copies may be shorter.
-            Kind::Repeat(n) if after_glyph => cost[2] -= (len - i64::from(n)).max(0),
-            Kind::Repeat(_) => {}
-            Kind::Plain => {
-                if was[2] + SHIFT_IN < was[1] {
-                    (cost[1], step[1]) = (was[2] + SHIFT_IN, SHIFTED);
-                }
-                cost[2] = NEVER;
-            }
-            Kind::Restore => {
-                let named = was[1].min(was[2] + SHIFT_IN);
-                if named < was[0] {
-                    (cost[0], step[0]) = (
-                        named,
-                        if was[1] <= was[2] + SHIFT_IN {
-                            NAMED
-                        } else {
-                            SHIFTED
-                        },
-                    );
-                }
-                (cost[1], cost[2]) = (NEVER, NEVER);
-            }
-            Kind::Glyph(_) => {
-                let (from, before) = [
-                    (was[0] + DESIGNATE + SHIFT_OUT, 0),
-                    (was[1] + SHIFT_OUT, NAMED),
-                    (was[2], SHIFTED),
-                ]
-                .into_iter()
-                .min_by_key(|&(cost, _)| cost)
-                .unwrap_or((NEVER, 0));
-                (cost[2], step[2]) = (from + GLYPH - len, before);
-            }
+impl Shifts {
+    /// Find the charset to send each stretch in for the fewest bytes, and
+    /// return the last, or `None` where the bytes as they are take no more.
+    /// `ways` comes to hold the way there.
+    fn route(&mut self, start: Charset) -> Option<Charset> {
+        self.ways.clear();
+        let mut costs = Charset::ALL.map(|set| if set == start { 0 } else { NEVER });
+        let (mut at, mut after_glyph) = (0, false);
+        for &Stretch { end, kind } in &self.stretches {
+            let len = end - at;
+            let glyph = matches!(kind, Kind::Glyph(_));
+            // What it takes in the set. In G0 it takes the bytes it has.
+            let drawn = match kind {
+                Kind::Same => len,
+                Kind::Plain | Kind::Restore => NEVER,
+                Kind::Glyph(_) => 1,
+                Kind::Repeat(n) if after_glyph => len.min(n),
+                Kind::Repeat(_) => len,
+            };
+            let was = costs;
+            self.ways.push(Charset::ALL.map(|to| {
+                let cost = |from: Charset| {
+                    let change = match kind {
+                        // No shift comes between a glyph and its repeat, and
+                        // none has to before what is the same in both.
+                        Kind::Same | Kind::Repeat(_) if from != to => NEVER,
+                        // Whatever was in G1, another may be now.
+                        Kind::Restore if to == Text => from.change(Named).min(from.change(Text)),
+                        Kind::Restore => NEVER,
+                        _ => from.change(to),
+                    };
+                    was[from as usize] + change
+                };
+                let (cost, from) = cheapest(cost);
+                let sent = if to == Graphics { drawn } else { len };
+                costs[to as usize] = (cost + sent).min(NEVER);
+                from
+            }));
+            (at, after_glyph) = (end, glyph);
         }
-        steps.push(step);
+        let (cost, end) = cheapest(|set| {
+            let back = if set == Graphics { Named } else { set };
+            costs[set as usize] + set.change(back)
+        });
+        (cost < at).then_some(end)
     }
-    let end = [
-        (cost[0], 0),
-        (cost[1], NAMED),
-        (cost[2] + SHIFT_IN, SHIFTED),
-    ]
-    .into_iter()
-    .min_by_key(|&(cost, _)| cost)?;
-    (end.0 < 0).then_some(end.1)
+
+    /// Write `body` in the charsets that [`route`](Self::route) found from
+    /// `start` to `end`.
+    fn write(&mut self, body: &[u8], start: Charset, end: Charset) {
+        // Turn each stretch's ways into the one taken, from the last back.
+        let mut set = end;
+        for ways in self.ways.iter_mut().rev() {
+            let before = ways[set as usize];
+            ways[0] = set;
+            set = before;
+        }
+        let bytes = &mut self.bytes;
+        bytes.clear();
+        let (mut set, mut start, mut last) = (start, 0, None);
+        for (&Stretch { end, kind }, &[next, ..]) in self.stretches.iter().zip(&self.ways) {
+            let end = end as usize;
+            match (set, next) {
+                (Text, Graphics) => bytes.emit((G1Graphics, So)),
+                (Named, Graphics) => bytes.emit(So),
+                (Graphics, Text | Named) => bytes.emit(Si),
+                _ => {}
+            }
+            let drawn = next == Graphics;
+            match (kind, last) {
+                (Kind::Glyph(glyph), _) if drawn => bytes.push(glyph),
+                (Kind::Repeat(n), Some(glyph)) if drawn && (n as usize) < end - start => {
+                    bytes.extend(std::iter::repeat_n(glyph, n as usize));
+                }
+                _ => bytes.extend_from_slice(&body[start..end]),
+            }
+            last = match kind {
+                Kind::Glyph(glyph) if drawn => Some(glyph),
+                _ => None,
+            };
+            (set, start) = (next, end);
+        }
+        if set == Graphics {
+            bytes.emit(Si);
+        }
+    }
 }
 
-/// Split `body` into stretches, and say whether any holds a glyph of the
-/// set.
-fn scan(body: &[u8], stretches: &mut Vec<(u32, Kind)>) -> bool {
-    let mut glyphs = false;
+/// The charset `cost` makes the least of, the first of several, and that
+/// cost.
+fn cheapest(cost: impl Fn(Charset) -> u32) -> (u32, Charset) {
+    let [text, named, graphics] = Charset::ALL.map(|set| (cost(set), set));
+    let least = |a: (u32, Charset), b: (u32, Charset)| if b.0 < a.0 { b } else { a };
+    least(least(text, named), graphics)
+}
+
+/// Split `body` into stretches.
+fn scan(body: &[u8], stretches: &mut Vec<Stretch>) {
+    stretches.clear();
     let mut at = 0;
-    while at < body.len() {
+    while let Some(&first) = body.get(at) {
         let rest = &body[at..];
-        let (len, kind) = match rest[0] {
-            0x1b => escape(rest),
+        let (len, kind) = match first {
+            c0::ESC => escape(rest),
             c0::SO | c0::SI => (1, Kind::Restore),
             // Printable ASCII, as far as it stays of one kind.
-            b @ 0x20..=0x7e => {
-                let same = SAME[usize::from(b)];
-                let len = rest
-                    .iter()
-                    .take_while(|&&b| (0x20..=0x7e).contains(&b) && SAME[usize::from(b)] == same)
-                    .count();
+            0x20..=0x7e => {
+                let same = alike(first);
+                let stays = |b: &&u8| matches!(b, 0x20..=0x7e) && alike(**b) == same;
+                let len = rest.iter().take_while(stays).count();
                 (len, if same { Kind::Same } else { Kind::Plain })
             }
             0x00..=0x7f => (1, Kind::Same),
-            _ => {
-                let (len, kind) = scalar(rest);
-                if kind == Kind::Plain
-                    && let Some((_, last @ Kind::Glyph(_))) = stretches.last_mut()
-                    && joins(&rest[..len])
-                {
-                    // A mark joins the glyph before it into one cluster.
-                    *last = Kind::Plain;
-                }
-                (len, kind)
-            }
+            _ => scalar(rest, stretches.last_mut()),
         };
         at += len;
-        glyphs |= matches!(kind, Kind::Glyph(_));
+        let end = at as u32;
         match stretches.last_mut() {
-            Some((end, last)) if *last == kind && matches!(kind, Kind::Same | Kind::Plain) => {
-                *end = at as u32;
+            Some(last) if last.kind == kind && matches!(kind, Kind::Same | Kind::Plain) => {
+                last.end = end;
             }
-            _ => stretches.push((at as u32, kind)),
+            _ => stretches.push(Stretch { end, kind }),
         }
     }
-    glyphs
+}
+
+/// Whether every terminal draws printable ASCII `b` as itself in the set.
+fn alike(b: u8) -> bool {
+    b < b'_' && !matches!(b, b'+' | b',' | b'-' | b'.' | b'0')
 }
 
 /// The length and kind of the escape sequence `bytes` starts with.
 fn escape(bytes: &[u8]) -> (usize, Kind) {
-    let Some(&second) = bytes.get(1) else {
-        return (1, Kind::Plain);
-    };
-    match second {
-        b'[' => {
-            let params = 2 + bytes[2..]
-                .iter()
-                .take_while(|b| (0x30..=0x3f).contains(*b))
-                .count();
-            let at = params
-                + bytes[params..]
-                    .iter()
-                    .take_while(|b| (0x20..=0x2f).contains(*b))
-                    .count();
-            let Some(&last) = bytes.get(at) else {
+    match bytes.get(1) {
+        Some(b'[') => {
+            let Some((csi, rest)) = ControlSequence::parse(&bytes[2..]) else {
                 return (bytes.len(), Kind::Plain);
             };
-            let kind = match (&bytes[params..at], last) {
+            let kind = match (csi.intermediate(), csi.final_byte()) {
                 // Saves or restores the cursor.
-                ([], b's' | b'u') => Kind::Restore,
+                (None, b's' | b'u') => Kind::Restore,
                 // DECFRA reads its character in the current set.
-                (b"$", b'x') => Kind::Plain,
-                ([], b'b') => Kind::Repeat(
-                    std::str::from_utf8(&bytes[2..params])
-                        .ok()
-                        .and_then(|n| {
-                            if n.is_empty() {
-                                Some(1)
-                            } else {
-                                n.parse().ok()
-                            }
-                        })
-                        .unwrap_or(u16::MAX),
-                ),
+                (Some(b'$'), b'x') => Kind::Plain,
+                (None, b'b') => Kind::Repeat(csi.params().get_or(0, 1)),
                 _ => Kind::Same,
             };
-            (at + 1, kind)
+            (bytes.len() - rest.len(), kind)
         }
-        b']' | b'P' | b'X' | b'^' | b'_' => {
-            let mut at = 2;
-            while at < bytes.len() {
-                match bytes[at] {
-                    0x07 => return (at + 1, Kind::Plain),
-                    0x1b if bytes.get(at + 1) == Some(&b'\\') => return (at + 2, Kind::Plain),
-                    _ => at += 1,
-                }
-            }
-            (at, Kind::Plain)
+        // A string, up to its terminator.
+        Some(b']' | b'P' | b'X' | b'^' | b'_') => {
+            let ends = |at: &usize| bytes[*at] == c0::BEL || bytes[..=*at].ends_with(spell!(ST));
+            let last = (2..bytes.len()).find(ends);
+            (last.map_or(bytes.len(), |last| last + 1), Kind::Plain)
         }
-        b'7' => (2, Kind::Plain),
-        b'8' | b'c' => (2, Kind::Restore),
-        0x20..=0x2f => {
-            let at = 1 + bytes[1..]
-                .iter()
-                .take_while(|b| (0x20..=0x2f).contains(*b))
-                .count();
-            ((at + 1).min(bytes.len()), Kind::Restore)
+        Some(b'7') => (2, Kind::Plain),
+        Some(b'8' | b'c') => (2, Kind::Restore),
+        // Names a set.
+        Some(0x20..=0x2f) => {
+            let intermediate = |b: &&u8| matches!(b, 0x20..=0x2f);
+            let len = 2 + bytes[1..].iter().take_while(intermediate).count();
+            (len.min(bytes.len()), Kind::Restore)
         }
-        _ => (2, Kind::Same),
+        Some(_) => (2, Kind::Same),
+        None => (1, Kind::Plain),
     }
 }
 
-/// Whether the scalar `bytes` holds takes no column of its own, as a mark
-/// that joins the glyph before it does.
-fn joins(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.chars().next())
-        .is_some_and(|c| crate::text::char_width(c, false) == 0)
-}
-
-/// Whether a scalar whose UTF-8 starts with `lead` and `next` may be a glyph
-/// of the set: the first two bytes of each one [`scalar`] maps.
-#[inline]
-fn opens(lead: u8, next: u8) -> bool {
-    matches!(
-        (lead, next),
-        (0xc2, 0xa3 | 0xb0 | 0xb1 | 0xb7)
-            | (0xcf, 0x80)
-            | (0xe2, 0x89 | 0x8e | 0x90 | 0x94 | 0x96 | 0x97)
-    )
-}
-
-/// The length of the scalar `bytes` starts with, and its byte in the set,
-/// if it has one there. `h` is left out: kitty draws it as a shade.
-fn scalar(bytes: &[u8]) -> (usize, Kind) {
+/// The length and kind of the scalar `bytes` starts with. A mark joins the
+/// glyph in `last`, before it, into one cluster, which is no longer of the
+/// set.
+fn scalar(bytes: &[u8], last: Option<&mut Stretch>) -> (usize, Kind) {
     let len = match bytes[0] {
         0xc0..=0xdf => 2,
         0xe0..=0xef => 3,
         0xf0..=0xf7 => 4,
         _ => 1,
-    }
-    .min(bytes.len());
-    let glyph = match bytes[..len] {
-        [0xc2, 0xb0] => b'f',
-        [0xc2, 0xb1] => b'g',
-        [0xc2, 0xa3] => b'}',
-        [0xc2, 0xb7] => b'~',
-        [0xcf, 0x80] => b'{',
-        [0xe2, 0x94, low] => match low {
-            0x80 => b'q',
-            0x82 => b'x',
-            0x8c => b'l',
-            0x90 => b'k',
-            0x94 => b'm',
-            0x98 => b'j',
-            0x9c => b't',
-            0xa4 => b'u',
-            0xac => b'w',
-            0xb4 => b'v',
-            0xbc => b'n',
-            _ => return (len, Kind::Plain),
-        },
-        [0xe2, 0x96, 0x92] => b'a',
-        [0xe2, 0x97, 0x86] => b'`',
-        [0xe2, 0x90, low] => match low {
-            0x89 => b'b',
-            0x8c => b'c',
-            0x8d => b'd',
-            0x8a => b'e',
-            0x8b => b'i',
-            _ => return (len, Kind::Plain),
-        },
-        [0xe2, 0x8e, low @ 0xba..=0xbd] => b"oprs"[usize::from(low - 0xba)],
-        [0xe2, 0x89, 0xa4] => b'y',
-        [0xe2, 0x89, 0xa5] => b'z',
-        [0xe2, 0x89, 0xa0] => b'|',
-        _ => return (len, Kind::Plain),
     };
-    (len, Kind::Glyph(glyph))
+    let len = len.min(bytes.len());
+    let c = (std::str::from_utf8(&bytes[..len]).ok()).and_then(|text| text.chars().next());
+    if let Some(byte) = c.and_then(in_set) {
+        return (len, Kind::Glyph(byte));
+    }
+    if let Some(last) = last
+        && matches!(last.kind, Kind::Glyph(_))
+        && c.is_some_and(|c| crate::text::char_width(c, false) == 0)
+    {
+        last.kind = Kind::Plain;
+    }
+    (len, Kind::Plain)
 }
 
 #[cfg(test)]
@@ -399,21 +376,6 @@ mod tests {
     use crate::ansi::emit::{assert_sent, seq};
     use crate::ansi::hyperlink::Hyperlink;
     use crate::ansi::screen::{FillRect, Rep};
-
-    /// Every scalar the set maps opens with a pair `opens` takes.
-    #[test]
-    fn every_glyph_of_the_set_opens_with_a_pair_the_scan_takes() {
-        for lead in [0xc2, 0xcf, 0xe2] {
-            for next in 0x80..=0xbf {
-                for last in 0x80..=0xbf {
-                    let bytes = [lead, next, last];
-                    if let (_, Kind::Glyph(_)) = scalar(&bytes) {
-                        assert!(opens(lead, next), "{bytes:x?}");
-                    }
-                }
-            }
-        }
-    }
 
     fn shifted(text: &[u8]) -> Vec<u8> {
         shifted_from(text, &mut false)
