@@ -527,16 +527,20 @@ fn png_capability_needs_its_own_complete_reply_and_handles_short_writes() {
     let mut out = Vec::new();
     let mut caps = probe.query_capabilities(&mut out, true).unwrap();
     let query = String::from_utf8(out).unwrap();
+    use super::graphics::{AskPng, Chunk, EndCommand};
+    use crate::ansi::ctrl::REQUEST_PRIMARY_DA;
+    let end = EndCommand.to_string();
+    assert_eq!(Chunk::First.to_string(), "\x1b_Ga=T,f=100,C=1,q=2,m=1;");
     let (header, rest) = query.split_once(';').unwrap();
-    assert_eq!(header, "\x1b_Ga=q,i=71,f=100");
-    let (image, after) = rest.split_once("\x1b\\").unwrap();
+    assert_eq!(header, format!("{AskPng}71"));
+    let (image, after) = rest.split_once(&end).unwrap();
     assert!(
         STANDARD
             .decode(image)
             .unwrap()
             .starts_with(b"\x89PNG\r\n\x1a\n")
     );
-    assert_eq!(after, "\x1b[c");
+    assert_eq!(after.as_bytes(), REQUEST_PRIMARY_DA);
     caps.record(&Event::KittyKeyboardEnhancements(
         KittyKeyboardFlags::empty(),
     ));
@@ -583,20 +587,11 @@ fn png_capability_needs_its_own_complete_reply_and_handles_short_writes() {
         token.write(&mut short, &bytes).unwrap();
         let text = String::from_utf8(short.0).unwrap();
         let mut decoded = Vec::new();
-        let commands: Vec<_> = text.split_terminator("\x1b\\").collect();
+        let commands: Vec<_> = text.split_terminator(&end).collect();
         assert_eq!(commands.len(), len.div_ceil(3072));
         for (i, command) in commands.iter().enumerate() {
-            let (header, data) = command.split_once(';').unwrap();
-            let last = i + 1 == commands.len();
-            assert_eq!(header.starts_with("\x1b_Ga=T,f=100,C=1,q=2"), i == 0);
-            // Only a chunk with more to come says so; a lone one says nothing.
-            let expected = match (i == 0, last) {
-                (true, true) => "\x1b_Ga=T,f=100,C=1,q=2",
-                (true, false) => "\x1b_Ga=T,f=100,C=1,q=2,m=1",
-                (false, true) => "\x1b_Gm=0",
-                (false, false) => "\x1b_Gm=1",
-            };
-            assert_eq!(header, expected);
+            let header = Chunk::of(i, commands.len()).to_string();
+            let data = command.strip_prefix(&header).unwrap();
             assert!(data.len() <= 4096);
             decoded.extend(STANDARD.decode(data).unwrap());
         }

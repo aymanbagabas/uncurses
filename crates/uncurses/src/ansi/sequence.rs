@@ -255,6 +255,9 @@ macro_rules! spelled {
     (OSC) => {
         "\x1b]"
     };
+    (APC) => {
+        "\x1b_"
+    };
     (ST) => {
         "\x1b\\"
     };

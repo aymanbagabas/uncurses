@@ -7,6 +7,8 @@ use std::num::NonZeroU32;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+use crate::ansi::sequence::controls;
+
 /// Evidence that the terminal decoded a PNG sent to it directly.
 ///
 /// Obtained from [`Capabilities::kitty_png`](super::Capabilities::kitty_png).
@@ -18,13 +20,48 @@ pub struct KittyPng(());
 const PIXEL: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII=";
 
+controls! {
+    /// Ask whether a PNG decodes, under the image ID that follows. Direct
+    /// transmission, `t=d`, is the default.
+    pub(super) AskPng = [APC G a=q, f=100, i=];
+
+    /// Ends a command, after its data.
+    pub(super) EndCommand = [ST];
+
+    /// Introduces a chunk of a PNG shown at the cursor, which stays there.
+    /// Direct transmission and a last chunk, `m=0`, are the defaults, so
+    /// only a chunk with more to come says so. A command names a key at
+    /// least.
+    pub(super) enum Chunk {
+        /// The whole image.
+        Whole = [APC G a=T, f=100, C=1, q=2;],
+        /// The first of several.
+        First = [APC G a=T, f=100, C=1, q=2, m=1;],
+        /// One with more on either side.
+        Middle = [APC G m=1;],
+        /// The last of several.
+        Last = [APC G m=0;],
+    }
+}
+
+impl Chunk {
+    /// The kind of chunk `i` of `count`.
+    pub(super) fn of(i: usize, count: usize) -> Self {
+        match (i == 0, i + 1 == count) {
+            (true, true) => Self::Whole,
+            (true, false) => Self::First,
+            (false, false) => Self::Middle,
+            (false, true) => Self::Last,
+        }
+    }
+}
+
 impl KittyPng {
     /// Ask the terminal to decode a one-pixel PNG, sent directly, without
     /// keeping or showing it. A terminal that can answers `OK` under the same
     /// image ID; one that cannot answers an error or nothing.
     pub(super) fn query(writer: &mut impl Write, id: NonZeroU32) -> io::Result<()> {
-        // Direct transmission, `t=d`, is the default.
-        write!(writer, "\x1b_Ga=q,i={id},f=100;{PIXEL}\x1b\\")
+        write!(writer, "{AskPng}{id};{PIXEL}{EndCommand}")
     }
 
     /// The token, when `options` and `payload` are the terminal's `OK` to
@@ -59,21 +96,13 @@ impl KittyPng {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty PNG"));
         }
         let mut encoded = [0; 4096];
-        let mut chunks = png.chunks(3072);
+        let chunks = png.chunks(3072);
         let count = chunks.len();
-        for i in 0..count {
-            let raw = chunks.next().unwrap();
+        for (i, raw) in chunks.enumerate() {
             let n = STANDARD.encode_slice(raw, &mut encoded).unwrap();
-            // Direct transmission and a last chunk, `t=d` and `m=0`, are the
-            // defaults; only a chunk with more to come says so.
-            writer.write_all(match (i == 0, i + 1 == count) {
-                (true, true) => b"\x1b_Ga=T,f=100,C=1,q=2;".as_slice(),
-                (true, false) => b"\x1b_Ga=T,f=100,C=1,q=2,m=1;",
-                (false, true) => b"\x1b_Gm=0;",
-                (false, false) => b"\x1b_Gm=1;",
-            })?;
+            write!(writer, "{}", Chunk::of(i, count))?;
             writer.write_all(&encoded[..n])?;
-            writer.write_all(b"\x1b\\")?;
+            write!(writer, "{EndCommand}")?;
         }
         Ok(())
     }
