@@ -1,4 +1,4 @@
-//! Renderer state container: the [`Renderer`] struct, its cursor model,
+//! CellEncoder state container: the [`CellEncoder`] struct, its cursor model,
 //! and the constructor / [`Default`] impl. Behavior methods live in the
 //! sibling submodules.
 
@@ -21,7 +21,7 @@ use crate::text::WidthMode;
 pub(super) struct Cursor {
     /// Active visual style applied to subsequent glyph output.
     /// Kept in sync with the terminal's SGR
-    /// state by [`Renderer::update_pen`]. Mutate via
+    /// state by [`CellEncoder::update_pen`]. Mutate via
     /// [`Cursor::set_style`] so the pen-cache invariant holds.
     style: Style,
     /// Owned handle for the terminal's independent OSC 8 state.
@@ -39,7 +39,7 @@ pub(super) struct Cursor {
     ///   * After a DECSTBM bracket: the terminal homes the cursor under
     ///     origin mode (DECOM set) and leaves it put without it; we cannot
     ///     tell which.
-    ///   * After [`Renderer::invalidate_cursor`] (e.g. a shell handoff): our
+    ///   * After [`CellEncoder::invalidate_cursor`] (e.g. a shell handoff): our
     ///     model is voided so the next move re-anchors instead of trusting a
     ///     stale row.
     pub(super) y: Option<u16>,
@@ -135,7 +135,7 @@ impl Cursor {
 
     /// Return the cached BCE fill cell: a plain space carrying the
     /// active pen's bg when `bce` is on, or a default blank otherwise.
-    /// `bce` is supplied by the caller since it lives on Renderer
+    /// `bce` is supplied by the caller since it lives on CellEncoder
     /// state, not Cursor.
     pub(super) fn bce_blank(&mut self, bce: bool) -> &Cell {
         let want_bg = if bce { self.style.bg } else { None };
@@ -177,7 +177,7 @@ impl Default for Cursor {
 
 /// Stateful terminal renderer that turns cell-buffer diffs into bytes.
 ///
-/// `Renderer` owns the tracked on-screen buffer, the staging buffer used
+/// `CellEncoder` owns the tracked on-screen buffer, the staging buffer used
 /// by the buffer sync path, cursor/pen state, terminal capability flags,
 /// color-profile conversion cache, scroll-detection scratch storage, and
 /// tab-stop tables. It writes only to caller-provided byte buffers; the
@@ -188,11 +188,11 @@ impl Default for Cursor {
 /// Most callers should use [`crate::screen::Screen`]. Direct use is
 /// appropriate when another abstraction owns the output buffering but
 /// wants the same diff, cursor, style, and scroll planning.
-pub struct Renderer {
+pub struct CellEncoder {
     /// The current (on-screen) buffer state.
     pub(super) cur_buf: Option<RenderBuffer>,
     /// Staging buffer: equals the caller's front buffer after
-    /// [`Renderer::sync_front`], but only the cells that genuinely
+    /// [`CellEncoder::sync_front`], but only the cells that genuinely
     /// differ from `cur_buf` carry `touched` flags. The diff pipeline
     /// (prepare / diff / finalize) consumes this, so rows the caller
     /// touched without actually changing are never re-emitted.
@@ -208,7 +208,7 @@ pub struct Renderer {
     /// cached pen-derived blanks (see [`Cursor::current_blank`] /
     /// [`Cursor::bce_blank`]).
     pub(super) cur: Cursor,
-    /// Snapshot of [`Renderer::cur`] taken by [`Renderer::save_cursor`].
+    /// Snapshot of [`CellEncoder::cur`] taken by [`CellEncoder::save_cursor`].
     /// The terminal saves its own cursor across DECSET/DECRST 1049
     /// (alt-screen mode), so we mirror that here to keep our tracked
     /// position, pen, and phantom/unknown flags in sync with what the
@@ -247,18 +247,18 @@ pub struct Renderer {
     /// the planner can land exactly on a stop via `\t` characters.
     pub(super) tabs: tabstops::TabStops,
     /// Linear-probe scratch table for scroll-detection matching.
-    /// Hoisted out of [`Renderer::update_hashmap`] so the storage is
+    /// Hoisted out of [`CellEncoder::update_hashmap`] so the storage is
     /// reused across frames; cleared and resized to `(H + 1) * 2`
     /// entries at the start of each call.
     pub(super) hashtab: Vec<scroll::HashEntry>,
     /// The policy the buffered cells were measured with. Tells the
     /// transform which rows carry a cluster the terminal may measure
     /// differently, and so have to be repainted rather than diffed. See
-    /// [`Renderer::width_is_uncertain`].
+    /// [`CellEncoder::width_is_uncertain`].
     pub(super) width_mode: WidthMode,
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Create a renderer with default state and no current buffer.
     ///
     /// # Returns
@@ -295,13 +295,13 @@ impl Renderer {
     }
 }
 
-impl Default for Renderer {
+impl Default for CellEncoder {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Replace the terminal capability set used by future plans.
     ///
     /// # Parameters
@@ -372,7 +372,7 @@ impl Renderer {
     }
 
     /// Tell the renderer whether frames are wrapped in synchronized-output
-    /// brackets. See [`Renderer::sync_output`].
+    /// brackets. See [`CellEncoder::sync_output`].
     pub(crate) fn set_sync_output(&mut self, enabled: bool) {
         self.sync_output = enabled;
     }
@@ -454,14 +454,14 @@ impl Renderer {
     /// # Returns
     ///
     /// Buffer-relative zero-based position. The coordinates may be stale
-    /// if [`Renderer::cursor_known`] is false.
+    /// if [`CellEncoder::cursor_known`] is false.
     pub(crate) fn cursor_position(&self) -> Position {
         self.cur.pos()
     }
 
     /// Return whether the tracked cursor position is known on both axes.
     ///
-    /// Returns `false` initially, after [`Renderer::invalidate_cursor`],
+    /// Returns `false` initially, after [`CellEncoder::invalidate_cursor`],
     /// and around operations such as scroll-region changes that may home
     /// the physical cursor under terminal modes the renderer cannot
     /// observe.
@@ -472,7 +472,7 @@ impl Renderer {
     /// Whether the cursor sits on row `y` at a column only the terminal can
     /// name: the row is tracked and the column is not.
     ///
-    /// This is the shape [`Renderer::move_to_resting`] leaves behind after
+    /// This is the shape [`CellEncoder::move_to_resting`] leaves behind after
     /// walking the cursor past a cluster of uncertain width. A caller that
     /// remembers which column it asked for can pair that with this check to
     /// tell "the terminal placed the cursor where I wanted" apart from "the
@@ -532,13 +532,13 @@ impl Renderer {
     /// Snapshot the current cursor (position + pen + phantom and
     /// per-axis "unknown" flags). Mirrors the terminal's own save
     /// behavior triggered by DECSET 1049 so that after a later
-    /// [`Renderer::restore_cursor`] our tracked state matches what
+    /// [`CellEncoder::restore_cursor`] our tracked state matches what
     /// the terminal will have restored.
     pub(crate) fn save_cursor(&mut self) {
         self.saved = self.cur.clone();
     }
 
-    /// Restore the cursor snapshotted by [`Renderer::save_cursor`].
+    /// Restore the cursor snapshotted by [`CellEncoder::save_cursor`].
     pub(crate) fn restore_cursor(&mut self) {
         self.cur = self.saved.clone();
     }

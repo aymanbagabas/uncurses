@@ -7,7 +7,7 @@
 //! of scrolling-then-patching beats redrawing in place.
 
 use crate::cell::Cell;
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 
 /// Sentinel for "no mapping" in the `oldnum` table.
@@ -40,7 +40,7 @@ fn probe(table: &[HashEntry], hashval: u64) -> usize {
     idx
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Build the `oldnum` mapping: `oldnum[new_y] = old_y`, or `-1`
     /// if no source row maps to `new_y`. Reads `self.old_hashes` /
     /// `self.new_hashes`, writes `self.oldnum`.
@@ -127,7 +127,7 @@ impl Renderer {
     /// Expand matched rows into contiguous hunks, walking backward
     /// then forward from each seed with anti-overlap limits. A row
     /// is added when either hashes match or the cell-aware
-    /// [`Renderer::cost_effective`] check says the post-scroll cost
+    /// [`CellEncoder::cost_effective`] check says the post-scroll cost
     /// is no worse than a redraw.
     fn grow_hunks(&mut self, new_buf: &RenderBuffer, height: usize) {
         let h = height as i32;
@@ -291,7 +291,7 @@ impl Renderer {
 /// Invalidate hunks that are too small or shifted too far. A "hunk"
 /// here is a maximal contiguous run of rows that all share the same
 /// shift (`oldnum[i] - i`). Identity mappings (`oldnum[i] == i`) are
-/// filtered upstream in [`Renderer::update_hashmap`], so every hunk
+/// filtered upstream in [`CellEncoder::update_hashmap`], so every hunk
 /// reaching this pass has a non-zero shift.
 ///
 /// A hunk is invalidated when either:
@@ -361,10 +361,14 @@ fn update_cost_blank(clear_blank: &Cell, to_line: Option<&[Cell]>, width: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::Renderer;
+    use crate::renderer::CellEncoder;
 
-    fn renderer_with_hashes(old: Vec<u64>, new: Vec<u64>, height: u16) -> (Renderer, RenderBuffer) {
-        let mut r = Renderer::new();
+    fn renderer_with_hashes(
+        old: Vec<u64>,
+        new: Vec<u64>,
+        height: u16,
+    ) -> (CellEncoder, RenderBuffer) {
+        let mut r = CellEncoder::new();
         r.old_hashes = old;
         r.new_hashes = new;
         let buf = RenderBuffer::new(1, height);
@@ -503,7 +507,7 @@ mod tests {
             new_hashes[y] = simple_hash(new_buf.line(y as u16).unwrap());
         }
 
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         r.cur_buf = Some(old_buf);
         r.old_hashes = old_hashes;
         r.new_hashes = new_hashes;

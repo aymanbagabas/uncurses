@@ -9,9 +9,9 @@ use crate::buffer::{SurfaceMut, fill_line_into};
 use crate::cell::Cell;
 use crate::layout::Position;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{RenderBuffer, Renderer, cost};
+use crate::renderer::{CellEncoder, RenderBuffer, cost};
 
-impl Renderer {
+impl CellEncoder {
     /// Clear trailing blank lines from the bottom using ED (erase display).
     ///
     /// Returns the "top" row of the trimmed region — the number of rows
