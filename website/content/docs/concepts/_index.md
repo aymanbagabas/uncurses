@@ -20,4 +20,5 @@ jump straight to whatever you need.
   {{< card link="screen" title="Screen" subtitle="The pure cell-grid and diff renderer over any std::io::Write." >}}
   {{< card link="program" title="Program" subtitle="The interactive facade for terminal lifecycle, modes, events, and rendering." >}}
   {{< card link="capabilities" title="Capabilities" subtitle="What the terminal tells you about itself, and how to ask." >}}
+  {{< card link="canvas" title="Canvas and renderer" subtitle="Paint glyph and pen arrays your application can own, and render them to bytes." >}}
 {{< /cards >}}
