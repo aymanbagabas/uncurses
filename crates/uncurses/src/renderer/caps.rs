@@ -390,12 +390,31 @@ impl Optimizations {
     /// falls back to [`Self::default`] when `$TERM` is unset entirely.
     /// This keeps callers with no environment information (CI harnesses,
     /// embedded sinks, tests) on the xterm baseline rather than
-    /// collapsing to [`Self::none`].
+    /// collapsing to [`Self::none`]. SSH and multiplexers use a conservative
+    /// subset and disable optional edits entirely if `TERM` is missing.
     pub fn from_env(env: &dyn Env) -> Self {
-        match env.get("TERM") {
-            Some(term) => Self::from_term(&term),
-            None => Self::default(),
+        let term = env.get("TERM");
+        let baseline = term.as_deref().map_or_else(Self::default, Self::from_term);
+        if Self::relayed(env) {
+            // A multiplexer can inherit the outer emulator's identity.
+            // Keep safe edits while declining assumptions about erase
+            // colors, tab stops and repetition on the intervening hop.
+            if term.is_none() {
+                return Self::none();
+            }
+            return baseline.difference(Self::REP | Self::BCE | Self::CHT | Self::CBT);
         }
+        baseline
+    }
+
+    /// Whether environment hints may belong to another end of a relay.
+    pub fn relayed(env: &dyn Env) -> bool {
+        ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX", "STY"]
+            .iter()
+            .any(|key| env.has(key))
+            || env.get("TERM").is_some_and(|term| {
+                matches!(term.split(['-', '.']).next(), Some("tmux" | "screen"))
+            })
     }
 
     /// Report whether `env` names a terminal known to implement DECST8C,
@@ -410,12 +429,7 @@ impl Optimizations {
     /// reset even when they inherit an outer terminal's environment.
     pub(crate) fn supports_decst8c(env: &dyn Env) -> bool {
         let term = env.get("TERM");
-        if env.has("TMUX")
-            || env.has("STY")
-            || term.as_deref().is_some_and(|term| {
-                matches!(term.split(['-', '.']).next(), Some("tmux" | "screen"))
-            })
-        {
+        if Self::relayed(env) {
             return false;
         }
         // Windows Terminal announces itself with a session token rather
