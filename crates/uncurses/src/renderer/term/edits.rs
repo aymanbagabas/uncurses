@@ -1,0 +1,132 @@
+//! Edits that change cells without writing glyphs: clearing the screen,
+//! and scrolls.
+
+use super::*;
+
+/// How a scroll goes out.
+#[derive(Debug, Clone, Copy)]
+enum ScrollForm {
+    /// `DECSTBM`, `SU` or `SD`, and the region reset.
+    Region,
+    /// Lines deleted, then lines inserted.
+    Lines([Option<LineEdit>; 2]),
+}
+
+/// Lines deleted or inserted at the start of a row.
+#[derive(Debug, Clone, Copy)]
+struct LineEdit {
+    row: usize,
+    insert: bool,
+}
+
+impl Term {
+    /// Erase the whole screen to default blanks.
+    pub fn erase_all(&mut self, o: &mut Out<'_>) {
+        self.use_erase(o, Pen::DEFAULT);
+        o.bytes.emit((Cup::HOME, Ed::All));
+        self.cursor = Cursor::At { x: 0, y: 0 };
+        let cells = self.shown.glyphs.len();
+        self.blank_shown(0, cells, Pen::DEFAULT);
+    }
+    /// About the bytes [`scroll`](Self::scroll) writes to move rows
+    /// `top..=bottom` by `distance`.
+    pub fn scroll_cost(&self, top: usize, bottom: usize, distance: isize) -> usize {
+        self.scroll_plan(top, bottom, distance).0
+    }
+    /// The cost of the cheaper form of a scroll, and that form.
+    fn scroll_plan(&self, top: usize, bottom: usize, distance: isize) -> (usize, ScrollForm) {
+        let n = distance.unsigned_abs() as u16;
+        let region = ScrollRegion {
+            top: top as u16,
+            bottom: bottom as u16,
+        };
+        // The region, the scroll, and the reset to the whole screen, which
+        // leaves the cursor at the top, likely far from the next change: a
+        // few bytes more to move from there than after a line edit.
+        let by_region = region.encoded_len() + Su::new(n).map_or(0, Su::encoded_len) + 3 + 3;
+        if !self.caps.has(Optimizations::IL_DL) {
+            return (by_region, ScrollForm::Region);
+        }
+        // Lines deleted where rows leave the block and inserted where rows
+        // enter it; below the block, the insert undoes what the delete
+        // moved, so a block that ends at the bottom needs one edit.
+        let (n, full) = (usize::from(n), bottom + 1 == usize::from(self.height));
+        let below = (!full).then(|| bottom + 1 - n);
+        let (delete, insert) = if distance > 0 {
+            (Some(top), below)
+        } else {
+            (below, Some(top))
+        };
+        let edits = [
+            delete.map(|row| LineEdit { row, insert: false }),
+            insert.map(|row| LineEdit { row, insert: true }),
+        ];
+        let by_lines = edits
+            .iter()
+            .flatten()
+            .map(|edit| {
+                Cup::new(edit.row as u16, 0).encoded_len()
+                    + Il::new(n as u16).map_or(0, Il::encoded_len)
+            })
+            .sum::<usize>();
+        if by_lines < by_region || !self.caps.has(Optimizations::CSR | Optimizations::SU_SD) {
+            (by_lines, ScrollForm::Lines(edits))
+        } else {
+            (by_region, ScrollForm::Region)
+        }
+    }
+    /// Move rows `top..=bottom` up by `distance` rows, or down for a
+    /// negative one; the rows it opens are default blanks.
+    ///
+    /// The cheaper of two forms goes out: a scroll inside a scroll region
+    /// (`DECSTBM`, `SU` or `SD`, and the region reset), or, with `IL_DL`,
+    /// lines deleted and inserted at the block's edges.
+    pub fn scroll(&mut self, o: &mut Out<'_>, top: usize, bottom: usize, distance: isize) {
+        let n = distance.unsigned_abs();
+        // Opened rows take the background, or none.
+        self.use_erase(o, Pen::DEFAULT);
+        match self.scroll_plan(top, bottom, distance).1 {
+            ScrollForm::Lines(edits) => {
+                for LineEdit { row, insert } in edits.into_iter().flatten() {
+                    self.move_to(o, 0, row as u16, false);
+                    if insert {
+                        o.bytes.emit(Il::new(n as u16));
+                    } else {
+                        o.bytes.emit(Dl::new(n as u16));
+                    }
+                    // Some terminals return the carriage; it is there already.
+                    self.cursor = Cursor::At {
+                        x: 0,
+                        y: row as u16,
+                    };
+                }
+            }
+            ScrollForm::Region => {
+                let region = ScrollRegion {
+                    top: top as u16,
+                    bottom: bottom as u16,
+                };
+                if distance > 0 {
+                    o.bytes.emit((region, Su::new(n as u16), *b"\x1b[r"));
+                } else {
+                    o.bytes.emit((region, Sd::new(n as u16), *b"\x1b[r"));
+                }
+                // Setting a region homes the cursor: to the top of the
+                // region on some terminals, the top of the screen on most.
+                // The reset to the whole screen ends at the top either way.
+                self.cursor = Cursor::At { x: 0, y: 0 };
+            }
+        }
+
+        let w = self.w();
+        let (moved, exposed) = if distance > 0 {
+            ((top + n) * w..(bottom + 1) * w, bottom + 1 - n..bottom + 1)
+        } else {
+            (top * w..(bottom + 1 - n) * w, top..top + n)
+        };
+        let dest = if distance > 0 { top * w } else { (top + n) * w };
+        self.shown.glyphs.copy_within(moved.clone(), dest);
+        self.shown.pens.copy_within(moved, dest);
+        self.blank_shown(exposed.start * w, exposed.end * w, Pen::DEFAULT);
+    }
+}

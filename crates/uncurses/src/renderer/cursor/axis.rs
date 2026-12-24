@@ -1,4 +1,4 @@
-//! Per-axis sequence builders used by [`Renderer::relative_cursor_move`].
+//! Per-axis sequence builders used by [`CellEncoder::relative_cursor_move`].
 //!
 //! Each axis runs in two passes: a pure cost pass selects the
 //! shortest-shape candidate without touching any byte buffer, then an
@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use crate::ansi::cursor;
 use crate::cell::Cell;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{Renderer, cost};
+use crate::renderer::{CellEncoder, cost};
 
 /// Shape selected for the vertical leg.
 #[derive(Clone, Copy, Debug)]
@@ -95,7 +95,7 @@ pub(super) struct HorizontalPlan {
     pub(super) cost: usize,
 }
 
-impl Renderer {
+impl CellEncoder {
     // -------- vertical -------------------------------------------------
 
     /// Cost-pass for the vertical leg. Picks the shortest shape and
@@ -142,7 +142,7 @@ impl Renderer {
             // Because that scroll erases the newly exposed row with
             // the active pen on a BCE terminal, the planner resets the
             // pen before emitting these bytes — see
-            // `Renderer::lf_would_bleed_background`.
+            // `CellEncoder::lf_would_bleed_background`.
             let lf = cost::lf_cost(n);
             let lf_wins = !self.fullscreen || lf < best_cost;
             if lf_wins {
@@ -520,12 +520,12 @@ struct ForwardTabRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::Renderer;
+    use crate::renderer::CellEncoder;
     use crate::renderer::caps::Optimizations;
     use crate::renderer::tabstops::TabStops;
 
-    fn renderer() -> Renderer {
-        let mut r = Renderer::new();
+    fn renderer() -> CellEncoder {
+        let mut r = CellEncoder::new();
         r.cur.x = Some(0);
         r.cur.y = Some(0);
         r.last_width = 80;

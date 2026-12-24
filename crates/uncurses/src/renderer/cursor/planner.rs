@@ -8,7 +8,7 @@
 //!
 //! One emission sits outside the cost model: the pen reset that has to
 //! precede a `\n` which can scroll (see
-//! [`Renderer::lf_would_bleed_background`]). Pricing it would not change
+//! [`CellEncoder::lf_would_bleed_background`]). Pricing it would not change
 //! any decision — an inline downward move picks `\n` regardless of cost
 //! — and its length depends on the pen rather than the geometry, so the
 //! per-shape "predicted cost equals emitted bytes" invariant is kept on
@@ -20,7 +20,7 @@ use crate::ansi::cursor;
 use crate::cell::Cell;
 use crate::layout::Position;
 use crate::renderer::caps::Optimizations;
-use crate::renderer::{Renderer, cost};
+use crate::renderer::{CellEncoder, cost};
 
 use super::axis::VerticalShape;
 use super::relative::RelativePlan;
@@ -60,7 +60,7 @@ impl PrefixShape {
     }
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Choose and emit the byte-cost-optimal cursor move.
     ///
     /// # Parameters
@@ -108,7 +108,7 @@ impl Renderer {
         )
     }
 
-    /// [`Renderer::write_optimal_move`] with an explicit pen policy.
+    /// [`CellEncoder::write_optimal_move`] with an explicit pen policy.
     pub(crate) fn write_optimal_move_with_pen(
         &mut self,
         out: &mut Vec<u8>,
@@ -136,7 +136,7 @@ impl Renderer {
         let mut best = self.plan_move(from, to, overwrite_line);
 
         // A `\n` that scrolls the host carries the active pen into the
-        // row it exposes (see [`Renderer::lf_would_bleed_background`]).
+        // row it exposes (see [`CellEncoder::lf_would_bleed_background`]).
         // Reset the pen first, then re-plan: the horizontal leg's
         // overwrite candidate is only eligible for cells matching the
         // active pen, so it has to be judged against the pen that will
@@ -162,7 +162,7 @@ impl Renderer {
     /// a row exposed by scrolling.
     ///
     /// Inline downward moves are emitted as literal `\n` regardless of
-    /// byte cost (see [`Renderer::plan_vertical_cost`]) so the host
+    /// byte cost (see [`CellEncoder::plan_vertical_cost`]) so the host
     /// scrolls when the target row does not exist yet. On a terminal
     /// with back-color erase that scroll paints the freshly exposed row
     /// with the pen's background, and — unlike the deliberate scrolls in
@@ -174,7 +174,7 @@ impl Renderer {
     /// Three conditions narrow it to the rows that can actually bleed:
     ///
     /// - **Inline only.** A fullscreen surface is sized to the screen and
-    ///   [`Renderer::move_to`] clamps the target row, so `\n` never
+    ///   [`CellEncoder::move_to`] clamps the target row, so `\n` never
     ///   reaches the bottom margin there.
     /// - **BCE only.** Without it the terminal erases with its own
     ///   default background and the pen is irrelevant.
@@ -187,7 +187,7 @@ impl Renderer {
     /// `\n` reaches the bottom margin. Since `move_to` clamps the target
     /// row, a planned `\n` only scrolls while rows below the cursor do
     /// not exist on screen yet — but that is not just the first frame.
-    /// After [`Renderer::invalidate_cursor`] (shell handoff, a DECSTBM
+    /// After [`CellEncoder::invalidate_cursor`] (shell handoff, a DECSTBM
     /// bracket) the inline re-anchor in `move_cursor` *assumes* the
     /// physical row is the top of the surface and steps downward from
     /// there; when that assumption undershoots, the run scrolls on a

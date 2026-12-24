@@ -1,10 +1,10 @@
-//! Behavioural tests for [`Renderer::render`] and the cursor /
+//! Behavioural tests for [`CellEncoder::render`] and the cursor /
 //! glyph emission helpers in the frame submodule.
 
 use crate::cell::Cell;
 use crate::layout::Position;
+use crate::renderer::CellEncoder;
 use crate::renderer::RenderBuffer;
-use crate::renderer::Renderer;
 use crate::style::Style;
 
 #[test]
@@ -16,10 +16,10 @@ fn test_post_scroll_splitter_chain_emits_correct_horizontal_back() {
     // must move the cursor from the end of row 47's emitted content
     // (col 61) back to col 55 on row 48, not back by 1.
     use crate::cell::Cell;
-    use crate::renderer::Renderer;
+    use crate::renderer::CellEncoder;
     use crate::renderer::buffer::RenderBuffer;
 
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(true);
     r.set_relative_cursor(false);
     let mut rb = RenderBuffer::new(120, 50);
@@ -96,13 +96,13 @@ fn test_post_scroll_splitter_chain_emits_correct_horizontal_back() {
 
 #[test]
 fn test_renderer_new() {
-    let r = Renderer::new();
+    let r = CellEncoder::new();
     assert!(!r.fullscreen);
 }
 
 #[test]
 fn test_render_empty() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     let mut rb = RenderBuffer::new(10, 5);
     let mut out = Vec::new();
     r.render(&mut out, &mut rb).unwrap();
@@ -114,7 +114,7 @@ fn test_render_empty() {
 
 #[test]
 fn test_render_with_changes() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     let mut rb = RenderBuffer::new(10, 5);
     rb.set_cell((0, 0), &Cell::new("X", 1));
     let mut out = Vec::new();
@@ -126,7 +126,7 @@ fn test_render_with_changes() {
 
 #[test]
 fn test_clearing_all_content_erases_content_row_to_eol() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     let mut rb = RenderBuffer::new(20, 2);
     let s = "libc = \"0.2\"";
     for (i, ch) in s.chars().enumerate() {
@@ -150,7 +150,7 @@ fn test_wide_cell_at_last_column_skips_lr_dance() {
     // cursor when emitting it is at width-2, not width-1. The LR
     // DECAWM dance must not fire — it would needlessly emit
     // DECAWM toggles around an ordinary write.
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(true);
     let mut rb = RenderBuffer::new(10, 3);
     // Fill row 2 with single-width cells in columns 0..8, then a
@@ -179,7 +179,7 @@ fn test_lower_right_corner_disables_autowrap() {
     // In fullscreen mode, writing the bottom-right cell must wrap the
     // glyph between DECAWM-off / DECAWM-on so the terminal does not
     // auto-wrap and scroll the alt-screen up by one row.
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(true);
     let mut rb = RenderBuffer::new(10, 3);
     for x in 0..10u16 {
@@ -205,7 +205,7 @@ fn test_lower_right_corner_disables_autowrap() {
 
 #[test]
 fn test_phantom_cleared_by_move_cursor() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 10;
     r.last_height = 5;
     r.cur.set_pos(Position { y: 0, x: 10 });
@@ -220,7 +220,7 @@ fn test_phantom_cleared_by_move_cursor() {
 
 #[test]
 fn test_phantom_after_line_filling_write() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 130;
     r.last_height = 30;
     r.cur.set_pos(Position { y: 5, x: 44 });
@@ -242,7 +242,7 @@ fn test_phantom_after_line_filling_write() {
 
 #[test]
 fn test_move_cursor_emits_cr_when_phantom() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 130;
     r.last_height = 30;
     r.cur.set_pos(Position { y: 5, x: 130 });
@@ -260,7 +260,7 @@ fn test_move_cursor_emits_cr_when_phantom() {
 
 #[test]
 fn test_overwrite_advance_uses_cell_content() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 20;
     r.last_height = 5;
     r.cur.x = Some(0);
@@ -305,7 +305,7 @@ fn test_overwrite_advance_uses_cell_content() {
 /// diff against it.
 #[test]
 fn test_inline_shrink_partial_clear() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
     // Frame 1: 10x5 with content on every row.
     let mut rb = RenderBuffer::new(10, 5);
@@ -350,7 +350,7 @@ fn test_inline_shrink_partial_clear() {
 /// surface untouched on screen.
 #[test]
 fn test_inline_shrink_with_force_clear_moves_cursor_to_new_top() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
     let mut rb = RenderBuffer::new(20, 11);
     for y in 0..11u16 {
@@ -380,7 +380,7 @@ fn test_inline_shrink_with_force_clear_moves_cursor_to_new_top() {
 /// regardless of where the transform pass left it.
 #[test]
 fn test_inline_resize_moves_cursor_to_bottom_left() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
     // Frame 1: 10x5 with content.
     let mut rb = RenderBuffer::new(10, 5);
@@ -401,7 +401,7 @@ fn test_inline_resize_moves_cursor_to_bottom_left() {
 /// Fullscreen resize does NOT trigger the inline bottom-left move.
 #[test]
 fn test_fullscreen_resize_does_not_force_bottom_left() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(true);
     let mut rb = RenderBuffer::new(10, 5);
     rb.set_cell((3, 2), &Cell::new("X", 1));
@@ -422,7 +422,7 @@ fn test_fullscreen_resize_does_not_force_bottom_left() {
 /// force_clear repainted everything.)
 #[test]
 fn test_resize_preserves_cur_buf_for_unchanged_rows() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
     // Frame 1: 10x5, row 0 = "HELLO".
     let mut rb = RenderBuffer::new(10, 5);
@@ -455,7 +455,7 @@ fn test_resize_preserves_cur_buf_for_unchanged_rows() {
 /// state from the alt screen's last write.
 #[test]
 fn test_save_restore_round_trips_phantom_and_unknown_flags() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 80;
     r.last_height = 24;
     r.cur.set_pos(Position { y: 3, x: 80 });
@@ -481,7 +481,7 @@ fn test_save_restore_round_trips_phantom_and_unknown_flags() {
 /// redundant absolute CUP.
 #[test]
 fn test_set_cursor_position_clears_unknown_flags() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     assert!(r.cur.x.is_none() && r.cur.y.is_none());
     r.set_cursor_position(Position { y: 5, x: 7 });
     assert_eq!(r.cur.pos(), Position { y: 5, x: 7 });
@@ -506,7 +506,7 @@ fn test_inline_resize_sequence_round_trip() {
         }
     }
 
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
 
     // ---- Frame 1: 20x5, row k = 'A'+k. Priming render. -------------
@@ -664,7 +664,7 @@ fn test_inline_resize_sequence_round_trip() {
 fn test_clear_bottom_syncs_cur_buf_so_next_frame_repaints() {
     use crate::color::Color;
 
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
 
     let scrim = Cell::new(" ", 1).with_style(Style::default().bg(Color::Blue));
@@ -722,7 +722,7 @@ fn test_clear_bottom_syncs_cur_buf_so_next_frame_repaints() {
 /// bytes on a no-op ED.
 #[test]
 fn test_clear_bottom_skips_ed_when_cur_buf_already_blank() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.set_fullscreen(false);
 
     // First frame: cur_buf is freshly initialised (all blank). New
@@ -754,7 +754,7 @@ fn test_clear_bottom_skips_ed_when_cur_buf_already_blank() {
 /// treat an unknown `(-1,-1)` cursor as `(0,0)`.
 #[test]
 fn inline_move_after_invalidate_reanchors_without_cursor_up() {
-    let mut r = Renderer::new(); // inline / relative by default
+    let mut r = CellEncoder::new(); // inline / relative by default
     r.last_width = 20;
     r.last_height = 5;
     // A previous frame left the cursor parked at the bottom row.
@@ -786,7 +786,7 @@ fn inline_move_after_invalidate_reanchors_without_cursor_up() {
 /// is specifically driven by the invalidated (unknown) state.
 #[test]
 fn inline_move_with_known_cursor_steps_up() {
-    let mut r = Renderer::new();
+    let mut r = CellEncoder::new();
     r.last_width = 20;
     r.last_height = 5;
     r.cur.set_pos(Position { y: 4, x: 0 });

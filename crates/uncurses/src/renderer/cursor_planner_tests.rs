@@ -15,8 +15,8 @@ fn movement_opts() -> Optimizations {
     opts
 }
 
-fn setup_renderer(width: u16, height: u16, opts: Optimizations) -> Renderer {
-    let mut r = Renderer::new();
+fn setup_renderer(width: u16, height: u16, opts: Optimizations) -> CellEncoder {
+    let mut r = CellEncoder::new();
     r.set_optimizations(opts);
     r.last_width = width;
     r.last_height = height;
@@ -28,14 +28,14 @@ fn setup_renderer(width: u16, height: u16, opts: Optimizations) -> Renderer {
     r
 }
 
-fn planned_move(r: &mut Renderer, from: Position, to: Position) -> Vec<u8> {
+fn planned_move(r: &mut CellEncoder, from: Position, to: Position) -> Vec<u8> {
     let mut actual = Vec::new();
     r.write_optimal_move(&mut actual, from, to, None).unwrap();
     actual
 }
 
 fn relative_move(
-    r: &mut Renderer,
+    r: &mut CellEncoder,
     from: Position,
     to: Position,
     line: Option<&[Cell]>,
