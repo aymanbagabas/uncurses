@@ -30,7 +30,7 @@ use crate::ansi::screen::Decsace;
 use crate::color::Profile;
 use crate::renderer::canvas::Span;
 use crate::renderer::lanes::{below, ones};
-use crate::renderer::pen::Restyle;
+use crate::renderer::pen::{Renditions, Restyle};
 use crate::renderer::term::{Block, Region, Shape};
 use crate::renderer::{Glyph, Optimizations, Pen};
 
@@ -206,10 +206,20 @@ impl Pass<'_> {
         self.scratch.restyled = rows;
     }
 
+    /// The renditions the terminal takes.
+    #[inline(always)]
+    fn renditions(&self) -> Renditions {
+        if self.term.caps.has(Optimizations::RESTYLE) {
+            Renditions::All
+        } else {
+            Renditions::Vt420
+        }
+    }
+
     /// Whether the terminal takes only the four renditions of a VT420.
     #[inline(always)]
     fn vt420(&self) -> bool {
-        !self.term.caps.has(Optimizations::RESTYLE)
+        self.renditions() == Renditions::Vt420
     }
 
     /// How the terminal has to take the corners of `region`. Run on as
@@ -374,7 +384,7 @@ impl Pass<'_> {
             return Some(Restyle::default());
         };
         (!shown.in_table() && !run.next.in_table())
-            .then(|| Restyle::of(run.glyph, shown, run.next, run.bare, self.vt420()))
+            .then(|| Restyle::of(run.glyph, shown, run.next, run.bare, self.renditions()))
             .filter(|change| change.fits())
     }
 

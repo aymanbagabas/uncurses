@@ -209,6 +209,20 @@ impl Pen {
             && (blank || pen.0 & FG_BITS != 0 || known && self.0 & FG_BITS == 0)
     }
 
+    /// The foreground, if it is a palette color some terminals brighten once
+    /// the cell goes bold, as it does when `changed` holds bold: drawn
+    /// without, it went out in the short form that names no palette entry.
+    #[inline(always)]
+    const fn brightens(self, changed: u64) -> u64 {
+        const BOLD: u64 = attr(AttrFlags::BOLD);
+        let short = Self(self.0 & !BOLD).rendition().word ^ self.rendition().word;
+        if self.0 & changed & BOLD != 0 && short & FG_BITS != 0 {
+            FG_BITS
+        } else {
+            0
+        }
+    }
+
     /// Whether only renditions a VT420 changes in place tell `self` from
     /// `other`.
     #[inline(always)]
@@ -359,12 +373,19 @@ pub(crate) struct Restyle {
     value: u64,
     /// The fields for which two cells want different values.
     torn: u64,
-    /// The attributes some cell loses.
-    removed: u64,
-    /// Whether the change resets each cell first.
-    resets: bool,
-    /// Whether the terminal takes only the renditions of a VT420.
-    vt420: bool,
+    by: Renditions,
+}
+
+/// What a terminal takes in `DECCARA`, and so how a change is made there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub(crate) enum Renditions {
+    /// Any, so each field that changes is set.
+    #[default]
+    All,
+    /// Any, after a reset of each cell.
+    Reset,
+    /// Bold, underline, blink and reverse video, as a VT420 does.
+    Vt420,
 }
 
 /// The fields a VT420 changes in place: bold, underline, blink and reverse
@@ -381,11 +402,11 @@ const fn hidden(bits: u64) -> u64 {
 
 impl Restyle {
     /// The change of one cell that shows `glyph` with `shown` and is painted
-    /// with `next`, neither kept in a table, on a terminal that takes only
-    /// the renditions of a VT420 if `vt420`. A blank is `bare` when it is
-    /// known to hold nothing it does not show.
+    /// with `next`, neither kept in a table, made `by` what the terminal
+    /// takes. A blank is `bare` when it is known to hold nothing it does not
+    /// show.
     #[inline]
-    pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen, bare: bool, vt420: bool) -> Self {
+    pub(super) fn of(glyph: Glyph, shown: Pen, next: Pen, bare: bool, by: Renditions) -> Self {
         let visible = |pen: Pen| shown_on_blank(pen.0) | REVERSE;
         let blank = glyph == Glyph::SPACE && next.on_blank() == next;
         let wanted = match (blank, next.0 & REVERSE != 0) {
@@ -401,24 +422,22 @@ impl Restyle {
         } else {
             0
         };
+        let changed = fields((shown.0 ^ next.0) & wanted) | hidden;
+        // Bold takes the short form of a palette color along.
+        let brightened = next.brightens(changed) & wanted;
         Self {
-            changed: fields((shown.0 ^ next.0) & wanted) | hidden,
+            changed: changed | brightened,
             wanted,
             value: next.0 & wanted,
             torn: 0,
-            removed: (shown.0 | hidden) & !next.0 & wanted & ATTR_BITS,
-            resets: false,
-            vt420,
+            by,
         }
     }
 
     /// Whether both set the same fields, to the same values.
     #[inline]
     pub(super) fn alike(self, other: Self) -> bool {
-        self.removed == other.removed
-            && (self.value ^ other.value) & self.changed == 0
-            && (self.changed == other.changed || self.set() == other.set())
-            && (self.value ^ other.value) & self.set() == 0
+        self.set() == other.set() && (self.value ^ other.value) & self.set() == 0
     }
 
     /// Whether this change also takes the cells `wanted` is made from to
@@ -439,9 +458,7 @@ impl Restyle {
             wanted: self.wanted | other.wanted,
             value: self.value | other.value & !self.wanted,
             torn: self.torn | other.torn | fields((self.value ^ other.value) & shared),
-            removed: self.removed | other.removed,
-            resets: false,
-            vt420: self.vt420 || other.vt420,
+            by: self.by.max(other.by),
         }
     }
 
@@ -449,12 +466,9 @@ impl Restyle {
     /// other attribute of a pair that clears as one.
     #[inline(always)]
     fn set(self) -> u64 {
+        let cleared = self.changed & !self.value;
         PAIRS.iter().fold(self.changed, |set, &pair| {
-            if self.removed & pair != 0 {
-                set | pair
-            } else {
-                set
-            }
+            if cleared & pair != 0 { set | pair } else { set }
         })
     }
 
@@ -462,7 +476,7 @@ impl Restyle {
     /// is wanted at two values, and the terminal takes each.
     #[inline(always)]
     pub(super) fn fits(self) -> bool {
-        self.set() & self.torn == 0 && (!self.vt420 || self.is_vt420())
+        self.set() & self.torn == 0 && (self.by != Renditions::Vt420 || self.is_vt420())
     }
 
     /// Whether the change is made of a VT420's renditions: no other field
@@ -495,9 +509,9 @@ impl Restyle {
     /// value of each field it shows.
     #[inline]
     pub(super) fn resetting(self) -> Option<Self> {
-        (self.torn == 0 && !self.vt420).then_some(Self {
+        (self.torn == 0 && self.by == Renditions::All).then_some(Self {
             changed: !TABLE,
-            resets: true,
+            by: Renditions::Reset,
             ..self
         })
     }
@@ -528,11 +542,14 @@ impl Restyle {
     /// The pen such a cell holds, with what a blank does not show.
     #[inline]
     pub(super) fn held(self, glyph: Glyph, pen: Pen, bare: bool) -> Option<Pen> {
-        if pen.in_table() || self.vt420 && !self.is_settled(pen) {
+        if pen.in_table() || self.by == Renditions::Vt420 && !self.is_settled(pen) {
             return None;
         }
         let known = self.set();
         let set = Pen(pen.0 & !known | self.value & known);
+        if set.brightens(set.0 & !pen.0) & !known != 0 {
+            return None;
+        }
         let uncovers = glyph == Glyph::SPACE && !bare && {
             // Reverse video brings out every field a blank hides, and a
             // line its foreground, which a blank keeps only while it
@@ -548,7 +565,7 @@ impl Restyle {
     #[inline]
     fn params(self, p: &mut impl Parameters) {
         let value = Rendition::inline(self.value);
-        if !self.resets {
+        if self.by != Renditions::Reset {
             return value.select(Rendition::inline(self.changed), p);
         }
         match self.value {
@@ -822,14 +839,14 @@ mod tests {
             for i in 0..pens.len() {
                 for j in 0..pens.len() {
                     let (shown, next) = (pen(i), pen(j));
-                    let one = Restyle::of(glyph, shown, next, false, false);
+                    let one = Restyle::of(glyph, shown, next, false, Renditions::All);
                     assert!(one.fits());
                     assert_eq!(one.changes(), shown != next);
                     for change in [Some(one), one.resetting()].into_iter().flatten() {
                         assert_eq!(change.apply(glyph, shown, false), Some(next));
                     }
                     let (shown2, next2) = (pen(i + 7), pen(j + 1));
-                    let both = one.and(Restyle::of(glyph, shown2, next2, false, false));
+                    let both = one.and(Restyle::of(glyph, shown2, next2, false, Renditions::All));
                     if both.fits() {
                         assert_eq!(both.apply(glyph, shown, false), Some(next));
                         assert_eq!(both.apply(glyph, shown2, false), Some(next2));
@@ -852,7 +869,7 @@ mod tests {
                     inline(shown),
                     inline(next),
                     false,
-                    false,
+                    Renditions::All,
                 ),
             };
             let bytes = to_vec(&rect);
@@ -874,6 +891,14 @@ mod tests {
             ),
             r"\x1b[;5;10;;24;31;49$r"
         );
+        // A cell of the palette's third color holds its short form, which
+        // bold may brighten.
+        let third = plain().fg(Color::Indexed(3));
+        assert_eq!(
+            written(third, third.bold(), None),
+            r"\x1b[;5;10;;1;38;5;3$r"
+        );
+        assert_eq!(written(third.bold(), third, None), r"\x1b[;5;10;;22$r");
     }
 
     #[test]
