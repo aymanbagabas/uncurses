@@ -1,39 +1,45 @@
 use std::io::{self, Write};
 
 use super::Screen;
+use crate::ansi::c0::{Cr, Lf};
+use crate::ansi::emit::Sink;
 use crate::layout::Position;
 
 impl<W: Write> Screen<W> {
-    /// Render and release the top `count` inline rows without erasing them.
+    /// Render and release the top `count` inline rows into the scrollback
+    /// without erasing them.
     ///
-    /// Retained rows keep their displayed contents and receive new coordinates.
-    /// Releasing every row starts an empty area on the next line.
-    /// Counts are clamped to the managed height. Fullscreen screens and zero
-    /// counts leave pending cells and output unchanged.
+    /// The rows that remain keep what they show and move up in the canvas.
+    /// Releasing every row starts an empty band on the next line. Counts
+    /// are clamped to the height; a fullscreen screen or a zero count leaves
+    /// staged cells and output alone.
     ///
     /// A render error leaves the rows managed. The rows are released before
-    /// the final flush, even if it fails. Use [`Write::flush`] to retry output
-    /// without releasing more rows.
+    /// the final flush, even if it fails; [`Write::flush`] retries it.
     pub fn commit_rows(&mut self, count: u16) -> io::Result<()> {
-        let count = count.min(self.height);
-        if self.fullscreen || count == 0 {
+        let count = count.min(self.canvas.height());
+        if self.fullscreen() || count == 0 {
             return Ok(());
         }
         self.render()?;
-        if count == self.height {
-            self.stage_move_cursor_to(Position::new(0, self.height - 1));
-            self.out_buf.extend_from_slice(b"\r\n");
-            self.renderer
-                .set_cursor_position(Position::new(0, self.height));
-        } else if !self.renderer.cursor_known() || self.renderer.cursor_position().y < count {
+        let height = self.canvas.height();
+        if count == height {
+            // The line feed scrolls at the foot with the pen's background,
+            // and the move leaves the cursor on the first column.
+            self.stage_move_cursor_to(Position::new(0, height - 1));
+            self.renderer.reset_pen(&mut self.queue);
+            let at_start = self.renderer.tracked_cursor() == Some(Position::new(0, height - 1));
+            self.queue.emit(((!at_start).then_some(Cr), Lf));
+            self.renderer.set_tracked_cursor(Position::new(0, height));
+        } else if self
+            .renderer
+            .tracked_cursor()
+            .is_none_or(|pos| pos.y < count)
+        {
             self.stage_move_cursor_to(Position::new(0, count));
         }
-        self.renderer.commit_rows(&mut self.front_buf, count);
-        self.height -= count;
-        if let Some(position) = &mut self.desired_cursor {
-            position.y = position.y.saturating_sub(count);
-        }
-        self.cursor_rested_at = None;
+        self.canvas.drop_rows(count);
+        self.renderer.release_rows(count);
         self.flush()
     }
 }

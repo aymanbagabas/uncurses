@@ -86,3 +86,18 @@ pub const US: u8 = 0x1F;
 pub const LS0: u8 = SI;
 /// Locking Shift 1, alias for [`SO`] (`0x0e`); selects G1 for GL.
 pub const LS1: u8 = SO;
+
+super::sequence::controls! {
+    /// Backspace: back a column.
+    pub(crate) Bs = [BS];
+    /// Horizontal tab: on to the next tab stop.
+    pub(crate) Ht = [HT];
+    /// Line feed: down a row, scrolling at the bottom margin.
+    pub(crate) Lf = [LF];
+    /// Carriage return: back to the first column.
+    pub(crate) Cr = [CR];
+    /// Shift out: G1 draws in place of G0.
+    pub(crate) So = [SO];
+    /// Shift in: G0 draws again.
+    pub(crate) Si = [SI];
+}

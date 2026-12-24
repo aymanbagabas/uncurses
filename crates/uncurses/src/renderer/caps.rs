@@ -58,11 +58,11 @@ bitflags! {
     /// where they exist. `BS` and `ONLCR` are not terminfo caps; they
     /// describe control-character and output-processing behavior.
     ///
-    /// [`TABS`](Self::TABS), [`BS`](Self::BS), and
-    /// [`ONLCR`](Self::ONLCR) are the odd ones out: they describe the
+    /// [`TABS`](Self::TABS), [`BS`](Self::BS), [`TAB_STOPS`](Self::TAB_STOPS)
+    /// and [`ONLCR`](Self::ONLCR) are the odd ones out: they describe the
     /// *host*, not the terminal. A [`Program`](crate::program::Program)
-    /// enables `TABS` and `BS` on every raw-mode entry and never touches
-    /// `ONLCR`. See the module docs.
+    /// enables `TABS`, `BS` and `TAB_STOPS` on every raw-mode entry and
+    /// never touches `ONLCR`. See the module docs.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct Optimizations: u32 {
         /// Terminal supports ECH (Erase Characters, `CSI Ps X`) for
@@ -116,6 +116,59 @@ bitflags! {
         /// (termios ONLCR). In raw mode this is unset and `\n` only
         /// moves the cursor down without resetting the column.
         const ONLCR  = 1 << 15;
+        /// Terminal supports left and right margins: DECLRMM (DEC
+        /// private mode 69) and DECSLRM (`CSI Pl ; Pr s`), which confine
+        /// a scroll to the columns of one pane. VT420 and up; probe it
+        /// with DECRQM.
+        const SLRM   = 1 << 16;
+        /// Terminal supports VT420 rectangular editing, such as DECCRA
+        /// (Copy Rectangular Area, `CSI Pt ; Pl ; Pb ; Pr ; Pp ; Pt ;
+        /// Pl ; Pp $ v`), which moves one pane's cells without moving
+        /// the cursor, and DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; Ps $ r`),
+        /// which sets and clears bold, underline, blink and reverse video
+        /// in place. Primary DA reports it as `28`.
+        const RECT   = 1 << 17;
+        /// Terminal changes the look of a rectangle of cells in place with
+        /// DECCARA (`CSI Pt ; Pl ; Pb ; Pr ; <SGR> $ r`), taking every SGR
+        /// parameter, colors and underline shapes among them, where
+        /// [`RECT`](Self::RECT) alone promises a VT420's four attributes.
+        /// kitty takes them all, and names itself.
+        const RESTYLE = 1 << 18;
+        /// Terminal saves and restores the cursor and its pen with DECSC
+        /// and DECRC (`ESC 7`, `ESC 8`; terminfo `sc` and `rc`), and keeps
+        /// the alternate screen's saved cursor apart from the normal
+        /// screen's. A fullscreen frame that leaves the cursor where it
+        /// found it then returns there in a few bytes. The saved cursor is
+        /// the renderer's while this is on: leave it off where the
+        /// application saves one of its own across frames.
+        const SC_RC  = 1 << 19;
+        /// Terminal scrolls sideways with DECIC and DECDC (Insert and
+        /// Delete Column, `CSI Pn ' }` and `CSI Pn ' ~`), which move
+        /// every row of the scroll region at once. Primary DA reports it
+        /// as `21`.
+        const HSCROLL = 1 << 20;
+        /// Terminal fills a rectangle (DECFRA, `CSI Pc ; Pt ; Pl ; Pb ; Pr
+        /// $ x`) with any character one column wide, such as a border's,
+        /// where [`RECT`](Self::RECT) alone counts on those of Latin-1.
+        const FILL = 1 << 21;
+        /// Terminal draws the DEC Special Graphics set, lines and corners
+        /// among it, from G1 once `ESC ) 0` names it there, and brings it in
+        /// and out with SO and SI (`\x0e`, `\x0f`), whatever the encoding.
+        /// A box's glyphs then take one byte each instead of three. G1 is
+        /// named once and keeps the set from one frame to the next, until
+        /// something else may have written; every frame leaves G0 in.
+        const GRAPHICS = 1 << 22;
+        /// The renderer may give the terminal tab stops of its own, with
+        /// TBC (`CSI 3 g`) and HTS (`ESC H`), on the columns where its rows
+        /// start, and the host puts back one every eight columns before
+        /// the terminal changes hands, while
+        /// [`Renderer::sets_tab_stops`](crate::renderer::Renderer::sets_tab_stops)
+        /// says so. Needs [`TABS`](Self::TABS).
+        const TAB_STOPS = 1 << 23;
+        /// Terminal takes the DCS form of synchronized output, `ESC P = 1 s
+        /// ESC \` and `ESC P = 2 s ESC \`, a byte shorter each way than DEC
+        /// mode 2026. kitty and foot take it, and name themselves.
+        const SYNC_DCS = 1 << 24;
     }
 }
 
@@ -188,13 +241,18 @@ impl Optimizations {
 
     /// Return the Linux console baseline.
     ///
-    /// The kernel's terminal driver
-    /// implements a narrow subset of ECMA-48 — only absolute
-    /// positioning (CHA/HPA/VPA), ECH, and ICH.
-    /// See `console_codes(4)`.
+    /// The kernel's terminal driver implements a subset of ECMA-48:
+    /// absolute positioning (CHA/HPA/VPA), ECH, the ICH/DCH and IL/DL
+    /// editing pairs and DECSTBM, and it erases with the background of the
+    /// current pen. It has no SU/SD, REP, CHT or CBT.
+    /// See `console_codes(4)` and `drivers/tty/vt/vt.c`.
     pub const fn linux() -> Self {
         Self::ECH
             .union(Self::ICH)
+            .union(Self::DCH)
+            .union(Self::IL_DL)
+            .union(Self::CSR)
+            .union(Self::BCE)
             .union(Self::CHA)
             .union(Self::HPA)
             .union(Self::VPA)
@@ -213,6 +271,148 @@ impl Optimizations {
             .union(Self::HPA)
             .union(Self::VPA)
             .union(Self::CBT)
+    }
+
+    /// Return `self` with what a terminal's answers to
+    /// [`Probe::query_capabilities`](crate::probe::Probe::query_capabilities)
+    /// confirm added:
+    ///
+    /// - left and right margins when DECRQM recognizes mode 69;
+    /// - rectangular editing when Primary DA lists `28` for a terminal that
+    ///   carries it out;
+    /// - horizontal scrolling when Primary DA lists `21`;
+    /// - what the terminal XTVERSION names is known to take, from the
+    ///   version that takes it. The terminal itself answers, through SSH as
+    ///   well as beside it, and a multiplexer answers for its own panes, so
+    ///   the name stands where the environment is only a hint. This is where
+    ///   [`RESTYLE`](Self::RESTYLE) and [`SC_RC`](Self::SC_RC) come from.
+    ///
+    /// The answers add to `self`, a guess from the environment, except a
+    /// name: a terminal that names itself takes what it is known to take in
+    /// place of the guess, so an older version loses what a newer one
+    /// gained. The flags of the host's line discipline ([`TABS`](Self::TABS),
+    /// [`BS`](Self::BS), [`TAB_STOPS`](Self::TAB_STOPS) and
+    /// [`ONLCR`](Self::ONLCR)) stay as they are. The result
+    /// depends only on `self` and the answers, so applying newer answers to
+    /// the same guess corrects older ones.
+    #[must_use]
+    pub fn with_probed(self, capabilities: &crate::probe::Capabilities) -> Self {
+        use crate::ansi::mode::{Mode, ModeSetting};
+        // Only a VT220-style reply, class 61 and up, lists capabilities.
+        let listed = match capabilities.primary_device_attributes() {
+            Some([Some(61..), listed @ ..]) => listed,
+            _ => &[],
+        };
+        // Margins the renderer sets it must reset again.
+        let margins = matches!(
+            capabilities.mode(Mode::LEFT_RIGHT_MARGIN),
+            Some(ModeSetting::Set | ModeSetting::Reset)
+        );
+        let confirmed = Self::none()
+            .with_flag(Self::SLRM, margins)
+            .with_flag(Self::RECT, Self::edits_rectangles(capabilities))
+            .with_flag(Self::HSCROLL, listed.contains(&Some(21)));
+        let guess = match capabilities.terminal_name().and_then(Self::named) {
+            Some(named) => named | self.intersection(Self::HOST),
+            None => self,
+        };
+        guess | confirmed
+    }
+
+    /// The flags of the host's line discipline, which no terminal answers
+    /// for: raw mode and the caller set them.
+    pub(crate) const HOST: Self = Self::TABS
+        .union(Self::BS)
+        .union(Self::TAB_STOPS)
+        .union(Self::ONLCR);
+
+    /// Whether the terminal that XTVERSION calls `name` resets its tab
+    /// stops to one every eight columns for DECST8C (`CSI ? 5 W`): kitty
+    /// from 0.47.1, and the terminals the environment vouches for
+    /// otherwise.
+    pub(crate) fn named_decst8c(name: &str) -> Option<bool> {
+        let (head, version) = Self::name_and_version(name);
+        match head.to_ascii_lowercase().as_str() {
+            "kitty" => Some(version >= Some([0, 47, 1])),
+            "ghostty" | "wezterm" => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The family and the release XTVERSION gives in `name`, such as
+    /// `kitty(0.39.0)`, `XTerm(390)` or `tmux 3.5a`: up to three numbers
+    /// that follow the family in parentheses or after a space, a letter
+    /// after the last allowed. Anything else names no release.
+    fn name_and_version(name: &str) -> (&str, Option<[u32; 3]>) {
+        let head = name.split(['(', ' ']).next().unwrap_or("");
+        let rest = &name[head.len()..];
+        let text = match rest.as_bytes().first() {
+            Some(b'(') => rest[1..].strip_suffix(')'),
+            Some(b' ') => Some(&rest[1..]),
+            _ => None,
+        };
+        let version = text.and_then(|text| {
+            // tmux names a build of its next release `next-3.6`.
+            let text = text.strip_prefix("next-").unwrap_or(text);
+            let text = text.trim_end_matches(|c: char| c.is_ascii_lowercase());
+            let mut numbers = [0; 3];
+            let mut parts = text.split('.');
+            for (slot, part) in numbers.iter_mut().zip(parts.by_ref()) {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                *slot = part.parse().ok()?;
+            }
+            parts.next().is_none().then_some(numbers)
+        });
+        (head, version)
+    }
+
+    /// Whether Primary DA lists rectangular editing (`28`) and the terminal
+    /// carries it out.
+    ///
+    /// A terminal of class 64, a VT420, or above does. Below that, xterm
+    /// lists `28` and ignores the sequences, and iTerm2 up to 3.6 copies to
+    /// the wrong place. Windows Terminal, whose class is 61, and foot, which
+    /// XTVERSION names, take them.
+    fn edits_rectangles(capabilities: &crate::probe::Capabilities) -> bool {
+        let Some([Some(class), listed @ ..]) = capabilities.primary_device_attributes() else {
+            return false;
+        };
+        let foot = || {
+            capabilities
+                .terminal_name()
+                .is_some_and(|name| name.starts_with("foot("))
+        };
+        listed.contains(&Some(28)) && (matches!(class, 61 | 64..) || foot())
+    }
+
+    /// What the terminal that XTVERSION calls `name` is known to take, such
+    /// as `kitty(0.39.0)`, `XTerm(380)` or `tmux 3.5a`, or `None` for a
+    /// name not known.
+    ///
+    /// Each entry follows that terminal's source. A terminal joins once its
+    /// own has been read for every sequence granted. A release that comes
+    /// in no form its family uses counts as the oldest.
+    fn named(name: &str) -> Option<Self> {
+        let (head, version) = Self::name_and_version(name);
+        let version = version.unwrap_or_default();
+        let known = Self::modern() | Self::SC_RC | Self::GRAPHICS;
+        Some(match head.to_ascii_lowercase().as_str() {
+            "kitty" => known | Self::RESTYLE | Self::SYNC_DCS,
+            "foot" => known | Self::SYNC_DCS,
+            "ghostty" | "wezterm" => known,
+            // Its Primary DA lists nothing.
+            "xterm.js" => known | Self::HSCROLL,
+            // Patch 357 taught REP and DECFRA every graphic character.
+            "xterm" => {
+                let any = version >= [357, 0, 0];
+                known.with_rep(any).with_flag(Self::FILL, any)
+            }
+            // tmux 3.5 taught REP the same.
+            "tmux" => known.with_cht(false).with_rep(version >= [3, 5, 0]),
+            _ => return None,
+        })
     }
 
     /// Return `self` with hardware tab support (`TABS`) toggled.
@@ -390,32 +590,48 @@ impl Optimizations {
     /// falls back to [`Self::default`] when `$TERM` is unset entirely.
     /// This keeps callers with no environment information (CI harnesses,
     /// embedded sinks, tests) on the xterm baseline rather than
-    /// collapsing to [`Self::none`].
+    /// collapsing to [`Self::none`]. SSH and multiplexers use a conservative
+    /// subset and disable optional edits entirely if `TERM` is missing.
     pub fn from_env(env: &dyn Env) -> Self {
-        match env.get("TERM") {
-            Some(term) => Self::from_term(&term),
-            None => Self::default(),
+        let term = env.get("TERM");
+        let baseline = term.as_deref().map_or_else(Self::default, Self::from_term);
+        if Self::relayed(env) {
+            // A multiplexer can inherit the outer emulator's identity.
+            // Keep safe edits while declining assumptions about erase
+            // colors, tab stops and repetition on the intervening hop.
+            if term.is_none() {
+                return Self::none();
+            }
+            return baseline.difference(Self::REP | Self::BCE | Self::CHT | Self::CBT);
         }
+        baseline
+    }
+
+    /// Whether environment hints may belong to another end of a relay.
+    pub fn relayed(env: &dyn Env) -> bool {
+        ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX", "STY"]
+            .iter()
+            .any(|key| env.has(key))
+            || env.get("TERM").is_some_and(|term| {
+                matches!(term.split(['-', '.']).next(), Some("tmux" | "screen"))
+            })
     }
 
     /// Report whether `env` names a terminal known to implement DECST8C,
     /// the `ESC [ ? 5 W` sequence that resets tab stops to one every
     /// eight columns in a single, cursor-safe write.
     ///
-    /// The allowlist covers Ghostty, kitty, Rio, Alacritty, iTerm2, and
-    /// Windows Terminal. Terminals outside it fall back to the portable
+    /// The allowlist covers Ghostty, Rio, Alacritty, iTerm2, and Windows
+    /// Terminal; kitty takes it from 0.47.1, which only its XTVERSION reply
+    /// tells (see [`named_decst8c`](Self::named_decst8c)). Terminals
+    /// outside it fall back to the portable
     /// TBC-then-HTS reset, so a false negative only costs a few extra
     /// bytes, never correctness. This inspects the environment only and
     /// never probes the terminal. tmux and GNU Screen use the portable
     /// reset even when they inherit an outer terminal's environment.
     pub(crate) fn supports_decst8c(env: &dyn Env) -> bool {
         let term = env.get("TERM");
-        if env.has("TMUX")
-            || env.has("STY")
-            || term.as_deref().is_some_and(|term| {
-                matches!(term.split(['-', '.']).next(), Some("tmux" | "screen"))
-            })
-        {
+        if Self::relayed(env) {
             return false;
         }
         // Windows Terminal announces itself with a session token rather
@@ -423,12 +639,10 @@ impl Optimizations {
         if env.has("WT_SESSION") {
             return true;
         }
-        // kitty, Alacritty, and iTerm2 export a session/window id that
-        // survives login shells rewriting $TERM.
-        if env.has("KITTY_WINDOW_ID")
-            || env.has("ALACRITTY_WINDOW_ID")
-            || env.has("ITERM_SESSION_ID")
-        {
+        // Alacritty and iTerm2 export a session/window id that survives
+        // login shells rewriting $TERM. kitty's names no release, and kitty
+        // takes DECST8C only from 0.47.1: its XTVERSION reply says.
+        if env.has("ALACRITTY_WINDOW_ID") || env.has("ITERM_SESSION_ID") {
             return true;
         }
         // iTerm2 sets $LC_TERMINAL, which also propagates across ssh.
@@ -453,12 +667,12 @@ impl Optimizations {
         // Match the bare vendor head and the xterm-<vendor> promotion
         // form, mirroring how `from_term` resolves these terminals.
         let head = term.split('-').next().unwrap_or("");
-        if matches!(head, "alacritty" | "ghostty" | "kitty" | "rio") {
+        if matches!(head, "alacritty" | "ghostty" | "rio") {
             return true;
         }
         if let Some(rest) = term.strip_prefix("xterm-") {
             let vendor = rest.split('-').next().unwrap_or("");
-            return matches!(vendor, "ghostty" | "kitty" | "rio");
+            return matches!(vendor, "ghostty" | "rio");
         }
         false
     }
@@ -471,6 +685,7 @@ mod tests {
     /// and `BS` but leaves `ONLCR` alone.
     const LINE_DISCIPLINE: Optimizations = Optimizations::TABS
         .union(Optimizations::BS)
+        .union(Optimizations::TAB_STOPS)
         .union(Optimizations::ONLCR);
 
     use super::*;
@@ -481,15 +696,100 @@ mod tests {
     }
 
     #[test]
-    fn supports_decst8c_matches_allowlisted_terms() {
-        for term in [
-            "alacritty",
-            "ghostty",
-            "kitty",
-            "rio",
-            "xterm-kitty",
-            "xterm-ghostty",
+    fn rectangular_editing_takes_a_terminal_that_carries_it_out() {
+        use crate::event::Event;
+        use crate::probe::Capabilities;
+
+        for (name, class, taken) in [
+            (None, 64, true),
+            (None, 65, true),
+            (Some("XTerm(390)"), 64, true),
+            (Some("XTerm(390)"), 63, false),
+            (Some("iTerm2 3.6.0"), 62, false),
+            (None, 62, false),
+            (None, 61, true),
+            (Some("foot(1.22.3)"), 62, true),
+            (None, 1, false),
         ] {
+            let mut caps = Capabilities::default();
+            if let Some(name) = name {
+                caps.record(&Event::TerminalName(name.into()));
+            }
+            caps.record(&Event::PrimaryDeviceAttributes(vec![Some(class), Some(28)]));
+            let flags = Optimizations::none().with_probed(&caps);
+            let rect = flags.contains(Optimizations::RECT);
+            assert_eq!(rect, taken, "{name:?} class {class}");
+        }
+    }
+
+    #[test]
+    fn a_named_terminal_adds_what_its_version_takes() {
+        use crate::event::Event;
+        use crate::probe::Capabilities;
+
+        let modern = Optimizations::modern() | Optimizations::SC_RC | Optimizations::GRAPHICS;
+        let tmux = modern.with_cht(false);
+        for (name, takes) in [
+            (
+                "kitty(0.39.0)",
+                modern | Optimizations::RESTYLE | Optimizations::SYNC_DCS,
+            ),
+            ("ghostty 1.2.0", modern),
+            ("foot(1.22.3)", modern | Optimizations::SYNC_DCS),
+            ("WezTerm 20240203-110809-5046fc22", modern),
+            ("xterm.js(5.6.0)", modern | Optimizations::HSCROLL),
+            ("XTerm(380)", modern | Optimizations::FILL),
+            ("XTerm(356)", modern.with_rep(false)),
+            ("XTerm", modern.with_rep(false)),
+            ("tmux 3.5a", tmux),
+            ("tmux next-3.10", tmux),
+            ("tmux 3.4", tmux.with_rep(false)),
+            ("tmux master", tmux.with_rep(false)),
+            // Numbers in no form the family uses name no release.
+            ("XTerm(build 390 experimental)", modern.with_rep(false)),
+            ("tmux build-2026", tmux.with_rep(false)),
+            ("kittyish 1.0", Optimizations::none()),
+            ("", Optimizations::none()),
+        ] {
+            let mut caps = Capabilities::default();
+            caps.record(&Event::TerminalName(name.into()));
+            let base = Optimizations::none().with_tabs(true);
+            assert_eq!(base.with_probed(&caps), base | takes, "{name}");
+        }
+    }
+
+    /// A name takes the place of what the environment guessed, so an older
+    /// release loses what the guess gave it; margins count only where the
+    /// terminal can reset them.
+    #[test]
+    fn answers_correct_the_environment() {
+        use crate::ansi::mode::{Mode, ModeSetting};
+        use crate::event::Event;
+        use crate::probe::Capabilities;
+        let mut caps = Capabilities::default();
+        caps.record(&Event::TerminalName("tmux 3.4".into()));
+        let guess = Optimizations::from_term("tmux-256color");
+        assert!(guess.contains(Optimizations::REP));
+        assert!(!guess.with_probed(&caps).contains(Optimizations::REP));
+        for (setting, margins) in [
+            (ModeSetting::Reset, true),
+            (ModeSetting::Set, true),
+            (ModeSetting::PermanentlySet, false),
+            (ModeSetting::PermanentlyReset, false),
+        ] {
+            let mut caps = Capabilities::default();
+            caps.record(&Event::ModeReport {
+                mode: Mode::LEFT_RIGHT_MARGIN,
+                setting,
+            });
+            let probed = Optimizations::none().with_probed(&caps);
+            assert_eq!(probed.contains(Optimizations::SLRM), margins, "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn supports_decst8c_matches_allowlisted_terms() {
+        for term in ["alacritty", "ghostty", "rio", "xterm-ghostty"] {
             assert!(
                 Optimizations::supports_decst8c(&env_with(&[("TERM", term)])),
                 "expected DECST8C support for TERM={term}",
@@ -550,10 +850,14 @@ mod tests {
             ("TERM", "xterm-256color"),
             ("WT_SESSION", "abc"),
         ])));
-        assert!(Optimizations::supports_decst8c(&env_with(&[
+        // kitty's names no release, and kitty takes it only from 0.47.1.
+        assert!(!Optimizations::supports_decst8c(&env_with(&[
             ("TERM", "xterm-256color"),
             ("KITTY_WINDOW_ID", "1"),
         ])));
+        assert_eq!(Optimizations::named_decst8c("kitty(0.39.0)"), Some(false));
+        assert_eq!(Optimizations::named_decst8c("kitty(0.47.1)"), Some(true));
+        assert_eq!(Optimizations::named_decst8c("XTerm(390)"), None);
         assert!(Optimizations::supports_decst8c(&env_with(&[
             ("TERM", "xterm-256color"),
             ("ALACRITTY_WINDOW_ID", "1"),
@@ -593,8 +897,17 @@ mod tests {
 
     #[test]
     fn modern_enables_every_escape_cap() {
+        // What many modern terminals lack is left to probing.
+        let probed = Optimizations::SLRM
+            | Optimizations::RECT
+            | Optimizations::RESTYLE
+            | Optimizations::SC_RC
+            | Optimizations::HSCROLL
+            | Optimizations::FILL
+            | Optimizations::GRAPHICS
+            | Optimizations::SYNC_DCS;
         let o = Optimizations::modern();
-        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE));
+        assert_eq!(o, Optimizations::all().difference(LINE_DISCIPLINE | probed));
     }
 
     #[test]
@@ -630,6 +943,10 @@ mod tests {
         let o = Optimizations::linux();
         let present = Optimizations::ECH
             | Optimizations::ICH
+            | Optimizations::DCH
+            | Optimizations::IL_DL
+            | Optimizations::CSR
+            | Optimizations::BCE
             | Optimizations::CHA
             | Optimizations::HPA
             | Optimizations::VPA;

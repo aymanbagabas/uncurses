@@ -6,7 +6,15 @@
 //! exercised and the emitted bytes inspected without a terminal.
 use super::*;
 
+use crate::ansi::c0::{Cr, Lf};
+use crate::ansi::cursor::{Cud, Cuf, Cup, Cuu, Decrc, Decsc, Ri};
+use crate::ansi::emit::{assert_sent, holds, seq, to_vec};
+use crate::ansi::hyperlink::CloseLink;
+use crate::ansi::mode::{BeginSync, EndSync, Mode, ResetMode, SetMode};
+use crate::ansi::screen::{Dl, Ed, El, Ich, Il};
+use crate::ansi::sequence::Control;
 use crate::color::{Color, Profile};
+use crate::style::RESET;
 use crate::text::{TextSurface, WidthMode, WrapMode};
 
 #[test]
@@ -151,7 +159,7 @@ fn primary_style_changes_preserve_continuation_styles() {
             .unwrap()
             .set_style(Style::new().fg(Color::Green));
         for x in 1..u16::from(width) {
-            let cell = screen.cell_mut((x, 0)).unwrap();
+            let mut cell = screen.cell_mut((x, 0)).unwrap();
             cell.set_style(Style::new().bg(Color::Indexed(x as u8)));
             cell.set_link(Some(crate::style::test_link(
                 &format!("https://example.test/{x}"),
@@ -178,7 +186,7 @@ impl<O: Write> Screen<O> {
     /// [`flush`](Screen::flush); inspect it via [`writer`](Screen::writer) (or
     /// the borrowed buffer directly when `O` is `&mut Vec<u8>`).
     fn for_test(writer: O, size: (u16, u16)) -> Self {
-        let env = crate::terminal::EnvList::from_process();
+        let env = crate::terminal::EnvList::xterm();
         let mut screen = Screen::new(writer, size);
         screen.set_color_profile(crate::color::Profile::detect_from(&env, true));
         screen.set_optimizations(Optimizations::from_env(&env));
@@ -213,72 +221,95 @@ impl<O: Write> Screen<O> {
     }
 
     fn diverge(&self) -> Option<Position> {
-        self.renderer.first_divergence(&self.front_buf)
-    }
-
-    fn cursor_position(&self) -> Position {
-        self.tracked_cursor().unwrap_or_default()
+        let (next, shown) = (&self.canvas.planes, &self.renderer.term.shown);
+        let w = usize::from(self.canvas.width());
+        (0..next.glyphs.len())
+            .find(|&i| next.glyphs[i] != shown.glyphs[i] || next.pens[i] != shown.pens[i])
+            .map(|i| Position::new((i % w) as u16, (i / w) as u16))
     }
 }
 
-#[test]
-fn test_new_screen() {
-    let screen = Screen::for_test(Vec::new(), (80, 24));
-    assert_eq!(screen.width(), 80);
-    assert_eq!(screen.height(), 24);
+/// What a terminal of `width` by `height` shows after `bytes`, a row of
+/// text each with trailing blanks trimmed.
+fn terminal_rows(bytes: &[u8], width: u16, height: u16) -> Vec<String> {
+    let mut vt = vt100::Parser::new(height, width, 0);
+    vt.process(bytes);
+    (0..height)
+        .map(|y| {
+            vt.screen()
+                .contents_between(y, 0, y, width)
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
 }
 
+/// Inserting into a row, before a narrow cell, inside a wide one, or as a
+/// cell that claims columns and draws none, shows the new row with or
+/// without ICH, and leaves nothing for the next render.
 #[test]
-fn an_insert_boundary_inside_a_wide_cell_repaints_the_complete_row() {
-    for ich in [false, true] {
-        for prefix in ["", "X", "XYZ"] {
-            for inserted in ["世", "世界"] {
-                let mut screen = Screen::new(Vec::new(), (20, 1));
-                let mut opts = Optimizations::all();
-                opts.set(Optimizations::ICH, ich);
-                screen.set_optimizations(opts);
-                screen.set_str((0, 0), &format!("{prefix}ABCDEFGHIJ"), Style::default());
-                screen.render().unwrap();
-                screen.writer_mut().clear();
-
-                let row = format!("{prefix}{inserted}ABCDEFGHIJ");
-                screen.set_str((0, 0), &row, Style::default());
-                screen.render().unwrap();
-
-                assert_eq!(
-                    String::from_utf8_lossy(screen.writer()),
-                    format!("\x1b[?25l{row}\x1b[?25h"),
-                    "the overwrite must preserve the whole suffix, ICH={ich}"
-                );
-                screen.writer_mut().clear();
-                screen.render().unwrap();
-                assert!(screen.writer().is_empty());
-            }
+fn an_insert_shows_the_new_row_with_or_without_ich() {
+    let empty = |width: u8| -> Vec<(u16, Cell)> {
+        let mut cells = vec![(0, Cell::new("X", 1)), (1, Cell::new("", width))];
+        for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
+            cells.push((
+                u16::from(width) + 1 + i as u16,
+                Cell::new(ch.to_string(), 1),
+            ));
+        }
+        cells
+    };
+    let text = |row: &str| -> Vec<(u16, Cell)> {
+        let mut x = 0;
+        crate::unicode::graphemes(row)
+            .map(|g| {
+                let cell = Cell::new(g, WidthMode::Wc.grapheme_width(g, false));
+                let at = x;
+                x += u16::from(cell.width());
+                (at, cell)
+            })
+            .collect()
+    };
+    let mut cases = vec![(
+        text("XABCDEFGHIJ"),
+        text("X***ABCDEFGHIJ"),
+        "X***ABCDEFGHIJ".to_owned(),
+    )];
+    for prefix in ["", "X", "XYZ"] {
+        for inserted in ["\u{4e16}", "\u{4e16}\u{754c}"] {
+            let row = format!("{prefix}{inserted}ABCDEFGHIJ");
+            cases.push((text(&format!("{prefix}ABCDEFGHIJ")), text(&row), row));
         }
     }
-}
-
-#[test]
-fn an_insert_boundary_between_narrow_cells_keeps_insert_mode() {
-    let mut screen = Screen::new(Vec::new(), (20, 1));
-    screen.set_optimizations(Optimizations::all() - Optimizations::ICH);
-    screen.set_str((0, 0), "XABCDEFGHIJ", Style::default());
-    screen.render().unwrap();
-    screen.writer_mut().clear();
-
-    screen.set_str((0, 0), "X***ABCDEFGHIJ", Style::default());
-    screen.render().unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(screen.writer()),
-        "\x1b[?25lX*\x1b[4h**A\x1b[4l\x1b[?25h"
-    );
-}
-
-#[test]
-fn default_width_mode_is_wc() {
-    let screen = Screen::for_test(Vec::new(), (20, 1));
-    assert_eq!(screen.width_mode(), WidthMode::Wc);
-    assert!(!screen.eaw_wide());
+    for width in [2, 3, 8] {
+        let row = format!("X{}ABCDEFGHIJ", " ".repeat(usize::from(width)));
+        cases.push((text("XABCDEFGHIJ"), empty(width), row));
+    }
+    for ich in [false, true] {
+        for (before, after, row) in &cases {
+            let mut screen = Screen::for_test(Vec::new(), (20, 1));
+            let mut opts = Optimizations::all();
+            opts.set(Optimizations::ICH, ich);
+            screen.set_optimizations(opts);
+            for (x, cell) in before {
+                screen.set_cell((*x, 0), cell);
+            }
+            screen.render().unwrap();
+            for (x, cell) in after {
+                screen.set_cell((*x, 0), cell);
+            }
+            screen.render().unwrap();
+            assert_eq!(
+                terminal_rows(screen.writer(), 20, 1),
+                [row.trim_end()],
+                "ICH={ich}: {:?}",
+                s(screen.writer())
+            );
+            screen.writer_mut().clear();
+            screen.render().unwrap();
+            assert!(screen.writer().is_empty(), "ICH={ich} {row}");
+        }
+    }
 }
 
 #[test]
@@ -322,6 +353,12 @@ fn set_grapheme_clusters_toggles_width_mode() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (20, 1));
+        assert_eq!(
+            screen.width_mode(),
+            WidthMode::Wc,
+            "measured per code point by default"
+        );
+        assert!(!screen.eaw_wide());
         screen.set_grapheme_clusters(true);
         assert!(screen.grapheme_clusters());
         // Internal width-mode tracks DEC-2027 so that our segmentation
@@ -383,7 +420,6 @@ fn write_string_widths_follow_current_mode() {
     };
     assert_eq!(
         screen
-            .front_buf
             .cell(crate::layout::Position::new(0, 0))
             .unwrap()
             .content(),
@@ -391,7 +427,6 @@ fn write_string_widths_follow_current_mode() {
     );
     assert!(
         screen
-            .front_buf
             .cell(crate::layout::Position::new(1, 0))
             .unwrap()
             .is_blank()
@@ -405,7 +440,6 @@ fn write_string_widths_follow_current_mode() {
     // Grapheme mode: combined into one cell.
     assert_eq!(
         screen
-            .front_buf
             .cell(crate::layout::Position::new(0, 0))
             .unwrap()
             .content(),
@@ -515,10 +549,11 @@ fn fullscreen_diagonal_emits_exact_byte_stream() {
         screen.render().unwrap();
         screen.flush().unwrap();
     }
-    // Hide cursor, CUP home, ED2, three Xs separated by LF (relies on the
-    // natural cursor wrap at column 5 to advance rows), show cursor. No 1049:
-    // switching buffers is the terminal's business, not the renderer's.
-    assert_eq!(s(&buf), "\x1b[?25l\x1b[H\x1b[2JX\nX\nX\x1b[?25h");
+    // Reset the unknown background before ED2, then draw three Xs
+    // separated by LF (the column is preserved); a frame this short needs
+    // no cursor hidden around it. No 1049: switching buffers is the
+    // terminal's business, not the renderer's.
+    assert_sent!(&buf, RESET, Cup::new(0, 0), Ed::Below, "X\nX\nX");
 }
 
 // --- byte-exact: inline "Hello, World!" ---
@@ -540,12 +575,35 @@ fn inline_hello_world_emits_exact_byte_stream() {
     // wipe any prior content from the cursor downward, print, then
     // pad with trailing blank rows. Total `\n` after the initial CR
     // is 23.
-    let mut expected = String::from("\x1b[?25l\r\x1b[JHello, World!\r");
-    for _ in 0..23 {
-        expected.push('\n');
+    assert_sent!(&buf, "\r", Ed::Below, "Hello, World!\r", Lf.times(23));
+}
+
+/// A band reaches each new row by a line feed. An indented row prints its
+/// leading blanks again when that is shorter than a move past them, and a
+/// row whose pen leaves default blanks takes that pen before the feed
+/// rather than a pen for the feed alone.
+#[test]
+fn inline_rows_are_reached_by_the_fewest_bytes() {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut screen = Screen::for_test(&mut buf, (20, 3))
+            .with_optimizations(Optimizations::xterm().union(Optimizations::CHA))
+            .with_color_profile(Profile::TrueColor);
+        let head = crate::style::Style::default().bold().underline();
+        screen.set_str((0u16, 0u16), "name", head);
+        screen.set_str((2u16, 1u16), "body", crate::style::Style::default());
+        screen.render().unwrap();
+        screen.flush().unwrap();
     }
-    expected.push_str("\x1b[?25h");
-    assert_eq!(s(&buf), expected);
+    assert_sent!(
+        &buf,
+        "\r",
+        Ed::Below,
+        Style::new().bold().underline(),
+        "name",
+        RESET,
+        "\r\n  body\r\n"
+    );
 }
 
 // --- color profile downsampling: each profile must emit its own SGR ---
@@ -631,14 +689,6 @@ fn ascii_profile_emits_no_color_sgr() {
 }
 
 // --- API mechanics ---
-
-#[test]
-fn cursor_position_round_trip() {
-    let mut screen = Screen::for_test(Vec::new(), (80, 24));
-    screen.move_cursor_to((5, 10)).unwrap();
-    let p = screen.cursor_position();
-    assert_eq!((p.x, p.y), (5, 10));
-}
 
 #[test]
 fn move_to_emits_relative_cursor_sequence() {
@@ -750,40 +800,74 @@ fn clearing_desired_cursor_emits_nothing_on_cursor_only_frame() {
     );
 }
 
+/// Paint more than a short frame's worth of text, so the frame is wrapped.
+fn paint_long_frame<W: Write>(screen: &mut Screen<W>) {
+    for y in 0..4 {
+        screen.set_str((0, y), &"frame ".repeat(10), crate::style::Style::default());
+    }
+}
+
 #[test]
-fn set_cursor_position_accepts_bare_tuple() {
-    let mut screen = Screen::for_test(Vec::new(), (80, 24));
-    screen.set_cursor_position((5, 3));
-    screen.render().unwrap();
-    assert_eq!(screen.tracked_cursor(), Some(Position::new(5, 3)));
+fn a_short_frame_goes_out_without_its_bracket() {
+    // A typed character reaches the terminal in one short write that no
+    // terminal shows half done, with or without synchronized output.
+    for sync in [false, true] {
+        let mut screen = Screen::for_test(Vec::new(), (80, 24));
+        screen.set_synchronized_output(sync);
+        paint_long_frame(&mut screen);
+        screen.render().unwrap();
+        screen.writer_mut().clear();
+        screen.set_str((10, 5), "x", crate::style::Style::default());
+        screen.render().unwrap();
+        let out = s(screen.writer());
+        assert!(
+            out.ends_with('x') && !out.contains('?'),
+            "sync {sync}: {out:?}"
+        );
+    }
 }
 
 #[test]
 fn sync_frame_omits_cursor_hide_show() {
-    let mut buf: Vec<u8> = Vec::new();
-    {
-        let mut screen = Screen::for_test(&mut buf, (80, 24));
-        // The caller is in control: enabling sync is trusted, not gated on
-        // detected capabilities.
-        screen.set_synchronized_output(true);
-        screen.set_str((0, 0), "Hi", crate::style::Style::default());
-        screen.render().unwrap();
-        screen.flush().unwrap();
+    // DEC 2026, or the shorter DCS form where the terminal takes it.
+    for (dcs, begin, end) in [
+        (
+            false,
+            SetMode(Mode::SYNCHRONIZED_OUTPUT).to_string(),
+            ResetMode(Mode::SYNCHRONIZED_OUTPUT).to_string(),
+        ),
+        (true, BeginSync.to_string(), EndSync.to_string()),
+    ] {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut screen = Screen::for_test(&mut buf, (80, 24));
+            // The caller is in control: enabling sync is trusted, not gated on
+            // detected capabilities.
+            screen.set_synchronized_output(true);
+            if dcs {
+                let optimizations = screen.optimizations() | Optimizations::SYNC_DCS;
+                screen.set_optimizations(optimizations);
+            }
+            paint_long_frame(&mut screen);
+            screen.render().unwrap();
+            screen.flush().unwrap();
+        }
+        let out = s(&buf);
+        // The frame is wrapped in synchronized-output begin/end ...
+        assert!(out.contains(&begin), "missing BSU: {out:?}");
+        assert!(out.contains(&end), "missing ESU: {out:?}");
+        assert!(!dcs || !out.contains("2026"), "{out:?}");
+        // ... and the per-frame DECTCEM toggle is dropped, so the cursor's
+        // blink phase is never reset.
+        assert!(
+            !out.contains(&ResetMode(Mode::CURSOR_VISIBLE).to_string()),
+            "unexpected cursor hide: {out:?}"
+        );
+        assert!(
+            !out.contains(&SetMode(Mode::CURSOR_VISIBLE).to_string()),
+            "unexpected cursor show: {out:?}"
+        );
     }
-    let out = s(&buf);
-    // The frame is wrapped in synchronized-output begin/end (DEC 2026) ...
-    assert!(out.contains("\x1b[?2026h"), "missing BSU: {out:?}");
-    assert!(out.contains("\x1b[?2026l"), "missing ESU: {out:?}");
-    // ... and the per-frame DECTCEM toggle is dropped, so the cursor's blink
-    // phase is never reset.
-    assert!(
-        !out.contains("\x1b[?25l"),
-        "unexpected cursor hide: {out:?}"
-    );
-    assert!(
-        !out.contains("\x1b[?25h"),
-        "unexpected cursor show: {out:?}"
-    );
 }
 
 #[test]
@@ -792,7 +876,7 @@ fn non_sync_frame_brackets_visible_cursor() {
     {
         let mut screen = Screen::for_test(&mut buf, (80, 24));
         // Sync off: the visible cursor is bracketed so it doesn't dance.
-        screen.set_str((0, 0), "Hi", crate::style::Style::default());
+        paint_long_frame(&mut screen);
         screen.render().unwrap();
         screen.flush().unwrap();
     }
@@ -839,7 +923,10 @@ fn equal_wide_cell_after_screen_shrink_is_normalized() {
         screen.resize((u16::from(width) - 1, 1));
         screen.set_cell((0, 0), &cell);
         for x in 0..screen.width() {
-            assert_eq!(screen.cell(Position::new(x, 0)), Some(&Cell::BLANK));
+            assert_eq!(
+                screen.cell(Position::new(x, 0)).as_deref(),
+                Some(&Cell::BLANK)
+            );
         }
         screen.render().unwrap();
     }
@@ -946,10 +1033,19 @@ fn insert_above_before_height_shrink_uses_rendered_geometry() {
     let mut screen = three_inline_rows();
     screen.resize_height(1);
     screen.insert_above("log").unwrap();
-    assert_eq!(s(screen.writer()), "\r\n\x1b[3A\x1b[Llog\x1b[K\r\n");
+    assert_sent!(
+        screen.writer(),
+        Cr,
+        Lf,
+        Cuu::new(3),
+        Il::ONE,
+        "log",
+        El::Right,
+        "\r\n"
+    );
     screen.writer_mut().clear();
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\n\x1b[J\x1b[A\x1b[?25h");
+    assert_sent!(screen.writer(), "\n", Ed::Below, Cuu::new(1));
 }
 
 #[test]
@@ -983,8 +1079,11 @@ fn insert_above_keeps_pending_height_and_cells_until_render() {
                 assert!(screen.writer().starts_with(b"\x1b[?25l\r"));
                 assert!(!s(screen.writer()).contains('X'));
                 assert!(!s(screen.writer()).contains("dddd"));
-                assert_eq!(screen.renderer.last_size(), Some((width, 3)));
-                assert_eq!(screen.desired_cursor, Some(desired));
+                assert_eq!(
+                    screen.last_size().map(|s| (s.width, s.height)),
+                    Some((width, 3))
+                );
+                assert_eq!(screen.renderer().cursor_position(), Some(desired));
                 assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
                 display.replay(screen.writer());
                 assert_eq!(display.row(3), "shell");
@@ -997,7 +1096,8 @@ fn insert_above_keeps_pending_height_and_cells_until_render() {
 
                 // A second insertion must still use the displayed three rows.
                 screen.insert_above("next").unwrap();
-                assert_eq!(s(screen.writer()), "\r\x1b[2B\n\x1b[3A\x1b[Lnext\x1b[K\r\n");
+                let room = (Cr, Cud::new(2), Lf, Cuu::new(3), Il::ONE);
+                assert_sent!(screen.writer(), room, "next", El::Right, "\r\n");
                 display.replay(screen.writer());
                 assert_eq!(display.row(4), "log");
                 assert_eq!(display.row(5), "next");
@@ -1058,12 +1158,15 @@ fn insert_above_before_growth_from_rendered_zero_height_keeps_the_anchor() {
         screen.render().unwrap();
         display.replay(screen.writer());
         screen.writer_mut().clear();
-        assert_eq!(screen.renderer.last_size(), Some((width, 0)));
+        assert_eq!(
+            screen.last_size().map(|s| (s.width, s.height)),
+            Some((width, 0))
+        );
 
         screen.resize_height(2);
         screen.set_str((0, 0), "new", Style::default());
         screen.insert_above("log").unwrap();
-        assert_eq!(s(screen.writer()), "\r\n\x1b[Llog\x1b[K\r\n");
+        assert_sent!(screen.writer(), Cr, Lf, Il::ONE, "log", El::Right, "\r\n");
         display.replay(screen.writer());
         assert_eq!(display.row(5), "log");
         assert_eq!((display.x, display.y), (0, 6));
@@ -1090,7 +1193,7 @@ fn commit_rows_releases_displayed_rows_without_output() {
     assert_eq!(screen.cell(Position::ORIGIN).unwrap().content(), "c");
     screen.set_str((4, 0), "C", Style::default());
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\x1b[4CC\x1b[?25h");
+    assert_sent!(screen.writer(), Cuf::new(4), "C");
     assert_eq!(screen.diverge(), None);
 }
 
@@ -1099,27 +1202,27 @@ fn commit_rows_renders_pending_edits_first() {
     let mut screen = three_inline_rows();
     screen.set_str((4, 2), "!", Style::default());
     screen.commit_rows(1).unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\x1b[4C!\x1b[?25h");
+    assert_sent!(screen.writer(), Cuf::new(4), "!");
     assert_eq!(screen.cell((4, 1).into()).unwrap().content(), "!");
 }
 
 #[test]
 fn commit_rows_rebases_cursors_and_repaint_starts_at_the_new_origin() {
     let mut screen = three_inline_rows();
-    screen.save_cursor();
     screen.set_cursor_position((3, 2));
     screen.render().unwrap();
     screen.writer_mut().clear();
     screen.commit_rows(2).unwrap();
-    assert_eq!(screen.desired_cursor, Some(Position::new(3, 0)));
+    assert_eq!(
+        screen.renderer().cursor_position(),
+        Some(Position::new(3, 0))
+    );
     screen.render().unwrap();
     assert!(screen.writer().is_empty());
-    screen.restore_cursor();
-    assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     screen.clear_cursor_position();
     screen.invalidate();
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\x1b[Jcccc\x1b[?25h");
+    assert_sent!(screen.writer(), "\r", RESET, CloseLink, Ed::Below, "cccc");
 }
 
 #[test]
@@ -1137,14 +1240,15 @@ fn commit_rows_moves_off_released_rows() {
 fn commit_all_rows_starts_a_fresh_line_and_can_grow_again() {
     let mut screen = three_inline_rows();
     screen.commit_rows(u16::MAX).unwrap();
-    assert_eq!(screen.writer(), b"\r\n");
+    // The cursor rests on the first column of the last row already.
+    assert_eq!(screen.writer(), b"\n");
     assert_eq!(screen.size(), Size::new(10, 0));
     assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     screen.writer_mut().clear();
     screen.resize_height(1);
     screen.set_str((0, 0), "NEW", Style::default());
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25lNEW\r\x1b[?25h");
+    assert_eq!(s(screen.writer()), "NEW\r");
 }
 
 #[test]
@@ -1156,8 +1260,8 @@ fn commit_rows_no_op_preserves_pending_output_and_edits() {
         screen.write_all(b"raw").unwrap();
         screen.commit_rows(count).unwrap();
         assert!(screen.writer().is_empty());
-        assert_eq!(screen.out_buf, b"raw");
-        assert!(screen.front_buf.has_changes());
+        assert_eq!(screen.queue, b"raw");
+        assert!(screen.canvas.damaged());
         assert_eq!(screen.size().height, 3);
     }
 }
@@ -1181,7 +1285,8 @@ fn insert_above_after_cursor_move_into_pending_growth_keeps_displayed_rows() {
     screen.writer_mut().clear();
 
     screen.insert_above("log").unwrap();
-    assert_eq!(s(screen.writer()), "\r\x1b[2A\n\x1b[3A\x1b[Llog\x1b[K\r\n");
+    let room = (Cr, Cuu::new(2), Lf, Cuu::new(3), Il::ONE);
+    assert_sent!(screen.writer(), room, "log", El::Right, "\r\n");
     display.replay(screen.writer());
     assert_eq!(display.row(4), "log");
     assert_eq!(display.row(5), "aaaa");
@@ -1201,10 +1306,7 @@ fn insert_above_after_cursor_move_into_pending_growth_keeps_displayed_rows() {
 #[test]
 fn resize_height_from_initial_zero_geometry_claims_blank_rows() {
     for render_empty in [false, true] {
-        for (height, expected) in [
-            (1, b"\x1b[?25l\r\x1b[?25h".as_slice()),
-            (3, b"\x1b[?25l\r\n\n\x1b[?25h".as_slice()),
-        ] {
+        for (height, expected) in [(1, b"\r".as_slice()), (3, b"\r\n\n".as_slice())] {
             let mut screen = Screen::new(Vec::new(), (0, 0));
             let mut display = InlineDisplay::new();
             if render_empty {
@@ -1217,7 +1319,10 @@ fn resize_height_from_initial_zero_geometry_claims_blank_rows() {
             display.replay(screen.writer());
             assert_eq!((display.x, display.y), (0, 4 + usize::from(height - 1)));
             assert_eq!(screen.size(), Size::new(0, height));
-            assert_eq!(screen.renderer.last_size(), Some((0, height)));
+            assert_eq!(
+                screen.last_size().map(|s| (s.width, s.height)),
+                Some((0, height))
+            );
             assert_eq!(screen.diverge(), None);
 
             screen.writer_mut().clear();
@@ -1227,7 +1332,7 @@ fn resize_height_from_initial_zero_geometry_claims_blank_rows() {
 
             screen.resize_height(height + 2);
             screen.render().unwrap();
-            assert_eq!(screen.writer(), b"\x1b[?25l\n\n\x1b[?25h");
+            assert_eq!(screen.writer(), b"\n\n");
             display.replay(screen.writer());
             assert_eq!((display.x, display.y), (0, 4 + usize::from(height + 1)));
         }
@@ -1242,11 +1347,11 @@ fn resize_height_canceled_before_initial_frame_is_a_no_op() {
     screen.render().unwrap();
     assert!(screen.writer().is_empty());
     assert_eq!(screen.size(), Size::new(0, 0));
-    assert_eq!(screen.renderer.last_size(), None);
+    assert_eq!(screen.last_size().map(|s| (s.width, s.height)), None);
 
     screen.resize_height(3);
     screen.render().unwrap();
-    assert_eq!(screen.writer(), b"\x1b[?25l\r\n\n\x1b[?25h");
+    assert_eq!(screen.writer(), b"\r\n\n");
 }
 
 #[test]
@@ -1259,8 +1364,14 @@ fn resize_height_from_empty_fullscreen_keeps_absolute_geometry() {
 
         screen.resize_height(3);
         screen.render().unwrap();
-        assert_eq!(screen.writer(), b"\x1b[?25l\x1b[?25h");
-        assert_eq!(screen.renderer.last_size(), Some((width, 3)));
+        // The first frame with cells clears what the terminal held there.
+        let clear = (RESET, Cup::new(0, 0), Ed::Below);
+        let cleared = to_vec(&(width > 0).then_some(clear));
+        assert_eq!(*screen.writer(), cleared);
+        assert_eq!(
+            screen.last_size().map(|s| (s.width, s.height)),
+            Some((width, 3))
+        );
         assert_eq!(screen.diverge(), None);
         assert!(screen.fullscreen());
 
@@ -1277,7 +1388,10 @@ fn commit_rows_handles_zero_width_and_repeated_commits() {
         screen.resize_height(2);
         screen.commit_rows(count).unwrap();
         assert_eq!(screen.size(), Size::new(0, 2 - count));
-        assert_eq!(screen.renderer.last_size(), Some((0, 2 - count)));
+        assert_eq!(
+            screen.last_size().map(|s| (s.width, s.height)),
+            Some((0, 2 - count))
+        );
         assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     }
     let mut screen = three_inline_rows();
@@ -1288,7 +1402,7 @@ fn commit_rows_handles_zero_width_and_repeated_commits() {
     screen.resize_height(2);
     screen.set_str((0, 1), "dddd", Style::default());
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\ndddd\r\x1b[?25h");
+    assert_eq!(s(screen.writer()), "\ndddd\r");
 }
 
 #[derive(Default)]
@@ -1331,14 +1445,14 @@ fn flush_partial_writes_retain_only_unsent_bytes() {
         screen.write_all(b"abcdef").unwrap();
         assert_eq!(screen.flush().unwrap_err().kind(), expected_kind);
         assert_eq!(screen.writer().bytes, b"abc");
-        assert_eq!(screen.out_buf, b"def");
+        assert_eq!(screen.queue, b"def");
         assert_eq!(screen.writer().flushes, 0);
 
         screen.writer_mut().writes = [Ok(1), Ok(1), Ok(1), Ok(2)].into();
         screen.write_all(b"gh").unwrap();
         screen.flush().unwrap();
         assert_eq!(screen.writer().bytes, b"abcdefgh");
-        assert!(screen.out_buf.is_empty());
+        assert!(screen.queue.is_empty());
         assert_eq!(screen.writer().flushes, 1);
     }
 }
@@ -1354,7 +1468,7 @@ fn flush_retries_interrupted_writes() {
     screen.write_all(b"abc").unwrap();
     screen.flush().unwrap();
     assert_eq!(screen.writer().bytes, b"abc");
-    assert!(screen.out_buf.is_empty());
+    assert!(screen.queue.is_empty());
     assert!(screen.writer().writes.is_empty());
     assert_eq!(screen.writer().flushes, 1);
 }
@@ -1371,7 +1485,7 @@ fn flush_writer_errors_do_not_replay_accepted_bytes() {
         screen.write_all(b"abc").unwrap();
         assert_eq!(screen.flush().unwrap_err().kind(), kind);
         assert_eq!(screen.writer().bytes, b"abc");
-        assert!(screen.out_buf.is_empty());
+        assert!(screen.queue.is_empty());
         assert_eq!(screen.writer().flushes, 1);
 
         screen.flush().unwrap();
@@ -1427,7 +1541,7 @@ fn commit_rows_partial_write_retry_does_not_replay_line_feeds() {
 
     assert!(screen.commit_rows(2).is_err());
     assert_eq!(screen.writer().bytes, b"\n");
-    assert_eq!(screen.out_buf, b"\n");
+    assert_eq!(screen.queue, b"\n");
     assert_eq!(screen.size(), Size::new(10, 1));
     assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     assert_eq!(screen.cell(Position::ORIGIN).unwrap().content(), "C");
@@ -1436,10 +1550,7 @@ fn commit_rows_partial_write_retry_does_not_replay_line_feeds() {
     screen.flush().unwrap();
     screen.set_str((4, 0), "!", Style::default());
     screen.render().unwrap();
-    assert_eq!(
-        s(&screen.writer().bytes),
-        "\n\n\x1b[?25l\x1b[4C!\r\x1b[?25h"
-    );
+    assert_sent!(&screen.writer().bytes, "\n\n", Cuf::new(4), "!\r");
     assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
     assert_eq!(screen.diverge(), None);
 }
@@ -1451,7 +1562,10 @@ fn commit_rows_output_failures_preserve_the_logical_release() {
         for (y, row) in ["AAAA", "BBBB", "CCCC"].into_iter().enumerate() {
             screen.set_str((0, y as u16), row, Style::default());
         }
+        // Away from the last row, so the release writes more than a byte.
+        screen.set_cursor_position((2, 0));
         screen.render().unwrap();
+        screen.clear_cursor_position();
         screen.writer_mut().bytes.clear();
         if failure == "render" {
             screen.set_str((0, 0), "X", Style::default());
@@ -1465,7 +1579,7 @@ fn commit_rows_output_failures_preserve_the_logical_release() {
         assert!(screen.commit_rows(3).is_err(), "{failure}");
         let retained = if failure == "render" { 3 } else { 0 };
         assert_eq!(screen.size().height, retained, "{failure}");
-        assert_eq!(screen.front_buf.height(), retained, "{failure}");
+        assert_eq!(screen.height(), retained, "{failure}");
         screen.writer_mut().fail_write = false;
         screen.writer_mut().fail_flush_at = 0;
         screen.flush().unwrap();
@@ -1513,11 +1627,11 @@ fn commit_rows_final_flush_failure_keeps_retained_rows_editable() {
 #[test]
 fn resize_height_preserves_retained_rows() {
     for (height, new_text, expected) in [
-        (4, Some("dddd"), "\x1b[?25l\ndddd\r\x1b[?25h"),
-        (5, None, "\x1b[?25l\n\n\x1b[?25h"),
-        (3, None, ""),
-        (2, None, "\x1b[?25l\x1b[J\x1bM\x1b[?25h"),
-        (0, None, "\x1b[?25l\x1b[2A\x1b[J\x1b[?25h"),
+        (4, Some("dddd"), seq!["\ndddd\r"]),
+        (5, None, seq!["\n\n"]),
+        (3, None, seq![""]),
+        (2, None, seq![Ed::Below, Cuu::new(1)]),
+        (0, None, seq![Cuu::new(2), Ed::Below]),
     ] {
         let mut screen = three_inline_rows();
         screen.resize_height(height);
@@ -1525,7 +1639,7 @@ fn resize_height_preserves_retained_rows() {
             screen.set_str((0, height - 1), text, Style::default());
         }
         screen.render().unwrap();
-        assert_eq!(s(screen.writer()), expected, "height={height}");
+        assert_eq!(screen.writer(), &expected, "height={height}");
         assert_eq!(screen.diverge(), None);
         screen.writer_mut().clear();
         screen.render().unwrap();
@@ -1559,14 +1673,14 @@ fn resize_height_shrink_keeps_the_next_diff_and_zero_can_grow() {
     screen.writer_mut().clear();
     screen.set_str((4, 1), "B", Style::default());
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25l\x1b[4CB\x1b[?25h");
+    assert_sent!(screen.writer(), Cuf::new(4), "B");
     screen.resize_height(0);
     screen.render().unwrap();
     screen.writer_mut().clear();
     screen.resize_height(1);
     screen.set_str((0, 0), "z", Style::default());
     screen.render().unwrap();
-    assert_eq!(s(screen.writer()), "\x1b[?25lz\r\x1b[?25h");
+    assert_eq!(s(screen.writer()), "z\r");
 }
 
 #[test]
@@ -1586,6 +1700,19 @@ fn ambiguous_width_changes_invalidate_only_when_the_policy_changes() {
     screen.set_ambiguous_wide(true);
     screen.render().unwrap();
     assert!(screen.writer().is_empty());
+}
+
+/// What inserts `content` above a band two rows tall with the cursor at its
+/// origin, as `rows` rows, the last of them erased after it or not.
+fn inserted(rows: u16, content: &str, erase: bool) -> Vec<u8> {
+    let room = (
+        Cr,
+        Cud::ONE,
+        Lf.times(rows),
+        Cuu::new(rows + 1),
+        Il::new(rows),
+    );
+    seq![room, content, erase.then_some(El::Right), "\r\n"]
 }
 
 #[test]
@@ -1630,29 +1757,15 @@ fn insert_above_counts_wrapped_rows_and_protects_the_right_edge() {
         let mut screen = Screen::new(Vec::new(), (width, 2)).with_eaw_wide(wide);
         screen.set_grapheme_clusters(grapheme);
         screen.insert_above(content).unwrap();
-        let mut expected = format!("\r\x1b[B{}\x1b[{}A", "\n".repeat(rows), rows + 1);
-        if rows == 1 {
-            expected.push_str("\x1b[L");
-        } else {
-            expected.push_str(&format!("\x1b[{rows}L"));
-        }
-        expected.push_str(content);
-        if erase {
-            expected.push_str("\x1b[K");
-        }
-        expected.push_str("\r\n");
         assert_eq!(
-            s(screen.writer()),
-            expected,
+            screen.writer().escape_ascii().to_string(),
+            inserted(rows, content, erase).escape_ascii().to_string(),
             "width={width}, wide={wide}, grapheme={grapheme}, content={content:?}"
         );
     }
     let mut screen = Screen::new(Vec::new(), (80, 2));
     screen.insert_above(&utf8_styled).unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        format!("\r\x1b[B\n\x1b[2A\x1b[L{styled}\x1b[K\r\n")
-    );
+    assert_eq!(*screen.writer(), inserted(1, &styled, true));
 }
 
 #[test]
@@ -1660,8 +1773,8 @@ fn insert_above_normalizes_utf8_csi_at_the_right_edge() {
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("\u{9b}1mxxxxxxxxxx\u{9b}m").unwrap();
     assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\x1b[2A\x1b[L\x1b[1mxxxxxxxxxx\x1b[m\r\n"
+        *screen.writer(),
+        inserted(1, "\x1b[1mxxxxxxxxxx\x1b[m", false)
     );
 }
 
@@ -1680,9 +1793,10 @@ fn insert_above_normalizes_string_framing_and_preserves_payloads() {
                 let input = format!("{head}{payload}{end}xxxxxxxxxx");
                 let mut screen = Screen::new(Vec::new(), (10, 2));
                 screen.insert_above(&input).unwrap();
+                let sent = format!("{seven_bit}{payload}\x1b\\xxxxxxxxxx");
                 assert_eq!(
-                    s(screen.writer()),
-                    format!("\r\x1b[B\n\x1b[2A\x1b[L{seven_bit}{payload}\x1b\\xxxxxxxxxx\r\n"),
+                    *screen.writer(),
+                    inserted(1, &sent, false),
                     "input={input:?}"
                 );
             }
@@ -1690,10 +1804,8 @@ fn insert_above_normalizes_string_framing_and_preserves_payloads() {
     }
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("\u{9d}0;Ü✅\x07xxxxxxxxxx").unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\x1b[2A\x1b[L\x1b]0;Ü✅\x07xxxxxxxxxx\r\n"
-    );
+    let sent = "\x1b]0;Ü✅\x07xxxxxxxxxx";
+    assert_eq!(*screen.writer(), inserted(1, sent, false));
 }
 
 #[test]
@@ -1720,14 +1832,11 @@ fn insert_above_preserves_utf8_and_incomplete_sequences() {
     ] {
         let mut screen = Screen::new(Vec::new(), (10, 2));
         screen.insert_above(input).unwrap();
-        let expected = format!(
-            "\r\x1b[B{}\x1b[{}A{}{emitted}{}\r\n",
-            "\n".repeat(rows),
-            rows + 1,
-            if rows == 1 { "\x1b[L" } else { "\x1b[2L" },
-            if erase { "\x1b[K" } else { "" },
+        assert_eq!(
+            *screen.writer(),
+            inserted(rows, emitted, erase),
+            "input={input:?}"
         );
-        assert_eq!(s(screen.writer()), expected, "input={input:?}");
     }
 }
 
@@ -1737,11 +1846,12 @@ fn insert_above_normalizes_each_standalone_encoded_control() {
         let input = char::from(control).to_string();
         let mut screen = Screen::new(Vec::new(), (10, 2));
         screen.insert_above(&input).unwrap();
-        let expected = format!(
-            "\r\x1b[B\n\x1b[2A\x1b[L\x1b{}\x1b[K\r\n",
-            char::from(control - 0x40)
+        let sent = format!("\x1b{}", char::from(control - 0x40));
+        assert_eq!(
+            *screen.writer(),
+            inserted(1, &sent, true),
+            "control={control:02x}"
         );
-        assert_eq!(s(screen.writer()), expected, "control={control:02x}");
     }
 }
 
@@ -1749,12 +1859,10 @@ fn insert_above_normalizes_each_standalone_encoded_control() {
 fn insert_above_tabs_follow_session_stops_with_cursor_tabs_disabled_or_enabled() {
     for tabs in [false, true] {
         let mut screen = Screen::new(Vec::new(), (10, 2));
-        screen.set_optimizations(screen.optimizations().with_tabs(tabs));
+        let options = screen.optimizations().with_tabs(tabs);
+        screen.set_optimizations(options);
         screen.insert_above("a\t123456789").unwrap();
-        assert_eq!(
-            s(screen.writer()),
-            "\r\x1b[B\n\n\x1b[3A\x1b[2La\t123456789\x1b[K\r\n"
-        );
+        assert_eq!(*screen.writer(), inserted(2, "a\t123456789", true));
     }
 }
 
@@ -1762,10 +1870,8 @@ fn insert_above_tabs_follow_session_stops_with_cursor_tabs_disabled_or_enabled()
 fn insert_above_preserves_empty_lines() {
     let mut screen = Screen::new(Vec::new(), (10, 2));
     screen.insert_above("a\n").unwrap();
-    assert_eq!(
-        s(screen.writer()),
-        "\r\x1b[B\n\n\x1b[3A\x1b[2La\x1b[K\r\n\x1b[K\r\n"
-    );
+    let lines = to_vec(&("a", El::Right, "\r\n"));
+    assert_eq!(*screen.writer(), inserted(2, &s(&lines), true));
 }
 
 #[test]
@@ -2223,14 +2329,6 @@ fn scroll_optimization_default_keeps_bottom_row_glyph() {
 }
 
 #[test]
-fn empty_buffer_renders_without_panic() {
-    let mut buf: Vec<u8> = Vec::new();
-    let mut screen = Screen::for_test(&mut buf, (0, 0));
-    screen.render().unwrap();
-    screen.flush().unwrap();
-}
-
-#[test]
 fn large_buffer_renders_bottom_right_glyph() {
     let mut buf: Vec<u8> = Vec::new();
     {
@@ -2342,7 +2440,7 @@ fn color_downsampling_emits_profile_specific_sgr() {
 // without runtime mutation.
 
 #[test]
-fn phantom_cursor_wraps_glyph_in_autowrap_disable() {
+fn pending_wrap_at_bottom_right_never_scrolls_the_viewport() {
     let mut buf: Vec<u8> = Vec::new();
     {
         let mut screen = Screen::for_test(&mut buf, (5, 3));
@@ -2353,12 +2451,21 @@ fn phantom_cursor_wraps_glyph_in_autowrap_disable() {
         screen.render().unwrap();
         screen.flush().unwrap();
     }
-    let out = s(&buf);
+    let mut vt = vt100::Parser::new(3, 5, 0);
+    vt.process(&buf);
+    // A glyph after a pending wrap goes on to the next row, which the
+    // emulator joins to this one in `contents`.
+    let rows: Vec<_> = vt.screen().rows(0, 5).collect();
+    assert_eq!(rows, ["    X", "    X", "    X"]);
     assert!(
-        out.contains("\x1b[?7lX\x1b[?7h"),
-        "missing autowrap wrap: {out:?}"
+        ![
+            SetMode(Mode::AUTO_WRAP).to_string(),
+            ResetMode(Mode::AUTO_WRAP).to_string()
+        ]
+        .iter()
+        .any(|mode| s(&buf).contains(mode)),
+        "leave the caller's wrap mode alone"
     );
-    assert_eq!(out.matches('X').count(), 3);
 }
 
 // --- line clearing / repeated content ---
@@ -2469,7 +2576,10 @@ fn fullscreen_toggle_repaints_and_leaves_modes_to_the_caller() {
     let out = s(&buf);
     // Going fullscreen discards the tracked contents, so the frame is a full
     // repaint from the home position...
-    assert!(out.contains("\x1b[H\x1b[2J"), "missing HOME+ED: {out:?}");
+    assert!(
+        out.contains(&s(&seq![Cup::new(0, 0), Ed::Below])),
+        "missing HOME+ED: {out:?}"
+    );
     // ...but the buffer switch itself is a terminal mode the caller owns.
     assert!(
         !out.contains("\x1b[?1049"),
@@ -2588,10 +2698,9 @@ fn alt_screen_insert_line_in_middle_renders_both_frames() {
         screen.render().unwrap();
         screen.flush().unwrap();
     }
-    let out = s(&buf);
-    // From row 3, CR + RI + EL blanks row 2. LF moves DEF to row 3,
+    // From row 3, RI + CR + EL blanks row 2. LF moves DEF to row 3,
     // then CR + LF moves GHI to row 4.
-    assert_eq!(out, "\x1b[?25l\r\x1bM\x1b[K\nDEF\r\nGHI\x1b[?25h");
+    assert_sent!(buf, Ri, "\r", El::Right, "\nDEF\r\nGHI");
 }
 
 #[test]
@@ -2682,14 +2791,6 @@ fn test_alt_screen() {
     // Switching buffers is the terminal's business: the screen only flips how
     // it addresses cells, so no 1049 comes out of it.
     assert!(buf.is_empty(), "screen must not emit modes: {buf:02x?}");
-}
-
-#[test]
-fn test_resize() {
-    let mut screen = Screen::for_test(Vec::new(), (80, 24));
-    screen.resize((100, 30));
-    assert_eq!(screen.width(), 100);
-    assert_eq!(screen.height(), 30);
 }
 
 #[test]
@@ -2806,7 +2907,7 @@ fn inline_render_resets_pen_before_every_newline() {
     );
     for (i, _) in out.match_indices('\n') {
         assert!(
-            out[..i].ends_with("\u{1b}[m"),
+            out[..i].trim_end_matches('\r').ends_with("\u{1b}[m"),
             "newline at byte {i} is not preceded by a pen reset: {out:?}"
         );
     }
@@ -2894,74 +2995,98 @@ fn two_pane_second_frame(scroll_optimize: bool, sync_output: bool) -> String {
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
+    let mut vt = vt100::Parser::new(H, W, 0);
+    vt.process(screen.writer());
     screen.writer_mut().clear();
 
     paint(&mut screen, SHIFT);
     screen.render().unwrap();
     screen.flush().unwrap();
+    vt.process(screen.writer());
+    assert_emulated(&screen, &vt);
     s(screen.writer())
 }
 
 #[test]
-fn scroll_detection_moves_a_fixed_column_and_paints_it_back() {
-    // Pins the behavior `set_scroll_optimize` exists to switch off, so that
-    // turning the knob off is visibly a change rather than a no-op.
-    //
-    // The scrolls the renderer emits are always full width, so the detected
-    // scroll moves the tree too and the renderer repaints it inside the same
-    // frame. The settled screen is correct either way, which is exactly why
-    // this needs a byte-level assertion: comparing the finished screen sees
-    // nothing.
-    let out = two_pane_second_frame(true, true);
-
+fn scroll_detection_keeps_the_tree_outside_the_scroll_region() {
+    // Without synchronized output only rows that land whole scroll: delete
+    // three rows starting below the tree, and repair the four right panes
+    // with horizontal edits, leaving every tree cell untouched.
+    let out = two_pane_second_frame(true, false);
     assert!(
-        out.contains("\x1b[3S") || out.contains("\x1b[3M") || out.contains("\x1b[3L"),
-        "expected a detected 3-row scroll: {out:?}"
+        out.contains(&s(&seq![Cup::new(4, 0), Dl::new(3)])),
+        "{out:?}"
     );
-    assert!(
-        out.contains("tree-"),
-        "the scroll moved the tree, so the frame must paint it back: {out:?}"
+    assert_eq!(
+        out.matches(&Ich::new(15).unwrap().to_string()).count(),
+        4,
+        "{out:?}"
     );
+    assert!(!out.contains("tree-"), "{out:?}");
+    // A frame presented at once may carry the tree along with the panes
+    // and redraw its few cells, which costs less than shifting each pane.
+    let synced = two_pane_second_frame(true, true);
+    assert!(synced.contains("tree-"), "{synced:?}");
+    assert!(synced.len() < out.len(), "{synced:?} against {out:?}");
 }
 
-/// A full-width scrolling view with no fixed column: every row genuinely
-/// moves, so a scroll is exactly right and nothing needs repainting. Used
-/// to pin that gating on synchronized output does not disable the
-/// optimization for the case it was built for.
-fn plain_scroll_frame(sync_output: bool, shift: i32) -> String {
+/// Check that an emulator fed what `screen` wrote shows its cells.
+fn assert_emulated(screen: &Screen<Vec<u8>>, vt: &vt100::Parser) {
+    let size = screen.size();
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let actual = vt.screen().cell(y, x).unwrap().contents();
+            let expected = screen.cell((x, y).into()).unwrap();
+            assert_eq!(
+                if actual.is_empty() { " " } else { &actual },
+                expected.content(),
+                "at ({x}, {y})"
+            );
+        }
+    }
+}
+
+/// Render two frames of a 40 by 12 view and return the bytes the second
+/// writes, after checking an emulator shows it. Each row holds `fixed` at
+/// its start, then text that differs a lot from row to row, the way source
+/// or log lines do; frame two scrolls the text by `shift` rows.
+fn pane_scroll_frame(fixed: &str, scroll: bool, sync_output: bool, shift: i32) -> String {
     const W: u16 = 40;
     const H: u16 = 12;
 
-    fn paint(screen: &mut Screen<Vec<u8>>, offset: i32) {
+    let paint = |screen: &mut Screen<Vec<u8>>, offset: i32| {
         for y in 0..H {
+            screen.set_str((0, y), fixed, Style::default());
             let n = (y as i32 + offset).rem_euclid(36) as usize;
             let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
                 .chars()
                 .cycle()
                 .skip(n * 7 % 36)
-                .take(W as usize)
+                .take(usize::from(W) - fixed.len())
                 .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
+            screen.set_str((fixed.len() as u16, y), &body, Style::default());
         }
-    }
+    };
 
     let opts = Optimizations::default()
         .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
     let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
     screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
+    screen.set_scroll_optimize(scroll);
     screen.set_synchronized_output(sync_output);
 
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
+    let mut vt = vt100::Parser::new(H, W, 0);
+    vt.process(screen.writer());
     screen.writer_mut().clear();
 
     paint(&mut screen, shift);
     screen.render().unwrap();
     screen.flush().unwrap();
+    vt.process(screen.writer());
+    assert_emulated(&screen, &vt);
     s(screen.writer())
 }
 
@@ -2973,11 +3098,10 @@ fn plain_scroll_frame(sync_output: bool, shift: i32) -> String {
 /// with or without a count: the writers omit the parameter at one row, so
 /// requiring a digit would miss every single-row scroll.
 ///
-/// One form is invisible here. A full-region scroll of exactly one row is
-/// emitted as a bare line feed, which is byte-identical to the cursor
-/// optimizer stepping down a row, so no scan can tell them apart. Give a
-/// test either a magnitude above one or a region shorter than the view when
-/// it needs this helper to see the scroll.
+/// One form is invisible here. The whole screen scrolls up by line feeds on
+/// its last row, byte-identical to the cursor stepping down, so no scan can
+/// tell them apart. Give a test a region shorter than the view when it
+/// needs this helper to see the scroll.
 fn scrolled(out: &str) -> bool {
     if out.contains("\x1bM") {
         return true;
@@ -3015,55 +3139,54 @@ fn scrolled_sees_scrolls_with_and_without_a_count() {
 }
 
 #[test]
-fn plain_scroll_is_still_optimized_under_sync_output() {
-    // The optimization must survive the gate for the case it exists to
-    // serve: a whole view scrolling, where the scroll is exactly right.
-    let out = plain_scroll_frame(true, 3);
-    assert!(scrolled(&out), "expected a scroll: {out:?}");
+fn a_plain_scroll_scrolls_with_or_without_sync_output() {
+    // Every row of a full-width view lands where it belongs, so a scroll
+    // moves nothing that should stay and needs nothing hidden: either way,
+    // and in either direction, the frame writes about the three rows the
+    // scroll opens. Without scrolling, each row shifts sideways instead.
+    let opened = 3 * 40 + 32;
+    let shifted = pane_scroll_frame("", false, false, 3);
+    assert_eq!(
+        shifted.matches(&Ich::new(15).unwrap().to_string()).count(),
+        12,
+        "{shifted:?}"
+    );
+    assert!(shifted.len() > opened, "{shifted:?}");
+    for shift in [3, -3] {
+        for sync in [false, true] {
+            let out = pane_scroll_frame("", true, sync, shift);
+            assert!(
+                out.len() < opened,
+                "shift {shift}, sync {sync}: {} bytes: {out:?}",
+                out.len()
+            );
+        }
+    }
 }
 
 #[test]
-fn plain_scroll_falls_back_to_redraw_without_sync_output() {
-    // The cost of the gate, pinned: the same frame redraws instead.
-    let scrolls = plain_scroll_frame(true, 3);
-    let out = plain_scroll_frame(false, 3);
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
-    // Without this the test is satisfied by emitting nothing at all, which
-    // is not a fallback -- it is a blank screen.
-    assert!(
-        out.len() > scrolls.len() * 2,
-        "the rows must be redrawn instead ({} bytes vs {} scrolled): {out:?}",
-        out.len(),
-        scrolls.len()
-    );
+fn a_scroll_that_would_blank_kept_cells_waits_for_sync_output() {
+    // A label on every row lands whole too, but a scroll blanks the rows it
+    // opens before they are drawn, and the label with them: on screen it
+    // would vanish and come back. Only a frame presented at once hides
+    // that, so without one the text shifts and the label is never written.
+    let unsynced = pane_scroll_frame("[ok]", true, false, 3);
+    assert!(!unsynced.contains("[ok]"), "{unsynced:?}");
+    let synced = pane_scroll_frame("[ok]", true, true, 3);
+    assert!(synced.contains("[ok]"), "{synced:?}");
+    assert!(synced.len() < unsynced.len(), "{synced:?}");
 }
 
-#[test]
-fn downward_scroll_is_gated_too() {
-    // Detection runs in both directions; the gate must cover both. Every
-    // other scroll test here shifts upward.
-    let synced = plain_scroll_frame(true, -3);
-    assert!(scrolled(&synced), "expected a downward scroll: {synced:?}");
-
-    let guarded = plain_scroll_frame(false, -3);
-    assert!(
-        !scrolled(&guarded),
-        "downward scroll must be gated as well: {guarded:?}"
-    );
-    assert!(
-        guarded.len() > synced.len() * 2,
-        "the rows must be redrawn instead: {guarded:?}"
-    );
-}
-
-/// A scrollbar thumb beside a scrolling pane: column 0 holds a space on
-/// every row, and the thumb is a background colour parked at a fixed row.
-/// Every row's *content* is identical, so row hashes cannot tell the thumb
-/// apart from plain track -- only full cell equality can.
-fn thumb_second_frame(sync_output: bool) -> String {
+/// Render frames of a scrolling pane beside a scrollbar thumb, one more
+/// for each entry of `sync_output`, scrolled three rows further each time
+/// with synchronized output as the entry says, and return the bytes each
+/// one after the first writes.
+///
+/// Column 0 holds a space on every row, and the thumb is a background color
+/// parked at a fixed row. Every row's *content* is identical, so row hashes
+/// cannot tell the thumb apart from plain track -- only full cell equality
+/// can.
+fn thumb_frames(sync_output: &[bool]) -> Vec<String> {
     const W: u16 = 40;
     const H: u16 = 12;
     const THUMB_ROW: u16 = 2;
@@ -3083,9 +3206,7 @@ fn thumb_second_frame(sync_output: bool) -> String {
                 .skip(n * 7 % 36)
                 .take((W - 1) as usize)
                 .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((1 + i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
+            screen.set_str((1, y), &body, Style::default());
         }
     }
 
@@ -3099,52 +3220,54 @@ fn thumb_second_frame(sync_output: bool) -> String {
         .with_color_profile(crate::color::Profile::TrueColor);
     screen.set_alt_screen(true);
     screen.set_scroll_optimize(true);
-    screen.set_synchronized_output(sync_output);
 
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
-    screen.writer_mut().clear();
-
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    s(screen.writer())
+    let mut vt = vt100::Parser::new(H, W, 0);
+    vt.process(screen.writer());
+    let mut outs = Vec::new();
+    for (k, &sync) in sync_output.iter().enumerate() {
+        screen.writer_mut().clear();
+        screen.set_synchronized_output(sync);
+        paint(&mut screen, 3 * (k + 1));
+        screen.render().unwrap();
+        screen.flush().unwrap();
+        vt.process(screen.writer());
+        assert_emulated(&screen, &vt);
+        outs.push(s(screen.writer()));
+    }
+    outs
 }
 
 #[test]
 fn styled_thumb_is_left_alone_without_sync_output() {
-    // A fixed column whose meaning is carried entirely by style. Row
-    // hashes cover content only, so this column is invisible to them; the
-    // gate does not depend on hashes and covers it anyway.
-    let out = thumb_second_frame(false);
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
+    // A fixed column whose meaning is carried entirely by style. Without
+    // synchronized output only rows that land whole scroll, which leaves
+    // the thumb's row out of the scroll: the rows below it still scroll.
+    let [out] = &thumb_frames(&[false])[..] else {
+        unreachable!()
+    };
     // The thumb glyph appears nowhere in the pane, so its absence means the
     // fixed column was never touched, in any colour profile.
     assert!(
         !out.contains('\u{2588}'),
         "an unmoved thumb must not be repainted: {out:?}"
     );
-    // ... and the pane behind it must still have been redrawn, or an empty
-    // frame would satisfy the assertion above.
     assert!(
-        out.len() > 300,
-        "the pane must be redrawn instead ({} bytes): {out:?}",
-        out.len()
+        out.contains(&Dl::new(3).unwrap().to_string()),
+        "the rows below scroll: {out:?}"
     );
 }
 
 #[test]
 fn styled_thumb_scrolls_and_is_repainted_under_sync_output() {
     // With an atomic frame the cheaper plan is taken: the thumb moves with
-    // the scroll and the repaint that puts it back is hidden.
-    let out = thumb_second_frame(true);
-    assert!(scrolled(&out), "expected a scroll: {out:?}");
-    // The repaint is the whole justification for the gate: the scroll moved
-    // the thumb, so the frame has to put it back.
+    // the scroll and the repaint that puts it back is hidden. The thumb is
+    // written only because the scroll moved it.
+    let [out] = &thumb_frames(&[true])[..] else {
+        unreachable!()
+    };
     assert!(
         out.contains('\u{2588}'),
         "the scroll moved the thumb, so it must be painted back: {out:?}"
@@ -3152,62 +3275,22 @@ fn styled_thumb_scrolls_and_is_repainted_under_sync_output() {
 }
 
 #[test]
-fn turning_sync_output_off_between_frames_stops_scrolling() {
-    // The renderer's copy of this must track the setting rather than latch
-    // on at the first frame that enabled it.
-    const W: u16 = 40;
-    const H: u16 = 12;
-    let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
-        for y in 0..H {
-            let n = y as usize + offset;
-            let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
-                .chars()
-                .cycle()
-                .skip(n * 7 % 36)
-                .take(W as usize)
-                .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
-        }
+fn turning_sync_output_off_between_frames_stops_repaired_scrolls() {
+    // The renderer's copy of the setting must track it rather than latch on
+    // at the first frame that enabled it.
+    let [synced, unsynced] = &thumb_frames(&[true, false])[..] else {
+        unreachable!()
     };
-    let opts = Optimizations::default()
-        .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
-    let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
-    screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
-    screen.set_synchronized_output(true);
-
-    paint(&mut screen, 0);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    screen.writer_mut().clear();
-
-    // Scrolling while synchronized: the optimization is live.
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    assert!(
-        scrolled(&s(screen.writer())),
-        "expected a scroll while synchronized"
-    );
-    screen.writer_mut().clear();
-
-    screen.set_synchronized_output(false);
-    paint(&mut screen, 6);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    let out = s(screen.writer());
-    assert!(
-        !scrolled(&out),
-        "scrolling must stop once synchronized output is off: {out:?}"
-    );
+    assert!(synced.contains('\u{2588}'), "{synced:?}");
+    assert!(!unsynced.contains('\u{2588}'), "{unsynced:?}");
 }
 
 #[test]
-fn scroll_detection_stays_off_inline() {
-    // Detection is fullscreen-only. Inline, the rows above belong to the
-    // user's real scrollback, and a physical scroll would move it.
+fn inline_frames_scroll_by_lines_and_keep_the_rows_around() {
+    // Inline, the rows above the band are the user's scrollback. Lines
+    // deleted and inserted inside the band move the band's rows alone, and
+    // the insert puts back what the delete moved below it; a scroll of a
+    // region or the whole screen would move the rows above.
     const W: u16 = 40;
     const H: u16 = 12;
     let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
@@ -3231,93 +3314,53 @@ fn scroll_detection_stays_off_inline() {
     screen.set_scroll_optimize(true);
     screen.set_synchronized_output(true);
 
+    // Three rows of the shell above the band, and one more row below it
+    // that something else writes on.
+    let mut vt = vt100::Parser::new(H + 4, W, 0);
+    vt.process(b"shell 1\r\nshell 2\r\nshell 3\r\n");
     paint(&mut screen, 0);
     screen.render().unwrap();
     screen.flush().unwrap();
+    vt.process(screen.writer());
+    vt.process(&seq![Decsc, Cup::new(15, 0), "below", Decrc]);
     screen.writer_mut().clear();
 
     paint(&mut screen, 3);
     screen.render().unwrap();
     screen.flush().unwrap();
     let out = s(screen.writer());
+    let finals = csi_finals(&out);
+    assert!(finals.contains(&'M') && finals.contains(&'L'), "{out:?}");
     assert!(
-        !scrolled(&out),
-        "inline frames must not scroll even when synchronized: {out:?}"
+        !finals.iter().any(|f| "STr".contains(*f)) && !out.contains(&Ri.to_string()),
+        "{out:?}"
     );
-    assert!(
-        out.len() > 300,
-        "the rows must be redrawn instead ({} bytes): {out:?}",
-        out.len()
-    );
+    vt.process(out.as_bytes());
+    for (y, shell) in ["shell 1", "shell 2", "shell 3"].into_iter().enumerate() {
+        assert_eq!(
+            vt.screen().contents_between(y as u16, 0, y as u16, W),
+            shell
+        );
+    }
+    assert_eq!(vt.screen().contents_between(H + 3, 0, H + 3, W), "below");
+    for y in 0..H {
+        let want: String = (0..W)
+            .map(|x| screen.cell((x, y).into()).unwrap().content().to_owned())
+            .collect();
+        assert_eq!(
+            vt.screen().contents_between(y + 3, 0, y + 3, W),
+            want,
+            "row {y}: {out:?}"
+        );
+    }
 }
 
-#[test]
-fn scroll_detection_is_off_until_synchronized_output_is_enabled() {
-    // The conservative default matters: a `Screen` that never touches
-    // `set_synchronized_output` must not scroll. Asserted through
-    // behaviour rather than the private flag.
-    const W: u16 = 40;
-    const H: u16 = 12;
-    let paint = |screen: &mut Screen<Vec<u8>>, offset: usize| {
-        for y in 0..H {
-            let n = y as usize + offset;
-            let body: String = "abcdefghijklmnopqrstuvwxyz0123456789"
-                .chars()
-                .cycle()
-                .skip(n * 7 % 36)
-                .take(W as usize)
-                .collect();
-            for (i, ch) in body.chars().enumerate() {
-                screen.set_cell((i as u16, y), &Cell::new(ch.to_string(), 1));
-            }
-        }
-    };
-    let opts = Optimizations::default()
-        .union(Optimizations::SU_SD | Optimizations::CSR | Optimizations::IL_DL);
-    let mut screen = Screen::for_test(Vec::new(), (W, H)).with_optimizations(opts);
-    screen.set_alt_screen(true);
-    screen.set_scroll_optimize(true);
-    // Deliberately never calls `set_synchronized_output`.
-
-    paint(&mut screen, 0);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    screen.writer_mut().clear();
-
-    paint(&mut screen, 3);
-    screen.render().unwrap();
-    screen.flush().unwrap();
-    let out = s(screen.writer());
-    assert!(
-        !scrolled(&out),
-        "detection must stay off until synchronized output is enabled: {out:?}"
-    );
-    assert!(out.len() > 300, "the rows must be redrawn instead: {out:?}");
-}
-
-#[test]
-fn scroll_detection_requires_synchronized_output() {
-    // A physical scroll is always full width, so any scroll may move cells
-    // that should have stayed put and then repaint them. Presented
-    // atomically that correction is invisible; otherwise it is on screen
-    // for a moment and reads as flicker. So detection does not run at all
-    // without synchronized output, even with the optimization enabled.
-    let out = two_pane_second_frame(true, false);
-
-    assert!(
-        !scrolled(&out),
-        "no scroll should be emitted without synchronized output: {out:?}"
-    );
-    assert!(
-        !out.contains("tree-"),
-        "an untouched fixed column must not be repainted: {out:?}"
-    );
-    // The pane still has to be redrawn; otherwise an empty frame passes.
-    assert!(
-        out.len() > 300,
-        "the pane must be redrawn instead ({} bytes): {out:?}",
-        out.len()
-    );
+/// The final bytes of the CSI sequences in `out`.
+fn csi_finals(out: &str) -> Vec<char> {
+    out.split("\x1b[")
+        .skip(1)
+        .filter_map(|seq| seq.chars().find(|c| ('@'..='~').contains(c)))
+        .collect()
 }
 
 #[test]
@@ -3347,7 +3390,7 @@ fn scroll_optimize_off_leaves_a_fixed_column_untouched() {
 /// Three ways the desired grid diverges, each reached by a forward hop short
 /// enough for the overwrite candidate to beat CUF.
 #[test]
-fn move_cursor_to_keeps_ordinary_moves_free_of_cell_content() {
+fn move_cursor_to_never_draws_staged_cells() {
     // (name, how the grid is made to diverge, where to move)
     #[allow(clippy::type_complexity)]
     let cases: [(&str, fn(&mut Screen<Vec<u8>>), (u16, u16)); 3] = [
@@ -3385,14 +3428,28 @@ fn move_cursor_to_keeps_ordinary_moves_free_of_cell_content() {
         screen.set_str((0, 1), "cd", crate::style::Style::default());
         screen.render().unwrap();
         screen.move_cursor_to((1, 0)).unwrap();
+        let mut vt = vt100::Parser::new(5, 20, 0);
+        vt.process(screen.writer());
+        let before = vt.screen().contents();
 
         diverge(&mut screen);
         let n = screen.writer().len();
         screen.move_cursor_to(to).unwrap();
-        let payload = printable_payload(&screen.writer()[n..]);
-        assert!(
-            payload.is_empty(),
-            "{name}: move emitted cell content: {payload:?} (raw {:?})",
+        vt.process(&screen.writer()[n..]);
+        // A move may retrace what the terminal shows, never what is staged.
+        let trimmed = |text: String| {
+            text.lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(trimmed(vt.screen().contents()), trimmed(before), "{name}");
+        // The band starts on the terminal's first row.
+        let (x, y) = (to.0 % 20, to.1 + to.0 / 20);
+        assert_eq!(
+            vt.screen().cursor_position(),
+            (y, x),
+            "{name}: {:?}",
             String::from_utf8_lossy(&screen.writer()[n..])
         );
     }
@@ -3567,12 +3624,7 @@ fn wc_mode_gives_a_flag_the_four_columns_wcwidth_counts() {
         "\u{1f1fa}\u{1f1f8}X",
         crate::style::Style::default(),
     );
-    let cell = |x| {
-        screen
-            .front_buf
-            .cell(crate::layout::Position::new(x, 0))
-            .unwrap()
-    };
+    let cell = |x| screen.cell(crate::layout::Position::new(x, 0)).unwrap();
     assert_eq!(cell(0).width(), 4);
     assert!(
         (1..4).all(|x| cell(x).is_continuation()),
@@ -3591,12 +3643,7 @@ fn wc_mode_gives_a_joined_emoji_every_column_the_terminal_advances() {
     let fam = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
     let text = format!("{fam}X");
     screen.set_str((0, 0), &text, crate::style::Style::default());
-    let cell = |x| {
-        screen
-            .front_buf
-            .cell(crate::layout::Position::new(x, 0))
-            .unwrap()
-    };
+    let cell = |x| screen.cell(crate::layout::Position::new(x, 0)).unwrap();
     assert_eq!(cell(0).width(), 8);
     assert_eq!(cell(0).content(), fam);
     for x in 1..8 {
@@ -3655,10 +3702,7 @@ fn a_cluster_wider_than_the_row_is_not_written() {
     let fam = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
     screen.set_str((0, 0), fam, crate::style::Style::default());
     for x in 0..5u16 {
-        let c = screen
-            .front_buf
-            .cell(crate::layout::Position::new(x, 0))
-            .unwrap();
+        let c = screen.cell(crate::layout::Position::new(x, 0)).unwrap();
         assert!(
             c.is_blank(),
             "column {x} should stay blank, got {:?}",
@@ -3756,76 +3800,6 @@ fn a_run_of_empty_primaries_draws_every_column_each_one_claims() {
     );
 }
 
-/// An inserted primary opens room for every column it claims.
-///
-/// The insert path writes the cells it shifts in. It used to pass their
-/// stored content straight through, which is nothing at all for a cell
-/// holding none, while still counting the columns that cell claims. The
-/// room then opened narrower than the renderer recorded, and the row
-/// drifted left of the model from that column on.
-#[test]
-fn an_inserted_empty_primary_opens_room_for_every_column_it_claims() {
-    let mut screen = Screen::for_test(Vec::new(), (20, 1));
-    // Without ICH the shift runs under insert mode, which writes each
-    // shifted cell through the same path ICH uses.
-    screen.set_optimizations(Optimizations::all() - Optimizations::ICH);
-    screen.set_cell((0, 0), &Cell::new("X", 1));
-    for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
-        screen.set_cell((i as u16 + 1, 0), &Cell::new(ch.to_string(), 1));
-    }
-    screen.render().unwrap();
-    screen.writer_mut().clear();
-    // The narrow prefix puts the insert boundary before the wide primary.
-    screen.set_cell((1, 0), &Cell::new("*", 1));
-    screen.set_cell((2, 0), &Cell::new("", 3));
-    screen.set_cell((3, 0), &Cell::CONTINUATION);
-    screen.set_cell((4, 0), &Cell::CONTINUATION);
-    for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
-        screen.set_cell((i as u16 + 5, 0), &Cell::new(ch.to_string(), 1));
-    }
-    screen.render().unwrap();
-
-    let frame = s(screen.writer());
-    assert_eq!(
-        frame, "\x1b[?25lX*\x1b[4h   A\x1b[4l\x1b[?25h",
-        "the inserted cell claims three columns, so it writes three: {frame:?}"
-    );
-    screen.writer_mut().clear();
-    screen.render().unwrap();
-    assert!(screen.writer().is_empty());
-}
-
-#[test]
-fn an_empty_primary_at_a_split_insert_boundary_repaints_the_suffix() {
-    for ich in [false, true] {
-        for width in [2, 3, 8] {
-            let mut screen = Screen::for_test(Vec::new(), (20, 1));
-            let mut opts = Optimizations::all();
-            opts.set(Optimizations::ICH, ich);
-            screen.set_optimizations(opts);
-            screen.set_str((0, 0), "XABCDEFGHIJ", Style::EMPTY);
-            screen.render().unwrap();
-            screen.writer_mut().clear();
-
-            screen.set_cell((1, 0), &Cell::new("", width));
-            screen.set_str((u16::from(width) + 1, 0), "ABCDEFGHIJ", Style::EMPTY);
-            screen.render().unwrap();
-
-            assert_eq!(
-                s(screen.writer()),
-                format!(
-                    "\x1b[?25lX{}ABCDEFGHIJ\x1b[?25h",
-                    " ".repeat(width as usize)
-                ),
-                "the repaint must preserve the claimed columns and suffix, width={width}, ICH={ich}"
-            );
-            screen.writer_mut().clear();
-            screen.render().unwrap();
-            assert!(screen.writer().is_empty());
-        }
-    }
-}
-
 const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
 
 fn rendered_family_rows(fullscreen: bool) -> Screen<Vec<u8>> {
@@ -3842,73 +3816,89 @@ fn rendered_family_rows(fullscreen: bool) -> Screen<Vec<u8>> {
     screen
 }
 
+/// A move past a cluster the terminal may draw at another width walks: it
+/// writes the cluster again with autowrap off and crosses every other cell
+/// with a move, so the cursor lands where the terminal's own layout puts
+/// that column, which only the terminal can then name. Staged edits and the
+/// styles of crossed cells never reach the terminal, and a target inside
+/// the cluster stops on it.
 #[test]
-fn imperative_cursor_walks_the_rendered_row_after_normalizing_its_target() {
+fn walking_past_an_uncertain_cluster_writes_only_the_cluster() {
     for fullscreen in [false, true] {
-        let mut screen = rendered_family_rows(fullscreen);
-        for (target, letter) in [((9, 0), "A"), ((49, 0), "a"), ((9, 99), "a")] {
+        for (target, at) in [
+            ((9, 0), (0, 9)),
+            ((30, 0), (0, 30)),
+            ((49, 0), (1, 9)),
+            ((9, 99), (1, 9)),
+            ((3, 0), (0, 0)),
+        ] {
+            let mut screen = Screen::for_test(Vec::new(), (40, 2));
+            screen.set_fullscreen(fullscreen);
+            screen.set_optimizations(Optimizations::all());
+            screen.set_grapheme_clusters(false);
+            for (y, text) in [(0, "ABCDEFGHIJ"), (1, "abcdefghij")] {
+                screen.set_str((0, y), FAMILY, Style::EMPTY);
+                screen.set_str((8, y), text, Style::EMPTY);
+            }
+            screen.render().unwrap();
+            let mut vt = vt100::Parser::new(2, 40, 0);
+            vt.process(screen.writer());
+            screen.writer_mut().clear();
+            screen.set_str((10, 0), "RED", Style::EMPTY.fg(Color::Red));
+            screen.set_str((0, 1), "NEW", Style::EMPTY);
             screen.move_cursor_to(target).unwrap();
             let out = s(screen.writer());
-            assert!(
-                out.ends_with(&format!("\x1b[?7l{FAMILY}{letter}\x1b[?7h")),
-                "fullscreen={fullscreen}, target={target:?}: {out:?}"
+            vt.process(screen.writer());
+            let case = format!("fullscreen={fullscreen}, target={target:?}: {out:?}");
+            let (row, col) = at;
+            let cluster = if col > 0 { FAMILY } else { "" };
+            assert_eq!(
+                printable_payload(screen.writer()),
+                printable_payload(cluster.as_bytes()),
+                "{case}"
             );
-            assert!(!out.contains('\t'), "a tab crossed the uncertain row");
-            assert_eq!(screen.tracked_cursor(), None);
-            assert_eq!(screen.diverge(), None);
-            screen.writer_mut().clear();
+            assert_eq!(vt.screen().cursor_position(), (row, col), "{case}");
+            assert_eq!(screen.tracked_cursor(), None, "{case}");
+            assert!(
+                !out.contains('\t') && !out.contains(&Style::new().fg(Color::Red).to_string()),
+                "{case}"
+            );
         }
-        screen.move_cursor_to((0, 0)).unwrap();
-        screen.writer_mut().clear();
-        screen.move_cursor_by(9, 0).unwrap();
-        assert!(s(screen.writer()).contains(&format!("{FAMILY}A")));
-        assert_eq!(screen.tracked_cursor(), None);
     }
 }
 
+/// The resting cursor walks the same way at the end of a frame, whatever an
+/// imperative move did in between, and a frame with nothing to change after
+/// it writes nothing.
 #[test]
-fn imperative_cursor_respects_uncertain_cluster_boundaries() {
-    for (cluster, width) in [(FAMILY, 8), ("\u{2764}\u{fe0f}", 1), ("1\u{20e3}", 1)] {
-        let mut screen = Screen::for_test(Vec::new(), (40, 1));
-        screen.set_str((0, 0), "ab", Style::EMPTY);
-        screen.set_cell((2, 0), &Cell::new(cluster, width));
-        screen.set_str((2 + u16::from(width), 0), "A", Style::EMPTY);
+fn the_resting_cursor_walks_past_an_uncertain_cluster() {
+    for start in [0, 3] {
+        let mut screen = Screen::for_test(Vec::new(), (40, 2));
+        screen.set_optimizations(Optimizations::all());
+        screen.set_grapheme_clusters(false);
+        screen.set_str((start, 0), FAMILY, Style::default());
+        screen.set_str((start + 8, 0), "AB", Style::default());
+        screen.set_cursor_position(Position::new(30, 0));
         screen.render().unwrap();
-        screen.writer_mut().clear();
-
-        screen.move_cursor_to((1, 0)).unwrap();
-        assert!(printable_payload(screen.writer()).is_empty());
-        assert_eq!(screen.tracked_cursor(), Some(Position::new(1, 0)));
-        screen.writer_mut().clear();
-
-        screen.move_cursor_to((3 + u16::from(width), 0)).unwrap();
-        assert!(s(screen.writer()).contains(&format!("{cluster}A")));
+        let mut vt = vt100::Parser::new(2, 40, 0);
+        vt.process(screen.writer());
+        assert_eq!(vt.screen().cursor_position(), (0, 30));
         assert_eq!(screen.tracked_cursor(), None);
+
         screen.writer_mut().clear();
+        screen.render().unwrap();
+        assert!(screen.writer().is_empty(), "the resting target was reached");
 
-        if width > 1 {
-            screen.move_cursor_to((3, 0)).unwrap();
-            assert!(!s(screen.writer()).contains(cluster));
-            assert_eq!(screen.tracked_cursor(), None);
-        }
+        screen.move_cursor_to((1, 1)).unwrap();
+        screen.render().unwrap();
+        vt.process(screen.writer());
+        assert_eq!(
+            vt.screen().cursor_position(),
+            (0, 30),
+            "{:?}",
+            s(screen.writer())
+        );
     }
-}
-
-#[test]
-fn imperative_cursor_walk_uses_rendered_cells_instead_of_staged_edits() {
-    let mut screen = rendered_family_rows(false);
-    screen.set_str((0, 0), "NEW CONTENT", Style::EMPTY);
-    screen.move_cursor_to((9, 0)).unwrap();
-
-    let out = s(screen.writer());
-    assert!(out.contains(&format!("{FAMILY}A")), "{out:?}");
-    assert!(!out.contains("NEW"), "the move emitted an unrendered edit");
-    assert!(screen.diverge().is_some());
-
-    screen.writer_mut().clear();
-    screen.render().unwrap();
-    assert!(s(screen.writer()).contains("NEW CONTENT"));
-    assert_eq!(screen.diverge(), None);
 }
 
 #[test]
@@ -3938,122 +3928,6 @@ fn imperative_cursor_does_not_walk_a_staged_or_invalidated_row() {
         );
         assert_eq!(screen.tracked_cursor(), Some(Position::new(9, 0)));
     }
-}
-
-#[test]
-fn imperative_cursor_walk_does_not_suppress_the_sticky_resting_position() {
-    let mut screen = rendered_family_rows(false);
-    screen.set_cursor_position((9, 0));
-    screen.render().unwrap();
-    screen.writer_mut().clear();
-
-    screen.move_cursor_to((10, 0)).unwrap();
-    assert!(s(screen.writer()).contains(&format!("{FAMILY}AB")));
-    assert_eq!(screen.tracked_cursor(), None);
-    screen.writer_mut().clear();
-
-    screen.render().unwrap();
-    assert!(
-        s(screen.writer()).contains(&format!("{FAMILY}A\x1b[?7h")),
-        "the render must restore the staged position: {:?}",
-        s(screen.writer())
-    );
-    screen.writer_mut().clear();
-    screen.render().unwrap();
-    assert!(screen.writer().is_empty());
-}
-
-#[test]
-fn imperative_cursor_walk_advances_past_a_trailing_erase() {
-    let mut screen = rendered_family_rows(false);
-    screen.move_cursor_to((30, 0)).unwrap();
-    let out = s(screen.writer());
-    assert!(
-        out.ends_with(&format!("{FAMILY}ABCDEFGHIJ\x1b[12X\x1b[12C\x1b[?7h")),
-        "{out:?}"
-    );
-    assert_eq!(screen.tracked_cursor(), None);
-}
-
-#[test]
-fn imperative_cursor_walk_closes_styles_and_links() {
-    let mut screen = rendered_family_rows(false);
-    screen.set_color_profile(Profile::Ansi);
-    screen.set_str((8, 0), "RED", Style::EMPTY.fg(Color::Red));
-    for x in 8..11 {
-        screen
-            .cell_mut((x, 0))
-            .unwrap()
-            .set_link(Some(crate::style::test_link("https://example.com", "")));
-    }
-    screen.render().unwrap();
-    screen.writer_mut().clear();
-    screen.move_cursor_to((11, 0)).unwrap();
-    let out = s(screen.writer());
-    assert!(out.contains("RED"), "{out:?}");
-    assert!(out.contains("\x1b[31m"), "{out:?}");
-    assert!(out.contains("\x1b[m"), "{out:?}");
-    assert!(out.contains("\x1b]8;;\x1b\\"), "{out:?}");
-}
-
-#[test]
-fn resting_cursor_advances_past_a_trailing_erase() {
-    for start in [0, 3] {
-        let mut screen = Screen::for_test(Vec::new(), (40, 2));
-        screen.set_optimizations(Optimizations::all());
-        screen.set_grapheme_clusters(false);
-        screen.set_str((start, 0), FAMILY, Style::default());
-        screen.set_cursor_position(Position::new(30, 0));
-        screen.render().unwrap();
-
-        let count = 30 - start - 8;
-        let out = s(screen.writer());
-        assert!(
-            out.ends_with(&format!(
-                "{FAMILY}\x1b[{count}X\x1b[{count}C\x1b[?7h\x1b[?25h"
-            )),
-            "the resting walk must advance past its trailing erase: {out:?}"
-        );
-        assert_eq!(screen.tracked_cursor(), None);
-
-        screen.writer_mut().clear();
-        screen.render().unwrap();
-        assert!(screen.writer().is_empty(), "the resting target was reached");
-    }
-}
-
-/// The resting cursor is walked into a row that carries a ligatable
-/// cluster, not addressed by column.
-///
-/// The planner may pay for a short forward move with hardware tabs or by
-/// re-emitting a cell, and both are counted in columns. Past the cluster
-/// the terminal counts from the glyph it drew, so a tab lands on its own
-/// stop and a re-emitted cell is painted into a column the row never
-/// meant for it, undoing the repaint on every frame.
-#[test]
-fn resting_cursor_walks_into_a_row_holding_a_ligatable_cluster() {
-    let mut screen = Screen::for_test(Vec::new(), (40, 3));
-    screen.set_optimizations(Optimizations::all());
-    screen.set_grapheme_clusters(false);
-    screen.set_str((0, 0), FAMILY, Style::default());
-    screen.set_str((8, 0), "ABCDEFGHIJ", Style::default());
-    screen.set_cursor_position(Position::new(17, 0));
-    screen.render().unwrap();
-
-    // Column seventeen is reached by writing the row's own cells from the
-    // cluster, so the cursor lands wherever the terminal put the ninth
-    // letter rather than on the model's count of it.
-    let out = s(screen.writer());
-    assert!(
-        out.ends_with(&format!(
-            "\x1b[2A\x1b[?7l{FAMILY}ABCDEFGHI\x1b[?7h\x1b[?25h"
-        )),
-        "frame did not end with the walk: {out:?}"
-    );
-    assert!(!out.contains('\t'), "a tab crossed the uncertain row");
-
-    // The terminal placed the cursor and this cannot name the column.
-    assert_eq!(screen.tracked_cursor(), None);
 }
 
 /// A resting position left of the cluster is reached the ordinary way.
@@ -4167,5 +4041,82 @@ fn a_render_after_the_walk_with_nothing_to_change_writes_nothing() {
     assert!(
         !s(screen.writer()).is_empty(),
         "a new resting target should still emit a move"
+    );
+}
+
+#[test]
+fn released_rows_leave_the_rest_editable_and_the_cursor_known() {
+    let mut screen = Screen::new(Vec::new(), (12, 2));
+    screen.set_str((0, 0), "first", Style::default());
+    screen.set_str((0, 1), "second", Style::default());
+    screen.commit_rows(1).unwrap();
+    assert_eq!(screen.size(), Size::new(12, 1));
+    assert_eq!(screen.cell(Position::ORIGIN).unwrap().content(), "s");
+    screen.move_cursor_to((0, 0)).unwrap();
+    screen.insert_above("above").unwrap();
+    assert_eq!(screen.tracked_cursor(), Some(Position::ORIGIN));
+}
+#[test]
+fn low_memory_inline_output_keeps_scrollback_and_clears_stale_tails() {
+    let mut s = Screen::new(Vec::new(), (14, 3));
+    s.set_history(History::Damage);
+    let mut vt = vt100::Parser::new(8, 14, 0);
+    vt.process(b"history\r\n");
+    s.put_str(0, 0, "abcde", Pen::DEFAULT);
+    s.put_str(0, 1, "middle", Pen::DEFAULT);
+    s.put_str(0, 2, "bottom", Pen::DEFAULT);
+    s.render().unwrap();
+    vt.process(s.writer());
+    assert!(!holds(s.writer(), &seq![Cup::new(0, 0), Ed::Below]));
+    s.writer_mut().clear();
+    s.put_str(0, 0, "x    ", Pen::DEFAULT);
+    s.set_cursor_position((2, 1));
+    s.render().unwrap();
+    vt.process(s.writer());
+    let trimmed = |vt: &vt100::Parser| {
+        vt.screen()
+            .contents()
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(trimmed(&vt), "history\nx\nmiddle\nbottom");
+    assert_eq!(vt.screen().cursor_position(), (2, 2));
+    s.writer_mut().clear();
+    s.render().unwrap();
+    assert!(s.writer().is_empty());
+    s.commit_rows(1).unwrap();
+    assert_eq!(s.size(), Size::new(14, 2));
+    s.put_str(0, 1, "BOTTOM", Pen::DEFAULT);
+    s.render().unwrap();
+    vt.process(s.writer());
+    assert_eq!(trimmed(&vt), "history\nx\nmiddle\nBOTTOM");
+}
+
+#[test]
+fn borrowed_planes_support_edit_guards_and_immediate_moves() {
+    let mut g = [Glyph::SPACE; 12];
+    let mut p = [Pen::DEFAULT; 12];
+    let mut d = [RowDamage::CLEAN; 1];
+    let canvas = Canvas::try_from_storage(12, 1, &mut g[..], &mut p[..], &mut d[..]).unwrap();
+    let mut renderer = Renderer::new();
+    renderer.set_history(History::Damage);
+    let mut s = Screen::from_parts(Vec::new(), canvas, renderer, Vec::new());
+    s.set_str((0, 0), "hello", Style::new());
+    s.cell_mut((0, 0))
+        .unwrap()
+        .set_style(Style::new().fg(Color::Red));
+    s.render().unwrap();
+    s.move_cursor_to((3, 0)).unwrap();
+    s.move_cursor_by(-2, 0).unwrap();
+    assert_eq!(s.tracked_cursor(), Some(Position::new(1, 0)));
+    let mut vt = vt100::Parser::new(1, 12, 0);
+    vt.process(s.writer());
+    assert_eq!(vt.screen().contents(), "hello");
+    assert_eq!(vt.screen().cursor_position(), (0, 1));
+    assert_eq!(
+        vt.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1)
     );
 }

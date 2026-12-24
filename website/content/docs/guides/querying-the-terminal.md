@@ -109,12 +109,33 @@ Unknown values stay unknown. Boolean helpers mean confirmed support.
 
 Call `program.apply_defaults(&caps)?` after collection.
 It adopts confirmed features according to `ProgramOptions`:
-`prefer_grapheme_clusters`, `prefer_in_band_resize`, and `prefer_synchronized_output`.
+`prefer_grapheme_clusters`, `prefer_in_band_resize`, `prefer_synchronized_output`,
+and `prefer_probed_optimizations`.
 These preferences default to `true` with `ProgramOptions::default()`.
 `ProgramOptions::new()` sets them to `false`.
 They take effect through `apply_defaults` after support replies arrive.
 Initialization applies the immediate settings, such as bracketed paste and mouse tracking.
 Explicit program mode choices keep their selected values. The options remain unchanged.
+
+The last one shortens later frames.
+A terminal that names itself, reports left and right margins, or lists
+rectangular editing or horizontal scrolling is drawn with the sequences it is known to take:
+kitty changes the look of a selection in place, xterm repeats a character
+instead of sending it many times, moves a pane that scrolls sideways in
+place, and fills a box's side with one sequence, and both save the caret
+before a frame and restore it after.
+Every terminal that names itself draws a box's lines and corners in one byte
+each, from the DEC Special Graphics set. The renderer names the set as G1 once
+and leaves G0 in after each frame, so other output prints as before.
+kitty and foot bracket a frame with the shorter DCS form of the
+synchronized-output markers.
+The alternate screen's saved cursor (`ESC 7`) is then the renderer's.
+Turn off `Optimizations::SC_RC` if your application saves one across frames.
+A name takes the place of what the environment suggested, so a release that
+lacks a sequence does not get it. Each reply is applied to the same
+suggestion again, so a later reply corrects an earlier one.
+Without an answer, frames keep the sequences the environment allows.
+Optimizations you set with `Screen::set_optimizations` stay as you set them.
 
 The method also applies measured ambiguous width, Backarrow state, and color evidence.
 Rewrite existing text after a width policy change.
@@ -397,3 +418,26 @@ Flush the writer and use an application deadline.
 The `query` example shows direct requests and typed replies.
 The `gradient` example applies color evidence through `Program`.
 The `async_screen` example collects replies in a `tokio::select!` loop.
+
+## SSH and multiplexers
+
+Start with the connection's environment. `Program` configures the screen for you.
+For a standalone renderer, call `configure_terminal(env, is_tty)`. SSH, tmux and
+GNU Screen use conservative editing commands. When no reply arrives, keep
+drawing with those settings. Continue routing late replies to `record`.
+Program color overrides and disabled color survive a positive truecolor reply.
+
+Call `program.adopt_keyboard(&caps, flags)?` with the Kitty enhancements your
+application understands. A Kitty reply, even with zero active flags, permits
+selection. An xterm reply alone permits modifyOtherKeys mode 2. With neither,
+the call returns false and writes nothing. An existing choice takes priority.
+
+Graphics are independent. Set `probe.kitty_png` to a unique nonzero image ID.
+The probe sends a one-pixel PNG for the terminal to decode and keep nowhere,
+and `caps.kitty_png()` returns a token once the terminal answers `OK` for that
+ID. Draw text until then. The token's `write(&mut writer, png)` sends a PNG
+you own directly, in bounded chunks, with no shared filesystem, and asks the
+terminal to leave the cursor where it was. A terminal that predates that
+request moves the cursor past the image, so move it before drawing after one.
+Keep the writer in order with queued screen output.
+See the `probe_batch` example and the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).

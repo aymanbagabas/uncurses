@@ -25,6 +25,16 @@
 
 use std::io::{self, Write};
 
+use super::sequence::{controls, spell};
+
+controls! {
+    /// Designate DEC Special Graphics as G1, `ESC ) 0`: under [`So`] the
+    /// letters `j` to `x` draw lines and corners.
+    ///
+    /// [`So`]: super::c0::So
+    pub(crate) G1Graphics = [ESC ')' 0];
+}
+
 /// Designate a character set with `ESC <gset> <charset>`.
 ///
 /// `gset` is the designator selector byte: `b'('`/`b')'`/`b'*'`/`b'+'` for G0-G3 94-character sets, or `b'-'`/`b'.'`/`b'/'` for G1-G3 96-character sets. `charset` is emitted as the final designator byte, for example `b'B'` or `b'0'`.
@@ -35,27 +45,27 @@ pub fn write_select_charset<W: Write>(w: &mut W, gset: u8, charset: u8) -> io::R
 /// Lock G1 into GR: exact bytes `ESC ~`.
 ///
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
-pub const LS1R: &[u8] = b"\x1b~";
+pub const LS1R: &[u8] = spell!(ESC ~);
 
 /// Lock G2 into GL: exact bytes `ESC n`.
 ///
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
-pub const LS2: &[u8] = b"\x1bn";
+pub const LS2: &[u8] = spell!(ESC n);
 
 /// Lock G2 into GR: exact bytes `ESC }`.
 ///
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
-pub const LS2R: &[u8] = b"\x1b}";
+pub const LS2R: &[u8] = spell!(ESC "}");
 
 /// Lock G3 into GL: exact bytes `ESC o`.
 ///
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
-pub const LS3: &[u8] = b"\x1bo";
+pub const LS3: &[u8] = spell!(ESC o);
 
 /// Lock G3 into GR: exact bytes `ESC |`.
 ///
 /// Use after designating G-sets with [`write_select_charset`] when a terminal honors ISO-2022 locking shifts.
-pub const LS3R: &[u8] = b"\x1b|";
+pub const LS3R: &[u8] = spell!(ESC |);
 
 #[cfg(test)]
 mod tests {
