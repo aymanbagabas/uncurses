@@ -8,7 +8,7 @@ use std::io;
 
 use crate::ansi;
 use crate::layout::{Position, Size};
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::RenderBuffer;
 
 /// What a cursor move is allowed to do to the active pen.
@@ -27,22 +27,22 @@ pub(crate) enum PenPolicy {
     Keep,
 }
 
-impl Renderer {
+impl CellEncoder {
     /// Move cursor to the given position. Runs all the pre-move
     /// bookkeeping (width autowrap, phantom-cell snap, height clamp,
     /// no-op shortcut), then defers the actual emission to
-    /// [`Renderer::move_cursor`] so the destination row is available
+    /// [`CellEncoder::move_cursor`] so the destination row is available
     /// for overwrite consideration.
     ///
     /// May reset the pen: an inline downward move is emitted as a
     /// literal `\n` that can scroll the host, and under back-color
     /// erase the exposed row would otherwise keep the active
     /// background. Callers that erase or scroll with the active pen
-    /// deliberately want [`Renderer::move_to_keeping_pen`].
+    /// deliberately want [`CellEncoder::move_to_keeping_pen`].
     ///
     /// Most callers want this. Callers that have already done the
     /// bookkeeping and need to skip it can call
-    /// [`Renderer::move_cursor`] or [`Renderer::move_cursor_to`]
+    /// [`CellEncoder::move_cursor`] or [`CellEncoder::move_cursor_to`]
     /// directly.
     pub(crate) fn move_to(
         &mut self,
@@ -89,13 +89,13 @@ impl Renderer {
         )
     }
 
-    /// Like [`Renderer::move_to`], but leaves the pen alone.
+    /// Like [`CellEncoder::move_to`], but leaves the pen alone.
     ///
     /// For callers that immediately follow the move with an erase or
     /// scroll which is *meant* to fill with the active pen, and which
     /// record that fill in `cur_buf` themselves — the scroll emitters in
     /// [`crate::renderer::scroll`] and
-    /// [`Renderer::clear_to_bottom`]. Resetting the pen underneath them
+    /// [`CellEncoder::clear_to_bottom`]. Resetting the pen underneath them
     /// would erase with the default background while the frame model
     /// recorded the styled one, which is the very divergence
     /// [`PenPolicy::ResetBeforeScroll`] exists to prevent.
@@ -194,11 +194,11 @@ impl Renderer {
     /// `buf` for overwrite consideration. The bare wrapper for
     /// `move_to`: handles only the inline-mode initial `\r` snap,
     /// then defers to the optimal-move planner. Use
-    /// [`Renderer::move_to`] unless you already handled the
+    /// [`CellEncoder::move_to`] unless you already handled the
     /// pre-move bookkeeping yourself.
     ///
     /// Test-only convenience wrapper: production callers reach the
-    /// planner through [`Renderer::move_to`] so the pen policy is
+    /// planner through [`CellEncoder::move_to`] so the pen policy is
     /// always stated explicitly.
     #[cfg(test)]
     pub(crate) fn move_cursor(
@@ -245,7 +245,7 @@ impl Renderer {
     }
 
     /// Mark the tracked cursor position as no longer matching the
-    /// terminal on either axis. The next [`Renderer::move_to`]
+    /// terminal on either axis. The next [`CellEncoder::move_to`]
     /// reasserts position.
     pub(crate) fn invalidate_cursor(&mut self) {
         self.cur.x = None;

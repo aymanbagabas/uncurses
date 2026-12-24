@@ -1,8 +1,8 @@
 use crate::cell::Cell;
 
-use super::{RenderBuffer, Renderer};
+use super::{CellEncoder, RenderBuffer};
 
-impl Renderer {
+impl CellEncoder {
     pub(crate) fn commit_rows(&mut self, front: &mut RenderBuffer, count: u16) {
         let width = front.width();
         let old_height = front.height();
@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn releases_matching_buffers_and_rebases_cursor_state() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         let mut front = RenderBuffer::new(8, 3);
         for (row, (value, width)) in [("a", 1), ("\u{754c}", 2), ("c", 1)]
             .into_iter()
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn preserves_mismatched_caches() {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         let mut front = RenderBuffer::new(8, 3);
         let mut current = RenderBuffer::new(8, 2);
         current.buffer.set((0, 0), &Cell::new("a", 1));
