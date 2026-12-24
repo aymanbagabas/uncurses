@@ -3,34 +3,37 @@ title: "Screen"
 weight: 8
 ---
 
-`Screen<W>` is the renderer. It holds the grid of cells you paint into and one
-writer to send the finished frame to. That writer can be a terminal, a
-`Vec<u8>`, a file, or anything else that accepts bytes. Drawing is its whole
-job: reading input, starting a session, and managing the terminal all live on
-[`Program`]({{< relref "program.md" >}}).
+`Screen` connects a renderer, a pending byte queue, and a writer. It can own
+or borrow each part. The writer can be a terminal, a `Vec<u8>`, a file, or
+any other `Write` implementation. The renderer remembers what the terminal
+shows between frames. [`Program`]({{< relref "program.md" >}}) manages the
+interactive session.
 
-For an interactive application, reach the renderer through
-[`Program`]({{< relref "program.md" >}}). For output-only work, snapshot tests,
-transcripts, and offscreen rendering, use `Screen` by itself.
+## The parts
 
-## What it owns
+A screen is a [canvas and a renderer]({{< relref "canvas.md" >}}) with a
+writer and a queue of bytes not yet written. It dereferences to the canvas,
+so painting is direct, and forwards the renderer's settings.
+`Screen::from_parts` assembles one from parts you made, such as a canvas over
+your own arrays, and `into_parts` takes it apart again.
 
 ```mermaid
 flowchart TB
   accTitle: The parts of a Screen
   accDescr {
     Program owns Screen in interactive applications.
-    Screen combines a cell grid, a renderer that finds changes, and an output writer.
+    Screen joins a canvas and a renderer to a queue and a writer.
   }
-  screen["Screen"] --> grid["The cells you paint"]
-  screen --> renderer["The part that works out what changed"]
-  screen --> writer["A writer: terminal, file, or buffer"]
+  screen["Screen"] --> canvas["Canvas"]
+  screen --> renderer["Renderer"]
+  screen --> queue["Pending bytes"]
+  screen --> writer["Terminal, file, or buffer"]
   program["Program"] -. owns for interactive apps .-> screen
 ```
 
-The writer is the only thing you choose. That is the whole split:
-[`Program`]({{< relref "program.md" >}}) deals with the terminal, and `Screen`
-draws frames.
+After a short write the queue holds only what was not written, which may end
+mid-sequence. The next `flush()` writes it first, and `into_parts` hands it
+back so it can go out before anything else.
 
 ## Constructing one
 
@@ -54,7 +57,7 @@ fn main() -> std::io::Result<()> {
 
 Drawing methods change the frame held in memory. `render()` compares it against
 what is already on screen, sends only the differences, and flushes. Both
-`render()` and `flush()` live on the renderer, so an interactive app borrows it
+`render()` and `flush()` live on the screen, so an interactive app borrows it
 from the program first.
 
 ## Drawing is a diff
@@ -72,9 +75,9 @@ flowchart TB
   bytes --> writer["Sent to the writer"]
 ```
 
-Repaint the whole frame every loop if you like. If only one cell changed, only
-that cell is sent. That is why drawing code can describe what the frame should
-look like instead of tracking cursor moves and clears by hand.
+You can repaint the whole frame or just the rows you edit. The renderer
+checks the touched cells and can print unchanged text when that costs fewer
+bytes than moving the cursor past it.
 
 The same drawing methods work on a buffer, a view, a text buffer, or the live
 renderer, because they all share the same
@@ -83,7 +86,7 @@ bytes written straight to it, and keeps them in order with its own output.
 
 ## Inline or fullscreen
 
-A `Screen` starts inline: it owns a band of rows in the normal terminal window,
+`Screen::new` starts inline, so it owns a band of rows in the normal terminal window,
 positioned relative to wherever the cursor already sits, and everything above it
 scrolls past as usual. Fullscreen means it owns the whole window instead. That
 lines up with the alt screen, so in a terminal app switch it through

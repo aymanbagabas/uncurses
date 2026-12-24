@@ -40,23 +40,29 @@
 //! expecting mode-controlled reports such as bracketed paste, focus events,
 //! in-band resize, or light/dark notifications.
 //!
-//! ## Writers and pushers
+//! ## Typed sequences
 //!
-//! A `write_*` function writes one sequence to any [`std::io::Write`]. The
-//! renderer and Ratatui backend use `push_*` forms for the cursor, screen,
-//! mode, SGR, and hyperlink sequences that they need. Each form appends bytes
-//! to a `Vec<u8>` and returns nothing, so a frame can use one final write:
+//! Sequences the renderer and backends emit often are values that implement
+//! [`emit::Emit`]: [`cursor::Cup`], [`screen::El`], [`mode::SetMode`],
+//! [`hyperlink::Hyperlink`], [`Style`](crate::style::Style), and
+//! [`StyleDiff`](crate::style::StyleDiff) among them. A [`emit::Sink`] takes
+//! one value or a tuple of them and writes the bytes with one capacity check:
 //!
 //! ```rust
-//! use uncurses::ansi::cursor::push_cup;
-//! use uncurses::ansi::screen::push_el;
+//! use uncurses::ansi::cursor::Cup;
+//! use uncurses::ansi::emit::Sink;
+//! use uncurses::ansi::screen::El;
 //!
 //! let mut frame = Vec::new();
-//! push_cup(&mut frame, 4, 9);
-//! push_el(&mut frame, 0);
-//! frame.extend_from_slice(b"status");
+//! frame.emit((Cup::new(4, 9), El::Right, "status"));
 //! assert_eq!(frame, b"\x1b[5;10H\x1b[Kstatus");
 //! ```
+//!
+//! ## Writers and pushers
+//!
+//! A `write_*` function writes one sequence to any [`std::io::Write`] with
+//! one `write_all`. A `push_*` function appends the same bytes to a
+//! `Vec<u8>`. Both forms encode through the typed sequences above.
 //!
 //! ## Example
 //!
@@ -78,6 +84,7 @@ pub mod ctrl;
 pub mod cursor;
 pub mod cwd;
 pub mod drag_drop;
+pub mod emit;
 pub mod finalterm;
 pub mod focus;
 pub mod glyph;
