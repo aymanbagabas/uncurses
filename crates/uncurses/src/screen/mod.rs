@@ -94,7 +94,7 @@ use crate::ansi::mode;
 use crate::buffer::{Bounded, Surface, SurfaceMut};
 use crate::cell::Cell;
 use crate::layout::{Position, Rect, Size};
-use crate::renderer::{RenderBuffer, Renderer};
+use crate::renderer::{CellEncoder, RenderBuffer};
 use crate::text::{TextSurface, WidthMode, literal_width};
 
 /// A cell-diff renderer over a writer. See the [module documentation](self).
@@ -110,7 +110,7 @@ pub struct Screen<W: Write> {
     front_buf: RenderBuffer,
     /// The diff renderer holding the tracked on-screen buffer, cursor model,
     /// color profile, and optimizations.
-    renderer: Renderer,
+    renderer: CellEncoder,
     /// Scratch byte buffer that drawing and property methods stage escape
     /// bytes into before [`io::Write::flush`] drains them to the writer.
     out_buf: Vec<u8>,
@@ -146,7 +146,7 @@ pub struct Screen<W: Write> {
     /// The resting position the last frame walked the cursor to, when the
     /// walk ended on a column only the terminal can name.
     ///
-    /// Paired with [`Renderer::cursor_placed_on_row`] this says "the cursor
+    /// Paired with [`CellEncoder::cursor_placed_on_row`] this says "the cursor
     /// is already resting here", which the tracked position alone cannot,
     /// because the walk deliberately forgets the column. An immediate move
     /// clears this record: another walk can leave the same row known while
@@ -166,7 +166,7 @@ impl<W: Write> Screen<W> {
     /// [`set_optimizations`](Self::set_optimizations), or let
     /// [`Program`](crate::program::Program) detect both from the environment.
     pub fn new(writer: W, size: impl Into<Size>) -> Self {
-        let mut renderer = Renderer::new();
+        let mut renderer = CellEncoder::new();
         // Defaults match inline: the surface is anchored wherever the cursor
         // sits, so moves stay relative.
         renderer.set_fullscreen(false);
@@ -1046,17 +1046,25 @@ impl<W: Write> Bounded for Screen<W> {
 }
 
 impl<W: Write> Surface for Screen<W> {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.front_buf.cell(pos)
     }
 }
 
 impl<W: Write> SurfaceMut for Screen<W> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
     fn set_cell(&mut self, pos: Position, cell: &Cell) {
         self.front_buf.set_cell(pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         self.front_buf.cell_mut(pos)
     }
 

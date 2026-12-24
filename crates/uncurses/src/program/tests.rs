@@ -73,7 +73,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         size: (u16, u16),
         input: std::io::PipeReader,
     ) -> Self {
-        let env = crate::terminal::EnvList::from_process();
+        let env = crate::terminal::EnvList::xterm();
         let writer = TestOut(buf);
         let terminal = crate::terminal::Terminal::from_parts(null_input(), writer, env);
         let color_profile = crate::color::Profile::detect_from(terminal.env(), true);

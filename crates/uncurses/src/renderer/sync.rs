@@ -2,8 +2,8 @@
 //!
 //! Screens write freely into their `front_buf`; `fill_rect` and bulk
 //! ops mark whole rows as touched even when the resulting content
-//! matches the previous frame. [`Renderer::sync_front`] copies those
-//! touched spans into [`Renderer::back_buf`]. Complete clusters use
+//! matches the previous frame. [`CellEncoder::sync_front`] copies those
+//! touched spans into [`CellEncoder::back_buf`]. Complete clusters use
 //! owned slice copies; partial clusters use [`RenderBuffer::set_cell`].
 //! Both paths mark only changed spans. The diff pass then
 //! visits only rows that genuinely changed on the wire.
@@ -11,7 +11,7 @@
 //! Only the cells inside `front_buf.touched(y)` spans are read — no
 //! full-buffer scan.
 
-use crate::renderer::Renderer;
+use crate::renderer::CellEncoder;
 use crate::renderer::buffer::{RenderBuffer, TouchedSpan};
 
 use crate::buffer::Surface;
@@ -30,7 +30,7 @@ fn complete_clusters(cells: &[Cell]) -> bool {
     remaining == 0
 }
 
-impl Renderer {
+impl CellEncoder {
     fn sync_owned_span(&mut self, front: &RenderBuffer, y: u16, span: TouchedSpan) -> bool {
         let start = usize::from(span.first);
         let end = (usize::from(span.last) + 1).min(usize::from(front.width()));
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn sync_validates_clusters_inside_both_spans_after_resize() {
         for broken_front in [false, true] {
-            let mut r = Renderer::new();
+            let mut r = CellEncoder::new();
             let mut front = RenderBuffer::new(8, 1);
             r.sync_front(&mut front);
             let broken = if broken_front {
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn sync_owned_span_keeps_text_and_links_after_source_changes() {
         let text = format!("e{}", "\u{301}".repeat(40));
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         {
             let mut front = RenderBuffer::new(4, 1);
             let mut source = Cell::new(text.as_str(), 1)
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn sync_lazy_resizes_back_buf() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         r.sync_front(&mut front);
         assert_eq!(r.back_buf.width(), 10);
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn sync_clears_front_touched() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         fill_row(&mut front, 0, "Hello");
         r.sync_front(&mut front);
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn sync_propagates_real_changes_to_back_buf() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         fill_row(&mut front, 1, "World");
         let need = r.sync_front(&mut front);
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn sync_skips_touched_rows_with_identical_content() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         fill_row(&mut front, 0, "Hello");
         fill_row(&mut front, 1, "World");
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn sync_only_touches_rows_that_actually_changed() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         fill_row(&mut front, 0, "Hello");
         fill_row(&mut front, 1, "World");
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn sync_only_walks_touched_spans() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         fill_row(&mut front, 0, "preset");
         fill_row(&mut front, 2, "preset");
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn sync_reports_force_clear_even_with_no_changes() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 3);
         assert!(r.sync_front(&mut front));
         r.render_back(&mut Vec::new()).unwrap();
@@ -355,7 +355,7 @@ mod tests {
     /// skipped.
     #[test]
     fn sync_advances_by_wide_cell_width_and_skips_continuation() {
-        let mut r = Renderer::new();
+        let mut r = CellEncoder::new();
         let mut front = RenderBuffer::new(10, 1);
         // Wide CJK cell at col 0; col 1 is its continuation.
         let wide = Cell::new("漢", 2);

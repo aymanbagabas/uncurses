@@ -26,179 +26,222 @@
 
 use std::io::{self, Write};
 
-use super::seq::{push_csi, push_csi2};
+use super::emit::{self, CSI2_LEN, Emit, Sink, Writer, coordinate_csi, count_csi};
+
+/// Move the cursor to an absolute position with CUP.
+///
+/// `row` and `col` are zero-based; the sequence is one-based. A column at the
+/// origin is omitted, and so is a row when the column is too:
+///
+/// ```rust
+/// use uncurses::ansi::cursor::Cup;
+/// use uncurses::ansi::emit::to_vec;
+///
+/// assert_eq!(to_vec(&Cup::new(4, 9)), b"\x1b[5;10H");
+/// assert_eq!(to_vec(&Cup::new(4, 0)), b"\x1b[5H");
+/// assert_eq!(to_vec(&Cup::HOME), b"\x1b[H");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cup {
+    /// Zero-based row.
+    pub row: u16,
+    /// Zero-based column.
+    pub col: u16,
+}
+
+impl Cup {
+    /// The top-left cell.
+    pub const HOME: Self = Self::new(0, 0);
+
+    /// Move to zero-based `row` and `col`.
+    #[inline(always)]
+    pub const fn new(row: u16, col: u16) -> Self {
+        Self { row, col }
+    }
+
+    /// The number of bytes the sequence takes.
+    #[inline(always)]
+    pub const fn encoded_len(self) -> usize {
+        let row = self.row as u32 + 1;
+        if self.col == 0 {
+            emit::csi_len(row)
+        } else {
+            4 + emit::decimal_len(row) + emit::decimal_len(self.col as u32 + 1)
+        }
+    }
+}
+
+// SAFETY: `Writer::csi2` writes at most `CSI2_LEN` bytes.
+unsafe impl Emit for Cup {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI2_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi2(u32::from(self.row) + 1, u32::from(self.col) + 1, b'H');
+    }
+}
+
+/// Move the cursor to an absolute position with HVP, the `f` form of
+/// [`Cup`] with the same coordinates and omissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hvp {
+    /// Zero-based row.
+    pub row: u16,
+    /// Zero-based column.
+    pub col: u16,
+}
+
+// SAFETY: `Writer::csi2` writes at most `CSI2_LEN` bytes.
+unsafe impl Emit for Hvp {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        CSI2_LEN
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        w.csi2(u32::from(self.row) + 1, u32::from(self.col) + 1, b'f');
+    }
+}
+
+emit::display_via_emit!(Cup, Hvp);
+
+count_csi! {
+    /// Move the cursor up with CUU, `ESC [ <n> A`.
+    Cuu = b'A';
+    /// Move the cursor down with CUD, `ESC [ <n> B`.
+    Cud = b'B';
+    /// Move the cursor right with CUF, `ESC [ <n> C`.
+    Cuf = b'C';
+    /// Move the cursor left with CUB, `ESC [ <n> D`.
+    Cub = b'D';
+    /// Move to the first column of a following line with CNL, `ESC [ <n> E`.
+    Cnl = b'E';
+    /// Move to the first column of a preceding line with CPL, `ESC [ <n> F`.
+    Cpl = b'F';
+    /// Advance tab stops with CHT, `ESC [ <n> I`.
+    Cht = b'I';
+    /// Move back tab stops with CBT, `ESC [ <n> Z`.
+    Cbt = b'Z';
+    /// Move right with HPR, `ESC [ <n> a`.
+    Hpr = b'a';
+    /// Move down with VPR, `ESC [ <n> e`.
+    Vpr = b'e';
+}
+
+coordinate_csi! {
+    /// Move to a zero-based column with CHA, `ESC [ <col+1> G`.
+    Cha = b'G';
+    /// Move to a zero-based row with VPA, `ESC [ <row+1> d`.
+    Vpa = b'd';
+    /// Move to a zero-based column with HPA, ``ESC [ <col+1> ` ``.
+    Hpa = b'`';
+}
 
 /// Move the cursor to an absolute position with CUP, `ESC [ <row+1> ; <col+1> H`.
 ///
 /// `row` and `col` are zero-based API coordinates. The writer omits the column when `col == 0` and emits bare `ESC [ H` for the origin.
 pub fn write_cup<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
-    if row == 0 && col == 0 {
-        w.write_all(b"\x1b[H")
-    } else if col == 0 {
-        write!(w, "\x1b[{}H", row + 1)
-    } else {
-        write!(w, "\x1b[{};{}H", row + 1, col + 1)
-    }
+    emit::write_to(w, &Cup::new(row, col))
 }
 
 /// Push the CUP bytes of [`write_cup`] onto the end of `buf`.
 #[inline]
 pub fn push_cup(buf: &mut Vec<u8>, row: u16, col: u16) {
-    if row == 0 && col == 0 {
-        buf.extend_from_slice(b"\x1b[H");
-    } else if col == 0 {
-        push_csi(buf, row + 1, b'H');
-    } else {
-        push_csi2(buf, row + 1, col + 1, b'H');
-    }
+    buf.emit(Cup::new(row, col));
 }
 
 /// Move the cursor up `n` rows with CUU.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ A`, and larger counts emit `ESC [ <n> A`.
 pub fn write_cuu<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[A"),
-        _ => write!(w, "\x1b[{n}A"),
-    }
+    emit::write_to(w, &Cuu::new(n))
 }
 
 /// Push the CUU bytes of [`write_cuu`] onto the end of `buf`.
 #[inline]
 pub fn push_cuu(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[A"),
-        _ => push_csi(buf, n, b'A'),
-    }
+    buf.emit(Cuu::new(n));
 }
 
 /// Move the cursor down `n` rows with CUD.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ B`, and larger counts emit `ESC [ <n> B`.
 pub fn write_cud<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[B"),
-        _ => write!(w, "\x1b[{n}B"),
-    }
+    emit::write_to(w, &Cud::new(n))
 }
 
 /// Push the CUD bytes of [`write_cud`] onto the end of `buf`.
 #[inline]
 pub fn push_cud(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[B"),
-        _ => push_csi(buf, n, b'B'),
-    }
+    buf.emit(Cud::new(n));
 }
 
 /// Move the cursor forward/right `n` columns with CUF.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ C`, and larger counts emit `ESC [ <n> C`.
 pub fn write_cuf<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[C"),
-        _ => write!(w, "\x1b[{n}C"),
-    }
+    emit::write_to(w, &Cuf::new(n))
 }
 
 /// Push the CUF bytes of [`write_cuf`] onto the end of `buf`.
 #[inline]
 pub fn push_cuf(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[C"),
-        _ => push_csi(buf, n, b'C'),
-    }
+    buf.emit(Cuf::new(n));
 }
 
 /// Move the cursor backward/left `n` columns with CUB.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ D`, and larger counts emit `ESC [ <n> D`.
 pub fn write_cub<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[D"),
-        _ => write!(w, "\x1b[{n}D"),
-    }
+    emit::write_to(w, &Cub::new(n))
 }
 
 /// Push the CUB bytes of [`write_cub`] onto the end of `buf`.
 #[inline]
 pub fn push_cub(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[D"),
-        _ => push_csi(buf, n, b'D'),
-    }
+    buf.emit(Cub::new(n));
 }
 
 /// Move the cursor to an absolute column with CHA, `ESC [ <col+1> G`.
 ///
 /// `col` is zero-based; `col == 0` emits the shorter `ESC [ G`.
 pub fn write_cha<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
-    if col == 0 {
-        w.write_all(b"\x1b[G")
-    } else {
-        write!(w, "\x1b[{}G", col + 1)
-    }
+    emit::write_to(w, &Cha(col))
 }
 
 /// Push the CHA bytes of [`write_cha`] onto the end of `buf`.
 #[inline]
 pub fn push_cha(buf: &mut Vec<u8>, col: u16) {
-    if col == 0 {
-        buf.extend_from_slice(b"\x1b[G");
-    } else {
-        push_csi(buf, col + 1, b'G');
-    }
+    buf.emit(Cha(col));
 }
 
 /// Move the cursor to an absolute row with VPA, `ESC [ <row+1> d`.
 ///
 /// `row` is zero-based; `row == 0` emits the shorter `ESC [ d`.
 pub fn write_vpa<W: Write>(w: &mut W, row: u16) -> io::Result<()> {
-    if row == 0 {
-        w.write_all(b"\x1b[d")
-    } else {
-        write!(w, "\x1b[{}d", row + 1)
-    }
+    emit::write_to(w, &Vpa(row))
 }
 
 /// Push the VPA bytes of [`write_vpa`] onto the end of `buf`.
 #[inline]
 pub fn push_vpa(buf: &mut Vec<u8>, row: u16) {
-    if row == 0 {
-        buf.extend_from_slice(b"\x1b[d");
-    } else {
-        push_csi(buf, row + 1, b'd');
-    }
+    buf.emit(Vpa(row));
 }
 
 /// Move to the first column of a following line with CNL.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ E`, and larger counts emit `ESC [ <n> E`.
 pub fn write_cnl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[E"),
-        _ => write!(w, "\x1b[{n}E"),
-    }
+    emit::write_to(w, &Cnl::new(n))
 }
 
 /// Move to the first column of a preceding line with CPL.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ F`, and larger counts emit `ESC [ <n> F`.
 pub fn write_cpl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[F"),
-        _ => write!(w, "\x1b[{n}F"),
-    }
+    emit::write_to(w, &Cpl::new(n))
 }
 
 /// Save the cursor with the DEC form `ESC 7` (DECSC).
@@ -251,77 +294,47 @@ pub fn write_index<W: Write>(w: &mut W) -> io::Result<()> {
 ///
 /// Arguments are zero-based API coordinates. The writer uses the same omission rules as [`write_cup`] but with final byte `f`.
 pub fn write_hvp<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
-    if row == 0 && col == 0 {
-        w.write_all(b"\x1b[f")
-    } else if col == 0 {
-        write!(w, "\x1b[{}f", row + 1)
-    } else {
-        write!(w, "\x1b[{};{}f", row + 1, col + 1)
-    }
+    emit::write_to(w, &Hvp { row, col })
 }
 
 /// Move to an absolute horizontal position with HPA, ``ESC [ <col+1> ` ``.
 ///
 /// `col` is zero-based; `col == 0` emits the shorter ``ESC [ ` ``.
 pub fn write_hpa<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
-    if col == 0 {
-        w.write_all(b"\x1b[`")
-    } else {
-        write!(w, "\x1b[{}`", col + 1)
-    }
+    emit::write_to(w, &Hpa(col))
 }
 
 /// Push the HPA bytes of [`write_hpa`] onto the end of `buf`.
 #[inline]
 pub fn push_hpa(buf: &mut Vec<u8>, col: u16) {
-    if col == 0 {
-        buf.extend_from_slice(b"\x1b[`");
-    } else {
-        push_csi(buf, col + 1, b'`');
-    }
+    buf.emit(Hpa(col));
 }
 
 /// Move horizontally right by `n` columns with HPR, `ESC [ <n> a`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
 pub fn write_hpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[a"),
-        _ => write!(w, "\x1b[{n}a"),
-    }
+    emit::write_to(w, &Hpr::new(n))
 }
 
 /// Move vertically down by `n` rows with VPR, `ESC [ <n> e`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
 pub fn write_vpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[e"),
-        _ => write!(w, "\x1b[{n}e"),
-    }
+    emit::write_to(w, &Vpr::new(n))
 }
 
 /// Advance `n` horizontal tab stops with CHT, `ESC [ <n> I`.
 ///
 /// `n == 0` emits nothing and `n == 1` emits `ESC [ I`.
 pub fn write_cht<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[I"),
-        _ => write!(w, "\x1b[{n}I"),
-    }
+    emit::write_to(w, &Cht::new(n))
 }
 
 /// Push the CHT bytes of [`write_cht`] onto the end of `buf`.
 #[inline]
 pub fn push_cht(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[I"),
-        _ => push_csi(buf, n, b'I'),
-    }
+    buf.emit(Cht::new(n));
 }
 
 /// Save the cursor position with CSI `s`, exact bytes `ESC [ s`.
@@ -530,21 +543,13 @@ pub fn write_tab<W: Write>(w: &mut W) -> io::Result<()> {
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ Z`, and larger counts include the decimal count.
 pub fn write_backtab<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[Z"),
-        _ => write!(w, "\x1b[{n}Z"),
-    }
+    emit::write_to(w, &Cbt::new(n))
 }
 
 /// Push the CBT bytes of [`write_backtab`] onto the end of `buf`.
 #[inline]
 pub fn push_backtab(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[Z"),
-        _ => push_csi(buf, n, b'Z'),
-    }
+    buf.emit(Cbt::new(n));
 }
 
 #[cfg(test)]
