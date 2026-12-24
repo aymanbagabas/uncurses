@@ -11,9 +11,9 @@
 //! underline, blink and reverse video. Those go out the same way, each
 //! region as a rectangle, and what a blank hides matters more: no color can
 //! be named, so a blank goes into reverse video only where it is known to
-//! hold the default foreground ([`Term::bare`]).
+//! hold the default foreground ([`Image::bare`]).
 //!
-//! [`Term::bare`]: crate::renderer::term::Term::bare
+//! [`Image::bare`]: crate::renderer::term::Image::bare
 //!
 //! A region may take in cells the change is wrong for, when drawing those
 //! costs less than the change saves: a screen dims whole, and the popup
@@ -23,14 +23,13 @@
 use std::ops::Range;
 
 use super::Pass;
-use super::copy::REPEAT;
-use super::diff::{MOVE, first_difference, last_difference};
+use super::diff::{Cell, MOVE};
+use super::tally::REPEAT;
 use crate::ansi::emit::{Encoded, Sink};
 use crate::ansi::screen::Decsace;
 use crate::color::Profile;
-use crate::renderer::canvas::Span;
 use crate::renderer::pen::Restyle;
-use crate::renderer::term::{Region, Shape};
+use crate::renderer::term::{Block, Region, Shape};
 use crate::renderer::{Glyph, Optimizations, Pen};
 
 /// The most distinct changes a region is searched for, and the most
@@ -107,17 +106,8 @@ impl Looks {
     }
 }
 
-/// The bytes drawing a row takes so far, those the cells since the last one
-/// drawn hold, and the pen that one left.
-#[derive(Clone, Copy)]
-struct Tally {
-    cost: usize,
-    gap: usize,
-    pen: Pen,
-}
-
 /// A region to change, and the bytes that saves.
-struct Block {
+struct Offer {
     region: Region,
     change: Restyle,
     saved: usize,
@@ -149,9 +139,9 @@ impl Pass<'_> {
         let (mut extent, mut found) = (Decsace::Stream, Vec::new());
         for y in top..end {
             while !rows[y].cols.is_empty()
-                && let Some(block) = self.best_block(y, top, &rows[..end], extent)
+                && let Some(offer) = self.best_offer(y, top, &rows[..end], extent)
             {
-                let wanted = match self.shape(&block.region) {
+                let wanted = match self.shape(&offer.region) {
                     Shape::Rectangle => Decsace::Rectangle,
                     Shape::Text => Decsace::Stream,
                     Shape::Either => extent,
@@ -161,10 +151,10 @@ impl Pass<'_> {
                     extent = wanted;
                 }
                 self.term
-                    .restyle_region(&mut self.o, &block.region, block.change);
-                for r in block.region.rows.clone() {
-                    self.find_damage(r);
-                    let cols = block.region.cols(r, self.w());
+                    .restyle_region(&mut self.o, &offer.region, offer.change);
+                for r in offer.region.rows.clone() {
+                    self.look_again(r..r + 1);
+                    let cols = offer.region.cols(r, self.w());
                     self.find_looks_again(r, &cols, &mut rows[r], &mut found);
                 }
             }
@@ -190,22 +180,6 @@ impl Pass<'_> {
         }
     }
 
-    /// Set the damage of row `y` to the cells that differ, any of which a
-    /// region may have changed.
-    fn find_damage(&mut self, y: usize) {
-        let (row, end) = (y * self.w(), (y + 1) * self.w());
-        let shown = &self.term.shown;
-        let lo = first_difference(self.next, shown, row, end);
-        self.damage[y] = if lo < end {
-            Span {
-                lo: (lo - row) as u16,
-                hi: (last_difference(self.next, shown, lo, end) - row) as u16,
-            }
-        } else {
-            Span::CLEAN
-        };
-    }
-
     /// Whether cell `i` keeps its glyph and changes its pen, in a way the
     /// terminal may take in place.
     #[inline(always)]
@@ -218,16 +192,6 @@ impl Pass<'_> {
             && (!self.vt420() || next.differs_as_vt420(shown))
     }
 
-    /// The changed columns of row `y`.
-    fn changed_cols(&self, y: usize) -> Range<usize> {
-        let span = self.damage[y];
-        if span.changed() {
-            usize::from(span.lo)..usize::from(span.hi).min(self.w())
-        } else {
-            0..0
-        }
-    }
-
     /// The columns of row `y` from the first cell that only changes its pen
     /// to the last, empty when none does.
     fn restyled(&self, y: usize) -> Range<usize> {
@@ -237,7 +201,7 @@ impl Pass<'_> {
             return 0..0;
         };
         let last = cols.rfind(|&x| self.restyles(row + x)).unwrap_or(first);
-        first..self.glyph_end(row, last + 1)
+        first..self.glyph_end(y, last + 1)
     }
 
     /// Find what row `y` holds for restyling.
@@ -285,10 +249,10 @@ impl Pass<'_> {
                 continue;
             }
             let shown = (glyph == shown.glyphs[i]).then(|| shown.pens[i]);
-            let (end, blank) = (self.glyph_end(row, x + 1), glyph == Glyph::SPACE);
+            let (end, blank) = (self.glyph_end(y, x + 1), glyph == Glyph::SPACE);
             let mut len = self.glyph_len(glyph);
             // What a cell holds matters only for a blank it keeps.
-            let bare = !blank || self.term.bare(i);
+            let bare = !blank || self.term.shown.bare(i);
             let cell = (blank, shown, next, bare);
             if key.replace(cell) == Some(cell)
                 && let Some(run) = runs.last_mut()
@@ -337,52 +301,34 @@ impl Pass<'_> {
     /// About the bytes drawing `runs` takes, as they are and once `change`
     /// has reached the cells in `cols`.
     fn runs_costs(&self, runs: &[Run], change: Restyle, cols: &Range<usize>) -> (usize, usize) {
-        let start = Tally {
-            cost: 0,
-            gap: MOVE,
-            pen: self.term.pen.unwrap_or_default(),
-        };
-        let (mut before, mut after) = (start, start);
+        let (mut before, mut after) = (self.tally(), self.tally());
         for run in runs {
             for (tally, drawn) in [
                 (&mut before, run.drawn()),
                 (&mut after, run.drawn_after(change, cols)),
             ] {
                 if drawn {
-                    self.tally_run(tally, run);
+                    self.draw(tally, Cell(run.glyph, run.next), run.text);
                 } else {
-                    tally.gap += run.text;
+                    tally.pass(run.text);
                 }
             }
         }
         (before.cost, after.cost)
     }
 
-    /// Add drawing `run` to `tally`.
-    #[inline]
-    fn tally_run(&self, tally: &mut Tally, run: &Run) {
-        tally.cost += tally.gap.min(MOVE) + run.text;
-        // A blank is drawn with any pen that looks like it there.
-        let pen = tally.pen;
-        if pen != run.next && !(run.glyph == Glyph::SPACE && pen.on_blank() == run.next) {
-            tally.cost += self.pen_cost(pen, run.next);
-            tally.pen = run.next;
-        }
-        tally.gap = 0;
-    }
-
-    /// The first column of row `row` from `x` that continues no glyph.
-    fn glyph_end(&self, row: usize, mut x: usize) -> usize {
-        while x < self.w() && self.straddles(row, x) {
+    /// The first column of row `y` from `x` that continues no glyph.
+    fn glyph_end(&self, y: usize, mut x: usize) -> usize {
+        while x < self.w() && self.straddles(y, x) {
             x += 1;
         }
         x
     }
 
     /// The region with cells of row `y` that saves the most, if one does.
-    fn best_block(&self, y: usize, top: usize, rows: &[Looks], extent: Decsace) -> Option<Block> {
+    fn best_offer(&self, y: usize, top: usize, rows: &[Looks], extent: Decsace) -> Option<Offer> {
         let mut best = Best {
-            block: None,
+            offer: None,
             rows,
             extent,
         };
@@ -417,7 +363,7 @@ impl Pass<'_> {
             }
         }
         self.offer_runs(y, &rows[y..group], &mut best);
-        best.block
+        best.offer
     }
 
     /// The two changes that spare the most among the cells of `rows` that
@@ -537,7 +483,7 @@ impl Pass<'_> {
             Shape::Text if self.vt420() => return,
             _ => {}
         }
-        let least = bytes + best.block.as_ref().map_or(0, |b| b.saved);
+        let least = bytes + best.offer.as_ref().map_or(0, |b| b.saved);
         if worth <= least || !self.may_restyle(&region) {
             return;
         }
@@ -554,7 +500,7 @@ impl Pass<'_> {
             }
         }
         if before > least + after {
-            best.block = Some(Block {
+            best.offer = Some(Offer {
                 region,
                 change,
                 saved: before - after - bytes,
@@ -568,33 +514,27 @@ impl Pass<'_> {
     fn may_restyle(&self, region: &Region) -> bool {
         let w = self.w();
         region.rows.clone().all(|y| {
-            let (row, cols) = (y * w, region.cols(y, w));
-            !self.straddles(row, cols.start)
-                && (cols.end == w || !self.straddles(row, cols.end))
-                && self.owned(row + cols.start..row + cols.end)
-                && !self.flows_in(row)
+            let block = Block::row(y, region.cols(y, w));
+            !self.cuts(&block) && self.owns(&block) && !self.flows_in(y)
         })
     }
 
-    /// Whether row `row` holds a cluster the terminal may draw at another
+    /// Whether row `y` holds a cluster the terminal may draw at another
     /// width, painted or shown, so its columns cannot be named.
-    fn flows_in(&self, row: usize) -> bool {
+    fn flows_in(&self, y: usize) -> bool {
         let clusters = self.o.clusters;
+        let cells = y * self.w()..(y + 1) * self.w();
         self.flow
             && clusters.any_uncertain()
             && [self.next.glyphs, &self.term.shown.glyphs]
                 .iter()
-                .any(|glyphs| {
-                    glyphs[row..row + self.w()]
-                        .iter()
-                        .any(|g| g.cluster_index().is_some_and(|i| clusters.uncertain(i)))
-                })
+                .any(|glyphs| glyphs[cells.clone()].iter().any(|&g| clusters.uncertain(g)))
     }
 }
 
 /// The best region so far.
 struct Best<'a> {
-    block: Option<Block>,
+    offer: Option<Offer>,
     /// What every row holds.
     rows: &'a [Looks],
     /// How the terminal reads corners as things stand.

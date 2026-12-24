@@ -1,15 +1,16 @@
 //! Comparing the painted frame with the shown one, and pricing what
 //! differs.
 //!
-//! Every scan here reads whole words of both planes. Equal stretches are
-//! skipped a chunk at a time, and a price is worked out from a mask of the
-//! changed cells, sixty-four to a word: the changed runs and the gaps
-//! between them are found with bit scans, so pricing a row costs about a
-//! word comparison per cell however its changes fall.
+//! Every scan here turns cells into masks, sixty-four to a word, a bit set
+//! where a cell answers yes. Runs of changes and the gaps between them are
+//! then bit scans, and pricing a row costs about a word comparison per cell
+//! however its changes fall.
 
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
-use super::super::canvas::{Planes, View};
+use super::super::canvas::Planes;
+use super::super::lanes;
+use super::super::{Glyph, Pen};
 
 /// Cells compared per step when skipping an unchanged stretch.
 const CHUNK: usize = 8;
@@ -21,8 +22,21 @@ const PROBE: usize = 8;
 /// About the bytes a cursor move between two stretches of a row costs.
 pub(super) const MOVE: usize = 4;
 
+/// What one cell holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Cell(pub Glyph, pub Pen);
+
+impl Cell {
+    pub const BLANK: Self = Self::blank(Pen::DEFAULT);
+
+    /// A blank that looks like `pen`.
+    pub const fn blank(pen: Pen) -> Self {
+        Self(Glyph::SPACE, pen)
+    }
+}
+
 /// A stretch of cells of one frame, as the words of its two planes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Cells<'a> {
     glyphs: &'a [u32],
     pens: &'a [u64],
@@ -31,10 +45,7 @@ pub(super) struct Cells<'a> {
 impl<'a> Cells<'a> {
     #[inline(always)]
     pub fn of(
-        planes: &'a Planes<
-            impl std::ops::Deref<Target = [super::Glyph]>,
-            impl std::ops::Deref<Target = [super::Pen]>,
-        >,
+        planes: &'a Planes<impl Deref<Target = [Glyph]>, impl Deref<Target = [Pen]>>,
         range: Range<usize>,
     ) -> Self {
         Self {
@@ -56,254 +67,242 @@ impl<'a> Cells<'a> {
         }
     }
 
-    /// Whether cell `x` is the same in both stretches.
     #[inline(always)]
-    fn same_at(self, other: Self, x: usize) -> bool {
-        self.glyphs[x] == other.glyphs[x] && self.pens[x] == other.pens[x]
+    pub fn cell(self, x: usize) -> Cell {
+        Cell(Glyph(self.glyphs[x]), Pen(self.pens[x]))
     }
 
-    /// The glyph word of cell `x`.
+    /// A bit for each of the first 64 cells whose words `holds` takes, from
+    /// bit 0. Eight cells at a time fill a byte of it, which vectorizes.
     #[inline(always)]
-    pub fn glyph(self, x: usize) -> u32 {
-        self.glyphs[x]
+    fn mask(self, holds: impl Fn(u32, u64) -> bool) -> u64 {
+        let byte = |glyphs: &[u32], pens: &[u64]| {
+            let cells = glyphs.iter().zip(pens).enumerate();
+            cells.fold(0, |bits, (x, (&g, &p))| bits | u64::from(holds(g, p)) << x)
+        };
+        let cells = self.get(0..self.len().min(64));
+        let ((glyphs, g), (pens, p)) = (cells.glyphs.as_chunks::<8>(), cells.pens.as_chunks::<8>());
+        let rest = byte(g, p).checked_shl(8 * glyphs.len() as u32);
+        let whole = glyphs.iter().zip(pens).enumerate();
+        whole.fold(rest.unwrap_or(0), |mask, (k, (g, p))| {
+            mask | byte(g, p) << (8 * k)
+        })
     }
 
-    /// The pen word of cell `x`.
+    /// The first 64 cells that hold `cell`.
     #[inline(always)]
-    pub fn pen(self, x: usize) -> u64 {
-        self.pens[x]
+    pub fn matching(self, cell: Cell) -> u64 {
+        self.mask(|glyph, pen| (glyph == cell.0.0) & (pen == cell.1.0))
     }
 
-    /// Whether cell `x` holds this glyph and pen.
+    /// The first 64 cells that hold `glyph`, with any pen.
     #[inline(always)]
-    pub fn holds(self, x: usize, glyph: u32, pen: u64) -> bool {
-        self.glyphs[x] == glyph && self.pens[x] == pen
+    pub fn glyph_mask(self, glyph: Glyph) -> u64 {
+        self.mask(|held, _| held == glyph.0)
     }
 
-    /// Whether every cell is `glyph` with `pen`, eight cells to a step.
+    /// The first 64 cells whose glyph is not one byte of printable ASCII: a
+    /// scalar of several bytes, a cluster, or a continuation.
+    #[inline(always)]
+    fn wide(self) -> u64 {
+        self.mask(|glyph, _| glyph.wrapping_sub(1) >= 0x7F)
+    }
+
+    /// Whether every one of them is `cell`.
     #[inline]
-    pub fn all_are(self, glyph: u32, pen: u64) -> bool {
-        let ((gc, gr), (pc, pr)) = (self.glyphs.as_chunks::<8>(), self.pens.as_chunks::<8>());
-        gc.iter().zip(pc).all(|(g, p)| {
-            g.iter()
-                .zip(p)
-                .fold(true, |all, (&g, &p)| all & (g == glyph) & (p == pen))
-        }) && gr.iter().zip(pr).all(|(&g, &p)| g == glyph && p == pen)
+    pub fn all(self, cell: Cell) -> bool {
+        self.leading(cell) == self.len()
     }
 
-    /// How many cells from the start are `glyph` with `pen`.
+    /// How many from the start are `cell`.
     #[inline]
-    pub fn leading(self, glyph: u32, pen: u64) -> usize {
-        // A short stretch is found one cell at a time.
-        let probe = self.len().min(PROBE);
-        if let Some(x) = (0..probe).find(|&x| !self.holds(x, glyph, pen)) {
-            return x;
-        }
-        let mut at = probe;
-        while at < self.len() {
-            let len = (self.len() - at).min(64);
-            let other = !self.get(at..at + len).matching(glyph, pen);
-            let x = other.trailing_zeros() as usize;
-            if x < len {
-                return at + x;
-            }
-            at += len;
-        }
+    pub fn leading(self, cell: Cell) -> usize {
+        first(
+            self.len(),
+            |x| self.cell(x) != cell,
+            |word| !self.get(word).matching(cell),
+        )
+    }
+
+    /// How many at the end are `cell`.
+    #[inline]
+    pub fn trailing(self, cell: Cell) -> usize {
         self.len()
-    }
-
-    /// How many cells at the end are `glyph` with `pen`.
-    #[inline]
-    pub fn trailing(self, glyph: u32, pen: u64) -> usize {
-        let mut end = self.len();
-        if end > 0 && !self.holds(end - 1, glyph, pen) {
-            return 0;
-        }
-        while end > 0 {
-            let at = end.saturating_sub(64);
-            let other = !self.get(at..end).matching(glyph, pen) & below(end - at);
-            if other != 0 {
-                return self.len() - (at + 64 - other.leading_zeros() as usize);
-            }
-            end = at;
-        }
-        self.len()
-    }
-
-    /// The cells among the first `len.min(64)` that are not `glyph` with
-    /// `pen`, whose bytes [`Drawn::bytes`] counts over any part of them.
-    #[inline]
-    pub fn drawn_mask(self, glyph: u32, pen: u64) -> Drawn<'a> {
-        let n = self.len().min(64);
-        let cells = self.get(0..n);
-        let ((gc, gr), (pc, pr)) = (cells.glyphs.as_chunks::<8>(), cells.pens.as_chunks::<8>());
-        let (mut same, mut wide) = (0, 0);
-        for (k, (g, p)) in gc.iter().zip(pc).enumerate() {
-            let (mut s, mut v) = (0, 0);
-            for j in 0..8 {
-                s |= u64::from((g[j] == glyph) & (p[j] == pen)) << j;
-                v |= u64::from(g[j].wrapping_sub(1) >= 0x7F) << j;
-            }
-            same |= s << (8 * k);
-            wide |= v << (8 * k);
-        }
-        let base = 8 * gc.len();
-        for (j, (&g, &p)) in gr.iter().zip(pr).enumerate() {
-            same |= u64::from((g == glyph) & (p == pen)) << (base + j);
-            wide |= u64::from(g.wrapping_sub(1) >= 0x7F) << (base + j);
-        }
-        let drawn = !same & below(n);
-        Drawn {
-            cells,
-            drawn,
-            wide: drawn & wide,
-        }
-    }
-
-    /// About the bytes drawing every cell that is not `glyph` with `pen`
-    /// takes, as [`Price`] counts them.
-    #[inline]
-    pub fn drawn_bytes(self, glyph: u32, pen: u64) -> usize {
-        let mut bytes = 0;
-        let mut at = 0;
-        while at < self.len() {
-            let len = (self.len() - at).min(64);
-            let cells = self.get(at..at + len);
-            let other = !cells.matching(glyph, pen) & below(len);
-            bytes += other.count_ones() as usize;
-            let mut wide = other & cells.wide_bytes();
-            while wide != 0 {
-                bytes = (bytes + glyph_bytes(cells.glyph(wide.trailing_zeros() as usize)))
-                    .saturating_sub(1);
-                wide &= wide - 1;
-            }
-            at += len;
-        }
-        bytes
-    }
-
-    /// A bit for each of the first `len.min(64)` cells, from bit 0, set
-    /// where the glyph is not one byte of printable ASCII: a scalar of
-    /// several bytes, a cluster, or a continuation.
-    #[inline(always)]
-    fn wide_bytes(self) -> u64 {
-        let n = self.len().min(64);
-        let (chunks, rest) = self.glyphs[..n].as_chunks::<8>();
-        let mut mask = 0;
-        for (k, chunk) in chunks.iter().enumerate() {
-            let mut byte = 0;
-            for (j, &g) in chunk.iter().enumerate() {
-                byte |= u64::from(g.wrapping_sub(1) >= 0x7F) << j;
-            }
-            mask |= byte << (8 * k);
-        }
-        for (j, &g) in rest.iter().enumerate() {
-            mask |= u64::from(g.wrapping_sub(1) >= 0x7F) << (8 * chunks.len() + j);
-        }
-        mask
-    }
-
-    /// A bit for each of the first `len.min(64)` cells, from bit 0, set
-    /// where the cell holds `glyph`, with any pen.
-    #[inline(always)]
-    pub fn glyph_mask(self, glyph: u32) -> u64 {
-        let n = self.len().min(64);
-        let (chunks, rest) = self.glyphs[..n].as_chunks::<8>();
-        let mut mask = 0;
-        for (k, chunk) in chunks.iter().enumerate() {
-            let mut byte = 0;
-            for (j, &g) in chunk.iter().enumerate() {
-                byte |= u64::from(g == glyph) << j;
-            }
-            mask |= byte << (8 * k);
-        }
-        for (j, &g) in rest.iter().enumerate() {
-            mask |= u64::from(g == glyph) << (8 * chunks.len() + j);
-        }
-        mask
-    }
-
-    /// A bit for each of the first `len.min(64)` cells, from bit 0, set
-    /// where the cell is `glyph` with `pen`.
-    #[inline(always)]
-    pub fn matching(self, glyph: u32, pen: u64) -> u64 {
-        let n = self.len().min(64);
-        let (g, p) = (&self.glyphs[..n], &self.pens[..n]);
-        let ((gc, gr), (pc, pr)) = (g.as_chunks::<8>(), p.as_chunks::<8>());
-        let mut mask = 0;
-        for (k, (g, p)) in gc.iter().zip(pc).enumerate() {
-            let mut byte = 0;
-            for j in 0..8 {
-                byte |= u64::from((g[j] == glyph) & (p[j] == pen)) << j;
-            }
-            mask |= byte << (8 * k);
-        }
-        let base = 8 * gc.len();
-        for (j, (&g, &p)) in gr.iter().zip(pr).enumerate() {
-            mask |= u64::from((g == glyph) & (p == pen)) << (base + j);
-        }
-        mask
-    }
-
-    /// A bit for each of the first `len.min(64)` cells, from bit 0, set
-    /// where the stretches differ. The cells are compared eight at a time
-    /// into a byte of the mask, which vectorizes.
-    #[inline(always)]
-    fn changed(self, other: Self) -> u64 {
-        self.changed_and_wide(other).0
+            - past_last(
+                self.len(),
+                |x| self.cell(x) != cell,
+                |word| !self.get(word).matching(cell),
+            )
     }
 
     /// The first stretch of more than eight equal cells from column `x` on,
     /// which a terminal erases or repeats in one sequence.
     pub fn next_run(self, mut x: usize) -> Option<Range<usize>> {
         while x + 1 < self.len() {
-            let n = (self.len() - x - 1).min(64);
             // Bit `i`: cell `x + i` equals the one after it, and then, it
             // and the seven after it all do.
-            let cells = self.get(x..self.len());
-            let mut same = !cells.changed(cells.get(1..cells.len())) & below(n);
+            let beside = Pair {
+                next: self.get(x..self.len() - 1),
+                shown: self.get(x + 1..self.len()),
+            };
+            let n = beside.len().min(64);
+            let mut same = !beside.changed() & below(n);
             for shift in [1, 2, 4] {
                 same &= same >> shift;
             }
             if same != 0 {
                 let start = x + same.trailing_zeros() as usize;
                 let run = self.get(start..self.len());
-                return Some(start..start + run.leading(self.glyph(start), self.pen(start)));
+                return Some(start..start + run.leading(self.cell(start)));
             }
             x += (n - 1).clamp(1, 57);
         }
         None
     }
 
-    /// [`changed`](Self::changed), and from the same reads, a bit for each
-    /// cell whose glyph is not one byte of printable ASCII: a scalar of
-    /// several bytes, a cluster, or a continuation.
+    /// The first 64 cells that are not `blank`, whose bytes
+    /// [`Drawn::bytes`] counts over any part of them.
+    #[inline]
+    pub fn drawn(self, blank: Cell) -> Drawn<'a> {
+        let cells = self.get(0..self.len().min(64));
+        Drawn {
+            cells,
+            drawn: !cells.matching(blank) & below(cells.len()),
+            wide: cells.wide(),
+        }
+    }
+
+    /// About the bytes drawing every cell that is not `blank` takes, as
+    /// [`Price`] counts them.
+    #[inline]
+    pub fn drawn_bytes(self, blank: Cell) -> usize {
+        let word = |at: usize| self.get(at..self.len().min(at + 64)).drawn(blank);
+        (0..self.len())
+            .step_by(64)
+            .map(|at| word(at).bytes(0..64))
+            .sum()
+    }
+
+    /// About the bytes the glyphs of `cells` take, those of them in `wide`
+    /// more or less than one.
     #[inline(always)]
-    fn changed_and_wide(self, other: Self) -> (u64, u64) {
-        let n = self.len().min(other.len()).min(64);
-        let (g, p) = (&self.glyphs[..n], &self.pens[..n]);
-        let (sg, sp) = (&other.glyphs[..n], &other.pens[..n]);
-        let ((gc, gr), (pc, pr)) = (g.as_chunks::<8>(), p.as_chunks::<8>());
-        let ((sgc, sgr), (spc, spr)) = (sg.as_chunks::<8>(), sp.as_chunks::<8>());
-        let (mut changed, mut wide) = (0, 0);
-        for (k, (((g, p), sg), sp)) in gc.iter().zip(pc).zip(sgc).zip(spc).enumerate() {
-            let (c, v) = crate::renderer::lanes::classify(g, p, sg, sp);
-            changed |= c << (8 * k);
-            wide |= v << (8 * k);
+    fn bytes(self, cells: u64, wide: u64) -> usize {
+        let ascii = (cells & !wide).count_ones() as usize;
+        ones(cells & wide).fold(ascii, |bytes, x| bytes + glyph_bytes(Glyph(self.glyphs[x])))
+    }
+
+    /// About the bytes passing from each of the cells `drawn` to the next
+    /// takes: the gap printed again, or a move, whichever is less.
+    #[inline(always)]
+    fn gaps(self, drawn: u64, wide: u64) -> usize {
+        if drawn == 0 {
+            return 0;
         }
-        let base = 8 * gc.len();
-        for (j, (((g, p), sg), sp)) in gr.iter().zip(pr).zip(sgr).zip(spr).enumerate() {
-            changed |= u64::from((g != sg) | (p != sp)) << (base + j);
-            wide |= u64::from(g.wrapping_sub(1) >= 0x7F) << (base + j);
+        let mut between = !drawn & below(end_of(drawn)) & !below(drawn.trailing_zeros() as usize);
+        if between & wide != 0 {
+            let mut bytes = 0;
+            while between != 0 {
+                let start = between.trailing_zeros() as usize;
+                let gap = below(start + run_of(between >> start)) & !below(start);
+                bytes += self.bytes(gap, wide).min(MOVE);
+                between &= !gap;
+            }
+            return bytes;
         }
-        (changed, wide)
+        // A byte a cell, up to a move: so many cells as are among the first
+        // of their gap.
+        let (mut next, mut printed) = (drawn, 0);
+        for _ in 0..MOVE {
+            next = next << 1 & between;
+            printed |= next;
+        }
+        printed.count_ones() as usize
+    }
+
+    /// A hash of what the cells hold and in what order, never zero.
+    ///
+    /// Every cell adds the product of its two halves, each offset by its
+    /// column, so all columns count, and the sum vectorizes.
+    #[inline]
+    pub fn hash(self) -> u64 {
+        const COLUMN: [u32; 2] = [0x9E37_79B1, 0xC2B2_AE3D];
+        const PEN: u32 = 0x85EB_CA77;
+        let cells = self.glyphs.iter().zip(self.pens);
+        let (hash, _) = cells.fold((0, COLUMN), |(hash, [a, b]), (&glyph, &pen)| {
+            let ink = (pen as u32).wrapping_add(((pen >> 32) as u32).wrapping_mul(PEN));
+            let (glyph, ink) = (glyph.wrapping_add(a), ink.wrapping_add(b));
+            let hash = u64::wrapping_add(hash, u64::from(glyph) * u64::from(ink));
+            (hash, [a.wrapping_add(COLUMN[0]), b.wrapping_add(COLUMN[1])])
+        });
+        hash.max(1)
     }
 }
 
 /// The low `n` bits, for `n` up to 64.
 #[inline(always)]
-fn below(n: usize) -> u64 {
+pub(super) fn below(n: usize) -> u64 {
     1u64.checked_shl(n as u32).map_or(u64::MAX, |bit| bit - 1)
+}
+
+/// The bits set in `mask`, from the lowest.
+#[inline(always)]
+pub(super) fn ones(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let bit = mask.trailing_zeros() as usize;
+        (mask != 0).then(|| {
+            mask &= mask - 1;
+            bit
+        })
+    })
+}
+
+/// The bit after the highest one set in `mask`.
+#[inline(always)]
+fn end_of(mask: u64) -> usize {
+    64 - mask.leading_zeros() as usize
+}
+
+/// How many of the lowest bits of `mask` are set in a row.
+#[inline(always)]
+fn run_of(mask: u64) -> usize {
+    mask.trailing_ones() as usize
+}
+
+/// The first of `len` cells that is a hit, or `len`. `hit` looks at one,
+/// for the few a scan mostly ends within, and `hits` at a word of them.
+#[inline(always)]
+fn first(len: usize, hit: impl Fn(usize) -> bool, hits: impl Fn(Range<usize>) -> u64) -> usize {
+    let mut at = len.min(PROBE);
+    if let Some(x) = (0..at).find(|&x| hit(x)) {
+        return x;
+    }
+    while at < len {
+        let end = len.min(at + 64);
+        let hits = hits(at..end) & below(end - at);
+        if hits != 0 {
+            return at + hits.trailing_zeros() as usize;
+        }
+        at = end;
+    }
+    len
+}
+
+/// The cell after the last of `len` that is a hit, or 0, as [`first`].
+#[inline(always)]
+fn past_last(len: usize, hit: impl Fn(usize) -> bool, hits: impl Fn(Range<usize>) -> u64) -> usize {
+    let mut end = len;
+    if end > 0 && hit(end - 1) {
+        return end;
+    }
+    while end > 0 {
+        let at = end.saturating_sub(64);
+        let hits = hits(at..end) & below(end - at);
+        if hits != 0 {
+            return at + end_of(hits);
+        }
+        end = at;
+    }
+    0
 }
 
 /// The cells of a stretch of at most 64 that are drawn, those that are
@@ -312,191 +311,198 @@ fn below(n: usize) -> u64 {
 pub(super) struct Drawn<'a> {
     cells: Cells<'a>,
     drawn: u64,
-    /// The drawn cells whose glyphs are not ASCII.
+    /// The cells whose glyphs are not ASCII.
     wide: u64,
 }
 
 impl Drawn<'_> {
+    #[inline(always)]
+    fn among(&self, range: Range<usize>) -> u64 {
+        self.drawn & below(range.end) & !below(range.start)
+    }
+
     /// The drawn cells among `range`, from the first to past the last.
     #[inline]
     pub fn ends(&self, range: Range<usize>) -> Option<Range<usize>> {
-        let drawn = self.drawn & below(range.end) & !below(range.start);
-        (drawn != 0).then(|| drawn.trailing_zeros() as usize..64 - drawn.leading_zeros() as usize)
+        let drawn = self.among(range);
+        (drawn != 0).then(|| drawn.trailing_zeros() as usize..end_of(drawn))
     }
 
-    /// About the bytes crossing the stretches of blanks between the drawn
-    /// cells among `range` takes: each printed again, or passed by a move
-    /// of `per_move` bytes, whichever is fewer.
+    /// About the bytes crossing the blanks between the drawn cells among
+    /// `range` takes.
     #[inline]
-    pub fn gaps(&self, range: Range<usize>, per_move: usize) -> usize {
-        let mut drawn = self.drawn & below(range.end) & !below(range.start);
-        let mut cost = 0;
-        let mut last = drawn.trailing_zeros();
-        drawn &= drawn.wrapping_sub(1);
-        while drawn != 0 {
-            let at = drawn.trailing_zeros();
-            cost += ((at - last - 1) as usize).min(per_move);
-            last = at;
-            drawn &= drawn - 1;
-        }
-        cost
+    pub fn gaps(&self, range: Range<usize>) -> usize {
+        self.cells.gaps(self.among(range), self.wide)
     }
 
     /// About the bytes drawing the drawn cells among `range` takes.
     #[inline]
     pub fn bytes(&self, range: Range<usize>) -> usize {
-        let part = below(range.end) & !below(range.start);
-        let mut bytes = (self.drawn & part).count_ones() as usize;
-        let mut wide = self.wide & part;
-        while wide != 0 {
-            bytes = (bytes + glyph_bytes(self.cells.glyph(wide.trailing_zeros() as usize)))
-                .saturating_sub(1);
-            wide &= wide - 1;
+        self.cells.bytes(self.among(range), self.wide)
+    }
+}
+
+/// Cells to draw, and as many the terminal shows to draw them over. The two
+/// stretches need not stand in the same place in their frames.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pair<'a> {
+    pub next: Cells<'a>,
+    pub shown: Cells<'a>,
+}
+
+impl<'a> Pair<'a> {
+    #[inline(always)]
+    pub fn len(self) -> usize {
+        self.next.len()
+    }
+
+    #[inline(always)]
+    pub fn get(self, range: Range<usize>) -> Self {
+        Self {
+            next: self.next.get(range.clone()),
+            shown: self.shown.get(range),
         }
-        bytes
     }
-}
 
-/// The first cell in `from..to` where the frames differ, or `to`.
-///
-/// Equal stretches are skipped a chunk at a time: each plane's chunk of
-/// words compares as one block of bytes.
-#[inline]
-pub(super) fn first_difference(next: &View<'_>, shown: &Planes, from: usize, to: usize) -> usize {
-    // The next change is often a few cells away.
-    let probe = (from + PROBE).min(to);
-    if let Some(i) =
-        (from..probe).find(|&i| next.glyphs[i] != shown.glyphs[i] || next.pens[i] != shown.pens[i])
-    {
-        return i;
+    /// Whether nothing is left to draw.
+    #[inline(always)]
+    pub fn same(self) -> bool {
+        self.next == self.shown
     }
-    let from = probe;
-    let (next_glyphs, _) = next.glyph_words(from..to).as_chunks::<CHUNK>();
-    let (shown_glyphs, _) = shown.glyph_words(from..to).as_chunks::<CHUNK>();
-    let (next_pens, _) = next.pen_words(from..to).as_chunks::<CHUNK>();
-    let (shown_pens, _) = shown.pen_words(from..to).as_chunks::<CHUNK>();
-    let mut i = from;
-    for k in 0..next_glyphs.len() {
-        if next_glyphs[k] != shown_glyphs[k] || next_pens[k] != shown_pens[k] {
-            break;
+
+    #[inline(always)]
+    fn differs(self, x: usize) -> bool {
+        self.next.cell(x) != self.shown.cell(x)
+    }
+
+    /// The first 64 cells that differ.
+    #[inline(always)]
+    pub fn changed(self) -> u64 {
+        self.changed_and_wide().0
+    }
+
+    /// The first 64 cells that differ, and from the same reads, those whose
+    /// glyph to draw is not one byte of printable ASCII.
+    #[inline(always)]
+    fn changed_and_wide(self) -> (u64, u64) {
+        let Self { next, shown } = self.get(0..self.len().min(64));
+        let (glyphs, _) = next.glyphs.as_chunks::<8>();
+        let (pens, _) = next.pens.as_chunks::<8>();
+        let (old, _) = shown.glyphs.as_chunks::<8>();
+        let (saved, _) = shown.pens.as_chunks::<8>();
+        let (mut changed, mut wide) = (0, 0);
+        for (k, (((g, p), old), saved)) in glyphs.iter().zip(pens).zip(old).zip(saved).enumerate() {
+            let (c, w) = lanes::classify(g, p, old, saved);
+            changed |= c << (8 * k);
+            wide |= w << (8 * k);
         }
-        i += CHUNK;
-    }
-    while i < to && next.glyphs[i] == shown.glyphs[i] && next.pens[i] == shown.pens[i] {
-        i += 1;
-    }
-    i
-}
-
-/// The first cell in `from..to` where the frames agree and the painted one
-/// starts a glyph, or `to`: where a changed stretch ends, with the
-/// continuations of its glyphs taken in, which agree in both frames
-/// whenever a wide glyph replaces another.
-#[inline]
-pub(super) fn first_settled(next: &View<'_>, shown: &Planes, from: usize, to: usize) -> usize {
-    const CONTINUATION: u32 = super::Glyph::CONTINUATION.0;
-    let (next, shown) = (Cells::of(next, from..to), Cells::of(shown, from..to));
-    let probe = next.len().min(PROBE);
-    if let Some(x) = (0..probe).find(|&x| next.same_at(shown, x) && next.glyph(x) != CONTINUATION) {
-        return from + x;
-    }
-    let mut at = probe;
-    while at < next.len() {
-        let len = (next.len() - at).min(64);
-        let cells = next.get(at..at + len);
-        let settled =
-            !cells.changed(shown.get(at..at + len)) & !cells.glyph_mask(CONTINUATION) & below(len);
-        if settled != 0 {
-            return from + at + settled.trailing_zeros() as usize;
+        for (x, glyph) in next.glyphs.iter().enumerate().skip(8 * glyphs.len()) {
+            changed |= u64::from(self.differs(x)) << x;
+            wide |= u64::from(glyph.wrapping_sub(1) >= 0x7F) << x;
         }
-        at += len;
+        (changed, wide)
     }
-    to
-}
 
-/// The cell after the last one in `from..to` where the frames differ, or
-/// `from`.
-#[inline]
-pub(super) fn last_difference(next: &View<'_>, shown: &Planes, from: usize, to: usize) -> usize {
-    let (next, shown) = (Cells::of(next, from..to), Cells::of(shown, from..to));
-    let mut end = next.len();
-    if end > 0 && !next.same_at(shown, end - 1) {
-        return to;
-    }
-    while end > 0 {
-        let at = end.saturating_sub(64);
-        let changed = next.get(at..end).changed(shown.get(at..end));
-        if changed != 0 {
-            return from + at + 64 - changed.leading_zeros() as usize;
+    /// The first cell that differs, or the length.
+    ///
+    /// Equal stretches are skipped a chunk at a time: each plane's chunk of
+    /// words compares as one block of bytes.
+    #[inline]
+    pub fn first_change(self) -> usize {
+        // The next change is often a few cells away.
+        let mut at = self.len().min(PROBE);
+        if let Some(x) = (0..at).find(|&x| self.differs(x)) {
+            return x;
         }
-        end = at;
+        while at + CHUNK <= self.len() && self.get(at..at + CHUNK).same() {
+            at += CHUNK;
+        }
+        (at..self.len())
+            .find(|&x| self.differs(x))
+            .unwrap_or(self.len())
     }
-    from
-}
 
-/// About the bytes drawing what differs in `from..to` takes; see
-/// [`cost_between`].
-#[inline]
-pub(super) fn change_cost(
-    next: &View<'_>,
-    shown: &Planes,
-    range: Range<usize>,
-    per_move: usize,
-    limit: usize,
-) -> usize {
-    cost_between(
-        Cells::of(next, range.clone()),
-        Cells::of(shown, range),
-        per_move,
-        limit,
-    )
-}
-
-/// About the bytes drawing what differs between two stretches takes: the
-/// bytes of each changed cell's glyph, and for each unchanged gap between
-/// two of them, the cheaper of printing it again and a move, `per_move`.
-///
-/// The stretches need not be aligned in their frames. Once the price passes
-/// `limit`, the count stops and some price above `limit` comes back.
-#[inline]
-pub(super) fn cost_between(next: Cells, shown: Cells, per_move: usize, limit: usize) -> usize {
-    let mut price = Price::new(next, shown, per_move, 0);
-    while !price.done() && price.cost() <= limit {
-        price.step();
+    /// The cell after the last that differs, or 0.
+    #[inline]
+    pub fn last_change(self) -> usize {
+        past_last(
+            self.len(),
+            |x| self.differs(x),
+            |word| self.get(word).changed(),
+        )
     }
-    price.cost()
+
+    /// The first cell that is the same and starts a glyph, or the length:
+    /// where a changed stretch ends, with the continuations of its glyphs
+    /// taken in, which agree in both frames whenever a wide glyph replaces
+    /// another.
+    #[inline]
+    pub fn first_settled(self) -> usize {
+        first(
+            self.len(),
+            |x| !self.differs(x) && !self.next.cell(x).0.is_continuation(),
+            |word| {
+                let cells = self.get(word);
+                !cells.changed() & !cells.next.glyph_mask(Glyph::CONTINUATION)
+            },
+        )
+    }
+
+    /// About the bytes drawing what differs takes: those of each changed
+    /// cell's glyph, and for each unchanged gap between two of them, the
+    /// cheaper of printing it again and a move.
+    #[inline]
+    pub fn cost(self) -> usize {
+        self.cost_within(usize::MAX)
+    }
+
+    /// The [cost](Self::cost), or, once it passes `limit`, some lower price
+    /// above it.
+    #[inline]
+    pub fn cost_within(self, limit: usize) -> usize {
+        let mut price = Price::new(self, 0);
+        while !price.done() && price.cost() <= limit {
+            price.step();
+        }
+        price.cost()
+    }
+
+    /// About the bytes making the terminal show it takes: a move and what
+    /// differs, or none when nothing does. Past `limit`, some price above it.
+    #[inline]
+    pub fn repair(self, limit: usize) -> usize {
+        match self.cost_within(limit) {
+            0 => 0,
+            cost => MOVE + cost,
+        }
+    }
 }
 
-/// A [`cost_between`] worked out a word of cells at a time. The price so
+/// A [`Pair::cost`] worked out a word of cells at a time. The price so
 /// far only grows, so it bounds the whole price from below, and several
 /// prices can be raced: the cheapest so far takes the next step, and once
 /// one is done, every other still at or above it has lost.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Price<'a> {
-    next: Cells<'a>,
-    shown: Cells<'a>,
-    per_move: usize,
+    cells: Pair<'a>,
     at: usize,
     /// The cells the next step prices, which double up to a word: a price
     /// that loses the race early has read few of them.
     stride: usize,
     cost: usize,
-    /// The unchanged cells since the last change, or `None` before the
-    /// first.
+    /// The bytes of the unchanged cells since the last change, or `None`
+    /// before the first.
     gap: Option<usize>,
     /// The first changed cell, once found.
     first: Option<usize>,
 }
 
 impl<'a> Price<'a> {
-    /// The price of drawing `next` over `shown`, from `fixed` bytes.
+    /// The price of drawing `cells`, from `fixed` bytes.
     #[inline]
-    pub fn new(next: Cells<'a>, shown: Cells<'a>, per_move: usize, fixed: usize) -> Self {
-        let n = next.len().min(shown.len());
+    pub fn new(cells: Pair<'a>, fixed: usize) -> Self {
         Self {
-            next: next.get(0..n),
-            shown: shown.get(0..n),
-            per_move,
+            cells,
             at: 0,
             stride: 16,
             cost: fixed,
@@ -528,66 +534,47 @@ impl<'a> Price<'a> {
     /// Whether every cell is priced.
     #[inline(always)]
     pub fn done(&self) -> bool {
-        self.at >= self.next.len()
+        self.at >= self.cells.len()
     }
 
-    /// Price the next stride of cells: the changed runs in it and the gaps
-    /// before them, found with bit scans. Both count bytes, a byte a cell
-    /// and then the rest of the bytes of the few glyphs that are not ASCII.
+    /// Price the next stride of cells: the changed ones, the gaps between
+    /// them, and the one before them, which may have begun strides ago.
     #[inline]
     pub fn step(&mut self) {
-        let len = (self.next.len() - self.at).min(self.stride);
-        self.stride = (2 * self.stride).min(64);
-        let range = self.at..self.at + len;
-        let next = self.next.get(range.clone());
-        let (mut changed, wide) = next.changed_and_wide(self.shown.get(range));
-        // The bytes of cells `lo..hi` beyond one each.
-        let extra = |lo: usize, hi: usize| -> isize {
-            let mut cells = wide & below(hi) & !below(lo);
-            let mut extra = 0;
-            while cells != 0 {
-                extra += glyph_bytes(next.glyph(cells.trailing_zeros() as usize)) as isize - 1;
-                cells &= cells - 1;
-            }
-            extra
+        let cells = self
+            .cells
+            .get(self.at..self.cells.len().min(self.at + self.stride));
+        let (changed, wide) = cells.changed_and_wide();
+        let bytes = |range: Range<usize>| {
+            cells
+                .next
+                .bytes(below(range.end) & !below(range.start), wide)
         };
-        if self.first.is_none() && changed != 0 {
-            self.first = Some(self.at + changed.trailing_zeros() as usize);
-        }
-        let mut x = 0;
-        while changed != 0 {
-            let unchanged = changed.trailing_zeros() as usize;
-            if let Some(gap) = self.gap {
-                let gap = gap.saturating_add_signed(unchanged as isize + extra(x, x + unchanged));
-                self.cost += gap.min(self.per_move);
+        if changed == 0 {
+            if let Some(gap) = &mut self.gap {
+                *gap += bytes(0..cells.len());
             }
-            changed >>= unchanged;
-            // A run of changes, which may fill the word.
-            let run = (!changed).trailing_zeros() as usize;
-            let (lo, hi) = (x + unchanged, x + unchanged + run);
-            self.cost = self
-                .cost
-                .saturating_add_signed(run as isize + extra(lo, hi));
-            changed = changed.checked_shr(run as u32).unwrap_or(0);
-            x = hi;
-            self.gap = Some(0);
+        } else {
+            let first = changed.trailing_zeros() as usize;
+            self.first.get_or_insert(self.at + first);
+            self.cost += self.gap.map_or(0, |gap| (gap + bytes(0..first)).min(MOVE))
+                + cells.next.bytes(changed, wide)
+                + cells.next.gaps(changed, wide);
+            self.gap = Some(bytes(end_of(changed)..cells.len()));
         }
-        if let Some(gap) = &mut self.gap {
-            *gap = gap.saturating_add_signed((len - x) as isize + extra(x, len));
-        }
-        self.at += len;
+        self.at += cells.len();
+        self.stride = (2 * self.stride).min(64);
     }
 }
 
 /// About the bytes a cluster's text takes, which the glyph does not hold.
 const CLUSTER_BYTES: usize = 4;
 
-/// About the bytes drawing glyph word `glyph` writes: a scalar's UTF-8
-/// bytes, none for a continuation, which its glyph draws, and
-/// [`CLUSTER_BYTES`] for a cluster.
+/// About the bytes drawing `glyph` writes: a scalar's UTF-8 bytes, none for
+/// a continuation, which its glyph draws, and [`CLUSTER_BYTES`] for a
+/// cluster.
 #[inline]
-pub(super) fn glyph_bytes(glyph: u32) -> usize {
-    let glyph = super::super::Glyph(glyph);
+pub(super) fn glyph_bytes(glyph: Glyph) -> usize {
     match glyph.cluster_index() {
         Some(_) => CLUSTER_BYTES,
         None => glyph.utf8().1,
@@ -597,17 +584,17 @@ pub(super) fn glyph_bytes(glyph: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::{Glyph, Pen};
 
     /// The price as a cell-at-a-time count.
-    fn slow_cost(next: &Planes, shown: &Planes, per_move: usize) -> usize {
+    fn slow_cost(pair: Pair) -> usize {
         let (mut cost, mut gap) = (0, None::<usize>);
-        for x in 0..next.glyphs.len() {
-            if next.glyphs[x] != shown.glyphs[x] || next.pens[x] != shown.pens[x] {
-                cost += glyph_bytes(next.glyphs[x].0) + gap.map_or(0, |g| g.min(per_move));
+        for x in 0..pair.len() {
+            let bytes = glyph_bytes(pair.next.cell(x).0);
+            if pair.differs(x) {
+                cost += bytes + gap.map_or(0, |gap| gap.min(MOVE));
                 gap = Some(0);
-            } else if let Some(g) = &mut gap {
-                *g += glyph_bytes(next.glyphs[x].0);
+            } else if let Some(gap) = &mut gap {
+                *gap += bytes;
             }
         }
         cost
@@ -646,63 +633,58 @@ mod tests {
                     }
                 }
             }
-            for per_move in [0, 1, 4, 9] {
-                let all = Cells::of(&next, 0..n);
-                let cost = cost_between(all, Cells::of(&shown, 0..n), per_move, usize::MAX);
-                assert_eq!(cost, slow_cost(&next, &shown, per_move));
-                let capped = cost_between(all, Cells::of(&shown, 0..n), per_move, 5);
-                assert!(capped == cost || (cost > 5 && capped > 5));
-            }
-            let all = Cells::of(&next, 0..n);
-            let is = |x: usize| next.glyphs[x] == Glyph::SPACE && next.pens[x] == Pen::DEFAULT;
-            let (space, default) = (Glyph::SPACE.0, Pen::DEFAULT.0);
+            let all = Pair {
+                next: Cells::of(&next, 0..n),
+                shown: Cells::of(&shown, 0..n),
+            };
+            let cost = all.cost();
+            assert_eq!(cost, slow_cost(all));
+            let capped = all.cost_within(5);
+            assert!(capped == cost || (cost > 5 && capped > 5));
+
+            let cells = all.next;
+            let (is, blank) = (|x: usize| cells.cell(x) == Cell::BLANK, Cell::BLANK);
+            assert_eq!(cells.all(blank), (0..n).all(is));
+            assert_eq!(cells.leading(blank), (0..n).take_while(|&x| is(x)).count());
             assert_eq!(
-                all.leading(space, default),
-                (0..n).take_while(|&x| is(x)).count()
+                cells.trailing(blank),
+                (0..n).rev().take_while(|&x| is(x)).count()
             );
-            assert_eq!(all.all_are(space, default), (0..n).all(is));
-            let drawn = (0..n)
-                .filter(|&x| !is(x))
-                .map(|x| glyph_bytes(next.glyphs[x].0));
-            assert_eq!(all.drawn_bytes(space, default), drawn.sum::<usize>());
-            let head = all.drawn_mask(space, default);
+            let bytes = |range: Range<usize>| -> usize {
+                let drawn = range.filter(|&x| !is(x));
+                drawn.map(|x| glyph_bytes(next.glyphs[x])).sum()
+            };
+            assert_eq!(cells.drawn_bytes(blank), bytes(0..n));
+            let head = cells.drawn(blank);
             for (lo, hi) in [(0, n.min(64)), (n.min(64) / 3, n.min(64) / 2)] {
-                let part = all.get(lo..hi).drawn_bytes(space, default);
-                assert_eq!(head.bytes(lo..hi), part);
+                assert_eq!(head.bytes(lo..hi), bytes(lo..hi));
                 let marks: Vec<usize> = (lo..hi).filter(|&x| !is(x)).collect();
                 let ends = marks.first().map(|&a| a..marks.last().unwrap() + 1);
                 assert_eq!(head.ends(lo..hi), ends);
-                let gaps: usize = marks.windows(2).map(|w| (w[1] - w[0] - 1).min(4)).sum();
-                assert_eq!(head.gaps(lo..hi, 4), gaps);
+                let gaps: usize = marks.windows(2).map(|w| (w[1] - w[0] - 1).min(MOVE)).sum();
+                assert_eq!(head.gaps(lo..hi), gaps);
             }
             for x in [0, n / 2] {
-                let same = |i: usize| (next.glyphs[i], next.pens[i]);
                 let run = (x..n).find_map(|lo| {
-                    let len = (lo..n).take_while(|&i| same(i) == same(lo)).count();
+                    let same = |&x: &usize| cells.cell(x) == cells.cell(lo);
+                    let len = (lo..n).take_while(same).count();
                     (len > 8).then_some(lo..lo + len)
                 });
-                assert_eq!(all.next_run(x), run);
+                assert_eq!(cells.next_run(x), run);
             }
-            assert_eq!(
-                all.trailing(space, default),
-                (0..n).rev().take_while(|&x| is(x)).count()
-            );
             for from in [0, n / 3, n / 2] {
                 for to in [n, (2 * n / 3).max(from)] {
-                    let differs = |i: usize| {
-                        next.glyphs[i] != shown.glyphs[i] || next.pens[i] != shown.pens[i]
-                    };
-                    let first = (from..to)
-                        .find(|&i| !differs(i) && !next.glyphs[i].is_continuation())
-                        .unwrap_or(to);
-                    assert_eq!(first_settled(&next.view(), &shown, from, to), first);
-                    let last = (from..to)
-                        .rev()
-                        .find(|&i| differs(i))
-                        .map_or(from, |i| i + 1);
-                    assert_eq!(last_difference(&next.view(), &shown, from, to), last);
-                    let first = (from..to).find(|&i| differs(i)).unwrap_or(to);
-                    assert_eq!(first_difference(&next.view(), &shown, from, to), first);
+                    let (part, len) = (all.get(from..to), to - from);
+                    let settled =
+                        |&x: &usize| !part.differs(x) && !part.next.cell(x).0.is_continuation();
+                    assert_eq!(part.first_settled(), (0..len).find(settled).unwrap_or(len));
+                    let last = (0..len).rev().find(|&x| part.differs(x));
+                    assert_eq!(part.last_change(), last.map_or(0, |x| x + 1));
+                    let first = (0..len).find(|&x| part.differs(x));
+                    assert_eq!(part.first_change(), first.unwrap_or(len));
+                    assert_eq!(part.same(), first.is_none());
+                    // Any one change, and any swap, changes the hash.
+                    assert_eq!(part.next.hash() == part.shown.hash(), part.same());
                 }
             }
         }

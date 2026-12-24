@@ -105,11 +105,13 @@ impl Clusters {
         self.uncertain > 0
     }
 
-    /// Whether a terminal may draw cluster `index` at another width. A
+    /// Whether `glyph` is a cluster a terminal may draw at another width. A
     /// stale index may be anything, so it counts as uncertain.
     #[inline]
-    pub fn uncertain(&self, index: u32) -> bool {
-        self.entry(index).is_none_or(|entry| entry.uncertain)
+    pub fn uncertain(&self, glyph: Glyph) -> bool {
+        glyph
+            .cluster_index()
+            .is_some_and(|index| self.entry(index).is_none_or(|entry| entry.uncertain))
     }
 
     /// The text of cluster `index`, or a replacement character for an
@@ -261,8 +263,8 @@ mod tests {
         let wide = clusters.glyph("abc", 3, false).unwrap();
         assert_ne!(narrow, wide);
         assert_eq!(clusters.glyph("abc", 3, false), Some(wide));
-        assert!(clusters.uncertain(narrow.cluster_index().unwrap()));
-        assert!(!clusters.uncertain(wide.cluster_index().unwrap()));
+        assert!(clusters.uncertain(narrow));
+        assert!(!clusters.uncertain(wide));
         assert_eq!(clusters.get(wide.cluster_index().unwrap()), "abc");
     }
 }

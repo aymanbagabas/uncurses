@@ -9,9 +9,11 @@
 //! scroll never fills rows with a colored background, and what the model
 //! says is shown is what the terminal shows.
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use super::canvas::{Planes, View};
+use super::atlas::Atlas;
+use super::canvas::View;
 use super::clusters::Clusters;
 use super::pen::PenTable;
 use super::{Glyph, Pen};
@@ -30,53 +32,49 @@ use crate::style::rendition::{Change, Rendition};
 use crate::style::sgr::SGR_LEN;
 use moves::{Moves, Step, Stops};
 
+mod block;
 mod edits;
-pub(crate) use edits::{Edit, EditOp, PaneForm, Region, Shape};
+mod image;
 mod motion;
 pub(crate) mod moves;
+mod rects;
+mod shifts;
 mod text;
 mod wire;
 
+pub(crate) use block::{Block, By, Moved, Shift, moved};
+pub(crate) use edits::{Edit, EditOp};
+use image::Image;
+pub(crate) use rects::{Fill, Region, Shape};
+pub(crate) use shifts::ShiftPlan;
 pub(in crate::renderer) use text::{Approach, MIN_REPEAT, Stroke, Text};
 pub(in crate::renderer) use text::{ClusterText, Scalars};
 
-/// Where the terminal's cursor is, as far as the canvas knows.
+/// Where the terminal's cursor is, when the canvas knows. A screen reaches
+/// a cell from an unknown one absolutely; a band takes its row for the
+/// band's top and starts over from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cursor {
-    /// Not known. A screen moves absolutely; a band takes the cursor's row
-    /// for its top and starts over from there.
-    Unknown,
-    /// At a cell.
-    At { x: u16, y: u16 },
-    /// Past the last column of row `y`: the terminal holds the cursor on the
-    /// last column and wraps before the next glyph.
-    PendingWrap { y: u16 },
-    /// On row `y`, in a column only the terminal knows, as after a cluster
-    /// it may draw wider or narrower than measured. A carriage return
-    /// settles it.
-    Adrift { y: u16 },
-}
-
-/// Where the cursor stands, as a move sets out from it: a [`Cursor`] that
-/// is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Spot {
     At {
         x: u16,
         y: u16,
     },
-    /// Past the last column of row `y`, waiting to wrap: a glyph goes on to
+    /// On the last column of row `y`, waiting to wrap: a glyph goes on to
     /// the start of the next row, and any move returns the carriage first.
     Wrapping {
         y: u16,
     },
-    /// On row `y`, in a column a carriage return settles.
+    /// On row `y`, in a column only the terminal knows, as after a cluster
+    /// it may draw wider or narrower than measured. A carriage return
+    /// settles it.
     Adrift {
         y: u16,
     },
 }
 
-impl Spot {
+impl Cursor {
+    pub const HOME: Self = Self::At { x: 0, y: 0 };
+
     /// Where writing up to column `end` of row `y` leaves the cursor: there,
     /// or, at the margin, waiting to wrap, and without autowrap on the last
     /// column.
@@ -101,28 +99,36 @@ impl Spot {
             Self::Adrift { y } => (true, (0, y)),
         }
     }
-}
 
-impl From<Spot> for Cursor {
-    fn from(spot: Spot) -> Self {
-        match spot {
-            Spot::At { x, y } => Self::At { x, y },
-            Spot::Wrapping { y } => Self::PendingWrap { y },
-            Spot::Adrift { y } => Self::Adrift { y },
+    /// The cell it is at, when it neither waits to wrap nor drifts.
+    #[inline(always)]
+    pub fn cell(self) -> Option<(u16, u16)> {
+        match self {
+            Self::At { x, y } => Some((x, y)),
+            _ => None,
         }
+    }
+
+    #[inline(always)]
+    pub fn row(self) -> u16 {
+        let (Self::At { y, .. } | Self::Wrapping { y } | Self::Adrift { y }) = self;
+        y
+    }
+
+    /// The cursor once `rows` rows above it are counted no more, unless it
+    /// was on one of them.
+    fn below(mut self, rows: u16) -> Option<Self> {
+        let (Self::At { y, .. } | Self::Wrapping { y } | Self::Adrift { y }) = &mut self;
+        *y = y.checked_sub(rows)?;
+        Some(self)
     }
 }
 
-impl Cursor {
-    /// Where the cursor stands, when known.
+impl From<(u16, u16)> for Cursor {
+    /// The cursor at column `x` of row `y`.
     #[inline(always)]
-    pub fn spot(self) -> Option<Spot> {
-        match self {
-            Self::Unknown => None,
-            Self::At { x, y } => Some(Spot::At { x, y }),
-            Self::PendingWrap { y } => Some(Spot::Wrapping { y }),
-            Self::Adrift { y } => Some(Spot::Adrift { y }),
-        }
+    fn from((x, y): (u16, u16)) -> Self {
+        Self::At { x, y }
     }
 }
 
@@ -133,18 +139,6 @@ pub(crate) enum LinkState {
     Open,
     /// Something else wrote with the pen, and may have opened one: the next
     /// unlinked pen closes it.
-    Unknown,
-}
-
-/// The tab stops the terminal holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tabs {
-    /// One every eight columns, as the host leaves them.
-    Default,
-    /// The renderer's own.
-    Set(Stops),
-    /// The renderer's own until the terminal changed size, which may have
-    /// kept or reset them: no tab moves until they are set again.
     Unknown,
 }
 
@@ -196,32 +190,42 @@ pub(crate) struct Out<'a> {
     pub clusters: &'a Clusters,
 }
 
+impl<'a> Out<'a> {
+    pub fn new(bytes: &'a mut Vec<u8>, atlas: &'a Atlas) -> Self {
+        Self {
+            bytes,
+            pens: &atlas.pens,
+            clusters: &atlas.clusters,
+        }
+    }
+
+    /// The same, for a shorter while.
+    pub fn lend(&mut self) -> Out<'_> {
+        Out {
+            bytes: self.bytes,
+            ..*self
+        }
+    }
+}
+
 /// The terminal as the canvas knows it.
 #[derive(Debug, Clone)]
 pub(crate) struct Term {
     pub width: u16,
     pub height: u16,
-    /// What each cell shows: a glyph and a pen with the look the terminal
-    /// gives it, or [`Glyph::UNKNOWN`] where that is not known.
-    pub shown: Planes,
-    /// A hash of each row `shown` holds, as the scroll planner takes them,
-    /// or zero where not known: what a frame painted, kept for the next
-    /// frame to compare with. A write forgets its row's; a scroll moves
-    /// them with their rows.
-    pub row_hashes: Vec<u64>,
-    /// Whether a blank in each cell is known to hold nothing it does not
-    /// show, such as the foreground it was drawn with, which reverse video
-    /// would bring out. Kept where the terminal restyles as a VT420, and
-    /// moved with the cells; elsewhere no blank is.
-    bare: Vec<bool>,
-    pub cursor: Cursor,
+    /// What each cell shows.
+    pub shown: Image,
+    pub cursor: Option<Cursor>,
     /// The terminal's pen as the profile draws it, when known.
     pub pen: Option<Pen>,
     /// The hyperlink the terminal holds open.
     pub link: LinkState,
     /// G1 holds DEC Special Graphics, named by an earlier frame.
     pub graphics: bool,
-    pub tabs: Tabs,
+    /// The tab stops it holds, unless it changed size since the renderer set
+    /// its own: it may have kept or reset them, and no tab moves until they
+    /// are set again.
+    pub tabs: Option<Stops>,
     pub caps: Caps,
     pub addressing: Addressing,
     /// Clusters are measured a code point at a time, so the terminal may
@@ -231,21 +235,21 @@ pub(crate) struct Term {
 
 impl Term {
     pub fn new(caps: Caps) -> Self {
-        Self {
+        let mut term = Self {
             width: 0,
             height: 0,
-            shown: Planes::default(),
-            row_hashes: Vec::new(),
-            bare: Vec::new(),
-            cursor: Cursor::Unknown,
+            shown: Image::default(),
+            cursor: None,
             pen: None,
             link: LinkState::Closed,
             graphics: false,
-            tabs: Tabs::Default,
+            tabs: Some(Stops::DEFAULT),
             caps,
             addressing: Addressing::Screen,
             flow: false,
-        }
+        };
+        term.shown.track_blanks(term.restyles_as_vt420());
+        term
     }
 
     /// Take a new size, keeping the rows that remain when only the height
@@ -258,66 +262,40 @@ impl Term {
     /// resizes. A band keeps the row its cursor is on, since the band is
     /// found from it.
     pub fn reshape(&mut self, width: u16, height: u16, image: bool) {
-        let cells = usize::from(width) * usize::from(height);
-        let kept = self.shown.glyphs.len() == self.w() * usize::from(self.height);
-        if !image {
-            self.shown = Planes::default();
-        } else if width != self.width || !kept {
-            self.shown = Planes::filled(cells, Glyph::UNKNOWN, Pen::DEFAULT);
-        } else {
+        if image {
             let gained = if self.band() {
                 Glyph::SPACE
             } else {
                 Glyph::UNKNOWN
             };
-            self.shown.glyphs.resize(cells, gained);
-            self.shown.pens.resize(cells, Pen::DEFAULT);
+            self.shown.resize(width.into(), height.into(), gained);
+        } else {
+            self.shown.resize(0, 0, Glyph::UNKNOWN);
         }
-        let moved = |x: u16, y: u16| {
-            width != self.width && x >= width
-                || !self.band() && height != self.height && y >= height
-        };
-        self.cursor = match self.cursor {
-            Cursor::At { x, y } if moved(x, y) => self.lost_column(y),
-            Cursor::PendingWrap { y } if (width, height) != (self.width, self.height) => {
-                if moved(0, y) {
-                    Cursor::Unknown
-                } else {
-                    self.lost_column(y)
-                }
-            }
-            Cursor::Adrift { y } if moved(0, y) => Cursor::Unknown,
-            cursor => cursor,
-        };
+        let resized = (width, height) != (self.width, self.height);
+        let held = self.band() || height == self.height;
+        self.cursor = self.cursor.and_then(|cursor| match cursor {
+            _ if !held && cursor.row() >= height => None,
+            Cursor::At { x, y } if width != self.width && x >= width => self.lost_column(y),
+            Cursor::Wrapping { y } if resized => self.lost_column(y),
+            cursor => Some(cursor),
+        });
         (self.width, self.height) = (width, height);
-        if self.tabs != Tabs::Default {
-            self.tabs = Tabs::Unknown;
-            self.count_stops();
-        }
-        self.row_hashes.clear();
-        self.bare.clear();
-        if image {
-            self.row_hashes.resize(usize::from(height), 0);
-            self.bare.resize(cells, false);
+        if self.tabs != Some(Stops::DEFAULT) {
+            self.know_tabs(None);
         }
     }
 
     /// The cursor once the column it is on on row `y` is no longer known:
     /// a band keeps the row, which a carriage return settles.
-    fn lost_column(&self, y: u16) -> Cursor {
-        if self.band() {
-            Cursor::Adrift { y }
-        } else {
-            Cursor::Unknown
-        }
+    pub(super) fn lost_column(&self, y: u16) -> Option<Cursor> {
+        self.band().then_some(Cursor::Adrift { y })
     }
 
     /// Change how cells are addressed.
     pub fn set_addressing(&mut self, addressing: Addressing) {
         self.addressing = addressing;
-        self.bare.fill(false);
-        self.caps.moves = Moves::new(self.caps.optimizations, self.band());
-        self.count_stops();
+        self.count_moves();
     }
 
     /// Change the sequences the terminal supports.
@@ -325,23 +303,21 @@ impl Term {
         if optimizations == self.caps.optimizations {
             return;
         }
-        self.caps = Caps::new(optimizations, self.caps.profile, self.caps.autowrap);
-        self.caps.moves = Moves::new(optimizations, self.band());
-        self.count_stops();
-        self.bare.fill(false);
+        self.caps.optimizations = optimizations;
+        self.count_moves();
     }
 
-    /// Price tab moves by the stops the terminal holds.
-    pub fn count_stops(&mut self) {
-        let (stops, known) = match self.tabs {
-            Tabs::Default => (None, true),
-            Tabs::Set(stops) => (Some(stops), true),
-            Tabs::Unknown => (None, false),
-        };
-        self.caps.moves = self
-            .caps
-            .moves
-            .with_stops(stops, known, self.caps.optimizations);
+    /// Price moves by what the terminal supports and how its cells are
+    /// addressed, and keep what its blanks hold where that matters.
+    fn count_moves(&mut self) {
+        self.caps.moves = Moves::new(self.caps.optimizations, self.band()).with_stops(self.tabs);
+        self.shown.track_blanks(self.restyles_as_vt420());
+    }
+
+    /// The terminal holds tab stops at `stops`, or nobody knows where.
+    pub fn know_tabs(&mut self, stops: Option<Stops>) {
+        self.tabs = stops;
+        self.caps.moves = self.caps.moves.with_stops(stops);
     }
 
     #[inline(always)]
@@ -359,50 +335,11 @@ impl Term {
         }
     }
 
-    /// Whether a blank in cell `i` holds no more than it shows.
-    #[inline(always)]
-    pub fn bare(&self, i: usize) -> bool {
-        self.bare.get(i).is_some_and(|&bare| bare)
-    }
-
     /// Whether the terminal changes only bold, underline, blink and reverse
     /// video in place, so what its blanks hold matters.
     #[inline(always)]
-    pub fn restyles_as_vt420(&self) -> bool {
+    fn restyles_as_vt420(&self) -> bool {
         self.caps.has(Optimizations::RECT) && !self.caps.has(Optimizations::RESTYLE)
-    }
-
-    /// Note that every cell shows a default blank.
-    pub(crate) fn assume_blank(&mut self) {
-        self.shown.glyphs.fill(Glyph::SPACE);
-        self.shown.pens.fill(Pen::DEFAULT);
-        self.row_hashes.fill(0);
-        // The default pen erased it.
-        let bare = self.restyles_as_vt420();
-        self.bare.fill(bare);
-    }
-
-    /// Forget what `len` cells from `(x, y)` show, widened to whole glyphs.
-    /// Returns `false` without an image to forget them in.
-    pub(crate) fn forget_cells(&mut self, x: u16, y: u16, len: u16) -> bool {
-        if self.shown.glyphs.is_empty() {
-            return false;
-        }
-        if x < self.width && y < self.height && len > 0 {
-            let row = usize::from(y) * self.w();
-            let end = row + self.w();
-            let mut lo = row + usize::from(x);
-            let mut hi = (lo + usize::from(len)).min(end);
-            while lo > row && self.shown.glyphs[lo].is_continuation() {
-                lo -= 1;
-            }
-            while hi < end && self.shown.glyphs[hi].is_continuation() {
-                hi += 1;
-            }
-            self.shown.glyphs[lo..hi].fill(Glyph::UNKNOWN);
-            self.row_hashes[usize::from(y)] = 0;
-        }
-        true
     }
 
     #[inline(always)]
@@ -413,7 +350,7 @@ impl Term {
     /// Whether the canvas may erase or move cells `range`: it owns the
     /// screen, or it knows every one of them.
     #[inline]
-    pub fn known(&self, range: std::ops::Range<usize>) -> bool {
+    pub fn known(&self, range: Range<usize>) -> bool {
         self.addressing != Addressing::Shared
             || !self.shown.glyph_words(range).contains(&Glyph::UNKNOWN.0)
     }
@@ -424,70 +361,17 @@ impl Term {
         blank.erasable(self.caps.has(Optimizations::BCE))
     }
 
-    /// Forget what every cell shows.
-    pub fn forget_shown(&mut self) {
-        self.shown.glyphs.fill(Glyph::UNKNOWN);
-        self.row_hashes.fill(0);
-    }
-
-    #[inline(always)]
-    fn copy_shown(&mut self, x: usize, y: u16, glyphs: &[Glyph], pens: &[Pen]) {
-        if let Some(hash) = self.row_hashes.get_mut(usize::from(y)) {
-            *hash = 0;
-        }
-        let i = usize::from(y) * self.w() + x;
-        if glyphs.len() == 1 {
-            // A lone cell is two moves, not two copy calls.
-            self.shown.glyphs[i] = glyphs[0];
-            self.shown.pens[i] = pens[0];
-            return;
-        }
-        self.shown.glyphs[i..i + glyphs.len()].copy_from_slice(glyphs);
-        self.shown.pens[i..i + pens.len()].copy_from_slice(pens);
-    }
-
-    /// Blank cells `from..to` of the shown frame with the look `blank`.
-    #[inline(always)]
-    fn blank_shown(&mut self, from: usize, to: usize, blank: Pen) {
-        self.clear_shown(from, to, blank);
-        if from < to && !self.bare.is_empty() && self.restyles_as_vt420() {
-            self.note_blanks(from, to);
-        }
-    }
-
-    /// Note in the image that cells `from..to` show blanks like `blank`.
-    fn clear_shown(&mut self, from: usize, to: usize, blank: Pen) {
-        // Without an image there is nothing to blank.
-        if self.shown.glyphs.is_empty() {
-            return;
-        }
-        self.shown.glyphs[from..to].fill(Glyph::SPACE);
-        self.shown.pens[from..to].fill(blank);
-        if from < to && !self.row_hashes.is_empty() {
-            let w = self.w();
-            self.row_hashes[from / w..=(to - 1) / w].fill(0);
-        }
-    }
-
-    /// Note that cells `from..to` were erased with the terminal's pen.
-    fn note_blanks(&mut self, from: usize, to: usize) {
-        let bare = self.pen.is_some_and(|pen| !pen.hides());
-        self.bare[from..to].fill(bare);
-    }
-
     /// Note that `stroke` is about to be drawn: a blank keeps the fields of
     /// the pen that writes it. An approach prints the cells before the
     /// stroke with the terminal's pen up to its split and the stroke's
     /// after, and text with a pen per cell may write a blank with any of
     /// them.
     fn note_stroke(&mut self, next: &View<'_>, stroke: &Stroke, approach: Option<&Approach>) {
-        if self.bare.is_empty() {
-            return;
-        }
         let row = usize::from(stroke.y) * self.w();
         let at = |x: u16| row + usize::from(x);
-        let mut mark = |cells: std::ops::Range<usize>, bare: bool| {
-            mark_blanks(&mut self.bare[cells.clone()], &next.glyphs[cells], bare);
+        let mut mark = |cells: Range<usize>, bare: bool| {
+            self.shown
+                .note_text(cells.clone(), &next.glyphs[cells], bare);
         };
         if let Some(approach) = approach {
             let old = self.pen.is_some_and(|pen| !pen.hides());
@@ -498,24 +382,6 @@ impl Term {
         let bare = !stroke.pen.hides()
             && (stroke.text != Text::Styled || !next.pens[cells.clone()].iter().any(|p| p.hides()));
         mark(cells, bare);
-    }
-
-    /// Note that cells `cells` were printed again as they show, with `pen`.
-    pub(in crate::renderer) fn note_printed(&mut self, cells: std::ops::Range<usize>, pen: Pen) {
-        if self.restyles_as_vt420() && !self.bare.is_empty() {
-            let bare = &mut self.bare[cells.clone()];
-            mark_blanks(bare, &self.shown.glyphs[cells], !pen.hides());
-        }
-    }
-
-    /// Move cells `from` of the image to start at cell `to`, with what their
-    /// blanks hold.
-    fn move_shown(&mut self, from: std::ops::Range<usize>, to: usize) {
-        self.shown.glyphs.copy_within(from.clone(), to);
-        self.shown.pens.copy_within(from.clone(), to);
-        if !self.bare.is_empty() {
-            self.bare.copy_within(from, to);
-        }
     }
 
     /// Hand the band's top `count` rows to the scrollback, so the band
@@ -529,27 +395,7 @@ impl Term {
             reached: reached.saturating_sub(count).max(1),
         };
         self.height -= count;
-        let cells = usize::from(count) * self.w();
-        if !self.shown.glyphs.is_empty() {
-            self.shown.glyphs.drain(..cells);
-            self.shown.pens.drain(..cells);
-            self.row_hashes.drain(..usize::from(count));
-            self.bare.drain(..cells);
-        }
-        self.cursor = match self.cursor {
-            Cursor::At { x, y } if y >= count => Cursor::At { x, y: y - count },
-            Cursor::PendingWrap { y } if y >= count => Cursor::PendingWrap { y: y - count },
-            Cursor::Adrift { y } if y >= count => Cursor::Adrift { y: y - count },
-            _ => Cursor::Unknown,
-        };
-    }
-}
-
-/// Note whether each blank among `glyphs` holds no more than it shows.
-fn mark_blanks(held: &mut [bool], glyphs: &[Glyph], bare: bool) {
-    for (held, &glyph) in held.iter_mut().zip(glyphs) {
-        if glyph == Glyph::SPACE {
-            *held = bare;
-        }
+        self.shown.release(count.into());
+        self.cursor = self.cursor.and_then(|cursor| cursor.below(count));
     }
 }

@@ -11,12 +11,12 @@
 
 use std::ops::Range;
 
-use super::super::term::EditOp;
-use super::super::{Glyph, Pen};
 use super::Pass;
-use super::diff::{Cells, Drawn, MOVE, Price, cost_between, last_difference};
+use super::diff::{Cell, Cells, Drawn, MOVE, Pair, Price, below};
+use super::rows::erase_rest;
 use crate::ansi::screen::{Dch, Ich};
 use crate::renderer::Optimizations;
+use crate::renderer::term::{EditOp, Moved, moved};
 
 /// The widest shift tried.
 const MAX_SHIFT: usize = 64;
@@ -24,16 +24,13 @@ const MAX_SHIFT: usize = 64;
 /// The fewest bytes a shift writes: `CSI @` or `CSI P`.
 const MIN_SHIFT: usize = 3;
 
-/// The bytes of an erase to the end of the row, `CSI K`.
-const ERASE: usize = 3;
-
 /// The most shifts priced per row.
 const MAX_CANDIDATES: usize = 4;
 
 impl Pass<'_> {
     /// Shift the rest of row `y`, whose changes lie in `a..hi` from the
-    /// first at `a`, when that leaves less to draw. Returns, when it shifted, the columns the shift
-    /// lined up, which need no look.
+    /// first at `a`, when that leaves less to draw. Returns, when it shifted,
+    /// the columns the shift lined up, which need no look.
     ///
     /// An insert of `k` at the first change `a` carries each cell shown from
     /// `a` on `k` columns right, and a delete brings each from `a + k` to
@@ -41,30 +38,26 @@ impl Pass<'_> {
     /// carried lands on its match: two masks of a word each. Each is priced
     /// against drawing the row as it is, in a race that stops every price
     /// once a cheaper one is done.
-    pub(super) fn shift_row(&mut self, y: u16, a: usize, hi: usize) -> Option<Range<usize>> {
+    pub(super) fn shift_row(&mut self, y: usize, a: usize, hi: usize) -> Option<Range<usize>> {
         let caps = self.term.caps;
         let (ich, dch) = (caps.has(Optimizations::ICH), caps.has(Optimizations::DCH));
         let w = self.w();
-        let row = usize::from(y) * w;
-        let shown = &self.term.shown;
-        if !(ich || dch) || hi - a < 4 || shown.glyphs[row + a].is_continuation() {
+        let row = self.row(y);
+        let Pair { next, shown } = row;
+        if !(ich || dch) || hi - a < 4 || shown.cell(a).0.is_continuation() {
             return None;
         }
-        let (next, shown) = (
-            Cells::of(self.next, row..row + w),
-            Cells::of(shown, row..row + w),
-        );
         // A default blank lines up with every other one, so each shift is
         // found by the first cell from `a` that is not one: the shown cell an
         // insert carries, and the painted cell a delete must bring.
         let anchor = |cells: Cells| {
-            let x = a + cells.get(a..hi).leading(Glyph::SPACE.0, Pen::DEFAULT.0);
-            (x + 1 < hi && !Glyph(cells.glyph(x)).is_continuation()).then_some(x)
+            let x = a + cells.get(a..hi).leading(Cell::BLANK);
+            (x + 1 < hi && !cells.cell(x).0.is_continuation()).then_some(x)
         };
         // Bit `k - 1` of each: shift `k` lands the anchor on its match.
         let lands = |from: Cells, to: Cells, x: usize| {
             to.get(x + 1..(x + 1 + MAX_SHIFT).min(hi))
-                .matching(from.glyph(x), from.pen(x))
+                .matching(from.cell(x))
         };
         let (at_insert, at_delete) = (anchor(shown), anchor(next));
         let mut inserts = match at_insert {
@@ -79,17 +72,12 @@ impl Pass<'_> {
         if inserts | deletes == 0 {
             return None;
         }
-        let end = last_difference(self.next, &self.term.shown, row + a, row + hi) - row;
+        let end = a + row.get(a..hi).last_change();
         if end <= a + 2 {
             return None;
         }
         // Only a landing short of the last change lines anything up.
-        let short = |at: Option<usize>| {
-            at.filter(|&x| x + 1 < end).map_or(0, |x| {
-                1u64.checked_shl((end - x - 1) as u32)
-                    .map_or(u64::MAX, |bit| bit - 1)
-            })
-        };
+        let short = |at: Option<usize>| below(at.map_or(0, |x| end.saturating_sub(x + 1)));
         inserts &= short(at_insert);
         deletes &= short(at_delete);
         if inserts | deletes == 0 {
@@ -97,15 +85,15 @@ impl Pass<'_> {
         }
         // Drawing the changes as they are, which a shift has to beat with at
         // least its own sequence.
-        if cost_between(next.get(a..end), shown.get(a..end), MOVE, MIN_SHIFT) <= MIN_SHIFT {
+        if row.get(a..end).cost_within(MIN_SHIFT) <= MIN_SHIFT {
             return None;
         }
-        let starts_glyph = |x: usize| x >= w || !Glyph(shown.glyph(x)).is_continuation();
+        let starts_glyph = |x: usize| x >= w || !shown.cell(x).0.is_continuation();
         // A shift saves at most what it lines up, and one cell never pays
         // for the sequence: the cell after the anchor must line up too.
         // Content that lines up later is another shift's.
         let aligned = |from: Cells, x: usize, to: Cells, y: usize| {
-            x < w && y < w && from.holds(x, to.glyph(y), to.pen(y))
+            x < w && y < w && from.cell(x) == to.cell(y)
         };
         let mut shifts = [0isize; MAX_CANDIDATES];
         let mut found = 0;
@@ -118,7 +106,7 @@ impl Pass<'_> {
                 && starts_glyph(w - k)
                 && aligned(next, x + k + 1, shown, x + 1)
             {
-                (shifts[found], found) = (k as isize, found + 1);
+                (shifts[found], found) = (-(k as isize), found + 1);
             }
             if let Some(x) = at_delete
                 && found < MAX_CANDIDATES
@@ -126,12 +114,12 @@ impl Pass<'_> {
                 && starts_glyph(a + k)
                 && aligned(next, x + 1, shown, x + k + 1)
             {
-                (shifts[found], found) = (-(k as isize), found + 1);
+                (shifts[found], found) = (k as isize, found + 1);
             }
             inserts &= !(1 << bit);
             deletes &= !(1 << bit);
         }
-        if found == 0 || !self.owned(row + a..row + w) {
+        if found == 0 || !self.owned(y * w + a..y * w + w) {
             return None;
         }
         // The cells inserts open are a prefix of the row from `a`, and those
@@ -145,52 +133,43 @@ impl Pass<'_> {
                 .max()
                 .unwrap_or(0)
         };
-        let tail = w - widest(-1);
+        let tail = w - widest(1);
         let opened = Opened {
-            head: next
-                .get(a..a + widest(1))
-                .drawn_mask(Glyph::SPACE.0, Pen::DEFAULT.0),
-            tail: next.get(tail..w).drawn_mask(Glyph::SPACE.0, Pen::DEFAULT.0),
+            head: next.get(a..a + widest(-1)).drawn(Cell::BLANK),
+            tail: next.get(tail..w).drawn(Cell::BLANK),
             tail_start: tail,
         };
         let mut race = [None; 1 + MAX_CANDIDATES];
-        for (slot, &k) in race[1..].iter_mut().zip(&shifts[..found]) {
-            *slot = Some((shifted(next, shown, a, k, &opened), k));
+        for (slot, &by) in race[1..].iter_mut().zip(&shifts[..found]) {
+            *slot = Some((shifted(row, a, by, &opened), by));
         }
         // Drawing the row as it is may end by erasing a tail of default
         // blanks, which needs no pen change, where that costs less than
         // drawing what changed in it.
-        let tail = self.blank_tail(row).filter(|&(_, pen)| pen == Pen::DEFAULT);
+        let tail = self
+            .blank_tail(y)
+            .filter(|&(_, pen)| Cell::blank(pen) == Cell::BLANK);
         let plain = match tail.map(|(from, _)| from.max(a)) {
-            Some(t) if t < end && self.owned(row + t..row + w) => {
-                let erase = cost_between(next.get(t..end), shown.get(t..end), MOVE, ERASE);
-                Price::new(next.get(a..t), shown.get(a..t), MOVE, erase.min(ERASE))
+            Some(t) if t < end && self.owned(y * w + t..y * w + w) => {
+                let erase = row.get(t..end).cost_within(erase_rest());
+                Price::new(row.get(a..t), erase.min(erase_rest()))
             }
-            _ => Price::new(next.get(a..end), shown.get(a..end), MOVE, 0),
+            _ => Price::new(row.get(a..end), 0),
         };
         race[0] = Some((plain, 0));
         let (shift, first) = cheapest(&mut race[..=found]);
         if shift == 0 {
             return None;
         }
-        let n = shift.unsigned_abs();
         // The shifted cells line up from where they land to the first one
         // the price found changed.
-        let clean = match shift {
-            1.. => {
-                self.edit(a, y, EditOp::Insert(n as u16));
-                a + n..first.map_or(w, |x| a + n + x)
-            }
-            _ => {
-                self.edit(a, y, EditOp::Delete(n as u16));
-                a..first.map_or(w - n, |x| a + x)
-            }
-        };
-        Some(clean)
+        let to = moved(&(a..w), shift).to;
+        self.edit(a, y, EditOp::Shift(shift));
+        Some(to.start..first.map_or(to.end, |x| to.start + x))
     }
 }
 
-/// The cells a shift of row opens: inserts at the shift's column, deletes
+/// The cells a shift of a row opens: inserts at the shift's column, deletes
 /// at the row's end.
 struct Opened<'a> {
     head: Drawn<'a>,
@@ -198,46 +177,41 @@ struct Opened<'a> {
     tail_start: usize,
 }
 
-/// The price of drawing the rest of a row from column `a` after shifting
-/// it by `shift`: the shift itself, the bytes drawn over the default blanks
-/// it opens, and what still differs from the shifted row.
-fn shifted<'a>(
-    next: Cells<'a>,
-    shown: Cells<'a>,
-    a: usize,
-    shift: isize,
-    opened: &Opened<'_>,
-) -> Price<'a> {
-    let w = next.len();
-    let n = shift.unsigned_abs();
-    if shift > 0 {
-        // Opened at `a..a + n`, where the cursor stays: its drawn cells are
-        // reached from `a` and crossed between; the rest comes from
-        // `a..w - n`, and is reached from past the last of them.
+/// The price of drawing the rest of `row` from column `a` after shifting it
+/// `by`: the shift itself, the bytes drawn over the default blanks it
+/// opens, and what still differs from the shifted row.
+fn shifted<'a>(row: Pair<'a>, a: usize, by: isize, opened: &Opened<'_>) -> Price<'a> {
+    let w = row.len();
+    let n = by.unsigned_abs();
+    let Moved { from, to, .. } = moved(&(a..w), by);
+    let kept = Pair {
+        next: row.next.get(to),
+        shown: row.shown.get(from),
+    };
+    if by > 0 {
+        // What stays is reached from `a`, where the cursor is; what opens
+        // takes a move.
+        let tail = w - opened.tail_start;
+        let cells = tail - n..tail;
+        let drawn = match opened.tail.bytes(cells.clone()) {
+            0 => 0,
+            bytes => MOVE + bytes + opened.tail.gaps(cells),
+        };
+        let delete = Dch::new(n as u16).map_or(0, |s| s.encoded_len());
+        Price::new(kept, delete + drawn).with_gap(0)
+    } else {
+        // What opens starts at `a`, where the cursor is, and is crossed
+        // between its drawn cells; what stays is reached from the last.
         let head = &opened.head;
-        let (fixed, gap) = match head.ends(0..n) {
+        let (drawn, gap) = match head.ends(0..n) {
             Some(ends) => (
-                ends.start.min(MOVE) + head.bytes(0..n) + head.gaps(0..n, MOVE),
+                ends.start.min(MOVE) + head.bytes(0..n) + head.gaps(0..n),
                 n - ends.end,
             ),
             None => (0, n),
         };
-        let fixed = Ich::new(n as u16).map_or(0, Ich::encoded_len) + fixed;
-        Price::new(next.get(a + n..w), shown.get(a..w - n), MOVE, fixed).with_gap(gap)
-    } else {
-        // `a..w - n` comes from `a + n..w`, reached from `a`, where the
-        // cursor stays; `w - n..w` opens, and takes a move to reach.
-        let tail = w - opened.tail_start;
-        let cells = tail - n..tail;
-        let drawn = opened.tail.bytes(cells.clone());
-        let fixed = Dch::new(n as u16).map_or(0, Dch::encoded_len)
-            + drawn
-            + if drawn > 0 {
-                MOVE + opened.tail.gaps(cells, MOVE)
-            } else {
-                0
-            };
-        Price::new(next.get(a..w - n), shown.get(a + n..w), MOVE, fixed).with_gap(0)
+        let insert = Ich::new(n as u16).map_or(0, |s| s.encoded_len());
+        Price::new(kept, insert + drawn).with_gap(gap)
     }
 }
 

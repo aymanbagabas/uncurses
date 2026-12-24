@@ -2,6 +2,7 @@
 //! reserved store.
 
 use super::*;
+use crate::ansi::cursor::Cuf;
 
 /// A horizontal write with a definite entry pen and extent. The payload is
 /// borrowed from the painted frame only when the write is executed.
@@ -223,21 +224,11 @@ unsafe impl Emit for Styled<'_> {
 }
 
 impl Term {
-    /// Every write, scheduled or immediate, commits exactly the
-    /// same span and postcondition. A scheduled approach already includes
-    /// the move and any safe overprint on either side of the pen change.
+    /// Write `stroke` of `next` and take it into the image. A scheduled
+    /// `approach` already includes the move and any safe overprint on
+    /// either side of the pen change.
     #[inline]
     pub(in crate::renderer) fn paint(
-        &mut self,
-        o: &mut Out<'_>,
-        next: &View<'_>,
-        stroke: Stroke,
-        approach: Option<Approach>,
-    ) {
-        self.draw::<true>(o, next, stroke, approach);
-    }
-    #[inline]
-    pub(in crate::renderer) fn draw<const RECORD: bool>(
         &mut self,
         o: &mut Out<'_>,
         next: &View<'_>,
@@ -262,7 +253,7 @@ impl Term {
         // find a row it wrapped onto, and a screen would scroll at its
         // foot. It cannot ride a pending wrap, which autowrap's end drops.
         let uncertain = match text {
-            Text::Cluster(index) if self.flow && o.clusters.uncertain(index) => {
+            Text::Cluster(index) if self.flow && o.clusters.uncertain(glyphs[0]) => {
                 Some(o.clusters.get(index).chars().count())
             }
             _ => None,
@@ -294,10 +285,8 @@ impl Term {
             None
         };
         let pens = &next.pens[cells];
-        if RECORD {
-            self.copy_shown(usize::from(x), y, glyphs, pens);
-        }
-        self.advance(usize::from(end), y);
+        self.shown.write(x.into(), y.into(), glyphs, pens);
+        self.advance(end, y);
         // Several terminals wrap immediately on REP at the right margin.
         let repeatable = if self.caps.has(Optimizations::REP) {
             glyphs.len() - usize::from(end == self.width)
@@ -341,25 +330,13 @@ impl Term {
                 {
                     o.bytes.emit(Ech::new(width));
                 }
-                if guard {
-                    crate::ansi::mode::Mode::AUTO_WRAP.push_reset(o.bytes);
-                }
-                o.bytes.emit(ClusterText(o.clusters.get(index), glyphs[0]));
-                if guard {
-                    crate::ansi::mode::Mode::AUTO_WRAP.push_set(o.bytes);
-                }
+                self.without_autowrap(o, guard, |_, o| {
+                    o.bytes.emit(ClusterText(o.clusters.get(index), glyphs[0]));
+                });
                 // Drawn wider, it covered cells past its own.
-                if RECORD && !self.shown.glyphs.is_empty() {
-                    let past = (usize::from(x) + 2 * uncertain.unwrap_or(0)).min(self.w());
-                    if past > usize::from(end) {
-                        self.shown.glyphs[row + usize::from(end)..row + past].fill(Glyph::UNKNOWN);
-                    }
-                }
-                self.cursor = if self.band() {
-                    Cursor::Adrift { y }
-                } else {
-                    Cursor::Unknown
-                };
+                let past = usize::from(x) + 2 * uncertain.unwrap_or(0);
+                self.shown.forget_cells(y.into(), end.into()..past);
+                self.cursor = self.lost_column(y);
             }
             Text::Cluster(index) => {
                 o.bytes
@@ -389,65 +366,55 @@ impl Term {
             self.use_erase(o, blank);
             o.bytes.emit(El::Right);
         }
-        let row = usize::from(y) * self.w();
-        let cells = row + cells.start..row + cells.end;
-        self.retrace(o, next, cells.clone());
+        let (row, w) = (usize::from(y) * self.w(), self.w());
+        let (glyphs, pens) = (&next.glyphs[row..row + w], &next.pens[row..row + w]);
+        self.retrace(o, glyphs, pens, cells.clone());
         o.bytes.emit(Cr);
-        self.cursor = Cursor::At { x: 0, y };
-        if !self.shown.glyphs.is_empty() {
-            self.copy_shown(
-                cells.start - row,
-                y,
-                &next.glyphs[cells.clone()],
-                &next.pens[cells.clone()],
-            );
-            if let Some(blank) = blank {
-                self.blank_shown(cells.end, row + self.w(), blank);
-            }
-            // The cells' pens went out as the encoder chose.
-            let end = row + self.w();
-            self.bare[cells.start..end].fill(false);
+        self.cursor = Some(Cursor::At { x: 0, y });
+        let (y, rest) = (usize::from(y), cells.end..w);
+        self.shown
+            .write(cells.start, y, &glyphs[cells.clone()], &pens[cells.clone()]);
+        if let Some(blank) = blank {
+            self.shown.blank(&Block::row(y, rest), blank);
         }
+        // The cells' pens went out as the encoder chose.
+        self.shown.note_erased(&Block::row(y, cells.start..w), None);
     }
-    /// Write `cells` one glyph after another from where the cursor is,
-    /// without autowrap, each with its own pen.
+
+    /// Write cells `cols` of a row that shows `glyphs` in `pens`, one glyph
+    /// after another from where the cursor is, without autowrap.
     pub(super) fn retrace(
         &mut self,
         o: &mut Out<'_>,
-        cells: &View<'_>,
-        range: std::ops::Range<usize>,
+        glyphs: &[Glyph],
+        pens: &[Pen],
+        cols: Range<usize>,
     ) {
-        if range.is_empty() {
+        if cols.is_empty() {
             return;
         }
-        let wrap = self.caps.autowrap;
-        if wrap {
-            crate::ansi::mode::Mode::AUTO_WRAP.push_reset(o.bytes);
-        }
-        for i in range.clone() {
-            let glyph = cells.glyphs[i];
-            if glyph.is_continuation() {
-                continue;
+        let profile = self.caps.profile;
+        self.without_autowrap(o, true, |term, o| {
+            for x in cols.clone() {
+                let (glyph, pen, room) = (glyphs[x], pens[x], cols.end - x);
+                if glyph.is_continuation() {
+                    continue;
+                }
+                if glyph == Glyph::UNKNOWN {
+                    // Not the canvas's to draw: step over it.
+                    o.bytes.emit(Cuf::new(1));
+                } else if usize::from(glyph.width()) > room {
+                    term.set_pen(o, pen.on_blank().reduced(profile));
+                    o.bytes.extend(std::iter::repeat_n(b' ', room));
+                } else {
+                    term.set_pen(o, pen.reduced(profile));
+                    let clusters = o.clusters;
+                    o.bytes.emit(Glyphs {
+                        glyphs: &[glyph],
+                        clusters,
+                    });
+                }
             }
-            if glyph == Glyph::UNKNOWN {
-                // Not the canvas's to draw: step over it.
-                o.bytes.emit(crate::ansi::cursor::Cuf::new(1));
-                continue;
-            }
-            let room = range.end - i;
-            if usize::from(glyph.width()) > room {
-                self.set_pen(o, cells.pens[i].on_blank().reduced(self.caps.profile));
-                o.bytes.extend(std::iter::repeat_n(b' ', room));
-                continue;
-            }
-            self.set_pen(o, cells.pens[i].reduced(self.caps.profile));
-            match glyph.cluster_index() {
-                Some(index) => o.bytes.emit(ClusterText(o.clusters.get(index), glyph)),
-                None => o.bytes.emit(Scalar(glyph)),
-            }
-        }
-        if wrap {
-            crate::ansi::mode::Mode::AUTO_WRAP.push_set(o.bytes);
-        }
+        });
     }
 }

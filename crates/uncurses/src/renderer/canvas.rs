@@ -52,14 +52,6 @@ impl<G: Deref<Target = [Glyph]>, P: Deref<Target = [Pen]>> Planes<G, P> {
         // SAFETY: `Pen` is a `repr(transparent)` `u64`.
         unsafe { std::slice::from_raw_parts(pens.as_ptr().cast(), pens.len()) }
     }
-
-    /// Whether cells `range` of the two frames are equal, compared as
-    /// bytes.
-    #[inline(always)]
-    pub fn same(&self, other: &Planes, range: std::ops::Range<usize>) -> bool {
-        self.glyph_words(range.clone()) == other.glyph_words(range.clone())
-            && self.pen_words(range.clone()) == other.pen_words(range)
-    }
 }
 
 /// Columns of a row written since the last render, as a half-open range.

@@ -8,7 +8,7 @@ use crate::ansi::cursor::{Cbt, Cha, Cht, Cub, Cud, Cuf, Cup, Cuu, Hpa, Ri, Vpa};
 use crate::ansi::emit::Encoded;
 use crate::ansi::sequence::wire;
 use crate::renderer::Optimizations;
-use crate::renderer::term::Spot;
+use crate::renderer::term::Cursor;
 
 /// The most control bytes a move repeats: from eight on, a sequence with
 /// a count is shorter.
@@ -17,7 +17,7 @@ const MAX_CONTROLS: u16 = 7;
 /// The columns between default tab stops.
 pub(crate) const TAB_STOP: u16 = 8;
 
-/// Tab stops at columns a frame chose, all below [`Stops::REACH`].
+/// The columns below [`Stops::REACH`] with a tab stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Stops([u64; 4]);
 
@@ -25,19 +25,16 @@ impl Stops {
     /// The columns a layout of stops may name.
     pub const REACH: u16 = 256;
 
+    /// One every [`TAB_STOP`] columns, as the host leaves them. The Linux
+    /// console keeps none further on, and other terminals do.
+    pub const DEFAULT: Self = Self([0x0101_0101_0101_0100, !0 / 0xff, !0 / 0xff, !0 / 0xff]);
+
     /// The stops with one more at column `x`.
     #[must_use]
     pub fn with(mut self, x: u16) -> Self {
         debug_assert!(x < Self::REACH);
         self.0[usize::from(x / 64)] |= 1 << (x % 64);
         self
-    }
-
-    /// One every `step` columns below `width`, within reach.
-    pub fn every(step: u16, width: u16) -> Self {
-        (step..width.min(Self::REACH))
-            .step_by(usize::from(step))
-            .fold(Self::default(), Self::with)
     }
 
     /// Whether there is a stop at column `x`.
@@ -95,20 +92,25 @@ impl Stops {
         }
     }
 
-    /// The number of stops in columns `from..to`.
+    /// The number of stops after column `from`, up to column `to`.
     #[inline]
     fn count(self, from: u16, to: u16) -> u16 {
-        let below = |x: u16| -> u32 {
-            let x = x.min(Self::REACH);
-            let (word, bit) = (usize::from(x / 64), x % 64);
-            let whole: u32 = self.0[..word].iter().map(|w| w.count_ones()).sum();
-            whole
-                + self
-                    .0
-                    .get(word)
-                    .map_or(0, |w| (w & ((1 << bit) - 1)).count_ones())
-        };
-        (below(to).saturating_sub(below(from))) as u16
+        let (from, to) = (from + 1, to.min(Self::REACH - 1));
+        if from > to {
+            return 0;
+        }
+        let (first, last) = (usize::from(from / 64), usize::from(to / 64));
+        let mut count = 0;
+        for (word, &(mut bits)) in self.0.iter().enumerate().take(last + 1).skip(first) {
+            if word == first {
+                bits &= !0 << (from % 64);
+            }
+            if word == last {
+                bits &= !0 >> (63 - to % 64);
+            }
+            count += bits.count_ones() as u16;
+        }
+        count
     }
 }
 
@@ -121,8 +123,8 @@ pub(crate) struct Moves {
     bs: bool,
     /// A tab moves to the next stop, or to the last column past the last
     /// of them.
-    pub(in crate::renderer) tabs: bool,
-    /// The stops a frame chose, or `None` for one every eight columns.
+    tabs: bool,
+    /// Where the terminal's tab stops are, when tabs move by them.
     stops: Option<Stops>,
     /// `CHT` and `CBT` move forward and back by tab stops.
     cht: bool,
@@ -151,52 +153,39 @@ impl Moves {
             bs: optimizations.contains(Optimizations::BS),
             tabs: optimizations.contains(Optimizations::TABS),
             stops: None,
-            // Both count stops, which only `TABS` vouches for.
-            cht: optimizations.contains(Optimizations::TABS | Optimizations::CHT),
-            cbt: optimizations.contains(Optimizations::TABS | Optimizations::CBT),
+            cht: optimizations.contains(Optimizations::CHT),
+            cbt: optimizations.contains(Optimizations::CBT),
             onlcr: optimizations.contains(Optimizations::ONLCR),
             relative,
         }
+        .with_stops(Some(Stops::DEFAULT))
     }
 
-    /// The moves with the terminal's tab stops at `stops`, every eight
-    /// columns for `None`, or with no tab moves at all while the stops
-    /// are not `known`.
+    /// The moves with the terminal's tab stops at `stops`, or with no tab
+    /// moves at all where those are not known.
     #[must_use]
-    pub fn with_stops(
-        self,
-        stops: Option<Stops>,
-        known: bool,
-        optimizations: Optimizations,
-    ) -> Self {
-        let tabs = known && optimizations.contains(Optimizations::TABS);
+    pub fn with_stops(self, stops: Option<Stops>) -> Self {
         Self {
-            tabs,
-            stops,
-            cht: tabs && optimizations.contains(Optimizations::CHT),
-            cbt: tabs && optimizations.contains(Optimizations::CBT),
+            stops: stops.filter(|_| self.tabs),
             ..self
         }
     }
 
-    /// The last tab stop at or before column `x`, or the first column.
+    /// The last column at or before `x` that a tab stops at, if tabs move.
     #[inline(always)]
-    pub fn stop_at_or_before(self, x: u16) -> u16 {
-        match self.stops {
-            Some(stops) => stops.at_or_before(x).unwrap_or(0),
-            None => x & !(TAB_STOP - 1),
-        }
+    pub fn stop_at_or_before(self, x: u16) -> Option<u16> {
+        self.stops?.at_or_before(x)
     }
 
     /// The cheapest step from `from` to `to` in rows `width` columns wide,
     /// with `then` written next.
     #[inline(always)]
-    pub fn step_from(self, from: Spot, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
+    pub fn step_from(self, from: Cursor, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
         match from {
-            Spot::At { x, y } => self.step(false, (x, y), to, width),
-            Spot::Wrapping { y } if then == Then::Glyph && to == (0, y + 1) => (0, Step::NONE),
-            Spot::Wrapping { y } => self.out_of_wrap(y, to, width),
-            Spot::Adrift { y } => self.step(true, (0, y), to, width),
+            Cursor::At { x, y } => self.step(false, (x, y), to, width),
+            Cursor::Wrapping { y } if then == Then::Glyph && to == (0, y + 1) => (0, Step::NONE),
+            Cursor::Wrapping { y } => self.out_of_wrap(y, to, width),
+            Cursor::Adrift { y } => self.step(true, (0, y), to, width),
         }
     }
 
@@ -257,9 +246,14 @@ impl Moves {
         }
         // From the left a tab or two may reach the column, and a return
         // and a tab are the least that takes.
-        let reachable = self.stops.is_some() || x <= TAB_STOP * MAX_CONTROLS;
         let tab_from_left = Cr.encoded_len() + Ht.encoded_len();
-        if from_left || self.relative || (self.tabs && reachable && best.0 > tab_from_left) {
+        let tabs_reach = || {
+            best.0 > tab_from_left
+                && self
+                    .stops
+                    .is_some_and(|stops| stops.count(0, x) <= MAX_CONTROLS)
+        };
+        if from_left || self.relative || tabs_reach() {
             let (h, horizontal) = self.horizontal(0, x, width);
             if !self.relative {
                 let home = Cup::new(y, 0);
@@ -299,117 +293,80 @@ impl Moves {
         if let Some(column) = self.column(to) {
             best.offer(To(column));
         }
-        if let Some(stops) = self.stops.filter(|_| self.tabs) {
-            return self.horizontal_by(stops, from, to, width, best);
-        }
-        // The Linux console keeps stops for the first 256 columns only, and
-        // past them a tab goes to the last column; other terminals keep
-        // more. So on a wider screen tabs land on stops below it.
-        let reach = if width > Stops::REACH {
-            Stops::REACH
-        } else {
-            u16::MAX
-        };
-        if self.tabs && to > from {
-            let last = width.saturating_sub(1);
-            let stop = |at: u16| (at | 7).saturating_add(1).min(last);
-            let limit = if self.cht { u16::MAX } else { MAX_CONTROLS };
-            // Tabs to the last stop at or before `to`: one per multiple of
-            // eight passed, and one more onto the last column when that is
-            // `to` and past the last multiple. Then forward.
-            let mut tabs = (to.min(reach - 1) / 8).saturating_sub(from / 8).min(limit);
-            let mut at = if tabs == 0 {
-                from
-            } else {
-                (from / 8 + tabs) * 8
-            };
-            if to == last && at < last && tabs < limit && stop(at) == last {
-                (at, tabs) = (last, tabs + 1);
-            }
-            if tabs > 0 {
-                best.offer(Tabs {
-                    run: TabRun::new(tabs, self.cht),
-                    forward: to - at,
-                    back: 0,
-                });
-            }
-            // One tab more, past `to`, then back.
-            let past = stop(at);
-            if self.bs
-                && tabs < limit
-                && past > to
-                && past - to <= MAX_CONTROLS
-                && (past < reach || past == last)
-            {
-                best.offer(Tabs {
-                    run: TabRun::new(tabs + 1, self.cht),
-                    forward: 0,
-                    back: past - to,
-                });
-            }
-        }
-        // Back by stops to the last one at or before `to`, then forward.
-        if self.cbt && to < from && from <= reach && to / 8 < from.div_ceil(8) {
-            best.offer(BackTabs {
-                stops: (from - 1) / 8 - to / 8 + 1,
-                forward: to % 8,
-            });
+        if let Some(stops) = self.stops {
+            self.by_stops(stops, from, to, width, &mut best);
         }
         (best.0, Some(best.1))
     }
 
-    /// [`horizontal`](Self::horizontal) with tab stops at `stops`, given the
-    /// best move that names no stop.
-    #[inline(never)]
-    fn horizontal_by(
+    /// Offer the moves from column `from` to column `to` by tab stops.
+    #[inline]
+    fn by_stops(
         self,
         stops: Stops,
         from: u16,
         to: u16,
         width: u16,
-        mut best: Shortest<Horizontal>,
-    ) -> (usize, Option<Horizontal>) {
+        best: &mut Shortest<Horizontal>,
+    ) {
         use Horizontal::*;
-        let last = width.saturating_sub(1);
-        let next = |at: u16| stops.after(at).map_or(last, |stop| stop.min(last));
-        if to > from {
-            let limit = if self.cht { u16::MAX } else { MAX_CONTROLS };
-            // Tabs to the last stop at or before `to`, and one more onto the
-            // last column when that is `to` past the last stop. Then forward.
-            let mut tabs = stops.count(from + 1, to + 1).min(limit);
-            let mut at = from;
-            for _ in 0..tabs {
-                at = next(at);
-            }
-            if to == last && at < last && tabs < limit && next(at) == last {
-                (at, tabs) = (last, tabs + 1);
-            }
-            if tabs > 0 {
-                best.offer(Tabs {
-                    run: TabRun::new(tabs, self.cht),
+        if to < from {
+            // Back to the last stop at or before `to`, or the first column,
+            // then forward. Past the reach there may be more stops.
+            if self.cbt && from <= Stops::REACH {
+                let at = stops.at_or_before(to).unwrap_or(0);
+                best.offer(BackTabs {
+                    stops: stops.count(at, from - 1) + 1,
                     forward: to - at,
-                    back: 0,
                 });
             }
-            // One tab more, past `to`, then back.
-            let past = next(at);
-            if self.bs && tabs < limit && past > to && past - to <= MAX_CONTROLS {
-                best.offer(Tabs {
-                    run: TabRun::new(tabs + 1, self.cht),
-                    forward: 0,
-                    back: past - to,
-                });
+            return;
+        }
+        let last = width.saturating_sub(1);
+        // Past the last stop a tab goes to the last column, if no terminal
+        // may keep a stop before it.
+        let next = |at: u16| match stops.after(at) {
+            Some(stop) => Some(stop.min(last)),
+            None => {
+                (width <= Stops::REACH || last - at <= TAB_STOP - at % TAB_STOP).then_some(last)
             }
-        } else if self.cbt {
-            // Back by stops to the last one at or before `to`, or the first
-            // column, then forward.
-            let at = stops.at_or_before(to).unwrap_or(0);
-            best.offer(BackTabs {
-                stops: stops.count(at + 1, from) + 1,
+        };
+        let limit = if self.cht { u16::MAX } else { MAX_CONTROLS };
+        // Tabs to the last stop at or before `to`, and one more onto the
+        // last column when that is `to` past the last stop. Then forward.
+        let mut tabs = stops.count(from, to);
+        if tabs > limit {
+            // As many tabs as a sequence has bytes, and a move after them.
+            return;
+        }
+        let mut at = if tabs == 0 {
+            from
+        } else {
+            stops.at_or_before(to).unwrap_or(from)
+        };
+        if to == last && at < last && tabs < limit && next(at) == Some(last) {
+            (at, tabs) = (last, tabs + 1);
+        }
+        if tabs > 0 {
+            best.offer(Tabs {
+                run: TabRun::new(tabs, self.cht),
                 forward: to - at,
+                back: 0,
             });
         }
-        (best.0, Some(best.1))
+        // One tab more, past `to`, then back.
+        if self.bs
+            && tabs < limit
+            && let Some(past) = next(at)
+            && past > to
+            && past - to <= MAX_CONTROLS
+        {
+            best.offer(Tabs {
+                run: TabRun::new(tabs + 1, self.cht),
+                forward: 0,
+                back: past - to,
+            });
+        }
     }
 
     /// The cheapest move between rows that keeps the column.
@@ -655,13 +612,13 @@ mod tests {
         let cells = || (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
         // Each spot, with every column the cursor may really be on.
         let spots = cells()
-            .map(|(x, y)| (Spot::At { x, y }, x))
-            .chain((0..h).map(|y| (Spot::Wrapping { y }, w - 1)))
-            .chain(cells().map(|(x, y)| (Spot::Adrift { y }, x)));
+            .map(|(x, y)| (Cursor::At { x, y }, x))
+            .chain((0..h).map(|y| (Cursor::Wrapping { y }, w - 1)))
+            .chain(cells().map(|(x, y)| (Cursor::Adrift { y }, x)));
         for optimizations in [O::empty(), O::BS, O::CHA | O::VPA | O::BS, O::TABS] {
             let moves = Moves::new(optimizations, false);
             for (spot, column) in spots.clone() {
-                let (Spot::At { y, .. } | Spot::Wrapping { y } | Spot::Adrift { y }) = spot;
+                let (Cursor::At { y, .. } | Cursor::Wrapping { y } | Cursor::Adrift { y }) = spot;
                 for (to, then) in cells().flat_map(|to| [(to, Then::Glyph), (to, Then::Edit)]) {
                     let (cost, step) = moves.step_from(spot, to, w, then);
                     let step = to_vec(&step);
@@ -669,7 +626,7 @@ mod tests {
                     let mut vt = vt100::Parser::new(h, w, 0);
                     vt.process(".".repeat(usize::from(w * h)).as_bytes());
                     vt.process(&seq![Cup::new(y, column)]);
-                    if let Spot::Wrapping { .. } = spot {
+                    if let Cursor::Wrapping { .. } = spot {
                         vt.process(b"w");
                     }
                     vt.process(&step);
@@ -688,25 +645,20 @@ mod tests {
         }
     }
 
-    /// Where a terminal with tab stops at `stops`, or every eight columns,
-    /// leaves the cursor after `bytes`, from column `at` of a row `width`
-    /// wide. Its default stops end at column 256, as the Linux console's do,
-    /// past which a tab goes to the last column.
-    fn replay(bytes: &[u8], mut at: u16, width: u16, stops: Option<Stops>) -> u16 {
+    /// Where a terminal with tab stops at `stops` leaves the cursor after
+    /// `bytes`, from column `at` of a row `width` wide. It keeps none past
+    /// column 256, as the Linux console, and a tab there goes to the last
+    /// column.
+    fn replay(bytes: &[u8], mut at: u16, width: u16, stops: Stops) -> u16 {
         let last = width - 1;
-        let next_stop = |x: u16| match stops {
-            Some(stops) => stops
+        let next_stop = |x: u16| {
+            stops
                 .iter()
                 .find(|&stop| stop > x)
                 .unwrap_or(last)
-                .min(last),
-            None if x / 8 + 1 < 32 => ((x / 8 + 1) * 8).min(last),
-            None => last,
+                .min(last)
         };
-        let prev_stop = |x: u16| match stops {
-            Some(stops) => stops.iter().filter(|&stop| stop < x).last().unwrap_or(0),
-            None => (x.saturating_sub(1) / 8 * 8).min(248),
-        };
+        let prev_stop = |x: u16| stops.iter().filter(|&stop| stop < x).last().unwrap_or(0);
         let mut i = 0;
         while i < bytes.len() {
             match bytes[i] {
@@ -759,13 +711,12 @@ mod tests {
                     .filter(|&x| x < width)
                     .fold(Stops::default(), Stops::with);
                 let layouts = if width <= Stops::REACH {
-                    vec![None, Some(Stops::default()), Some(chosen)]
+                    vec![Stops::DEFAULT, Stops::default(), chosen]
                 } else {
-                    vec![None]
+                    vec![Stops::DEFAULT]
                 };
                 for stops in layouts {
-                    let moves =
-                        Moves::new(optimizations, false).with_stops(stops, true, optimizations);
+                    let moves = Moves::new(optimizations, false).with_stops(Some(stops));
                     // Every column of a narrow row; of a wide one, a sample
                     // and the columns about the last default stop.
                     let columns: Vec<u16> = if width > 100 {

@@ -16,12 +16,14 @@
 
 use std::ops::Range;
 
-use super::super::{Glyph, Pen};
 use super::Pass;
-use super::diff::{Cells, MOVE, cost_between, first_difference, last_difference};
+use super::diff::{Cell, Cells, MOVE, Pair, ones};
+use super::rows::erase_rest;
 use super::scroll::Scrolls;
-use crate::ansi::screen::Dch;
-use crate::renderer::Optimizations;
+use super::votes::best_stretch;
+use crate::ansi::screen::{Dch, Ich};
+use crate::renderer::term::{Block, By, Moved, Shift, ShiftPlan, moved};
+use crate::renderer::{Glyph, Optimizations};
 
 /// The widest slide tried.
 const MAX_SLIDE: usize = 64;
@@ -34,9 +36,6 @@ const MAX_VOTES_PER_ROW: usize = 8;
 /// its vote: columns of digits line up by a couple of cells at a time all
 /// over.
 const LINED_UP: usize = 4;
-
-/// The bytes of an erase to the end of the row, `CSI K`.
-const ERASE: usize = 3;
 
 /// About the bytes of a long run of one cell: a repeat or an erase, and the
 /// move past what it erased.
@@ -53,14 +52,26 @@ pub(crate) struct RowSlides {
     right: u64,
 }
 
-/// Rows `rows` and columns `cols` that move by `by` columns, left for a
-/// positive one, and the bytes that saves.
-#[derive(Debug, Clone)]
+impl RowSlides {
+    /// The slides that line it up, left for a positive distance, and
+    /// nearest first on either side.
+    fn distances(&self) -> impl Iterator<Item = isize> + use<> {
+        let side = |lands| ones(lands).take(MAX_VOTES_PER_ROW).map(|k| k as isize + 1);
+        side(self.left).chain(side(self.right).map(|n| -n))
+    }
+
+    /// Whether sliding `by` lines it up.
+    fn lands(&self, by: isize) -> bool {
+        let side = if by > 0 { self.left } else { self.right };
+        side >> (by.unsigned_abs() - 1) & 1 == 1
+    }
+}
+
+/// A slide, and the bytes it saves.
 struct Slide {
-    rows: Range<usize>,
-    cols: Range<usize>,
-    by: isize,
-    saved: isize,
+    shift: Shift,
+    plan: ShiftPlan,
+    saved: usize,
 }
 
 impl Pass<'_> {
@@ -82,11 +93,9 @@ impl Pass<'_> {
         }
         let repaired = scrolls == Scrolls::Repaired;
         if let Some(slide) = self.best_slide(&votes, repaired) {
-            let Slide { rows, cols, by, .. } = slide;
             self.scratch.repaired |= repaired;
-            self.flush();
-            self.term.slide(&mut self.o, rows.clone(), cols.clone(), by);
-            self.moved_under(rows, cols);
+            self.shift(&slide.shift, slide.plan);
+            self.look_again(slide.shift.block.rows);
         }
         self.scratch.slides = votes;
     }
@@ -98,26 +107,20 @@ impl Pass<'_> {
     /// a slide left, which must bring it, and the shown one for a slide
     /// right, which carries it. Blanks line up with too much to tell.
     fn row_slides(&self, y: usize) -> Option<RowSlides> {
-        let w = self.w();
-        let row = y * w;
-        let (next, shown) = (
-            Cells::of(self.next, row..row + w),
-            Cells::of(&self.term.shown, row..row + w),
-        );
+        let (w, row) = (self.w(), self.row(y));
         let lo = usize::from(self.damage[y].lo);
-        let first = first_difference(self.next, &self.term.shown, row + lo, row + w) - row;
+        let first = lo + row.get(lo..w).first_change();
         let lands = |from: Cells, to: Cells| {
-            let blanks = from.get(first..w).glyph_mask(Glyph::SPACE.0);
-            let x = first + (!blanks).trailing_zeros() as usize;
-            if blanks == u64::MAX || x + LINED_UP >= w {
+            let blanks = from.get(first..w).glyph_mask(Glyph::SPACE);
+            let x = first + blanks.trailing_ones() as usize;
+            if x + LINED_UP >= w {
                 return 0;
             }
             (0..LINED_UP).fold(u64::MAX, |lands, i| {
-                let cell = (from.glyph(x + i), from.pen(x + i));
-                lands & to.get(x + i + 1..w).matching(cell.0, cell.1)
+                lands & to.get(x + i + 1..w).matching(from.cell(x + i))
             })
         };
-        let (left, right) = (lands(next, shown), lands(shown, next));
+        let (left, right) = (lands(row.next, row.shown), lands(row.shown, row.next));
         (left | right != 0).then_some(RowSlides {
             y: y as u16,
             first: first as u16,
@@ -132,47 +135,24 @@ impl Pass<'_> {
         if votes.len() < 2 {
             return None;
         }
-        // Counts for slides left and right, by distance.
-        let mut counts = [[0u16; 2]; MAX_SLIDE + 1];
-        for slides in votes {
-            for (side, mut distances) in [slides.left, slides.right].into_iter().enumerate() {
-                for _ in 0..MAX_VOTES_PER_ROW {
-                    if distances == 0 {
-                        break;
-                    }
-                    counts[distances.trailing_zeros() as usize + 1][side] += 1;
-                    distances &= distances - 1;
-                }
-            }
+        let mut counts = [0u16; 2 * MAX_SLIDE + 1];
+        for by in votes.iter().flat_map(RowSlides::distances) {
+            counts[by.wrapping_add_unsigned(MAX_SLIDE) as usize] += 1;
         }
-        // The most votes, and the shortest slide among equals.
-        let (mut most, mut by) = (1, 0);
-        for (n, sides) in counts.iter().enumerate() {
-            for (side, &count) in sides.iter().enumerate() {
-                if count > most {
-                    most = count;
-                    by = if side == 0 { n as isize } else { -(n as isize) };
-                }
-            }
-        }
-        if by == 0 {
-            return None;
-        }
+        // The most votes, and the shortest slide among equals, left first.
+        let (_, by) = (1..=MAX_SLIDE as isize)
+            .flat_map(|n| [n, -n])
+            .map(|by| (counts[by.wrapping_add_unsigned(MAX_SLIDE) as usize], by))
+            .reduce(|best, next| if next.0 > best.0 { next } else { best })
+            .filter(|&(votes, _)| votes >= 2)?;
         // The columns that move start at the first change on any row that
         // voted, and end at the edge or, inside margins, at their last.
         let w = self.w();
-        let bit = 1u64 << (by.unsigned_abs() - 1);
-        let voters = || {
-            votes.iter().filter(move |slides| {
-                let voted = if by > 0 { slides.left } else { slides.right };
-                voted & bit != 0
-            })
-        };
+        let voters = || votes.iter().filter(|slides| slides.lands(by));
         let (mut start, mut end) = (w, 0);
         for slides in voters() {
-            let row = usize::from(slides.y) * w;
             start = start.min(usize::from(slides.first));
-            end = end.max(last_difference(self.next, &self.term.shown, row, row + w) - row);
+            end = end.max(self.row(usize::from(slides.y)).last_change());
         }
         let margins = self.term.caps.has(Optimizations::SLRM) && end < w;
         if !margins {
@@ -205,56 +185,40 @@ impl Pass<'_> {
         let mut gains = std::mem::take(&mut self.scratch.slide_gains);
         gains.clear();
         gains.extend((0..h).map(|y| self.slide_gain(y, &cols, by, repaired)));
-        let (mut best, mut most) = (0..0, 0);
-        let (mut first, mut sum) = (0, 0);
-        for (y, gain) in gains.iter().enumerate() {
-            sum = match gain {
-                Some(gain) if sum > 0 => sum + gain,
-                Some(gain) => {
-                    first = y;
-                    *gain
-                }
-                None => 0,
-            };
-            if sum > most {
-                (best, most) = (first..y + 1, sum);
-            }
-        }
-        let whole = gains.iter().copied().sum::<Option<isize>>();
-        let mut offer = None;
-        // Rows short of the screen take a scroll region, which xterm takes
-        // only of two rows or more.
+        // The best rows, out to the edges of the screen where the rows
+        // between lose nothing. Rows short of the screen take a scroll
+        // region, which xterm takes only of two rows or more.
+        let free = |y: usize| gains[y] == Some(0);
         let regions = self.term.caps.has(Optimizations::CSR);
-        if most > 0 {
-            let free = |y: usize| gains[y] == Some(0);
-            let above = (0..best.start).rev().take_while(|&y| free(y)).count();
-            let below = (best.end..h).take_while(|&y| free(y)).count();
-            if above == best.start {
-                best.start = 0;
-            }
-            if best.end + below == h {
-                best.end = h;
-            }
-            if best == (0..h) || regions && best.len() >= 2 {
-                let saved = most - self.term.slide_cost(&best, &cols, by) as isize;
-                offer = Some((saved, best));
+        let stretch = best_stretch(gains.iter().copied())
+            .map(|(Range { start, end }, gain)| {
+                let start = if (0..start).all(free) { 0 } else { start };
+                let end = if (end..h).all(free) { h } else { end };
+                (start..end, gain)
+            })
+            .filter(|(rows, _)| *rows == (0..h) || regions && rows.len() >= 2);
+        let whole = gains.iter().copied().sum::<Option<isize>>();
+        let mut best: Option<Slide> = None;
+        for (rows, gain) in stretch.into_iter().chain(whole.map(|gain| (0..h, gain))) {
+            let shift = Shift {
+                block: Block {
+                    rows,
+                    cols: cols.clone(),
+                },
+                by: By::Cols(by),
+            };
+            let least = best.as_ref().map_or(0, |slide| slide.saved);
+            if let Some(plan) = self.term.plan_shift(&shift)
+                && let Some(saved) = usize::try_from(gain)
+                    .ok()
+                    .and_then(|gain| gain.checked_sub(plan.cost))
+                && saved > least
+            {
+                best = Some(Slide { shift, plan, saved });
             }
         }
         self.scratch.slide_gains = gains;
-        if let Some(sum) = whole {
-            let saved = sum - self.term.slide_cost(&(0..h), &cols, by) as isize;
-            if offer.as_ref().is_none_or(|&(least, _)| saved > least) {
-                offer = Some((saved, 0..h));
-            }
-        }
-        offer
-            .filter(|&(saved, _)| saved > 0)
-            .map(|(saved, rows)| Slide {
-                rows,
-                cols,
-                by,
-                saved,
-            })
+        best
     }
 
     /// The bytes that sliding columns `cols` of row `y` `by` saves on
@@ -270,106 +234,78 @@ impl Pass<'_> {
         by: isize,
         repaired: bool,
     ) -> Option<isize> {
-        let (w, n) = (self.w(), by.unsigned_abs());
-        let row = y * w;
-        let (next, shown) = (
-            Cells::of(self.next, row..row + w),
-            Cells::of(&self.term.shown, row..row + w),
-        );
-        let gap = if by > 0 { cols.start + n } else { cols.end - n };
-        let splits = |x: usize| x < w && Glyph(shown.glyph(x)).is_continuation();
-        if splits(cols.start)
-            || splits(gap)
-            || splits(cols.end)
-            || !self.owned(row + cols.start..row + cols.end)
+        let (w, row) = (self.w(), self.row(y));
+        let Moved { from, to, .. } = moved(cols, by);
+        // Where what stays starts and ends, and where the block does.
+        let splits = |x: usize| x < w && row.shown.cell(x).0.is_continuation();
+        let gap = if by > 0 { from.start } else { from.end };
+        debug_assert_eq!(to.len(), from.len());
+        if [cols.start, gap, cols.end].into_iter().any(splits)
+            || !self.owned(y * w + cols.start..y * w + cols.end)
         {
             return None;
         }
-        let before = if self.damage[y].changed() {
-            let drawn = drawing(
-                next.get(cols.clone()),
-                shown.get(cols.clone()),
-                cols.end == w,
-            );
+        let mut before = 0;
+        if self.damage[y].changed() {
+            before = drawing(row.get(cols.clone()), cols.end == w);
             // The row pass may shift the row on its own instead.
             let caps = self.term.caps;
+            let n = by.unsigned_abs() as u16;
             let shift = if by > 0 {
-                Optimizations::DCH
+                Dch::new(n)
+                    .filter(|_| caps.has(Optimizations::DCH))
+                    .map(|s| s.encoded_len())
             } else {
-                Optimizations::ICH
+                Ich::new(n)
+                    .filter(|_| caps.has(Optimizations::ICH))
+                    .map(|s| s.encoded_len())
             };
-            let least = if caps.has(shift) && drawn > 0 {
-                let sequence = Dch::new(n as u16).map_or(0, Dch::encoded_len);
-                drawn.min(sequence + slid(next, shown, &(cols.start..w), by))
-            } else {
-                drawn
-            };
-            if least > 0 {
-                reach(cols.start) + least
-            } else {
-                0
+            if before > 0 {
+                if let Some(sequence) = shift {
+                    before = before.min(sequence + slid(row, &(cols.start..w), by));
+                }
+                before += reach(cols.start);
             }
-        } else {
-            0
-        };
-        let after = slid(next, shown, cols, by);
-        let gain = before as isize - after as isize;
+        }
+        let gain = before as isize - slid(row, cols, by) as isize;
         (repaired || gain >= 0).then_some(gain)
     }
 }
 
 /// About the bytes drawing columns `cols` of a row takes once they have slid
 /// `by`: what the slide does not line up, and the default blanks it opens.
-fn slid(next: Cells, shown: Cells, cols: &Range<usize>, by: isize) -> usize {
-    let n = by.unsigned_abs();
-    let (kept, from, opened) = if by > 0 {
-        let end = cols.end - n;
-        (cols.start..end, cols.start + n..cols.end, end..cols.end)
-    } else {
-        let start = cols.start + n;
-        (start..cols.end, cols.start..cols.end - n, cols.start..start)
+fn slid(row: Pair, cols: &Range<usize>, by: isize) -> usize {
+    let Moved { from, to, opened } = moved(cols, by);
+    let filled = row.next.get(opened.clone()).drawn_bytes(Cell::BLANK);
+    let kept = Pair {
+        next: row.next.get(to),
+        shown: row.shown.get(from),
     };
-    let filled = next
-        .get(opened.clone())
-        .drawn_bytes(Glyph::SPACE.0, Pen::DEFAULT.0);
-    let to_edge = cols.end == next.len() && (by < 0 || filled == 0);
-    let drawn = drawing(next.get(kept), shown.get(from), to_edge);
-    let mut bytes = filled + drawn;
-    if filled > 0 {
-        bytes += reach(opened.start);
-    }
-    if drawn > 0 {
-        bytes += MOVE;
-    }
-    bytes
+    let to_edge = cols.end == row.len() && (by < 0 || filled == 0);
+    let drawn = drawing(kept, to_edge);
+    let to_opened = if filled > 0 { reach(opened.start) } else { 0 };
+    let to_kept = if drawn > 0 { MOVE } else { 0 };
+    to_opened + filled + to_kept + drawn
 }
 
-/// About the bytes drawing `next` over `shown` takes, without the move there.
-/// A run of one cell takes no more than a sequence that repeats or erases
-/// it, and a tail of default blanks that runs `to_edge`, no more than `CSI K`.
-fn drawing(next: Cells, shown: Cells, to_edge: bool) -> usize {
-    let cost = |range: Range<usize>| {
-        cost_between(
-            next.get(range.clone()),
-            shown.get(range.clone()),
-            MOVE,
-            usize::MAX,
-        )
-    };
-    let mut bytes = cost(0..next.len());
-    if bytes <= ERASE {
+/// About the bytes drawing `cells` takes, without the move there. A run of
+/// one cell takes no more than a sequence that repeats or erases it, and a
+/// tail of default blanks that runs `to_edge`, no more than `CSI K`.
+fn drawing(cells: Pair, to_edge: bool) -> usize {
+    let mut bytes = cells.cost();
+    if bytes <= erase_rest() {
         return bytes;
     }
     let mut x = 0;
-    while let Some(run) = next.next_run(x) {
+    while let Some(run) = cells.next.next_run(x) {
         x = run.end;
-        let blank = next.holds(run.start, Glyph::SPACE.0, Pen::DEFAULT.0);
-        let most = if to_edge && blank && x == next.len() {
-            ERASE
+        let blank = cells.next.cell(run.start) == Cell::BLANK;
+        let most = if to_edge && blank && x == cells.len() {
+            erase_rest()
         } else {
             RUN
         };
-        bytes -= cost(run).saturating_sub(most);
+        bytes -= cells.get(run).cost().saturating_sub(most);
     }
     bytes
 }

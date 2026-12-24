@@ -2905,7 +2905,7 @@ fn inline_render_resets_pen_before_every_newline() {
     );
     for (i, _) in out.match_indices('\n') {
         assert!(
-            out[..i].ends_with("\u{1b}[m"),
+            out[..i].trim_end_matches('\r').ends_with("\u{1b}[m"),
             "newline at byte {i} is not preceded by a pen reset: {out:?}"
         );
     }

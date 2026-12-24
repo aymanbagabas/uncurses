@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use super::super::canvas::View;
 use super::super::term::moves::{Moves, Then};
-use super::super::term::{Approach, Cursor, Edit, Out, Scalars, Spot, Stroke, Term, Text};
+use super::super::term::{Approach, Cursor, Edit, Out, Scalars, Stroke, Term, Text};
 use super::super::{Glyph, Pen};
 use super::path;
 use crate::ansi::emit::Sink;
@@ -20,15 +20,15 @@ const SCHEDULES: usize = 8;
 /// What a write leaves: where the cursor stands, and the pen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
-    spot: Spot,
+    cursor: Cursor,
     pen: Pen,
 }
 
 impl Head {
     fn current(term: &Term) -> Option<Self> {
-        let spot = term.cursor.spot()?;
+        let cursor = term.cursor?;
         let pen = term.pen.filter(|p| !p.in_table())?;
-        Some(Self { spot, pen })
+        Some(Self { cursor, pen })
     }
 }
 
@@ -134,8 +134,8 @@ impl Run {
 
     fn exit(self, width: u16, autowrap: bool) -> Head {
         let Stroke { end, y, pen, .. } = self.stroke;
-        let spot = Spot::after(end, y, width, autowrap);
-        Head { spot, pen }
+        let cursor = Cursor::after(end, y, width, autowrap);
+        Head { cursor, pen }
     }
 }
 
@@ -236,8 +236,8 @@ impl Batch {
             for (runs, edit) in order.steps(&edits, n) {
                 at = batch.estimate(term, at, runs);
                 if let Some(edit) = edit {
-                    let (more, spot, pen) = term.edit_price(edit, at.1.spot, at.1.pen);
-                    at = (at.0 + more, Head { spot, pen });
+                    let (more, cursor, pen) = term.edit_price(edit, at.1.cursor, at.1.pen);
+                    at = (at.0 + more, Head { cursor, pen });
                 }
             }
             at.0
@@ -320,7 +320,7 @@ impl Batch {
         }
         if schedule.restore {
             let exit = route.exit(route.runs.len() - 1);
-            let Spot::At { x, y } = exit.spot else {
+            let Cursor::At { x, y } = exit.cursor else {
                 unreachable!("only a run that returns is restored");
             };
             term.move_to(out, x, y, false);
@@ -424,10 +424,12 @@ impl<'a> Route<'a> {
         let a = self.source(from);
         let (motion, pen) = if to == self.runs.len() {
             let b = self.exit(to - 1);
-            let Spot::At { x, y } = b.spot else {
+            let Cursor::At { x, y } = b.cursor else {
                 unreachable!("only a run that returns is restored");
             };
-            let step = self.moves.step_from(a.spot, (x, y), self.width, Then::Edit);
+            let step = self
+                .moves
+                .step_from(a.cursor, (x, y), self.width, Then::Edit);
             (step.0, b.pen)
         } else {
             (self.approach(from, to).0, self.runs[to].stroke.pen)
@@ -469,23 +471,16 @@ impl Prefix {
         let candidate = |start, split, size| {
             // Landing short of the target prints the cells between.
             let then = if start < x { Then::Glyph } else { then };
-            let (bytes, step) = moves.step_from(a.spot, (start, y), width, then);
+            let (bytes, step) = moves.step_from(a.cursor, (start, y), width, then);
             (bytes + size, Approach { step, start, split })
         };
         let mut best = candidate(x, x, 0);
         if best.0 == 0 || self == Self::default() {
             return best;
         }
-        let stop = if moves.tabs {
-            moves.stop_at_or_before(x)
-        } else {
-            0
-        };
+        let stop = moves.stop_at_or_before(x).unwrap_or(0);
         // A cursor on a known column may land where it is.
-        let old = match a.spot {
-            Spot::At { x, .. } => x,
-            _ => stop,
-        };
+        let old = a.cursor.cell().map_or(stop, |(x, _)| x);
         for at in [old, stop] {
             if let Some((bytes, split)) = self.landing(x, at, consecutive)
                 && bytes <= best.0
@@ -507,7 +502,7 @@ impl Term {
     /// what is on screen, even if the caller has already started painting
     /// the next frame.
     pub(crate) fn place(&mut self, out: &mut Out<'_>, x: u16, y: u16) {
-        if self.cursor == (Cursor::At { x, y }) {
+        if self.cursor == Some(Cursor::At { x, y }) {
             return;
         }
         let end = usize::from(y) * self.w() + usize::from(x);
@@ -530,8 +525,8 @@ impl Term {
             let start = end - usize::from(x - plan.start);
             out.bytes
                 .emit((plan.step, Scalars(&self.shown.glyphs[start..end])));
-            self.note_printed(start..end, from.pen);
-            self.cursor = Cursor::At { x, y };
+            self.shown.note_reprint(start..end, !from.pen.hides());
+            self.cursor = Some(Cursor::At { x, y });
         } else {
             self.move_to(out, x, y, false);
         }
@@ -561,6 +556,26 @@ impl From<&Run> for Geometry {
     }
 }
 
+/// What a route starts from, and what its moves cost by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Source {
+    moves: Moves,
+    width: u16,
+    autowrap: bool,
+    start: Head,
+}
+
+impl Source {
+    fn of(route: &Route<'_>) -> Self {
+        Self {
+            moves: route.moves,
+            width: route.width,
+            autowrap: route.autowrap,
+            start: route.start,
+        }
+    }
+}
+
 /// Retain instructions and their preconditions. The glyphs, encoding and
 /// actual SGR come from the current frame. With one pen the initial SGR
 /// is common to every order, even if that pen changes between frames.
@@ -569,25 +584,23 @@ struct Schedule {
     layout: Vec<Geometry>,
     // Empty for monochrome batches.
     palette: Vec<Pen>,
-    source: Option<(Moves, u16, bool, Head)>,
+    source: Option<Source>,
     restore: bool,
     code: Vec<(u16, Approach)>,
 }
 
 impl Schedule {
     fn matches(&self, route: &Route<'_>) -> bool {
-        let Some((moves, width, autowrap, old)) = self.source else {
-            return false;
-        };
-        if (moves, width, autowrap, old.spot)
-            != (route.moves, route.width, route.autowrap, route.start.spot)
+        // One pen opens every order alike, whatever the terminal holds.
+        let single = self.palette.is_empty();
+        let mut source = Source::of(route);
+        if single {
+            source.start.pen = self.source.map_or(source.start.pen, |old| old.start.pen);
+        }
+        if self.source != Some(source)
             || self.layout.len() != route.runs.len()
             || self.restore && !route.runs.last().unwrap().returns(route.width)
         {
-            return false;
-        }
-        let single = self.palette.is_empty();
-        if !single && old.pen != route.start.pen {
             return false;
         }
         let first = route.runs[0].stroke.pen;
@@ -611,7 +624,7 @@ impl Schedule {
         }
         self.layout.clear();
         self.layout.extend(runs.iter().map(Geometry::from));
-        self.source = Some((route.moves, route.width, route.autowrap, route.start));
+        self.source = Some(Source::of(route));
         let n = runs.len();
         let flexible = runs[n - 1].returns(route.width);
         scratch.rank(route);
@@ -723,7 +736,7 @@ mod tests {
         let edit = |x| Edit {
             x,
             y: 0,
-            op: EditOp::Insert(1),
+            op: EditOp::Shift(-1),
         };
         for queued in [
             vec![],
