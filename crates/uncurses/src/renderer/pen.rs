@@ -171,20 +171,21 @@ impl Pen {
     /// and when scheduling its cells independently.
     #[inline(always)]
     pub(super) fn for_cell(self, glyph: Glyph, pen: Pen) -> Pen {
-        if glyph != Glyph::SPACE {
-            pen
-        } else if self.draws(glyph, pen) {
-            self
-        } else {
+        if glyph == Glyph::SPACE {
             self.toward_blank(pen)
+        } else {
+            pen
         }
     }
 
     /// The pen nearest this one, as the terminal's, that draws a blank
-    /// painted with `blank`: this pen's fields that a blank does not show,
-    /// with the rest of `blank`.
+    /// painted with `blank`: this one if it does, or this pen's fields that
+    /// a blank does not show, with the rest of `blank`.
     #[inline(always)]
     pub(crate) const fn toward_blank(self, blank: Pen) -> Pen {
+        if self.on_blank().0 == blank.0 {
+            return self;
+        }
         let canonical = blank.on_blank().0 == blank.0;
         if !canonical || (self.0 | blank.0) & TABLE != 0 || blank.0 & REVERSE != 0 {
             return blank;

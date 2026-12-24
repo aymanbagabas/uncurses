@@ -207,10 +207,14 @@ unsafe impl Emit for Styled<'_> {
     #[inline]
     fn emit(&self, w: &mut Writer<'_>) {
         let mut wire = self.wire.get();
+        let mut look = wire.rendition();
         for (&glyph, &pen) in self.glyphs.iter().zip(self.pens) {
             let to = wire.for_cell(glyph, pen);
-            wire.to(to).emit(w);
-            wire = to;
+            if to != wire {
+                let from = std::mem::replace(&mut look, to.rendition());
+                Change::between(from, look).emit(w);
+                wire = to;
+            }
             Scalar(glyph).emit(w);
         }
         self.wire.set(wire);

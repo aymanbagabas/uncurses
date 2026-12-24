@@ -15,7 +15,7 @@ use std::io::{self, Write};
 
 use super::Style;
 use super::rendition::{Change, Rendition};
-use crate::ansi::emit::{self, Emit, Writer, byte_digits, decimal_len};
+use crate::ansi::emit::{self, Emit, Writer, decimal_len};
 use crate::ansi::sequence::{array, spell};
 
 /// SGR reset sequence (`ESC [ m`).
@@ -136,7 +136,7 @@ impl Parameters for Price {
     }
     #[inline(always)]
     fn number(&mut self, n: u8, _then: u8) {
-        self.0 += byte_digits(n).1 + 1;
+        self.0 += decimal_len(n.into()) + 1;
     }
     #[inline(always)]
     fn channels(&mut self, rgb: [u8; 3], then: u8) {

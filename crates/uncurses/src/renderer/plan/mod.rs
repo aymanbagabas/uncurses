@@ -651,22 +651,19 @@ impl Pass<'_> {
         if i + 1 >= end || pens[i + 1] == pens[i] || !self.wire().is_some_and(|p| !p.in_table()) {
             return None;
         }
-        let fits = |x: usize| {
-            let glyph = glyphs[x];
-            glyph.width() == 1
-                && glyph.cluster_index().is_none()
-                && !pens[x].in_table()
-                && (glyph != Glyph::SPACE
-                    || x + 1 >= end
-                    || (pens[x + 1] != pens[x]
-                        && (glyphs[x + 1] == Glyph::SPACE || pens[x + 1].on_blank() != pens[x])))
-        };
-        if !fits(i) {
-            return None;
-        }
-        let mut n = 1;
         let stop = end.min(i + MAX_STRETCH);
-        while i + n < stop && fits(i + n) && pens[i + n] != pens[i + n - 1] {
+        let (mut n, mut last) = (0, None);
+        let mut cells = glyphs[i..end].iter().zip(&pens[i..end]).peekable();
+        while let Some((&glyph, &pen)) = cells.next_if(|_| i + n < stop) {
+            let fits = match cells.peek() {
+                Some(&(&g, &p)) if glyph == Glyph::SPACE => {
+                    p != pen && (g == Glyph::SPACE || p.on_blank() != pen)
+                }
+                _ => glyph.width() == 1 && glyph.cluster_index().is_none(),
+            };
+            if !fits || pen.in_table() || last.replace(pen) == Some(pen) {
+                break;
+            }
             n += 1;
         }
         (n >= 3).then_some(n)
