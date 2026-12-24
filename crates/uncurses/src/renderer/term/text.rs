@@ -28,15 +28,6 @@ pub(in crate::renderer) enum Text {
     Clipped,
 }
 
-/// A cursor move can finish by printing unchanged cells with either
-/// pen. The split is where the pen changes, in screen columns.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::renderer) struct Approach {
-    pub step: Step,
-    pub start: u16,
-    pub split: u16,
-}
-
 /// The shortest run of one repeated byte worth a `REP`: the byte and
 /// `CSI 5 b` take five bytes, so six copies are the first saving.
 pub(in crate::renderer) const MIN_REPEAT: usize = 6;

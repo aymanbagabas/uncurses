@@ -10,10 +10,11 @@
 //! layout, and the bytes that set it. The cheapest wins, and stays for the
 //! frames after.
 
+use super::super::lanes::ones;
 use super::Pass;
-use super::diff::{MOVE, ones};
+use super::diff::MOVE;
 use crate::renderer::Optimizations;
-use crate::renderer::term::moves::{Moves, Stops};
+use crate::renderer::term::moves::{Moves, Stops, Then};
 
 /// The most columns a frame adds stops at.
 const MAX_STOPS: usize = 4;
@@ -188,6 +189,6 @@ fn price(changes: &[Change], moves: Moves, width: u16) -> usize {
 /// start of the second.
 fn step_between(pair: &[Change], moves: Moves, width: u16) -> usize {
     let (from, to) = (pair[0], pair[1]);
-    let from = (from.end.min(width - 1), from.y);
-    moves.step(false, from, (to.x, to.y), width).0
+    let from = (from.end.min(width - 1), from.y).into();
+    moves.step(from, (to.x, to.y), width, Then::Edit).0
 }

@@ -1,341 +1,339 @@
-//! Short paths through independent operations. The last operation is
-//! fixed. The start has no index and the cost need not be symmetric.
+//! Ordering writes: a short path through all of them, by trading places.
+//!
+//! What it takes to go from one write to another depends on the direction,
+//! so it helps nothing to turn a stretch of the path around. The one change
+//! that keeps every stretch as it runs is to have two neighboring ones trade
+//! places, which joins three pairs of writes anew. [`Tour::shorten`] makes
+//! the best of those changes at one write after another until none is left
+//! to make.
+//!
+//! Everything is a byte in 64 lanes, so that all the ways on from a write
+//! are weighed at once.
 
-/// Compare the original order with one grouped by each of the caller's
-/// keys, then improve the cheapest by exchanging neighbors. Small batches
-/// can also afford to explore other permutations.
-pub(super) fn choose<K: Ord>(
-    order: &mut Vec<usize>,
-    spare: &mut Vec<usize>,
-    n: usize,
-    keys: [&dyn Fn(usize) -> K; 2],
-    cost: impl Fn(Option<usize>, usize) -> usize,
-) {
-    debug_assert!(n >= 3);
-    let last = n - 1;
-    order.clear();
-    order.extend(0..n);
-    if n <= SMALL {
-        order[..last].sort_unstable_by_key(|&i| keys[0](i));
-        search(order, cost);
-        return;
-    }
-    let price = |path: &[usize]| {
-        let mut from = None;
-        let mut total = 0;
-        for &i in path {
-            total += cost(from, i);
-            from = Some(i);
+use fearless_simd::{Simd, prelude::*};
+
+use super::super::lanes::{below, load, ones};
+use super::super::term::{LANES, Lanes, NEVER};
+
+/// What it takes to go from any stop to any other. Stop 0 is both where the
+/// path starts and where it leads.
+#[derive(Debug, Clone)]
+#[repr(align(64))]
+pub(super) struct Legs {
+    cost: [Lanes; LANES],
+    /// The same by where they lead, once [turned](Self::turn).
+    back: [Lanes; LANES],
+    /// The stops each one must come behind.
+    behind: [u64; LANES],
+}
+
+impl Default for Legs {
+    fn default() -> Self {
+        Self {
+            cost: [[NEVER; LANES]; LANES],
+            back: [[NEVER; LANES]; LANES],
+            behind: [0; LANES],
         }
-        total
-    };
-    let mut best = price(order);
-    for key in keys {
-        spare.clear();
-        spare.extend(0..n);
-        spare[..last].sort_unstable_by_key(|&i| key(i));
-        let seed = price(spare);
-        if seed < best {
-            best = seed;
-            std::mem::swap(order, spare);
-        }
-    }
-    // A pair can trade places without affecting any edge beyond its
-    // neighbors. This admits alternating directions through a table
-    // even when neither reading order nor column order captures them.
-    // Two of the three current prices carry into the next window,
-    // including when the previous pair traded places.
-    let mut incoming = cost(None, order[0]);
-    let mut middle = cost(Some(order[0]), order[1]);
-    for i in 0..n - 2 {
-        let prev = i.checked_sub(1).map(|j| order[j]);
-        let (a, b, next) = (order[i], order[i + 1], order[i + 2]);
-        let outgoing = cost(Some(b), next);
-        let current = incoming + middle + outgoing;
-        let back = cost(Some(b), a);
-        if back < current {
-            let end = cost(Some(a), next);
-            if back + end < current && back + end + cost(prev, b) < current {
-                order.swap(i, i + 1);
-                (incoming, middle) = (back, end);
-                continue;
-            }
-        }
-        (incoming, middle) = (middle, outgoing);
     }
 }
 
-/// The last index denotes the initial state on departure and the
-/// final operation on arrival. No route uses the diagonal.
-fn search(order: &mut [usize], cost: impl Fn(Option<usize>, usize) -> usize) {
-    let n = order.len();
-    let mut edges = [[u16::MAX; SMALL]; SMALL];
-    for (i, row) in edges[..n].iter_mut().enumerate() {
-        for (j, slot) in row[..n].iter_mut().enumerate() {
-            if i != j {
-                // An edge contains at most one move and one inline
-                // SGR. Even a complete path fits comfortably in u16.
-                let bytes = cost((i != n - 1).then_some(i), j);
-                debug_assert!(bytes < u16::MAX as usize / SMALL);
-                *slot = bytes as u16;
-            }
-        }
+impl Legs {
+    /// Take the legs from `from`, `to` each stop, which come behind no
+    /// others yet.
+    #[inline(always)]
+    pub fn set(&mut self, from: usize, to: &Lanes) {
+        self.cost[from] = *to;
+        self.cost[from][from] = NEVER;
+        self.behind[from] = 0;
     }
-    // Each path uses every row and column once. Subtracting minima
-    // preserves ordering and gives nonnegative lower bounds on prefixes.
-    for row in &mut edges[..n] {
-        let min = *row[..n].iter().min().unwrap();
-        for cost in &mut row[..n] {
-            *cost -= min;
-        }
+
+    /// Take one more leg.
+    pub fn set_one(&mut self, from: usize, to: usize, cost: u8) {
+        self.cost[from][to] = cost;
     }
-    for j in 0..n {
-        let min = edges[..n].iter().map(|row| row[j]).min().unwrap();
-        for row in &mut edges[..n] {
-            row[j] -= min;
-        }
-    }
-    let price = |path: &[usize]| {
-        let mut prev = n - 1;
-        path.iter()
-            .map(|&i| {
-                let cost = edges[prev][i];
-                prev = i;
-                cost
-            })
-            .sum::<u16>()
-    };
 
-    let grouped = price(order);
-    let original: [_; SMALL] = std::array::from_fn(|i| i);
-    let row = price(&original[..n]);
-    if row <= grouped {
-        order.copy_from_slice(&original[..n]);
-    }
-    let best = row.min(grouped);
-    if best == 0 {
-        return;
-    }
-    let mut search = Search {
-        edges,
-        path: [0; SMALL],
-        order,
-        best,
-        budget: 96,
-    };
-    // Prove easy cases without a table. A short search budget limits
-    // speculative work, never the quality of the result.
-    let last = n - 1;
-    search.visit(last, (1 << last) - 1, 0, 0);
-    if search.budget == 0 && search.best > 0 {
-        finish(&search.edges, search.order, search.best);
-    }
-}
-
-/// Complete difficult small searches with subset DP. Each lane is a
-/// possible next destination. For each choice of the last vertex of a
-/// subset, relax all outgoing edges at once. No predecessor table is
-/// needed: a minimizing predecessor can be recovered from the prices.
-const EXACT: usize = 10;
-
-#[inline(never)]
-fn finish(edges: &[[u16; SMALL]; SMALL], order: &mut [usize], bound: u16) {
-    use fearless_simd::{Level, dispatch};
-    TABLE.with_borrow_mut(|table| {
-        dispatch!(Level::baseline(), s => finish_lanes(s, edges, order, bound, table));
-    });
-}
-
-/// Lanes per row of the table: the vertices, padded to a vector.
-const LANES: usize = 16;
-
-/// Larger than any path that matters, with room to add an edge.
-const INF: u16 = 0x7FFF;
-
-thread_local! {
-    /// The table of [`finish`], kept between searches: it writes every row
-    /// it reads, so it never needs clearing.
-    static TABLE: std::cell::RefCell<Vec<[u16; LANES]>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[inline(always)]
-fn finish_lanes<S: fearless_simd::Simd>(
-    s: S,
-    edges: &[[u16; SMALL]; SMALL],
-    order: &mut [usize],
-    bound: u16,
-    dp: &mut Vec<[u16; LANES]>,
-) {
-    use fearless_simd::{SimdBase, u16x16};
-    let bound = bound.min(INF);
-    let last = order.len() - 1;
-    let full = (1u32 << last) - 1;
-    let mut rows = [[INF; LANES]; SMALL];
-    for (row, edges) in rows.iter_mut().zip(edges) {
-        for (lane, &edge) in row.iter_mut().zip(edges) {
-            *lane = edge.min(INF);
-        }
-    }
-    if dp.len() <= full as usize {
-        dp.resize(full as usize + 1, [INF; LANES]);
-    }
-    dp[0] = rows[last];
-    for mask in 1..=full {
-        let mut row = s.splat_u16x16(INF);
-        for i in indices(mask) {
-            let cost = dp[(mask ^ (1 << i)) as usize][i];
-            if cost >= bound {
-                continue;
-            }
-            // Both terms stay below `INF`, so the sum cannot wrap.
-            let through = s.add_u16x16(u16x16::from_slice(s, &rows[i]), s.splat_u16x16(cost));
-            row = s.min_u16x16(row, through);
-        }
-        row.store_slice(&mut dp[mask as usize]);
-    }
-    if dp[full as usize][last] >= bound {
-        return;
-    }
-    let mut target = last;
-    let mut mask = full;
-    for slot in order[..last].iter_mut().rev() {
-        let best = dp[mask as usize][target];
-        let i = indices(mask)
-            .find(|&i| dp[(mask ^ (1 << i)) as usize][i].saturating_add(rows[i][target]) == best)
-            .unwrap();
-        *slot = i;
-        mask ^= 1 << i;
-        target = i;
-    }
-}
-
-/// Maximum vertices including the fixed destination. Above this size
-/// we price only the seed orders and local exchanges.
-const SMALL: usize = EXACT + 1;
-
-struct Search<'a> {
-    edges: [[u16; SMALL]; SMALL],
-    path: [usize; SMALL],
-    order: &'a mut [usize],
-    best: u16,
-    budget: usize,
-}
-
-/// Indices set in a mask, from lowest to highest.
-#[inline]
-fn indices(mut mask: u32) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        if mask == 0 {
-            return None;
-        }
-        let i = mask.trailing_zeros() as usize;
-        mask &= mask - 1;
-        Some(i)
-    })
-}
-
-impl Search<'_> {
-    fn visit(&mut self, from: usize, remaining: u32, depth: usize, cost: u16) {
-        if self.budget == 0 || cost >= self.best {
-            return;
-        }
-        self.budget -= 1;
-        if remaining == 0 {
-            let total = cost + self.edges[from][depth];
-            if total < self.best {
-                self.best = total;
-                self.order[..depth].copy_from_slice(&self.path[..depth]);
-                self.order[depth] = depth;
-            }
-            return;
-        }
-        // Bound the rest of the route by allowing the remaining
-        // departures to choose their destinations independently.
-        let destinations = remaining | (1 << (self.order.len() - 1));
-        let mut bound = cost;
-        for i in indices(remaining) {
-            let mut cheapest = u16::MAX;
-            for j in indices(destinations) {
-                cheapest = cheapest.min(self.edges[i][j]);
-                if cheapest == 0 {
-                    break;
+    /// Line up the legs to each of the first `stops` stops, now that all
+    /// are taken.
+    #[inline(always)]
+    fn turn<S: Simd>(&mut self, s: S, stops: usize) {
+        /// Past so many, dealing out whole lanes is faster.
+        const FEW: usize = 20;
+        if stops <= FEW {
+            for (u, from) in self.cost.iter().enumerate().take(stops) {
+                for (to, &leg) in self.back.iter_mut().zip(from).take(stops) {
+                    to[u] = leg;
                 }
             }
-            bound += cheapest;
-            if bound >= self.best {
-                return;
+            return;
+        }
+        let mut spare = [[NEVER; LANES]; LANES];
+        shuffle(s, &self.cost, &mut spare);
+        shuffle(s, &spare, &mut self.back);
+        for _ in 0..2 {
+            shuffle(s, &self.back, &mut spare);
+            shuffle(s, &spare, &mut self.back);
+        }
+    }
+
+    /// Have stop `v` come behind stop `first`.
+    pub fn keep_behind(&mut self, first: usize, v: usize) {
+        self.behind[v] |= 1 << first;
+        self.cost[v][first] = NEVER;
+    }
+}
+
+/// Deal the first and second half of `from` out in turns. Six rounds have
+/// every row a column.
+#[inline(always)]
+fn shuffle<S: Simd>(s: S, from: &[Lanes; LANES], to: &mut [Lanes; LANES]) {
+    let (first, second) = from.split_at(LANES / 2);
+    let (to, _) = to.as_chunks_mut();
+    for ((first, second), [low, high]) in first.iter().zip(second).zip(to) {
+        let dealt = load(s, first).interleave(load(s, second));
+        dealt.0.store_array(low);
+        dealt.1.store_array(high);
+    }
+}
+
+/// The order of the stops, from stop 0 round to it again.
+#[derive(Debug)]
+pub(super) struct Tour {
+    stops: usize,
+    order: Lanes,
+    /// Where each stop is in it, the stop before, and the leg from that.
+    place: Lanes,
+    before: Lanes,
+    into: Lanes,
+}
+
+/// The two stretches that trade places, `at[0]..at[1]` and `at[1]..at[2]`.
+struct Trade {
+    gain: i16,
+    at: [usize; 3],
+}
+
+impl Tour {
+    /// The first `stops` stops, as they are numbered.
+    pub fn new(stops: usize) -> Self {
+        debug_assert!((1..=LANES).contains(&stops));
+        let order = std::array::from_fn(|i| i as u8);
+        Self {
+            stops,
+            order,
+            place: order,
+            before: [0; LANES],
+            into: [0; LANES],
+        }
+    }
+
+    /// The stops after stop 0, in order.
+    pub fn path(&self) -> &[u8] {
+        &self.order[1..self.stops]
+    }
+
+    /// Join the stop at `i`, or the first one after the last, to the one
+    /// before it.
+    #[inline(always)]
+    fn join(&mut self, legs: &Legs, i: usize) {
+        let (u, v) = (self.order[i - 1], self.order[i % self.stops]);
+        self.before[usize::from(v)] = u;
+        self.into[usize::from(v)] = legs.cost[usize::from(u)][usize::from(v)];
+    }
+
+    /// Shorten the tour until no trade that starts at a leg changed since it
+    /// was looked at gains anything.
+    #[inline(always)]
+    pub fn shorten<S: Simd>(&mut self, s: S, legs: &mut Legs) {
+        legs.turn(s, self.stops);
+        for i in 1..=self.stops {
+            self.join(legs, i);
+        }
+        // The places whose leg on may be cut to gain, looked at in turns.
+        let (mut open, mut i) = (below(self.stops), 0);
+        while open != 0 {
+            i = (i + open.rotate_right(i as u32).trailing_zeros() as usize) % LANES;
+            open &= !(1 << i);
+            let Some(Trade { at, .. }) = self.best_trade(s, legs, i) else {
+                continue;
+            };
+            self.order[at[0]..at[2]].rotate_left(at[1] - at[0]);
+            for k in at[0]..at[2] {
+                self.place[usize::from(self.order[k])] = k as u8;
+            }
+            open |= 1 << i;
+            for joint in [at[0], at[0] + at[2] - at[1], at[2]] {
+                self.join(legs, joint);
+                open |= 1 << (joint - 1);
             }
         }
-        let mut left = remaining;
-        while left != 0 && self.budget > 0 {
-            let j = indices(left).min_by_key(|&j| self.edges[from][j]).unwrap();
-            let edge = self.edges[from][j];
-            if bound + edge >= self.best {
-                break;
-            }
-            left &= !(1 << j);
-            self.path[depth] = j;
-            self.visit(j, remaining ^ (1 << j), depth + 1, cost + edge);
+    }
+
+    /// The trade that gains the most among those that cut the leg on from
+    /// the stop at `i`, called `t` and `a` here for `t → a`.
+    ///
+    /// Of three cuts `t → a`, `u → v`, and `w → d`, in the order they come,
+    /// it makes `t → v`, `w → a`, and `u → d`. The leg to `v` alone must
+    /// gain: around the tour, some cut of any good trade has that.
+    #[inline(always)]
+    fn best_trade<S: Simd>(&self, s: S, legs: &Legs, i: usize) -> Option<Trade> {
+        let Self {
+            stops,
+            order,
+            place,
+            before,
+            into,
+        } = self;
+        let cost = &legs.cost;
+        let first = (i + 1) % stops;
+        let (t, a) = (usize::from(order[i]), usize::from(order[first]));
+        let (on, cut) = (&cost[t], into[a]);
+        let near = load(s, on).simd_lt(cut).to_bitmask() & !(1 << a);
+        if near == 0 {
+            return None;
         }
+        // The leg to `a` from before each stop, and how far on from `a` the
+        // stop is.
+        let back = load(s, &legs.back[a]).swizzle_dyn(load(s, before));
+        let (first, wrap) = (first as u8, *stops as u8);
+        let place_on = load(s, place) - first;
+        let ahead = load(s, place)
+            .simd_lt(first)
+            .select(place_on + wrap, place_on);
+        let out = load(s, into);
+        let mut best = Trade {
+            gain: 0,
+            at: [0; 3],
+        };
+        for v in ones(near) {
+            let from = &cost[usize::from(before[v])];
+            let gained = i16::from(cut) - i16::from(on[v]) + i16::from(into[v]);
+            // What `d` must gain on top, or may lose, to beat the best.
+            let (spare, short) = match gained - best.gain {
+                spare @ 0.. => (spare.min(255) as u8, 0),
+                short => (0, -short as u8),
+            };
+            let gain = out.saturating_add(spare);
+            let loss = load(s, from).saturating_add(back).saturating_add(short);
+            let better = gain.simd_gt(loss) & ahead.simd_gt(ahead[v]);
+            for d in ones(better.to_bitmask()) {
+                let gain = gained + i16::from(into[d]) - i16::from(from[d]) - i16::from(back[d]);
+                if gain <= best.gain {
+                    continue;
+                }
+                // The place before stop 0 is the end of the path.
+                let end = |at: u8| if at == 0 { *stops } else { at.into() };
+                let mut at = [first, place[v], place[d]].map(end);
+                at.sort_unstable();
+                if self.may_trade(legs, at) {
+                    best = Trade { gain, at };
+                }
+            }
+        }
+        (best.gain > 0).then_some(best)
+    }
+
+    /// Whether no stop of the second stretch must come behind one of the
+    /// first.
+    #[inline]
+    fn may_trade(&self, legs: &Legs, [start, middle, end]: [usize; 3]) -> bool {
+        let stops = |of: &[u8], each: &dyn Fn(usize) -> u64| {
+            of.iter().fold(0, |all, &v| all | each(usize::from(v)))
+        };
+        let behind = stops(&self.order[middle..end], &|v| legs.behind[v]);
+        behind == 0 || behind & stops(&self.order[start..middle], &|v| 1 << v) == 0
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use fearless_simd::{Level, dispatch};
+
     use super::*;
 
-    #[test]
-    fn asymmetric_routes_keep_the_last_write_and_beat_both_seeds() {
-        let (mut order, mut spare) = (Vec::new(), Vec::new());
-        let mut state = 123u32;
-        for n in [3, 6, 8, 10, SMALL, SMALL + 1, 80] {
-            for _ in 0..32 {
-                let prices: Vec<_> = (0..n * n)
-                    .map(|_| {
-                        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-                        (state >> 27) as usize
-                    })
-                    .collect();
-                let edge = |a: Option<usize>, b: usize| prices[a.unwrap_or(n - 1) * n + b];
-                let price = |path: &[usize]| {
-                    edge(None, path[0])
-                        + path
-                            .windows(2)
-                            .map(|p| edge(Some(p[0]), p[1]))
-                            .sum::<usize>()
-                };
-                let key = |i| (i % 3, i);
-                let other = |i| (i % 5, n - i);
-                choose(&mut order, &mut spare, n, [&key, &other], edge);
-                assert_eq!(order.last(), Some(&(n - 1)));
-                let mut seed: Vec<_> = (0..n).collect();
-                let result = price(&order);
-                assert!(result <= price(&seed));
-                order.sort_unstable();
-                assert_eq!(order, seed);
-                seed[..n - 1].sort_by_key(|&i| key(i));
-                assert!(result <= price(&seed));
-                if n > SMALL {
-                    seed[..n - 1].sort_by_key(|&i| other(i));
-                    assert!(result <= price(&seed));
-                }
-                if n <= 8 {
-                    assert_eq!(result, exhaustive(&mut seed, 0, &price));
-                }
-            }
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
         }
     }
 
-    fn exhaustive(path: &mut [usize], i: usize, price: &impl Fn(&[usize]) -> usize) -> usize {
-        if i == path.len() - 1 {
-            return price(path);
+    fn length(legs: &Legs, path: &[usize]) -> usize {
+        let pairs = std::iter::once(&0).chain(path).zip(path.iter().chain(&[0]));
+        pairs.map(|(&u, &v)| usize::from(legs.cost[u][v])).sum()
+    }
+
+    /// The least any path takes: by the stops passed and the last of them.
+    fn least(legs: &Legs, stops: usize) -> usize {
+        let n = stops - 1;
+        let mut best = vec![[usize::MAX; 8]; 1 << n];
+        for passed in 1..1usize << n {
+            for v in (0..n).filter(|v| passed >> v & 1 == 1) {
+                let rest = passed & !(1 << v);
+                if legs.behind[v + 1] >> 1 & !(rest as u64) != 0 {
+                    continue;
+                }
+                let leg = |u: usize| usize::from(legs.cost[u][v + 1]);
+                let from = (0..n).filter(|u| rest >> u & 1 == 1);
+                let through = from.map(|u| best[rest][u].saturating_add(leg(u + 1)));
+                best[passed][v] = if rest == 0 {
+                    leg(0)
+                } else {
+                    through.min().unwrap()
+                };
+            }
         }
-        let mut best = usize::MAX;
-        for j in i..path.len() - 1 {
-            path.swap(i, j);
-            best = best.min(exhaustive(path, i + 1, price));
-            path.swap(i, j);
+        let home = (0..n).map(|v| best[(1 << n) - 1][v].saturating_add(legs.cost[v + 1][0].into()));
+        home.min().unwrap()
+    }
+
+    /// Through a few stops it finds the shortest path but for a few parts in
+    /// a hundred, and through many it still keeps what comes behind there.
+    #[test]
+    fn a_tour_is_sound_and_close_to_the_shortest() {
+        let level = Level::new();
+        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+        let (mut found, mut shortest) = (0, 0);
+        for round in 0..1500 {
+            let few = round % 3 > 0;
+            let stops = 2 + dice.roll(if few { 7 } else { LANES - 1 });
+            // Stops on a line, and some change of theirs that takes more.
+            let at: Vec<_> = (0..stops).map(|_| (dice.roll(20), dice.roll(4))).collect();
+            let mut legs = Legs::default();
+            for u in 0..stops {
+                let to = std::array::from_fn(|v| {
+                    let ((x, p), Some(&(to, q))) = (at[u], at.get(v)) else {
+                        return NEVER;
+                    };
+                    let moved = if to < x { 3 } else { to - x };
+                    (moved.min(6) + if p == q { 0 } else { 4 + q }) as u8
+                });
+                legs.set(u, &to);
+            }
+            for v in 2..stops {
+                if dice.roll(6) == 0 {
+                    legs.keep_behind(1 + dice.roll(v - 1), v);
+                }
+            }
+            let mut tour = Tour::new(stops);
+            dispatch!(level, s => tour.shorten(s, &mut legs));
+            let path: Vec<_> = tour.path().iter().map(|&v| usize::from(v)).collect();
+            let mut passed = 0;
+            for &v in &path {
+                assert_eq!(legs.behind[v] & !passed, 0, "{v} in {path:?}");
+                passed |= 1 << v;
+            }
+            assert_eq!(passed, below(stops) & !1);
+            let came: Vec<_> = (1..stops).collect();
+            assert!(length(&legs, &path) <= length(&legs, &came));
+            if few {
+                found += length(&legs, &path);
+                shortest += least(&legs, stops);
+            }
         }
-        best
+        assert!(found * 100 <= shortest * 103, "{found} over {shortest}");
     }
 }

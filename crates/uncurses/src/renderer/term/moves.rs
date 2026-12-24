@@ -139,9 +139,15 @@ pub(crate) struct Moves {
 }
 
 impl Moves {
+    /// Whether rows have no address.
+    #[inline(always)]
+    pub fn relative(&self) -> bool {
+        self.relative
+    }
+
     /// Whether a line feed also returns the carriage.
     #[inline(always)]
-    pub fn onlcr(self) -> bool {
+    pub fn onlcr(&self) -> bool {
         self.onlcr
     }
 
@@ -164,51 +170,16 @@ impl Moves {
     /// The moves with the terminal's tab stops at `stops`, or with no tab
     /// moves at all where those are not known.
     #[must_use]
-    pub fn with_stops(self, stops: Option<Stops>) -> Self {
+    pub fn with_stops(&self, stops: Option<Stops>) -> Self {
         Self {
             stops: stops.filter(|_| self.tabs),
-            ..self
+            ..*self
         }
-    }
-
-    /// The last column at or before `x` that a tab stops at, if tabs move.
-    #[inline(always)]
-    pub fn stop_at_or_before(self, x: u16) -> Option<u16> {
-        self.stops?.at_or_before(x)
-    }
-
-    /// The cheapest step from `from` to `to` in rows `width` columns wide,
-    /// with `then` written next.
-    #[inline(always)]
-    pub fn step_from(self, from: Cursor, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
-        match from {
-            Cursor::At { x, y } => self.step(false, (x, y), to, width),
-            Cursor::Wrapping { y } if then == Then::Glyph && to == (0, y + 1) => (0, Step::NONE),
-            Cursor::Wrapping { y } => self.out_of_wrap(y, to, width),
-            Cursor::Adrift { y } => self.step(true, (0, y), to, width),
-        }
-    }
-
-    /// The cheapest step to `(x, y)` from the end of row `from`, waiting to
-    /// wrap. A carriage return ends the wait, and so does naming a column,
-    /// in every terminal; a move between rows first does not in all of them.
-    #[inline]
-    fn out_of_wrap(self, from: u16, (x, y): (u16, u16), width: u16) -> (usize, Step) {
-        let (len, step) = self.step(true, (width - 1, from), (x, y), width);
-        let mut best = Shortest(len, step);
-        if let Some(column) = self.column(x) {
-            let (v, vertical) = self.vertical(from, y);
-            best.offer_priced(
-                column.encoded_len() + v,
-                Step::ColumnFirst(column, vertical),
-            );
-        }
-        (best.0, best.1)
     }
 
     /// The move that names column `x`, if the terminal has one.
     #[inline(always)]
-    fn column(self, x: u16) -> Option<Column> {
+    pub fn column(&self, x: u16) -> Option<Column> {
         if self.cha {
             Some(Column::Cha(x))
         } else if self.hpa {
@@ -218,63 +189,44 @@ impl Moves {
         }
     }
 
-    /// The cheapest step from `(cx, cy)` to `(x, y)` in rows `width`
-    /// columns wide. With `cr`, the cursor waits to wrap and a carriage
-    /// return must come first, unless the step returns the carriage itself.
+    /// The step from `from` to `(x, y)` in rows `width` columns wide that
+    /// goes by `way`, if one does.
     #[inline]
-    pub fn step(
-        self,
-        cr: bool,
-        (cx, cy): (u16, u16),
-        (x, y): (u16, u16),
-        width: u16,
-    ) -> (usize, Step) {
-        let mut best = if self.relative {
-            // A band has no row addresses.
-            Shortest(usize::MAX, Step::NONE)
-        } else {
-            Shortest::of(Step::Absolute(Cup::new(y, x), None))
-        };
-        // There are two possible origins for a relative move. Keeping
-        // the column requires a settled cursor. Returning to column zero
-        // cancels wrap and makes LF safe even with ONLCR.
-        let from_left = cr || cx == 0 || x == 0 && y > cy;
-        if !from_left {
-            let (v, vertical) = self.vertical(cy, y);
-            let (h, horizontal) = self.horizontal(cx, x, width);
-            best.offer_priced(v + h, Step::Relative(false, vertical, horizontal));
-        }
-        // From the left a tab or two may reach the column, and a return
-        // and a tab are the least that takes.
-        let tab_from_left = Cr.encoded_len() + Ht.encoded_len();
-        let tabs_reach = || {
-            best.0 > tab_from_left
-                && self
-                    .stops
-                    .is_some_and(|stops| stops.count(0, x) <= MAX_CONTROLS)
-        };
-        if from_left || self.relative || tabs_reach() {
-            let (h, horizontal) = self.horizontal(0, x, width);
-            if !self.relative {
-                let home = Cup::new(y, 0);
-                best.offer_priced(home.encoded_len() + h, Step::Absolute(home, horizontal));
-            }
-            let reset = cr || cx != 0;
-            let (v, vertical) = Self {
-                onlcr: false,
-                ..self
-            }
-            .vertical(cy, y);
-            let cr = reset.then_some(Cr).encoded_len();
-            best.offer_priced(cr + v + h, Step::Relative(reset, vertical, horizontal));
-        }
-        (best.0, best.1)
+    pub fn along(&self, way: Way, from: Cursor, (x, y): (u16, u16), width: u16) -> Option<Step> {
+        let row = from.row();
+        let named = |column| (!self.relative).then(|| Cup::new(y, column));
+        let down = |left| self.vertical(row, y, left).1;
+        let across = |from| self.horizontal(from, x, width).1;
+        Some(match way {
+            Way::Wrap => Step::NONE,
+            Way::Named => Step::Absolute(named(x)?, None),
+            Way::NamedRow => Step::Absolute(named(0)?, across(0)),
+            Way::Returned => Step::Relative(true, down(true), across(0)),
+            Way::Kept => match from {
+                Cursor::At { x: at, .. } => Step::Relative(false, down(at == 0), across(at)),
+                Cursor::Wrapping { .. } => Step::ColumnFirst(self.column(x)?, down(false)),
+                Cursor::Adrift { .. } => return None,
+            },
+        })
+    }
+
+    /// The cheapest step from `from` to `to` in rows `width` columns wide,
+    /// with `then` written next, and the bytes it takes. Where many are to
+    /// be priced, [`Ways`](super::ways::Ways) looks them up.
+    pub fn step(&self, from: Cursor, to: (u16, u16), width: u16, then: Then) -> (usize, Step) {
+        Way::ALL
+            .into_iter()
+            .filter(|&way| way.leads(from, to, then))
+            .filter_map(|way| self.along(way, from, to, width))
+            .map(|step| (step.encoded_len(), step))
+            .min_by_key(|&(len, _)| len)
+            .expect("a carriage return leads anywhere")
     }
 
     /// The cheapest move within a row `width` columns wide, from column
     /// `from` to column `to`.
     #[inline]
-    pub fn horizontal(self, from: u16, to: u16, width: u16) -> (usize, Option<Horizontal>) {
+    pub fn horizontal(&self, from: u16, to: u16, width: u16) -> (usize, Option<Horizontal>) {
         use Horizontal::*;
         if from == to {
             return (0, None);
@@ -302,7 +254,7 @@ impl Moves {
     /// Offer the moves from column `from` to column `to` by tab stops.
     #[inline]
     fn by_stops(
-        self,
+        &self,
         stops: Stops,
         from: u16,
         to: u16,
@@ -369,9 +321,10 @@ impl Moves {
         }
     }
 
-    /// The cheapest move between rows that keeps the column.
+    /// The cheapest move between rows that keeps the column, which is the
+    /// first if `left`.
     #[inline]
-    pub fn vertical(self, from: u16, to: u16) -> (usize, Option<Vertical>) {
+    pub fn vertical(&self, from: u16, to: u16, left: bool) -> (usize, Option<Vertical>) {
         use Vertical::*;
         if from == to {
             return (0, None);
@@ -388,8 +341,8 @@ impl Moves {
         if from == to + 1 && !self.relative {
             best.offer(ReverseIndex);
         }
-        // Without ONLCR a line feed moves down and keeps the column.
-        if to > from && !self.onlcr && to - from <= MAX_CONTROLS {
+        // With ONLCR a line feed keeps no column but the first.
+        if to > from && (left || !self.onlcr) && to - from <= MAX_CONTROLS {
             best.offer(LineFeed(to - from));
         }
         if self.vpa {
@@ -408,14 +361,56 @@ pub(crate) enum Then {
     Edit,
 }
 
+/// The ways to go from where the cursor is to a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// By the wrap the cursor waits for.
+    Wrap,
+    /// To the row and the column by their numbers.
+    Named,
+    /// Between the rows, then along the row. Out of a wait to wrap, by the
+    /// column's number first: naming the column ends the wait in every
+    /// terminal, and a move between rows does not.
+    Kept,
+    /// To the row by its number, then along it from the first column.
+    NamedRow,
+    /// Back to the first column, which ends a wait to wrap, then between the
+    /// rows, then along from there. A line feed keeps the first column even
+    /// if the host returns the carriage with it.
+    Returned,
+}
+
+impl Way {
+    const ALL: [Self; 5] = [
+        Self::Wrap,
+        Self::Named,
+        Self::Kept,
+        Self::NamedRow,
+        Self::Returned,
+    ];
+
+    /// Whether it may lead from `from` to `to`, with `then` written there.
+    /// To the start of a row below, the carriage returns first.
+    #[inline(always)]
+    pub fn leads(self, from: Cursor, (x, y): (u16, u16), then: Then) -> bool {
+        match (self, from) {
+            (Self::Wrap, Cursor::Wrapping { y: row }) => {
+                then == Then::Glyph && (x, y) == (0, row + 1)
+            }
+            (Self::Wrap, _) => false,
+            (Self::Kept, _) => x > 0 || y <= from.row() || from == (0, from.row()).into(),
+            _ => true,
+        }
+    }
+}
+
 /// A cursor move.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Step {
     Absolute(Cup, Option<Horizontal>),
     /// An optional carriage return, then a vertical and a horizontal step.
     Relative(bool, Option<Vertical>, Option<Horizontal>),
-    /// A column named first, then a vertical step: out of a wait to wrap,
-    /// naming the column ends the wait in every terminal.
+    /// A column named first, then a vertical step.
     ColumnFirst(Column, Option<Vertical>),
 }
 
@@ -538,13 +533,7 @@ impl<T: Encoded> Shortest<T> {
     /// Keep `candidate` if it is shorter.
     #[inline(always)]
     fn offer(&mut self, candidate: T) {
-        self.offer_priced(candidate.encoded_len(), candidate);
-    }
-
-    /// Keep `candidate`, whose length is `len`, if it is shorter.
-    #[inline(always)]
-    fn offer_priced(&mut self, len: usize, candidate: T) {
-        debug_assert_eq!(len, candidate.encoded_len());
+        let len = candidate.encoded_len();
         if len < self.0 {
             *self = Self(len, candidate);
         }
@@ -569,9 +558,11 @@ mod tests {
             Optimizations::xterm() | Optimizations::TABS | Optimizations::BS,
             Optimizations::all(),
         ] {
-            for (relative, cr) in [(false, false), (false, true), (true, false), (true, true)] {
+            for relative in [false, true] {
                 let moves = Moves::new(optimizations, relative);
-                for from in [(0, 0), (3, 2), (79, 23), (12, 9)] {
+                let cells = [(0, 0), (3, 2), (79, 23), (12, 9)].map(Cursor::from);
+                let rows = [0, 9].map(|y| [Cursor::Wrapping { y }, Cursor::Adrift { y }]);
+                for from in cells.into_iter().chain(rows.into_iter().flatten()) {
                     for to in [
                         (0, 0),
                         (0, 3),
@@ -587,7 +578,7 @@ mod tests {
                         (12, 9),
                         (11, 8),
                     ] {
-                        let (cost, step) = moves.step(cr, from, to, 80);
+                        let (cost, step) = moves.step(from, to, 80, Then::Edit);
                         assert_eq!(cost, to_vec(&step).len(), "{from:?} -> {to:?} {step:?}");
                         // A band has no row addresses.
                         let bytes = to_vec(&step);
@@ -620,7 +611,7 @@ mod tests {
             for (spot, column) in spots.clone() {
                 let (Cursor::At { y, .. } | Cursor::Wrapping { y } | Cursor::Adrift { y }) = spot;
                 for (to, then) in cells().flat_map(|to| [(to, Then::Glyph), (to, Then::Edit)]) {
-                    let (cost, step) = moves.step_from(spot, to, w, then);
+                    let (cost, step) = moves.step(spot, to, w, then);
                     let step = to_vec(&step);
                     assert_eq!(cost, step.len(), "{spot:?} -> {to:?}");
                     let mut vt = vt100::Parser::new(h, w, 0);
@@ -753,20 +744,36 @@ mod tests {
     fn the_cheapest_step_wins() {
         let moves = Moves::new(Optimizations::xterm() | Optimizations::BS, false);
         assert_eq!(
-            to_vec(&moves.step(false, (10, 3), (8, 3), 80).1),
+            to_vec(&moves.step((10, 3).into(), (8, 3), 80, Then::Edit).1),
             b"\x08\x08"
         );
-        assert_eq!(to_vec(&moves.step(false, (10, 3), (0, 4), 80).1), b"\r\n");
-        assert_eq!(to_vec(&moves.step(true, (79, 3), (0, 5), 80).1), b"\r\n\n");
-        assert_eq!(to_vec(&moves.step(false, (10, 3), (10, 5), 80).1), b"\n\n");
-        let cooked = Moves::new(Optimizations::xterm() | Optimizations::ONLCR, false);
         assert_eq!(
-            to_vec(&cooked.step(false, (10, 3), (0, 5), 80).1),
+            to_vec(&moves.step((10, 3).into(), (0, 4), 80, Then::Edit).1),
+            b"\r\n"
+        );
+        assert_eq!(
+            to_vec(
+                &moves
+                    .step(Cursor::Wrapping { y: 3 }, (0, 5), 80, Then::Edit)
+                    .1
+            ),
             b"\r\n\n"
         );
-        assert_eq!(to_vec(&cooked.step(false, (0, 3), (0, 5), 80).1), b"\n\n");
         assert_eq!(
-            to_vec(&cooked.step(false, (10, 3), (10, 5), 80).1),
+            to_vec(&moves.step((10, 3).into(), (10, 5), 80, Then::Edit).1),
+            b"\n\n"
+        );
+        let cooked = Moves::new(Optimizations::xterm() | Optimizations::ONLCR, false);
+        assert_eq!(
+            to_vec(&cooked.step((10, 3).into(), (0, 5), 80, Then::Edit).1),
+            b"\r\n\n"
+        );
+        assert_eq!(
+            to_vec(&cooked.step((0, 3).into(), (0, 5), 80, Then::Edit).1),
+            b"\n\n"
+        );
+        assert_eq!(
+            to_vec(&cooked.step((10, 3).into(), (10, 5), 80, Then::Edit).1),
             seq![Cud::new(2)]
         );
         let tabs = Moves::new(
@@ -774,35 +781,52 @@ mod tests {
             false,
         );
         assert_eq!(
-            to_vec(&tabs.step(false, (7, 0), (32, 0), 160).1),
+            to_vec(&tabs.step((7, 0).into(), (32, 0), 160, Then::Edit).1),
             b"\t\t\t\t"
         );
         assert_eq!(
-            to_vec(&tabs.step(false, (33, 0), (39, 0), 160).1),
+            to_vec(&tabs.step((33, 0).into(), (39, 0), 160, Then::Edit).1),
             b"\t\x08"
         );
         assert_eq!(
-            to_vec(&tabs.step(false, (41, 0), (55, 0), 160).1),
+            to_vec(&tabs.step((41, 0).into(), (55, 0), 160, Then::Edit).1),
             b"\t\t\x08"
         );
         assert_eq!(
-            to_vec(&tabs.step(false, (79, 23), (8, 0), 80).1),
+            to_vec(&tabs.step((79, 23).into(), (8, 0), 80, Then::Edit).1),
             seq![Cup::new(0, 0), "\t"]
         );
-        assert_eq!(to_vec(&tabs.step(false, (79, 3), (8, 3), 80).1), b"\r\t");
+        assert_eq!(
+            to_vec(&tabs.step((79, 3).into(), (8, 3), 80, Then::Edit).1),
+            b"\r\t"
+        );
         let cooked = Moves::new(Optimizations::TABS | Optimizations::ONLCR, false);
         assert_eq!(
-            to_vec(&cooked.step(false, (79, 3), (8, 4), 80).1),
+            to_vec(&cooked.step((79, 3).into(), (8, 4), 80, Then::Edit).1),
             b"\r\n\t"
         );
         assert_eq!(
-            to_vec(&tabs.step(false, (65529, 3), (65533, 3), 65535).1),
+            to_vec(
+                &tabs
+                    .step((65529, 3).into(), (65533, 3), 65535, Then::Edit)
+                    .1
+            ),
             b"\t\x08"
         );
         // The last stop is the last column.
-        assert_eq!(to_vec(&tabs.step(false, (72, 0), (78, 0), 80).1), b"\t\x08");
-        assert_sent!(to_vec(&moves.step(false, (4, 7), (0, 6), 80).1), Ri, "\r");
+        assert_eq!(
+            to_vec(&tabs.step((72, 0).into(), (78, 0), 80, Then::Edit).1),
+            b"\t\x08"
+        );
+        assert_sent!(
+            to_vec(&moves.step((4, 7).into(), (0, 6), 80, Then::Edit).1),
+            Ri,
+            "\r"
+        );
         let vpa = Moves::new(Optimizations::modern(), false);
-        assert_sent!(to_vec(&vpa.step(false, (4, 40), (4, 5), 80).1), Vpa(5));
+        assert_sent!(
+            to_vec(&vpa.step((4, 40).into(), (4, 5), 80, Then::Edit).1),
+            Vpa(5)
+        );
     }
 }

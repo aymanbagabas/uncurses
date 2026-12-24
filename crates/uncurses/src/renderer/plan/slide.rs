@@ -17,11 +17,12 @@
 use std::ops::Range;
 
 use super::Pass;
-use super::diff::{Cell, Cells, MOVE, Pair, ones};
+use super::diff::{Cell, Cells, MOVE, Pair};
 use super::rows::erase_rest;
 use super::scroll::Scrolls;
 use super::votes::best_stretch;
 use crate::ansi::screen::{Dch, Ich};
+use crate::renderer::lanes::ones;
 use crate::renderer::term::{Block, By, Moved, Shift, ShiftPlan, moved};
 use crate::renderer::{Glyph, Optimizations};
 

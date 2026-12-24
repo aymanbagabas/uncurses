@@ -11,8 +11,9 @@
 
 use std::ops::Range;
 
+use super::super::lanes::below;
 use super::Pass;
-use super::diff::{Cell, Cells, Drawn, MOVE, Pair, Price, below};
+use super::diff::{Cell, Cells, Drawn, MOVE, Pair, Price};
 use super::rows::erase_rest;
 use crate::ansi::screen::{Dch, Ich};
 use crate::renderer::Optimizations;

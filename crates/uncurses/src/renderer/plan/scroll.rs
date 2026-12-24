@@ -15,8 +15,9 @@
 
 use std::ops::Range;
 
+use super::super::lanes::below;
 use super::Pass;
-use super::diff::{Cell, MOVE, Pair, below};
+use super::diff::{Cell, MOVE, Pair};
 use super::votes::{Votes, best_start, best_stretch};
 use crate::renderer::Optimizations;
 use crate::renderer::term::{Block, Shift, ShiftPlan};

@@ -9,7 +9,7 @@
 use std::ops::{Deref, Range};
 
 use super::super::canvas::Planes;
-use super::super::lanes;
+use super::super::lanes::{self, below, ones};
 use super::super::{Glyph, Pen};
 
 /// Cells compared per step when skipping an unchanged stretch.
@@ -236,24 +236,6 @@ impl<'a> Cells<'a> {
         });
         hash.max(1)
     }
-}
-
-/// The low `n` bits, for `n` up to 64.
-#[inline(always)]
-pub(super) fn below(n: usize) -> u64 {
-    1u64.checked_shl(n as u32).map_or(u64::MAX, |bit| bit - 1)
-}
-
-/// The bits set in `mask`, from the lowest.
-#[inline(always)]
-pub(super) fn ones(mut mask: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        let bit = mask.trailing_zeros() as usize;
-        (mask != 0).then(|| {
-            mask &= mask - 1;
-            bit
-        })
-    })
 }
 
 /// The bit after the highest one set in `mask`.

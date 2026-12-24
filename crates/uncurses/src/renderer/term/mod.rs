@@ -32,6 +32,7 @@ use crate::style::rendition::{Change, Rendition};
 use crate::style::sgr::SGR_LEN;
 use moves::{Moves, Step, Stops};
 
+mod approach;
 mod block;
 mod edits;
 mod image;
@@ -40,15 +41,17 @@ pub(crate) mod moves;
 mod rects;
 mod shifts;
 mod text;
+mod ways;
 mod wire;
 
+pub(in crate::renderer) use approach::{Approach, Target, Targets};
 pub(crate) use block::{Block, By, Moved, Shift, moved};
 pub(crate) use edits::{Edit, EditOp};
 use image::Image;
 pub(crate) use rects::{Fill, Region, Shape};
 pub(crate) use shifts::ShiftPlan;
-pub(in crate::renderer) use text::{Approach, MIN_REPEAT, Stroke, Text};
-pub(in crate::renderer) use text::{ClusterText, Scalars};
+pub(in crate::renderer) use text::{ClusterText, MIN_REPEAT, Scalars, Stroke, Text};
+pub(in crate::renderer) use ways::{Known, LANES, Lanes, NEVER, Places, Table, Ways};
 
 /// Where the terminal's cursor is, when the canvas knows. A screen reaches
 /// a cell from an unknown one absolutely; a band takes its row for the
@@ -86,17 +89,6 @@ impl Cursor {
             Self::Wrapping { y }
         } else {
             Self::At { x: width - 1, y }
-        }
-    }
-
-    /// Where a relative move sets out from, and whether it returns the
-    /// carriage first.
-    #[inline(always)]
-    pub fn origin(self, width: u16) -> (bool, (u16, u16)) {
-        match self {
-            Self::At { x, y } => (false, (x, y)),
-            Self::Wrapping { y } => (true, (width - 1, y)),
-            Self::Adrift { y } => (true, (0, y)),
         }
     }
 
@@ -231,6 +223,8 @@ pub(crate) struct Term {
     /// Clusters are measured a code point at a time, so the terminal may
     /// draw some of them wider or narrower than their width says.
     pub flow: bool,
+    /// What its moves take, at its size.
+    pub(in crate::renderer) ways: Ways,
 }
 
 impl Term {
@@ -247,6 +241,7 @@ impl Term {
             caps,
             addressing: Addressing::Screen,
             flow: false,
+            ways: Ways::new(caps.moves, 0, 0),
         };
         term.shown.track_blanks(term.restyles_as_vt420());
         term
@@ -281,6 +276,7 @@ impl Term {
             cursor => Some(cursor),
         });
         (self.width, self.height) = (width, height);
+        self.set_moves(self.caps.moves);
         if self.tabs != Some(Stops::DEFAULT) {
             self.know_tabs(None);
         }
@@ -310,14 +306,19 @@ impl Term {
     /// Price moves by what the terminal supports and how its cells are
     /// addressed, and keep what its blanks hold where that matters.
     fn count_moves(&mut self) {
-        self.caps.moves = Moves::new(self.caps.optimizations, self.band()).with_stops(self.tabs);
+        self.set_moves(Moves::new(self.caps.optimizations, self.band()).with_stops(self.tabs));
         self.shown.track_blanks(self.restyles_as_vt420());
     }
 
     /// The terminal holds tab stops at `stops`, or nobody knows where.
     pub fn know_tabs(&mut self, stops: Option<Stops>) {
         self.tabs = stops;
-        self.caps.moves = self.caps.moves.with_stops(stops);
+        self.set_moves(self.caps.moves.with_stops(stops));
+    }
+
+    fn set_moves(&mut self, moves: Moves) {
+        self.caps.moves = moves;
+        self.ways = Ways::new(moves, self.width, self.height);
     }
 
     #[inline(always)]

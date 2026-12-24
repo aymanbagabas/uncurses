@@ -14,8 +14,9 @@
 
 use std::ops::Range;
 
+use super::super::lanes::{below, ones};
 use super::Pass;
-use super::diff::{Cell, MOVE, Pair, below, ones};
+use super::diff::{Cell, MOVE, Pair};
 use super::tally::REPEAT;
 use crate::renderer::term::{Block, Fill};
 use crate::renderer::{Glyph, Optimizations, Pen};

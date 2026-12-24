@@ -38,9 +38,9 @@ impl Term {
         then: Then,
     ) -> (usize, Step) {
         match cursor {
-            Some(from) => moves.step_from(from, to, self.width, then),
+            Some(from) => moves.step(from, to, self.width, then),
             // The band starts over on the cursor's row.
-            None if self.band() => moves.step(true, (0, 0), to, self.width),
+            None if self.band() => moves.step(Cursor::Adrift { y: 0 }, to, self.width, then),
             None => {
                 let cup = Cup::new(to.1, to.0);
                 (cup.encoded_len(), Step::Absolute(cup, None))
@@ -120,14 +120,14 @@ impl Term {
         self.use_erase(o, Pen::DEFAULT);
         let (moves, width) = (self.caps.moves, self.width);
         let last = reached.saturating_sub(1);
-        let (cr, from) = self.cursor.map_or((true, (0, 0)), |c| c.origin(width));
+        let from = self.cursor.unwrap_or(Cursor::Adrift { y: 0 });
         // Feed from the first column, or from the cursor's, which a line
         // feed keeps unless the host returns the carriage with it; then
         // cross the row by a move, or by printing again what it shows when
         // that is shorter still.
-        let starts = [Some(0), (!cr).then_some(from.0)];
+        let starts = [Some(0), from.cell().map(|(x, _)| x)];
         let ways = starts.into_iter().flatten().flat_map(|start| {
-            let (cost, down) = moves.step(cr, from, (start, last), width);
+            let (cost, down) = moves.step(from, (start, last), width, Then::Edit);
             let column = if moves.onlcr() { 0 } else { start };
             let (across, step) = moves.horizontal(column, x, width);
             let shown = self.reprint(y, column, x);

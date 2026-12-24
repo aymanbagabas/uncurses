@@ -22,15 +22,18 @@ pub(super) mod tabs;
 mod tally;
 pub(super) mod votes;
 
+pub(crate) use routes::Goal;
 pub(crate) use scroll::Scrolls;
 
 use super::canvas::{Span, View};
+use super::lanes::ones;
 use super::renderer::{Renderer, Scratch};
 use super::term::{Cursor, Edit, EditOp, MIN_REPEAT, Out, Stroke, Term, Text};
 use super::{Glyph, Pen};
 use crate::ansi::screen::{Ech, Rep};
 use crate::renderer::Optimizations;
-use diff::{Cell, MOVE, ones};
+use diff::{Cell, MOVE};
+
 use rows::erase_rest;
 
 /// The fewest blanks a run stops for, to weigh erasing them: `EL` takes
@@ -69,13 +72,15 @@ pub(crate) struct Pass<'a> {
 impl Renderer {
     /// Draw the cells of `next` that differ from the image of what the
     /// terminal shows, all of them among those `damage` names. With
-    /// `cleared`, the terminal was just cleared to blanks.
+    /// `cleared`, the terminal was just cleared to blanks. The frame ends on
+    /// the way to `goal`.
     pub(crate) fn encode_retained(
         &mut self,
         next: View<'_>,
         damage: &mut [Span],
         o: Out<'_>,
         cleared: bool,
+        goal: Goal,
     ) {
         let (scrolls, flow, level) = (self.scrolls(), self.flows(), self.level());
         let width = self.term.w();
@@ -94,7 +99,7 @@ impl Renderer {
             scratch: &mut self.scratch,
             flow,
         };
-        pass.run(level, scrolls, cleared);
+        pass.run(level, scrolls, cleared, goal);
     }
 }
 
@@ -109,7 +114,7 @@ impl Pass<'_> {
         usize::from(self.term.height)
     }
 
-    fn run(&mut self, level: fearless_simd::Level, scrolls: Scrolls, cleared: bool) {
+    fn run(&mut self, level: fearless_simd::Level, scrolls: Scrolls, cleared: bool, goal: Goal) {
         let changed = fearless_simd::dispatch!(level, s => self.refine(s));
         if changed == 0 {
             return;
@@ -144,7 +149,7 @@ impl Pass<'_> {
                 self.damage[y] = Span::CLEAN;
             }
         }
-        self.flush();
+        self.flush(goal);
         self.keep_hashes();
     }
 
@@ -294,7 +299,7 @@ impl Pass<'_> {
     /// The row is erased first where the renderer may: drawn narrower than
     /// measured, the row would otherwise keep what stood past its new end.
     fn repaint_tail(&mut self, y: usize, from: usize) {
-        self.flush();
+        self.flush(Goal::ANYWHERE);
         let (row, w) = (y * self.w(), self.w());
         let (end, blank) = if !self.owned(row + from..row + w) {
             (w, None)
@@ -341,15 +346,15 @@ impl Pass<'_> {
     /// can use even before the queued strokes are drawn.
     #[inline]
     fn wire(&self) -> Option<Pen> {
-        self.scratch.batch.last_pen().or(self.term.pen)
+        self.scratch.batch.pen().or(self.term.pen)
     }
 
     /// Where the cursor stands once the queued strokes are drawn, column
     /// and row, when known.
     #[inline]
     fn exit(&self) -> Option<(u16, u16)> {
-        let queued = self.scratch.batch.last_exit();
-        queued.or_else(|| self.term.cursor.and_then(Cursor::cell))
+        let queued = self.scratch.batch.exit();
+        queued.or(self.term.cursor).and_then(Cursor::cell)
     }
 
     #[inline]
@@ -366,10 +371,10 @@ impl Pass<'_> {
             .push(self.term, &mut self.o, self.next, stroke);
     }
 
-    /// Commit outstanding writes before a structural edit or frame end.
+    /// Write what is queued, before a structural edit or the frame's end.
     #[inline]
-    pub(super) fn flush(&mut self) {
-        self.scratch.batch.flush(self.term, &mut self.o, self.next);
+    pub(super) fn flush(&mut self, goal: Goal) {
+        (self.scratch.batch).flush(self.term, &mut self.o, self.next, goal);
     }
 
     /// Queue `edit` with the outstanding writes.

@@ -46,23 +46,25 @@ impl Edit {
     }
 
     /// The look of the blanks it leaves, which must be erasable.
-    fn blank(self) -> Pen {
+    pub fn blank(self) -> Pen {
         match self.op {
             EditOp::EraseRest { blank, .. } | EditOp::Erase { blank, .. } => blank,
             EditOp::Shift(_) => Pen::DEFAULT,
         }
     }
 
-    /// The column it is written from with the cursor at `cursor`.
-    fn column(self, cursor: Option<Cursor>) -> u16 {
-        match (self.op, cursor.and_then(Cursor::cell)) {
-            (EditOp::EraseRest { from, .. }, Some((x, y)))
-                if y == self.y && (from..=self.x).contains(&x) =>
-            {
-                x
+    /// The pen to write it with when the terminal's is `wire`.
+    pub fn pen(self, wire: Option<Pen>) -> Pen {
+        erase_pen(wire, self.blank())
+    }
+
+    /// Whether it changes any of columns `cols`.
+    pub fn reaches(self, cols: Range<u16>) -> bool {
+        cols.end > self.first()
+            && match self.op {
+                EditOp::Erase { n, .. } => cols.start < self.x + n,
+                _ => true,
             }
-            _ => self.x,
-        }
     }
 
     /// The cells of a row `width` wide it leaves blank, written from column
@@ -82,7 +84,7 @@ impl Term {
     /// Make `edit`: write it, and take it into the image.
     pub fn edit(&mut self, o: &mut Out<'_>, edit: Edit) {
         self.take(edit);
-        self.write(o, edit);
+        self.write(o, edit, edit.pen(self.pen));
     }
 
     /// Take `edit` into the image of the screen, ahead of writing it.
@@ -96,24 +98,20 @@ impl Term {
             .blank(&edit.opened(edit.first(), w), edit.blank());
     }
 
-    /// Write `edit`, which the image already holds, from where the cursor
-    /// is: an erase to the end starts where the cursor stands, if it may.
-    pub fn write(&mut self, o: &mut Out<'_>, edit: Edit) {
-        let x = edit.column(self.cursor);
+    /// Write `edit`, which the image already holds, from the column it may
+    /// start from that is the cheapest to reach. The terminal's pen changes to `pen` unless it serves already.
+    pub fn write(&mut self, o: &mut Out<'_>, edit: Edit, pen: Pen) {
+        let from = self.cursor;
+        let x = from.map_or(edit.x, |from| {
+            Target::edit(edit).land(&mut self.ways, from, false).start
+        });
         self.place(o, x, edit.y);
         // Terminals give the cells an edit opens the background, or none.
-        self.use_erase(o, edit.blank());
+        if !self.pen.is_some_and(|wire| wire.erases_to(edit.blank())) {
+            self.set_pen(o, pen);
+        }
         o.bytes.emit(edit.op);
         self.shown.note_erased(&edit.opened(x, self.w()), self.pen);
-    }
-
-    /// What writing `edit` from `cursor` with `pen` costs, but for the
-    /// edit's own sequence, and the cursor and pen it leaves.
-    pub fn edit_price(&self, edit: Edit, cursor: Cursor, pen: Pen) -> (usize, Cursor, Pen) {
-        let cell = (edit.column(Some(cursor)), edit.y);
-        let to = erase_pen(Some(pen), edit.blank());
-        let cost = self.reach(Some(cursor), cell) + pen.cost_to(to);
-        (cost, cell.into(), to)
     }
 
     /// Erase from the start of row `y` to the end of the screen, leaving

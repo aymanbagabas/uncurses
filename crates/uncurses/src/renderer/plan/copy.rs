@@ -12,6 +12,7 @@ use std::ops::Range;
 
 use super::Pass;
 use super::diff::{Cells, MOVE};
+use super::routes::Goal;
 use crate::renderer::canvas::Span;
 use crate::renderer::term::{Addressing, Block, Moved, moved};
 use crate::renderer::{Glyph, Optimizations};
@@ -65,7 +66,7 @@ impl Pass<'_> {
     fn copy_block(&mut self, block: &Block, to: (usize, usize), saved: usize) -> bool {
         let pays = self.term.copy(block, to).encoded_len() < saved;
         if pays {
-            self.flush();
+            self.flush(Goal::ANYWHERE);
             self.term.copy_rect(&mut self.o, block, to);
             self.look_again(to.0..to.0 + block.rows.len());
         }
@@ -180,7 +181,7 @@ impl Pass<'_> {
             hi: p as u16,
         };
         self.render_row(y, first);
-        self.flush();
+        self.flush(Goal::ANYWHERE);
         for (block, to) in copies {
             self.term.copy_rect(&mut self.o, &block, to);
         }

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use super::{Canvas, Glyph, Pen, Placement};
-use crate::ansi::c0::Bs;
+use crate::ansi::c0::{Bs, Lf};
 use crate::ansi::cursor::{Cha, Cub, Cuf, Cup, Decrc, Decsc, Ri};
 use crate::ansi::emit::{assert_sent, holds, seq};
 use crate::ansi::hyperlink::CloseLink;
@@ -76,6 +76,15 @@ impl Harness {
         self.vt.set_size(height, width);
         self.canvas.resize(width, height);
         self.renderer.invalidate();
+    }
+
+    /// Take the cursor to the first cell, with the default pen.
+    fn home(&mut self) {
+        self.out.clear();
+        self.renderer.reset_pen(&mut self.out);
+        self.renderer
+            .place_cursor(&self.canvas, &mut self.out, 0, 0);
+        self.feed();
     }
 
     /// Render, feed the emulator, and return the bytes.
@@ -1921,7 +1930,7 @@ fn a_box_edge_repeats_between_its_corners() {
 }
 
 #[test]
-fn sparse_colors_change_once_per_column_and_finish_in_row_order() {
+fn sparse_colors_change_once_per_column() {
     let mut h = Harness::new(20, 3);
     h.onlcr = false;
     h.renderer
@@ -1937,58 +1946,23 @@ fn sparse_colors_change_once_per_column_and_finish_in_row_order() {
     // orders within a column have this cost.
     assert_eq!(h.render().len(), 27);
     h.assert_shown("two columns");
-    // The next glyph needs neither a move nor a pen change.
-    h.canvas.put_str(9, 2, "c", green);
-    assert_eq!(h.render(), b"c");
-    h.assert_shown("after the route");
 }
 
+/// What a move takes is worked out anew when the terminal's changes.
 #[test]
-fn a_move_can_finish_by_printing_on_either_side_of_the_pen_change() {
-    let mut h = Harness::new(40, 1);
-    let red = h.canvas.pen(&Style::new().fg(Color::Red));
-    let blue = h.canvas.pen(&Style::new().fg(Color::Blue));
-    h.canvas.put_str(1, 0, "ab", red);
-    h.canvas.put_str(4, 0, "cd", red);
-    h.render();
-    h.canvas.put_str(0, 0, "X", red);
-    h.canvas.put_str(3, 0, "Y", blue);
-    h.canvas.put_str(6, 0, "Z", red);
-    assert_sent!(
-        h.render(),
-        "\rXab",
-        Style::new().fg(Color::Blue),
-        "Y",
-        Style::new().fg(Color::Red),
-        "cdZ"
-    );
-    h.assert_shown("reprinted gaps");
-}
-
-#[test]
-fn recurring_routes_follow_the_current_paint_and_line_discipline() {
+fn routes_follow_the_line_discipline() {
     let mut h = Harness::new(40, 8);
     let raw = Optimizations::BS | Optimizations::TABS | Optimizations::CHA;
-    let red = h.canvas.pen(&Style::new().fg(Color::Red));
-    let blue = h.canvas.pen(&Style::new().fg(Color::Blue));
-    for (frame, text) in ["a", "b", "│", "d", "e", "f"].into_iter().enumerate() {
-        h.onlcr = frame >= 4;
+    for (onlcr, text) in [(false, "a"), (false, "│"), (true, "b"), (false, "c")] {
+        h.onlcr = onlcr;
         h.renderer
-            .set_optimizations(if h.onlcr { Optimizations::ONLCR } else { raw });
-        for y in 0..8 {
-            for x in [8, 24] {
-                let pen = if frame % 2 == 0 { red } else { blue };
-                h.canvas.put_str(x, y, text, pen);
-            }
+            .set_optimizations(if onlcr { Optimizations::ONLCR } else { raw });
+        for (x, y) in (0..8).flat_map(|y| [(8, y), (24, y)]) {
+            h.canvas.put_str(x, y, text, Pen::DEFAULT);
         }
         h.render();
         h.assert_shown("sparse columns");
-        assert_eq!(h.vt.screen().cursor_position(), (7, 25));
-        if h.onlcr {
-            assert!(!h.out.iter().any(|b| matches!(b, 8 | 9)));
-        } else {
-            assert!(h.out.windows(2).any(|bytes| bytes == b"\n\x08"));
-        }
+        assert_eq!(holds(&h.out, &seq![Lf, Bs]), !onlcr);
     }
 }
 
@@ -2007,25 +1981,23 @@ fn a_reused_palette_can_cost_less_than_one_pen_change_per_cell() {
 }
 
 #[test]
-fn a_changed_gap_invalidates_a_cached_approach() {
+fn a_gap_that_came_to_have_its_own_pen_is_not_printed_again() {
     let mut h = Harness::new(40, 2);
     h.renderer
         .set_optimizations(Optimizations::TABS | Optimizations::ONLCR);
     h.render();
-    for x in [9, 17, 25] {
-        h.canvas.put_str(x, 0, "a", Pen::DEFAULT);
-    }
-    assert_eq!(h.render(), b"\t a\t a\t a");
+    let mark = |h: &mut Harness, text| {
+        for x in [9, 17, 25] {
+            h.canvas.put_str(x, 0, text, Pen::DEFAULT);
+        }
+        h.render().to_vec()
+    };
+    assert_sent!(mark(&mut h, "a"), "\t a\t a\t a");
     let red = h.canvas.pen(&Style::new().fg(Color::Red));
     h.canvas.put_str(8, 0, "!", red);
     h.render();
-    h.out.clear();
-    h.renderer.place_cursor(&h.canvas, &mut h.out, 0, 0);
-    h.feed();
-    for x in [9, 17, 25] {
-        h.canvas.put_str(x, 0, "b", Pen::DEFAULT);
-    }
-    h.render();
+    h.home();
+    mark(&mut h, "b");
     h.assert_shown("the first tab stop now has its own pen");
 }
 
@@ -2038,12 +2010,12 @@ fn a_gap_can_straddle_the_pen_change_and_contain_a_wide_scalar() {
     h.canvas.put_str(2, 0, "b", blue);
     h.canvas.put_str(4, 0, "界", blue);
     h.render();
+    h.home();
     h.canvas.put_str(0, 0, "X", red);
     h.canvas.put_str(3, 0, "Y", blue);
     h.canvas.put_str(6, 0, "Z", blue);
     assert_sent!(
         h.render(),
-        "\r",
         Style::new().fg(Color::Red),
         "Xa",
         Style::new().fg(Color::Blue),
@@ -2101,7 +2073,7 @@ fn scrolling_can_cross_an_edited_row() {
 }
 
 #[test]
-fn a_return_move_beats_pinning_the_last_mark() {
+fn a_route_ends_wherever_is_cheapest() {
     let mut h = Harness::new(40, 10);
     h.onlcr = false;
     h.renderer.set_placement(Placement::Shared);
@@ -2110,19 +2082,18 @@ fn a_return_move_beats_pinning_the_last_mark() {
     h.renderer.set_optimizations(
         Optimizations::BS | Optimizations::TABS | Optimizations::CHA | Optimizations::VPA,
     );
-    h.renderer.reset_pen(&mut h.out);
-    h.renderer.place_cursor(&h.canvas, &mut h.out, 0, 0);
-    h.feed();
+    h.home();
     let pen = h.canvas.pen(&Style::new().fg(Color::Rgb(100, 200, 100)));
     for (x, y) in [(3, 2), (37, 2), (4, 3), (25, 3), (15, 4), (24, 4)] {
         h.canvas.put_str(x, y, "x", pen);
     }
-    // The independent subset solver in render_routes prices the cheapest
-    // path ending at the last mark at 48 bytes. A return saves two.
-    assert_eq!(h.render().len(), 46);
+    // The cheapest path that ends at the last mark takes 48 bytes.
+    assert_eq!(h.render().len(), 44);
     h.assert_shown("free final mark");
-    assert_eq!(h.vt.screen().cursor_position(), (4, 25));
-    h.canvas.put_str(25, 4, "!", pen);
+    // The next write goes on from there.
+    let (y, x) = h.vt.screen().cursor_position();
+    assert_ne!((x, y), (25, 4));
+    h.canvas.put_str(x, y, "!", pen);
     assert_eq!(h.render(), b"!");
 }
 

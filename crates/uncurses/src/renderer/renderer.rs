@@ -3,7 +3,7 @@
 
 use super::atlas::{Atlas, AtlasId};
 use super::canvas::{Canvas, Plane};
-use super::plan::Scrolls;
+use super::plan::{Goal, Scrolls};
 use super::term::moves::Stops;
 use super::term::{Addressing, Caps, Cursor, LinkState, Out, Term};
 use super::{Glyph, Optimizations, Pen, RowDamage};
@@ -334,9 +334,18 @@ impl Renderer {
         if canvas.width > 0 && canvas.height > 0 || self.term.addressing == Addressing::Shared {
             self.known = Known::Exact;
         }
+        let goal = Goal::Rest {
+            cell: resting.map(|pos| (pos.x, pos.y)),
+            pen: self.options.reset.then_some(Pen::DEFAULT),
+            most: if returns {
+                (Decsc, Decrc).encoded_len()
+            } else {
+                usize::MAX
+            },
+        };
         let (planes, damage) = (canvas.planes.view(), &mut canvas.damage[..]);
         match self.options.history {
-            History::Retained => self.encode_retained(planes, damage, o.lend(), cleared),
+            History::Retained => self.encode_retained(planes, damage, o.lend(), cleared, goal),
             History::Damage => self.encode_damage(planes, damage, &mut o, cleared),
         }
         // A band holds every row it manages, and rests on its last after

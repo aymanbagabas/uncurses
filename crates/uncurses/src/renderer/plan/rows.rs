@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use super::Pass;
 use super::diff::{Cell, Cells, MOVE, Pair};
+use super::routes::Goal;
 use crate::ansi::screen::El;
 use crate::renderer::canvas::Span;
 use crate::renderer::term::{Addressing, Block, Shift, ShiftPlan};
@@ -182,7 +183,7 @@ impl Pass<'_> {
 
     /// Make `shift` as `plan` has it, after what the batch holds.
     pub(super) fn shift(&mut self, shift: &Shift, plan: ShiftPlan) {
-        self.flush();
+        self.flush(Goal::ANYWHERE);
         self.term.shift(&mut self.o, shift, plan);
     }
 }
