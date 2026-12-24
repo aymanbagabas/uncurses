@@ -15,7 +15,7 @@ pub(crate) struct Fill {
 
 /// The cells `DECCARA` changes: a rectangle, or, as text is selected, the
 /// cells from the first corner to the last through whole rows.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Region {
     pub rows: Range<usize>,
     /// The first column and the end of the last; for text these are of the

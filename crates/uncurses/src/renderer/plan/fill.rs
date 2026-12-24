@@ -8,13 +8,13 @@
 //! Text may lie on a fill: the body of a dialog is filled whole, and what
 //! it says is drawn over it. So a rectangle is priced by what it spares
 //! the rows it crosses: a row it finishes, all its drawing, and a row with
-//! more to draw, the cells it covers. Only cells that repeat the one above
-//! or below them can start a rectangle, which keeps text that changes
-//! everywhere from costing the search much.
+//! more to draw, the cells it covers. Only a cell that repeats down its
+//! column over `MIN_ROWS` rows can start a rectangle, which keeps text that
+//! changes everywhere from costing the search much.
 
 use std::ops::Range;
 
-use super::super::lanes::{below, ones};
+use super::super::lanes::below;
 use super::Pass;
 use super::diff::{Cell, MOVE, Pair};
 use super::tally::REPEAT;
@@ -34,6 +34,12 @@ const ERASE: usize = 4;
 /// The most rectangles followed down the rows at once.
 const MAX_OPEN: usize = 256;
 
+/// The cells of the word at `from` before column `end`.
+#[inline(always)]
+fn before(end: usize, from: usize) -> u64 {
+    below(end.saturating_sub(from).min(64))
+}
+
 impl Pass<'_> {
     /// Fill every rectangle that wants one glyph, where that takes fewer
     /// bytes than drawing it. With `copies`, the rows this frame may copy
@@ -46,10 +52,10 @@ impl Pass<'_> {
         }
         let mut changes: Vec<usize> = (0..self.h()).map(|y| self.changes(y)).collect();
         if copies {
-            let mut shown: Vec<u64> = (0..self.h()).map(|y| self.shown_hash(y)).collect();
+            let mut shown = self.scratch.facts.showing.clone();
             shown.sort_unstable();
-            for (y, changes) in changes.iter_mut().enumerate() {
-                if *changes > 0 && shown.binary_search(&self.painted_hash(y)).is_ok() {
+            for (changes, painted) in changes.iter_mut().zip(&self.scratch.facts.painted) {
+                if *changes > 0 && shown.binary_search(painted).is_ok() {
                     *changes = 0;
                 }
             }
@@ -76,6 +82,9 @@ impl Pass<'_> {
             self.look_again(rows.clone());
             for y in rows.clone() {
                 changes[y] = self.changes(y);
+                if copies {
+                    self.note_showing(y);
+                }
             }
             for (other, gain) in fills.iter().zip(&mut gains) {
                 let others = &other.block.rows;
@@ -105,12 +114,11 @@ impl Pass<'_> {
             (fill.glyph.0, fill.pen.0, cols.start, cols.end, rows.start)
         };
         let (mut open, mut next, mut found) = (Vec::<Fill>::new(), Vec::new(), Vec::new());
+        let standing = self.standing(changes);
         let mut runs = Vec::new();
-        for (y, &change) in changes.iter().enumerate() {
+        for (y, standing) in standing.chunks_exact(self.w().div_ceil(64)).enumerate() {
             runs.clear();
-            if change > 0 {
-                self.runs_to_fill(y, &mut runs);
-            }
+            self.runs_to_fill(y, standing, &mut runs);
             next.clear();
             for (cols, glyph, pen) in runs.drain(..) {
                 let first =
@@ -171,84 +179,89 @@ impl Pass<'_> {
         found
     }
 
+    /// A bit for each cell painted like the ones above and below it, over
+    /// `MIN_ROWS` rows with `changes`, a whole number of words a row.
+    fn standing(&self, changes: &[usize]) -> Vec<u64> {
+        let words = self.w().div_ceil(64);
+        // Those like the one below them, then those of three such rows.
+        let mut alike = vec![0; self.h() * words];
+        for (y, pair) in changes.windows(2).enumerate() {
+            if pair.contains(&0) {
+                continue;
+            }
+            let (row, below_it) = (self.row(y).next, self.row(y + 1).next);
+            for (k, alike) in alike[y * words..][..words].iter_mut().enumerate() {
+                let cols = 64 * k..row.len().min(64 * (k + 1));
+                let pair = Pair {
+                    next: row.get(cols.clone()),
+                    shown: below_it.get(cols.clone()),
+                };
+                *alike = !pair.changed() & below(cols.len());
+            }
+        }
+        let mut standing = vec![0; alike.len()];
+        for at in words..alike.len() - words {
+            let column = alike[at - words] & alike[at];
+            for row in 0..MIN_ROWS {
+                standing[at - words + row * words] |= column;
+            }
+        }
+        standing
+    }
+
     /// The stretches of row `y` with something to draw that one fill
     /// covers: blanks of one ground and the text drawn over them, and runs
     /// of one glyph in one pen, such as the side of a border.
-    fn runs_to_fill(&self, y: usize, runs: &mut Vec<(Range<usize>, Glyph, Pen)>) {
-        let w = self.w();
+    ///
+    /// A rectangle reaches the row only through a cell that is one of
+    /// `MIN_ROWS` alike down its column, a blank of its ground or the glyph
+    /// it fills with: those `standing` has a bit for.
+    fn runs_to_fill(&self, y: usize, standing: &[u64], runs: &mut Vec<(Range<usize>, Glyph, Pen)>) {
         let (row, changed) = (self.row(y), self.changed_cols(y));
         let next = row.next;
-        // A rectangle reaches this row only through a cell that repeats
-        // the one above or below it, glyph and pen alike: a blank of its
-        // ground, or the glyph it fills with.
-        let near = [y.checked_sub(1), Some(y + 1).filter(|&y| y < self.h())];
-        let repeats = |cols: Range<usize>| {
-            near.into_iter().flatten().fold(0, |mask, y| {
-                let beside = Pair {
-                    next: next.get(cols.clone()),
-                    shown: self.row(y).next.get(cols.clone()),
-                };
-                mask | !beside.changed() & below(cols.len())
-            })
-        };
-        // The stretch around `x` of cells that `holds`.
-        let around = |x: usize, holds: &dyn Fn(usize) -> bool| {
-            let before = (changed.start..x).rev().take_while(|&x| holds(x)).count();
-            let after = (x..w).take_while(|&x| holds(x)).count();
-            x - before..x + after
-        };
         let mut offer = |cols: Range<usize>, glyph: Glyph, pen: Pen| {
-            if !row.get(cols.clone()).same() && self.joins(y, cols.clone(), glyph, pen) {
+            if !row.get(cols.clone()).same() {
                 runs.push((cols, glyph, pen));
             }
         };
         let (mut blanks_to, mut glyphs_to) = (0, 0);
-        for from in changed.clone().step_by(64) {
-            for x in ones(repeats(from..changed.end.min(from + 64))) {
-                let x = from + x;
+        for (k, &stands) in standing.iter().enumerate() {
+            let from = 64 * k;
+            let blank = next
+                .get(from..next.len().min(from + 64))
+                .glyph_mask(Glyph::SPACE);
+            let mut left = stands & before(changed.end, from) & !before(changed.start, from);
+            left &= !(blank & before(blanks_to, from) | !blank & before(glyphs_to, from));
+            while left != 0 {
+                let bit = left.trailing_zeros() as usize;
+                left &= left - 1;
+                let x = from + bit;
                 let cell = next.cell(x);
                 let Cell(glyph, pen) = cell;
                 if glyph == Glyph::SPACE {
                     // Blanks of one ground, and the text drawn over them,
                     // which covers a fill beneath it.
-                    if x < blanks_to || pen != pen.on_blank() {
+                    if pen != pen.on_blank() {
                         continue;
                     }
-                    let ground = around(x, &|x| {
-                        let Cell(glyph, over) = next.cell(x);
-                        over.on_blank() == pen
-                            && (glyph == Glyph::SPACE || next.cell(x) != row.shown.cell(x))
-                    });
+                    let ground = row.ground_around(x, pen);
                     blanks_to = ground.end;
+                    left &= !(blank & before(blanks_to, from));
                     // Mostly text gains little from a ground beneath it.
-                    let blank = ground.clone().filter(|&x| next.cell(x) == cell).count();
-                    if blank * 3 > ground.len() {
+                    if next.get(ground.clone()).count(cell) * 3 > ground.len() {
                         offer(ground, glyph, pen);
                     }
-                } else if x >= glyphs_to && glyph.width() == 1 {
+                } else if self.fills_with(glyph) {
                     // A run of one glyph in one pen, such as the side of a
                     // border.
-                    let run = around(x, &|x| next.cell(x) == cell);
+                    let run = x - next.get(0..x).trailing(cell)
+                        ..x + next.get(x..next.len()).leading(cell);
                     glyphs_to = run.end;
-                    if self.fills_with(glyph) {
-                        offer(run, glyph, pen);
-                    }
+                    left &= blank | !before(glyphs_to, from);
+                    offer(run, glyph, pen);
                 }
             }
         }
-    }
-
-    /// Whether a run of `glyph` in `pen` over columns `cols` of row `y` may
-    /// belong to a rectangle: through one of its columns, the cells that
-    /// take it reach `MIN_ROWS` rows.
-    #[inline]
-    fn joins(&self, y: usize, cols: Range<usize>, glyph: Glyph, pen: Pen) -> bool {
-        cols.into_iter().any(|x| {
-            let up = (1..MIN_ROWS)
-                .take_while(|&d| d <= y && self.takes(y - d, x, glyph, pen))
-                .count();
-            up + 1 >= MIN_ROWS || (1..MIN_ROWS - up).all(|d| self.takes(y + d, x, glyph, pen))
-        })
     }
 
     /// Whether a fill of `glyph` in `pen` serves cell `x` of row `y`: it
@@ -258,7 +271,7 @@ impl Pass<'_> {
         let i = y * self.w() + x;
         y < self.h()
             && if glyph == Glyph::SPACE {
-                self.next.pens[i].on_blank() == pen
+                self.next.pens[i].0 & pen.ground_bits() == pen.0
             } else {
                 self.next.glyphs[i] == glyph && self.next.pens[i] == pen
             }

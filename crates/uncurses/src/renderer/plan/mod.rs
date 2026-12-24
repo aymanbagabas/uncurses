@@ -148,6 +148,9 @@ impl Pass<'_> {
                 self.render_row(y, span);
                 self.damage[y] = Span::CLEAN;
             }
+            if copies {
+                self.note_drawn(y);
+            }
         }
         self.flush(goal);
         self.keep_hashes();

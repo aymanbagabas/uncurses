@@ -33,9 +33,20 @@ impl Pass<'_> {
         if copies {
             for y in 0..self.h() {
                 self.painted_hash(y);
+                self.note_showing(y);
             }
         }
         copies
+    }
+
+    /// Row `y` shows what the terminal model holds.
+    pub(super) fn note_showing(&mut self, y: usize) {
+        self.scratch.facts.showing[y] = self.shown_hash(y);
+    }
+
+    /// Row `y` is drawn, or waits in the batch, as it is painted.
+    pub(super) fn note_drawn(&mut self, y: usize) {
+        self.scratch.facts.showing[y] = self.painted_hash(y);
     }
 
     /// Whether every cell is painted. On a screen shared with other writers
@@ -68,7 +79,9 @@ impl Pass<'_> {
         if pays {
             self.flush(Goal::ANYWHERE);
             self.term.copy_rect(&mut self.o, block, to);
-            self.look_again(to.0..to.0 + block.rows.len());
+            let rows = to.0..to.0 + block.rows.len();
+            self.look_again(rows.clone());
+            rows.for_each(|y| self.note_showing(y));
         }
         pays
     }
@@ -76,17 +89,13 @@ impl Pass<'_> {
     /// Copy the block of rows shown that carries the most rows from `y` on.
     fn copy_whole(&mut self, y: usize) -> bool {
         let (w, h) = (self.w(), self.h());
+        let (painted, showing) = (&self.scratch.facts.painted, &self.scratch.facts.showing);
         // By hash, then in full: hashes may collide.
-        let mut carries = |r: usize, from: usize| {
-            let shown = if from < y {
-                self.painted_hash(from)
-            } else {
-                self.shown_hash(from)
-            };
-            shown == self.painted_hash(r) && self.showing(y, from, 0..w) == self.row(r).next
+        let carries = |r: usize, from: usize| {
+            showing[from] == painted[r] && self.showing(y, from, 0..w) == self.row(r).next
         };
         let mut best: Option<(usize, usize)> = None;
-        for from in (0..h).filter(|&from| from != y) {
+        for from in (0..h).filter(|&from| from != y && showing[from] == painted[y]) {
             let most = h - y.max(from);
             let rows = (0..most).take_while(|&r| carries(y + r, from + r)).count();
             if rows > best.map_or(0, |(_, most)| most) {
@@ -129,8 +138,14 @@ impl Pass<'_> {
             let (shown, next) = (self.showing(y, r - 1, 0..w), self.row(r).next);
             whole(shown, &from) && whole(next, &to) && next.get(to) == shown.get(from)
         };
+        // One cell of the row rules out most of the moves.
+        let next = self.row(y).next;
+        let x = next.telling(MAX_OFFSET..w - MAX_OFFSET);
+        let near = self.showing(y, y - 1, x - MAX_OFFSET..x + MAX_OFFSET + 1);
+        let lands = near.matching(next.cell(x));
         let Some(by) = (1..=MAX_OFFSET as isize)
             .flat_map(|by| [by, -by])
+            .filter(|by| lands >> by.wrapping_add_unsigned(MAX_OFFSET) & 1 == 1)
             .find(|&by| slants(y, by))
         else {
             return false;
@@ -156,12 +171,16 @@ impl Pass<'_> {
     fn copy_periodic(&mut self, y: usize) {
         let w = self.w();
         let row = self.row(y).next;
-        let repeats = |p: usize| row.get(p..w) == row.get(0..w - p);
-        // A single repeated scalar is REP's; a period starts a glyph.
-        if w < 2 || repeats(1) {
+        let most = MAX_PERIOD.min(w / 4);
+        if most < 2 {
             return;
         }
-        let period = (2..=MAX_PERIOD.min(w / 4)).find(|&p| repeats(p));
+        // One cell of the row rules out most of the periods.
+        let x = row.telling(0..w - most);
+        let again = row.get(x..x + most + 1).matching(row.cell(x));
+        let repeats = |&p: &usize| again >> p & 1 == 1 && row.get(p..w) == row.get(0..w - p);
+        // A single repeated scalar is REP's; a period starts a glyph.
+        let period = (1..=most).find(repeats).filter(|&p| p > 1);
         let Some(p) = period.filter(|&p| !row.cell(p).0.is_continuation()) else {
             return;
         };

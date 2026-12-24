@@ -109,6 +109,15 @@ pub(super) fn first<S: Simd>(s: S, a: &[u32], b: &[u32], x: &[u64], y: &[u64]) -
     i
 }
 
+/// The cells whose glyphs differ, and those whose pens do.
+#[inline(always)]
+pub(super) fn compare(g: &[u32; 8], p: &[u64; 8], old: &[u32; 8], saved: &[u64; 8]) -> (u64, u64) {
+    dispatch!(Level::baseline(), s => (
+        u32x8::from_slice(s, g).simd_ne(u32x8::from_slice(s, old)).to_bitmask(),
+        u64x8::from_slice(s, p).simd_ne(u64x8::from_slice(s, saved)).to_bitmask(),
+    ))
+}
+
 /// Two classifications from one set of loads. Callers which only want
 /// the difference mask let the compiler discard the width calculation.
 #[inline(always)]

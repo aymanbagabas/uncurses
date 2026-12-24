@@ -21,7 +21,10 @@ pub(super) fn erase_rest() -> usize {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
     /// A hash of each painted row, or 0.
-    painted: Vec<u64>,
+    pub(super) painted: Vec<u64>,
+    /// While rows may be copied, a hash of what each shows once the rows
+    /// above the one being drawn are.
+    pub(super) showing: Vec<u64>,
     /// About the bytes repainting each row takes.
     prices: Vec<Option<u32>>,
 }
@@ -31,8 +34,14 @@ impl Facts {
     pub fn clear(&mut self, height: usize) {
         self.painted.clear();
         self.painted.resize(height, 0);
+        self.showing.resize(height, 0);
         self.prices.clear();
         self.prices.resize(height, None);
+    }
+
+    /// Row `y` shows something else, so its price is no longer known.
+    pub fn forget_price(&mut self, y: usize) {
+        self.prices[y] = None;
     }
 }
 
@@ -177,7 +186,7 @@ impl Pass<'_> {
             } else {
                 Span::CLEAN
             };
-            self.scratch.facts.prices[y] = None;
+            self.scratch.facts.forget_price(y);
         }
     }
 

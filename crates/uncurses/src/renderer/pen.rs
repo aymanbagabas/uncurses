@@ -146,6 +146,20 @@ impl Pen {
         Self(self.0 & keep)
     }
 
+    /// The bits another pen has in common with this one, a blank's own, when
+    /// a blank drawn with it looks like this: those a blank shows, and those
+    /// that tell what it does.
+    #[inline(always)]
+    pub(super) const fn ground_bits(self) -> u64 {
+        if self.0 & TABLE != 0 {
+            u64::MAX
+        } else if self.0 & REVERSE != 0 {
+            !ITALIC
+        } else {
+            TABLE | REVERSE | shown_on_blank(self.0)
+        }
+    }
+
     /// Whether the terminal, drawing with this pen, draws `glyph` painted
     /// with `pen`: the same pen, or for a blank, a pen with its look.
     #[inline(always)]
@@ -401,9 +415,19 @@ impl Restyle {
     /// Whether both set the same fields, to the same values.
     #[inline]
     pub(super) fn alike(self, other: Self) -> bool {
-        self.set() == other.set()
+        self.removed == other.removed
+            && (self.value ^ other.value) & self.changed == 0
+            && (self.changed == other.changed || self.set() == other.set())
             && (self.value ^ other.value) & self.set() == 0
-            && self.removed == other.removed
+    }
+
+    /// Whether this change also takes the cells `wanted` is made from to
+    /// their pens: it sets each field that changes in one, and none that one
+    /// wants at another value.
+    #[inline(always)]
+    pub(super) fn serves(self, wanted: Self) -> bool {
+        let set = self.set();
+        wanted.changed & !set | (self.value ^ wanted.value) & wanted.wanted & set == 0
     }
 
     /// The change of the cells of both.

@@ -77,6 +77,21 @@ impl Image {
         self.bare.get(i).is_some_and(|&bare| bare)
     }
 
+    /// The pen cell `i` shows `glyph` with, if it does.
+    #[inline(always)]
+    pub fn kept(&self, i: usize, glyph: Glyph) -> Option<Pen> {
+        (self.planes.glyphs[i] == glyph).then(|| self.planes.pens[i])
+    }
+
+    /// The first 64 of cells `range` that are [bare](Self::bare) if they are
+    /// blank.
+    #[inline]
+    pub fn bare_mask(&self, range: Range<usize>) -> u64 {
+        let bare = self.bare.get(range).unwrap_or_default();
+        let bits = bare.iter().take(64).enumerate();
+        bits.fold(0, |mask, (x, &bare)| mask | u64::from(bare) << x)
+    }
+
     /// The hash [kept](Self::keep_hash) of row `y`, if it shows what it did
     /// then.
     pub fn hash(&self, y: usize) -> Option<u64> {
@@ -245,13 +260,21 @@ impl Image {
     /// `change` was made to the look of `cols` of row `y`.
     pub fn restyle(&mut self, y: usize, cols: Range<usize>, change: Restyle) {
         let row = y * self.width;
+        // Cells next to each other mostly look alike, and change alike.
+        let (mut last, mut restyled, mut stays_bare) = (None, None, false);
         for i in row + cols.start..row + cols.end {
             let (glyph, pen, bare) = (self.planes.glyphs[i], self.planes.pens[i], self.bare(i));
-            if glyph == Glyph::SPACE && bare && change.held(glyph, pen, bare).is_none_or(Pen::hides)
-            {
-                self.bare[i] = false;
+            let blank = glyph == Glyph::SPACE;
+            if last.replace((pen, blank, bare)) != Some((pen, blank, bare)) {
+                restyled = change.apply(glyph, pen, bare);
+                stays_bare = change
+                    .held(glyph, pen, bare)
+                    .is_some_and(|pen| !pen.hides());
             }
-            match change.apply(glyph, pen, bare) {
+            if blank && bare {
+                self.bare[i] = stays_bare;
+            }
+            match restyled {
                 Some(pen) => self.planes.pens[i] = pen,
                 None => self.planes.glyphs[i] = Glyph::UNKNOWN,
             }

@@ -13,20 +13,21 @@ pub(super) const REPEAT: usize = 5;
 /// About the bytes a change to or from a pen kept in a table takes.
 const PEN: usize = 12;
 
-/// The bytes drawing a row takes so far, those the cells since the last one
-/// drawn hold, and the pen that one left.
-#[derive(Clone, Copy)]
+/// The bytes drawing a row takes so far, and where that leaves the terminal:
+/// its pen, and how many of the bytes the row holds are behind the cursor.
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Tally {
     pub cost: usize,
-    gap: usize,
     pen: Pen,
+    /// `None` before anything is drawn.
+    at: Option<usize>,
 }
 
 impl Tally {
-    /// Pass over cells that stand and hold `bytes`.
+    /// The bytes drawn since `earlier`.
     #[inline]
-    pub fn pass(&mut self, bytes: usize) {
-        self.gap += bytes;
+    pub fn since(&self, earlier: &Self) -> usize {
+        self.cost - earlier.cost
     }
 }
 
@@ -35,17 +36,18 @@ impl Pass<'_> {
     pub(super) fn tally(&self) -> Tally {
         Tally {
             cost: 0,
-            gap: MOVE,
             pen: self.term.pen.unwrap_or_default(),
+            at: None,
         }
     }
 
-    /// Add drawing `bytes` of `glyph` in `pen` to `tally`: the shorter way
-    /// over the gap before, and the change of pen.
+    /// Add drawing `bytes` of `glyph` in `pen`, past `at` bytes the row holds
+    /// before them, to `tally`: the shorter way over the gap before, and the
+    /// change of pen.
     #[inline]
-    pub(super) fn draw(&self, tally: &mut Tally, Cell(glyph, pen): Cell, bytes: usize) {
-        tally.cost += tally.gap.min(MOVE) + bytes;
-        tally.gap = 0;
+    pub(super) fn draw(&self, tally: &mut Tally, Cell(glyph, pen): Cell, at: usize, bytes: usize) {
+        tally.cost += tally.at.map_or(MOVE, |from| (at - from).min(MOVE)) + bytes;
+        tally.at = Some(at + bytes);
         // A blank is drawn with any pen that looks like it there.
         if tally.pen != pen && !(glyph == Glyph::SPACE && tally.pen.on_blank() == pen) {
             tally.cost += self.pen_cost(tally.pen, pen);
@@ -63,12 +65,12 @@ impl Pass<'_> {
         let row = self.over(y, y, cols);
         let rep = self.term.caps.has(Optimizations::REP);
         let mut tally = self.tally();
-        let mut x = 0;
+        let (mut x, mut at) = (0, 0);
         while x < row.len() {
             let cell = row.next.cell(x);
             let once = self.glyph_len(cell.0);
             if row.shown.cell(x) == cell {
-                tally.pass(once);
+                at += once;
                 x += 1;
                 continue;
             }
@@ -80,7 +82,8 @@ impl Pass<'_> {
             } else {
                 once * run
             };
-            self.draw(&mut tally, cell, bytes);
+            self.draw(&mut tally, cell, at, bytes);
+            at += bytes;
             x += run;
         }
         tally.cost

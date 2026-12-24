@@ -104,8 +104,17 @@ impl<'a> Cells<'a> {
     /// The first 64 cells whose glyph is not one byte of printable ASCII: a
     /// scalar of several bytes, a cluster, or a continuation.
     #[inline(always)]
-    fn wide(self) -> u64 {
+    pub fn wide(self) -> u64 {
         self.mask(|glyph, _| glyph.wrapping_sub(1) >= 0x7F)
+    }
+
+    /// The cell among `range` to look for elsewhere: the first of a word of
+    /// them that is not a blank, which there are too many of to tell much.
+    #[inline]
+    pub fn telling(self, range: Range<usize>) -> usize {
+        let blanks = self.get(range.clone()).glyph_mask(Glyph::SPACE);
+        let x = range.start + blanks.trailing_ones() as usize;
+        if range.contains(&x) { x } else { range.start }
     }
 
     /// Whether every one of them is `cell`.
@@ -133,6 +142,14 @@ impl<'a> Cells<'a> {
                 |x| self.cell(x) != cell,
                 |word| !self.get(word).matching(cell),
             )
+    }
+
+    /// How many of them are `cell`.
+    #[inline]
+    pub fn count(self, cell: Cell) -> usize {
+        let word = |at: usize| self.get(at..self.len().min(at + 64)).matching(cell);
+        let words = (0..self.len()).step_by(64);
+        words.map(|at| word(at).count_ones() as usize).sum()
     }
 
     /// The first stretch of more than eight equal cells from column `x` on,
@@ -324,6 +341,14 @@ impl Drawn<'_> {
     }
 }
 
+/// Where the cells of a [`Pair`] differ: a bit for each whose glyphs do, and
+/// for each whose pens do.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Differences {
+    pub glyphs: u64,
+    pub pens: u64,
+}
+
 /// Cells to draw, and as many the terminal shows to draw them over. The two
 /// stretches need not stand in the same place in their frames.
 #[derive(Debug, Clone, Copy)]
@@ -355,6 +380,27 @@ impl<'a> Pair<'a> {
     #[inline(always)]
     fn differs(self, x: usize) -> bool {
         self.next.cell(x) != self.shown.cell(x)
+    }
+
+    /// Where the first 64 cells differ, in each plane.
+    #[inline(always)]
+    pub fn differences(self) -> Differences {
+        let Self { next, shown } = self.get(0..self.len().min(64));
+        let (glyphs, last) = next.glyphs.as_chunks::<8>();
+        let (pens, _) = next.pens.as_chunks::<8>();
+        let (old, _) = shown.glyphs.as_chunks::<8>();
+        let (saved, _) = shown.pens.as_chunks::<8>();
+        let mut all = Differences { glyphs: 0, pens: 0 };
+        for (k, (((g, p), old), saved)) in glyphs.iter().zip(pens).zip(old).zip(saved).enumerate() {
+            let (glyphs, pens) = lanes::compare(g, p, old, saved);
+            all.glyphs |= glyphs << (8 * k);
+            all.pens |= pens << (8 * k);
+        }
+        for x in next.len() - last.len()..next.len() {
+            all.glyphs |= u64::from(next.glyphs[x] != shown.glyphs[x]) << x;
+            all.pens |= u64::from(next.pens[x] != shown.pens[x]) << x;
+        }
+        all
     }
 
     /// The first 64 cells that differ.
@@ -428,6 +474,24 @@ impl<'a> Pair<'a> {
                 !cells.changed() & !cells.next.glyph_mask(Glyph::CONTINUATION)
             },
         )
+    }
+
+    /// The cells around cell `x` a fill of blanks in `pen` may lie beneath:
+    /// blanks that look like it, and text to draw on that ground.
+    #[inline]
+    pub fn ground_around(self, x: usize, pen: Pen) -> Range<usize> {
+        let bits = pen.ground_bits();
+        let off = |x: usize| {
+            self.next.pens[x] & bits != pen.0
+                || self.next.glyphs[x] != Glyph::SPACE.0 && !self.differs(x)
+        };
+        let all_off = |cells: Self| {
+            let ground = cells.next.mask(|_, over| over & bits == pen.0);
+            !ground | !cells.next.glyph_mask(Glyph::SPACE) & !cells.changed()
+        };
+        let (before, from) = (self.get(0..x), self.get(x..self.len()));
+        past_last(x, off, |word| all_off(before.get(word)))
+            ..x + first(from.len(), |i| off(x + i), |word| all_off(from.get(word)))
     }
 
     /// About the bytes drawing what differs takes: those of each changed
