@@ -397,3 +397,26 @@ Flush the writer and use an application deadline.
 The `query` example shows direct requests and typed replies.
 The `gradient` example applies color evidence through `Program`.
 The `async_screen` example collects replies in a `tokio::select!` loop.
+
+## SSH and multiplexers
+
+Start with the connection's environment. `Program` configures the screen for you.
+For a standalone renderer, call `configure_terminal(env, is_tty)`. SSH, tmux and
+GNU Screen use conservative editing commands. When no reply arrives, keep
+drawing with those settings. Continue routing late replies to `record`.
+Program color overrides and disabled color survive a positive truecolor reply.
+
+Call `program.adopt_keyboard(&caps, flags)?` with the Kitty enhancements your
+application understands. A Kitty reply, even with zero active flags, permits
+selection. An xterm reply alone permits modifyOtherKeys mode 2. With neither,
+the call returns false and writes nothing. An existing choice takes priority.
+
+Graphics are independent. Set `probe.kitty_png` to a unique nonzero image ID.
+The probe sends a one-pixel PNG for the terminal to decode and keep nowhere,
+and `caps.kitty_png()` returns a token once the terminal answers `OK` for that
+ID. Draw text until then. The token's `write(&mut writer, png)` sends a PNG
+you own directly, in bounded chunks, with no shared filesystem, and asks the
+terminal to leave the cursor where it was. A terminal that predates that
+request moves the cursor past the image, so move it before drawing after one.
+Keep the writer in order with queued screen output.
+See the `probe_batch` example and the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).

@@ -72,7 +72,7 @@ and no per-terminal configuration to manage.
 
 ## Rust version
 
-uncurses uses the 2024 edition, currently needs Rust 1.88 or newer, and tracks
+uncurses uses the 2024 edition, currently needs Rust 1.89 or newer, and tracks
 the latest stable toolchain. There is no separate toolchain or build step: a
 normal `cargo build` is all it takes.
 

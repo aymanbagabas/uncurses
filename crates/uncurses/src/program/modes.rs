@@ -508,10 +508,6 @@ impl<I: Input, O: Write> Program<I, O> {
     /// only on an actual transition.
     pub(super) fn set_alt_screen(&mut self, enter: bool) -> io::Result<()> {
         let changed = self.state.alt_screen != enter;
-        if changed && enter {
-            // Capture the inline anchor before the buffer switch hides it.
-            self.screen.save_cursor();
-        }
         if enter {
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.set(&mut self.screen)?;
         } else {
@@ -656,6 +652,38 @@ impl<I: Input, O: Write> Program<I, O> {
         self.state.kitty_keyboard = flags;
         self.state.kitty_keyboard_chosen = true;
         self.screen.flush()
+    }
+
+    /// Adopt enhanced keys once, using the replies already collected.
+    ///
+    /// Prefers Kitty, then xterm modifyOtherKeys mode 2. Silence keeps the
+    /// legacy decoder and sends nothing. Try again when a late reply arrives.
+    /// A prior selection, including an explicit disable, always wins. Returns
+    /// true only when this call makes a selection. The same session restoration
+    /// and alternate-screen handling apply as for the explicit setters.
+    ///
+    /// # Errors
+    ///
+    /// Returns the output error if the chosen mode could not be flushed.
+    pub fn adopt_keyboard(
+        &mut self,
+        caps: &crate::probe::Capabilities,
+        flags: kitty::KittyKeyboardFlags,
+    ) -> io::Result<bool> {
+        if self.state.kitty_keyboard_chosen
+            || self.state.modify_other_keys_chosen
+            || flags.is_empty()
+        {
+            return Ok(false);
+        }
+        if caps.kitty_keyboard().is_some() {
+            self.set_kitty_keyboard(Some(flags))?;
+        } else if caps.modify_other_keys().is_some() {
+            self.set_modify_other_keys(crate::event::ModifyOtherKeysMode::Mode2)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Set the xterm modifyOtherKeys mode (`CSI > 4 ; n m`) and flush.
@@ -872,7 +900,6 @@ impl<I: Input, O: Write> Program<I, O> {
         }
         if fullscreen {
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.reset(&mut self.screen)?;
-            self.screen.restore_cursor();
         }
         // Now on the main screen — clear its frame too.
         if self.state.kitty_keyboard_chosen {
@@ -916,7 +943,6 @@ impl<I: Input, O: Write> Program<I, O> {
             )?;
         }
         if fullscreen {
-            self.screen.save_cursor();
             mode::Mode::ALT_SCREEN_SAVE_CURSOR.set(&mut self.screen)?;
         }
         // Now on the alt screen (if alt was active) — re-apply on the alt
