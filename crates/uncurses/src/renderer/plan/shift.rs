@@ -69,11 +69,11 @@ impl Pass<'_> {
             Some(x) if dch => lands(next, shown, x),
             _ => 0,
         };
-        // Most changed rows end here, before any scan for their last change.
+        // Most changed rows end here.
         if inserts | deletes == 0 {
             return None;
         }
-        let end = a + row.get(a..hi).last_change();
+        let end = self.scratch.look.last_change(a..hi);
         if end <= a + 2 {
             return None;
         }
@@ -82,11 +82,6 @@ impl Pass<'_> {
         inserts &= short(at_insert);
         deletes &= short(at_delete);
         if inserts | deletes == 0 {
-            return None;
-        }
-        // Drawing the changes as they are, which a shift has to beat with at
-        // least its own sequence.
-        if row.get(a..end).cost_within(MIN_SHIFT) <= MIN_SHIFT {
             return None;
         }
         let starts_glyph = |x: usize| x >= w || !shown.cell(x).0.is_continuation();
@@ -120,7 +115,12 @@ impl Pass<'_> {
             inserts &= !(1 << bit);
             deletes &= !(1 << bit);
         }
-        if found == 0 || !self.owned(y * w + a..y * w + w) {
+        // Drawing the changes as they are is what a shift has to beat, with
+        // at least its own sequence.
+        if found == 0
+            || row.get(a..end).cost_within(MIN_SHIFT) <= MIN_SHIFT
+            || !self.owned(y * w + a..y * w + w)
+        {
             return None;
         }
         // The cells inserts open are a prefix of the row from `a`, and those

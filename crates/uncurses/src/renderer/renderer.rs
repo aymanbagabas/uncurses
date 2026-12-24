@@ -140,6 +140,8 @@ pub(crate) struct Scratch {
     pub columns: Vec<u64>,
     /// What this frame has worked out about its rows.
     pub facts: super::plan::rows::Facts,
+    /// What is left to draw of the row being drawn.
+    pub look: super::plan::look::Look,
     /// What each row holds for restyling.
     pub restyled: Vec<super::plan::restyle::Looks>,
     /// The sideways slides that line up each changed row.

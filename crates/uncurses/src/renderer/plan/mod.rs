@@ -11,6 +11,7 @@ mod copy;
 mod damage;
 mod diff;
 pub(super) mod fill;
+pub(super) mod look;
 mod path;
 pub(super) mod restyle;
 pub(super) mod routes;
@@ -219,7 +220,8 @@ impl Pass<'_> {
             hi += 1;
         }
         // The first change, where a shift would act and drawing starts.
-        let first = self.next_visible(y, lo, hi, &(0..0));
+        self.look(y, std::iter::once(lo..hi));
+        let first = self.scratch.look.first_change(lo..hi);
         if first >= hi {
             return;
         }
@@ -234,41 +236,25 @@ impl Pass<'_> {
         }
     }
 
-    /// The first column of row `y` in `from..hi`, or `hi`, whose change
-    /// shows, skipping the columns `clean`, known to match, and taking in
-    /// the changes that do not show on the way.
+    /// Look at what is left to draw of row `y`, all of it in `cols`, taking
+    /// in the changes that do not show.
     #[inline]
-    fn next_visible(&mut self, y: usize, from: usize, hi: usize, clean: &Range<usize>) -> usize {
-        let mut x = from;
-        loop {
-            let next = |from: usize, to: usize| {
-                let (from, to) = (from.min(hi), to.min(hi));
-                from + self.over(y, y, from..to).first_change()
-            };
-            if x < clean.start {
-                x = next(x, clean.start);
-            }
-            if x >= clean.start {
-                x = next(x.max(clean.end), hi);
-            }
-            if x >= hi || !self.absorb(y * self.w() + x) {
-                return x;
-            }
-            x += 1;
+    fn look(&mut self, y: usize, cols: impl IntoIterator<Item = Range<usize>>) {
+        let row = y * self.w();
+        let mut look = std::mem::take(&mut self.scratch.look);
+        look.clear(self.w());
+        for cols in cols {
+            look.take(self.row(y), cols);
         }
+        look.drop_hidden(|x| self.term.shown.set_pen(row + x, self.next.pens[row + x]));
+        self.scratch.look = look;
     }
 
-    /// Take in a change to cell `i` that nothing shows: the pen of a
-    /// continuation whose glyph stands, which draws with its owner's pen,
-    /// or as its owner's blank when the owner is cut by the edge.
-    #[inline]
-    fn absorb(&mut self, i: usize) -> bool {
-        let glyph = self.next.glyphs[i];
-        let invisible = glyph.is_continuation() && self.term.shown.glyphs[i] == glyph;
-        if invisible {
-            self.term.shown.set_pen(i, self.next.pens[i]);
-        }
-        invisible
+    /// Whether the last look still tells which of columns `cols` differ.
+    fn still_so(&self, y: usize, cols: Range<usize>) -> bool {
+        let row = self.row(y);
+        cols.into_iter()
+            .all(|x| self.scratch.look.changed(x) != row.get(x..x + 1).same())
     }
 
     /// Where row `y` stops being the canvas's to lay out: the first column of
@@ -319,28 +305,31 @@ impl Pass<'_> {
     /// which differs, and nothing left of `lo`. With `shift`, the rest of
     /// the row may move with ICH or DCH.
     fn diff_row(&mut self, y: usize, lo: usize, first: usize, mut hi: usize, shift: bool) {
-        // Columns known to match, which the search for changes skips.
-        let mut clean = 0..0;
         if shift && let Some(lined_up) = self.shift_row(y, first, hi) {
             // The shift moved everything right of its column.
-            (hi, clean) = (self.w(), lined_up);
+            hi = self.w();
+            self.look(y, [first..lined_up.start, lined_up.end..hi]);
         }
         let tail = self.blank_tail(y);
-        let mut x = self.next_visible(y, first, hi, &clean);
+        let mut x = self.scratch.look.first_change(first..hi);
         while x < hi {
-            while x > lo && self.straddles(y, x) {
+            while x > lo && self.scratch.look.straddles(x) {
                 x -= 1;
             }
             // A changed continuation can require repainting its owner.
-            if self.over(y, y, x..x + 1).same() {
+            if !self.scratch.look.changed(x) {
                 x = self.draw_one(y, x);
             }
             if x < hi {
-                let end = x + self.over(y, y, x..hi).first_settled();
+                let end = self.scratch.look.first_settled(x..hi);
                 x = self.draw_changed(y, x, end, hi, tail);
             }
             if x < hi {
-                x = self.next_visible(y, x, hi, &clean);
+                debug_assert!(
+                    self.still_so(y, x..hi),
+                    "a write changed cells past its own"
+                );
+                x = self.scratch.look.first_change(x..hi);
             }
         }
     }

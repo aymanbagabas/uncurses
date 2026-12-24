@@ -1,5 +1,6 @@
 //! Lanes of cells and of bits, a word or vector at a time.
 
+use super::Glyph;
 use fearless_simd::{Level, Simd, dispatch, prelude::*, u8x16, u8x64, u32x8, u64x8};
 
 /// Short strings use the target baseline. This is a compile-time choice,
@@ -116,6 +117,45 @@ pub(super) fn compare(g: &[u32; 8], p: &[u64; 8], old: &[u32; 8], saved: &[u64; 
         u32x8::from_slice(s, g).simd_ne(u32x8::from_slice(s, old)).to_bitmask(),
         u64x8::from_slice(s, p).simd_ne(u64x8::from_slice(s, saved)).to_bitmask(),
     ))
+}
+
+/// Which of eight cells differ between the frames, and which continue a wide
+/// glyph in the painted one and in the shown one.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Eight {
+    pub changed: u64,
+    pub next: u64,
+    pub shown: u64,
+}
+
+impl Eight {
+    /// Look at cells of glyphs `g` and pens `p` over `old` and `saved`.
+    #[inline(always)]
+    pub fn of(g: &[u32; 8], p: &[u64; 8], old: &[u32; 8], saved: &[u64; 8]) -> Self {
+        dispatch!(Level::baseline(), s => {
+            let (next, shown) = (u32x8::from_slice(s, g), u32x8::from_slice(s, old));
+            let ink = u64x8::from_slice(s, p).simd_ne(u64x8::from_slice(s, saved));
+            let changed = next.simd_ne(shown) | fearless_simd::mask32x8::from(ink);
+            let mut eight = Self {
+                changed: changed.to_bitmask(),
+                ..Self::default()
+            };
+            // Hardly any row holds a wide glyph.
+            let inner = Glyph::CONTINUATION.0;
+            let (next, shown) = (next.simd_eq(inner), shown.simd_eq(inner));
+            if (next | shown).any_true() {
+                eight.next = next.to_bitmask();
+                eight.shown = shown.to_bitmask();
+            }
+            eight
+        })
+    }
+}
+
+/// Which of the glyphs `g` are `glyph`.
+#[inline(always)]
+pub(super) fn holding(g: &[u32; 8], glyph: u32) -> u64 {
+    dispatch!(Level::baseline(), s => u32x8::from_slice(s, g).simd_eq(glyph).to_bitmask())
 }
 
 /// Two classifications from one set of loads. Callers which only want

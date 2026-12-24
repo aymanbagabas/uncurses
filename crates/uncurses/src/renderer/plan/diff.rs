@@ -9,7 +9,7 @@
 use std::ops::{Deref, Range};
 
 use super::super::canvas::Planes;
-use super::super::lanes::{self, below, ones};
+use super::super::lanes::{self, Eight, below, ones};
 use super::super::{Glyph, Pen};
 
 /// Cells compared per step when skipping an unchanged stretch.
@@ -98,7 +98,15 @@ impl<'a> Cells<'a> {
     /// The first 64 cells that hold `glyph`, with any pen.
     #[inline(always)]
     pub fn glyph_mask(self, glyph: Glyph) -> u64 {
-        self.mask(|held, _| held == glyph.0)
+        let (glyphs, last) = self.glyphs[..self.len().min(64)].as_chunks::<8>();
+        let rest = last
+            .iter()
+            .rev()
+            .fold(0, |bits, &g| bits << 1 | u64::from(g == glyph.0));
+        let rest = rest.checked_shl(8 * glyphs.len() as u32).unwrap_or(0);
+        glyphs.iter().enumerate().fold(rest, |mask, (k, g)| {
+            mask | lanes::holding(g, glyph.0) << (8 * k)
+        })
     }
 
     /// The first 64 cells whose glyph is not one byte of printable ASCII: a
@@ -257,7 +265,7 @@ impl<'a> Cells<'a> {
 
 /// The bit after the highest one set in `mask`.
 #[inline(always)]
-fn end_of(mask: u64) -> usize {
+pub(super) fn end_of(mask: u64) -> usize {
     64 - mask.leading_zeros() as usize
 }
 
@@ -403,6 +411,28 @@ impl<'a> Pair<'a> {
         all
     }
 
+    /// Give `each` eight cells of these in turn, and then what is left.
+    #[inline(always)]
+    pub fn each_eight(self, mut each: impl FnMut(Eight)) {
+        let (g, g_rest) = self.next.glyphs.as_chunks();
+        let (p, p_rest) = self.next.pens.as_chunks();
+        let (old, old_rest) = self.shown.glyphs.as_chunks();
+        let (saved, saved_rest) = self.shown.pens.as_chunks();
+        for ((g, p), (old, saved)) in g.iter().zip(p).zip(old.iter().zip(saved)) {
+            each(Eight::of(g, p, old, saved));
+        }
+        if !g_rest.is_empty() {
+            let glyphs = |some: &[u32]| std::array::from_fn(|x| some.get(x).copied().unwrap_or(0));
+            let pens = |some: &[u64]| std::array::from_fn(|x| some.get(x).copied().unwrap_or(0));
+            each(Eight::of(
+                &glyphs(g_rest),
+                &pens(p_rest),
+                &glyphs(old_rest),
+                &pens(saved_rest),
+            ));
+        }
+    }
+
     /// The first 64 cells that differ.
     #[inline(always)]
     pub fn changed(self) -> u64 {
@@ -457,22 +487,6 @@ impl<'a> Pair<'a> {
             self.len(),
             |x| self.differs(x),
             |word| self.get(word).changed(),
-        )
-    }
-
-    /// The first cell that is the same and starts a glyph, or the length:
-    /// where a changed stretch ends, with the continuations of its glyphs
-    /// taken in, which agree in both frames whenever a wide glyph replaces
-    /// another.
-    #[inline]
-    pub fn first_settled(self) -> usize {
-        first(
-            self.len(),
-            |x| !self.differs(x) && !self.next.cell(x).0.is_continuation(),
-            |word| {
-                let cells = self.get(word);
-                !cells.changed() & !cells.next.glyph_mask(Glyph::CONTINUATION)
-            },
         )
     }
 
@@ -629,6 +643,7 @@ pub(super) fn glyph_bytes(glyph: Glyph) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::super::look::Look;
     use super::*;
 
     /// The price as a cell-at-a-time count.
@@ -721,14 +736,21 @@ mod tests {
             for from in [0, n / 3, n / 2] {
                 for to in [n, (2 * n / 3).max(from)] {
                     let (part, len) = (all.get(from..to), to - from);
-                    let settled =
-                        |&x: &usize| !part.differs(x) && !part.next.cell(x).0.is_continuation();
-                    assert_eq!(part.first_settled(), (0..len).find(settled).unwrap_or(len));
                     let last = (0..len).rev().find(|&x| part.differs(x));
                     assert_eq!(part.last_change(), last.map_or(0, |x| x + 1));
                     let first = (0..len).find(|&x| part.differs(x));
                     assert_eq!(part.first_change(), first.unwrap_or(len));
                     assert_eq!(part.same(), first.is_none());
+                    // One look answers the same of the whole row.
+                    let mut look = Look::default();
+                    look.clear(n);
+                    look.take(all, from..to);
+                    let settled =
+                        |&x: &usize| !part.differs(x) && !part.next.cell(x).0.is_continuation();
+                    let settled = (0..len).find(settled).unwrap_or(len);
+                    assert_eq!(look.first_settled(from..to), from + settled);
+                    assert_eq!(look.first_change(from..to), from + first.unwrap_or(len));
+                    assert_eq!(look.last_change(from..to), from + part.last_change());
                     // Any one change, and any swap, changes the hash.
                     assert_eq!(part.next.hash() == part.shown.hash(), part.same());
                 }
