@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml/badge.svg)](https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Website](https://img.shields.io/badge/website-uncurses.org-blue.svg)](https://uncurses.org)
 
 A Rust library for building terminal user interfaces. It provides a direct,
@@ -121,7 +121,7 @@ Checkout examples follow their source revision. Use a matching git dependency
 for unreleased APIs.
 
 Runs on Linux, macOS, Windows, and the BSDs. Uses the 2024 edition and tracks
-the latest stable Rust (currently 1.88 or newer).
+the latest stable Rust (currently 1.89 or newer).
 
 Width and grapheme segmentation use ICU4X data. Feature: `async` for
 runtime-agnostic `event_stream()`, an owned `futures_core::Stream` over the

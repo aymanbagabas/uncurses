@@ -38,6 +38,14 @@ flowchart TB
   about [width]({{< relref "width.md" >}}), so it segments graphemes and lays
   down wide primaries and continuations for you.
 
+## Borrowing a cell
+
+`Surface::Read` and `SurfaceMut::Edit` carry the lifetime of the surface borrow.
+A buffer can lend an ordinary cell reference. A [frame]({{< relref "canvas.md" >}})
+resolves a single cell on demand. Its edit guard copies changes back to the
+glyph and pen arrays on drop. End the edit before rendering. For a whole
+row, use `row_mut` to edit both arrays directly.
+
 ## Write once, draw anywhere
 
 Because the traits are the contract, drawing code targets a trait instead of a
