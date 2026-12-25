@@ -2447,6 +2447,8 @@ mod teardown_failure {
     use std::fs::File;
     use std::os::fd::{AsFd, BorrowedFd};
 
+    type NextWrite = Cell<Option<fn() -> io::Result<()>>>;
+
     /// A pty output half whose writes can be made to fail on demand, which is
     /// what a broken pipe or a hung-up terminal looks like to the renderer.
     /// `Screen` needs its output half to be `Copy`, hence the shared `Cell`
@@ -2456,10 +2458,15 @@ mod teardown_failure {
         tty: &'a File,
         broken: &'a Cell<bool>,
         fail_on_flush: bool,
+        /// Runs once, before the next write, to return an error or panic.
+        on_next_write: &'a NextWrite,
     }
 
     impl io::Write for Breakable<'_> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(hook) = self.on_next_write.take() {
+                hook()?;
+            }
             if self.broken.get() && !self.fail_on_flush {
                 return Err(io::Error::from(io::ErrorKind::BrokenPipe));
             }
@@ -2491,6 +2498,7 @@ mod teardown_failure {
                 tty: &tty,
                 broken: &broken,
                 fail_on_flush,
+                on_next_write: &Cell::new(None),
             };
             let terminal = Terminal::new(&tty, output, EnvList::new());
             let mut program = Program::new(terminal).unwrap();
@@ -2522,6 +2530,7 @@ mod teardown_failure {
             tty: &out,
             broken: &broken,
             fail_on_flush: false,
+            on_next_write: &Cell::new(None),
         };
         let terminal = Terminal::new(&input, output, EnvList::from_pairs([("TERM", "xterm")]));
         let mut program = Program::new(terminal).expect("program over two ptys");
@@ -2534,6 +2543,126 @@ mod teardown_failure {
         assert!(
             opost(&input) && opost(&out),
             "finish must hand the terminal back even when teardown fails"
+        );
+    }
+
+    /// Run `app` in a session whose output can break, and check that the
+    /// terminal is raw inside the closure and restored afterwards.
+    fn run_session<T>(
+        app: impl for<'a> FnOnce(
+            &mut Program<&'a File, Breakable<'a>>,
+            &Cell<bool>,
+            &NextWrite,
+        ) -> io::Result<T>,
+    ) -> Option<io::Result<T>> {
+        let (Some((_ma, input)), Some((_mb, out))) = (open_pty_pair(), open_pty_pair()) else {
+            return None;
+        };
+        prime(&input, true);
+        prime(&out, true);
+        let broken = Cell::new(false);
+        let on_next_write = Cell::new(None);
+        let output = Breakable {
+            tty: &out,
+            broken: &broken,
+            fail_on_flush: false,
+            on_next_write: &on_next_write,
+        };
+        let terminal = Terminal::new(&input, output, EnvList::from_pairs([("TERM", "xterm")]));
+        let program = Program::new(terminal).expect("program over two ptys");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            program.run(|program| {
+                assert!(!opost(&input) && !opost(&out), "the closure must run raw");
+                app(program, &broken, &on_next_write)
+            })
+        }));
+        assert!(
+            opost(&input) && opost(&out),
+            "run must hand the terminal back"
+        );
+        Some(result.unwrap_or_else(|_| Err(io::Error::other("panicked"))))
+    }
+
+    #[test]
+    fn run_restores_the_terminal_and_reports_the_first_error() {
+        let Some(value) = run_session(|_, _, _| Ok(7)) else {
+            return;
+        };
+        assert_eq!(value.unwrap(), 7);
+
+        // The application error wins over the teardown error it may cause.
+        let error = run_session(|_, broken, _| -> io::Result<()> {
+            broken.set(true);
+            Err(io::ErrorKind::InvalidData.into())
+        });
+        assert_eq!(
+            error.unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let error = run_session(|_, broken, _| {
+            broken.set(true);
+            Ok(())
+        });
+        assert_eq!(
+            error.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        let error = run_session(|_, _, _| -> io::Result<()> { panic!("application panic") });
+        assert_eq!(error.unwrap().unwrap_err().to_string(), "panicked");
+
+        // Resetting Backarrow mode locks the event source, which the panic
+        // poisons. A second panic during the unwind would abort the process.
+        let error = run_session(|program, _, _| -> io::Result<()> {
+            program.set_backspace_mode(true)?;
+            let source = program.event_source();
+            let _source = source.lock().unwrap();
+            panic!("application panic with the event source locked")
+        });
+        assert_eq!(error.unwrap().unwrap_err().to_string(), "panicked");
+
+        // A panic in teardown itself must not skip the restore, whether the
+        // application returned or is already unwinding.
+        for app_panics in [false, true] {
+            let error = run_session(|_, _, on_next_write| {
+                on_next_write.set(Some(|| panic!("write panic")));
+                assert!(!app_panics, "application panic");
+                Ok(())
+            });
+            assert_eq!(error.unwrap().unwrap_err().to_string(), "panicked");
+        }
+    }
+
+    #[test]
+    fn run_restores_the_terminal_and_skips_the_app_when_setup_fails() {
+        let (Some((_ma, input)), Some((_mb, out))) = (open_pty_pair(), open_pty_pair()) else {
+            return;
+        };
+        prime(&input, true);
+        prime(&out, true);
+        // `init` first writes after it enters raw mode. That write fails with
+        // one error, and every teardown write fails with another.
+        let on_next_write: NextWrite = Cell::new(Some(|| Err(io::ErrorKind::InvalidData.into())));
+        let output = Breakable {
+            tty: &out,
+            broken: &Cell::new(true),
+            fail_on_flush: false,
+            on_next_write: &on_next_write,
+        };
+        let terminal = Terminal::new(&input, output, EnvList::from_pairs([("TERM", "xterm")]));
+        let program = Program::new(terminal).expect("program over two ptys");
+        let mut app_ran = false;
+        let result = program.run(|_| -> io::Result<()> {
+            app_ran = true;
+            Ok(())
+        });
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!app_ran, "the closure must not run after setup fails");
+        assert!(
+            opost(&input) && opost(&out),
+            "run must hand the terminal back"
         );
     }
 }

@@ -30,22 +30,18 @@ fn main() -> std::io::Result<()> {
     // Output-only: no input loop, so skip the paste mode. `init` never probes
     // on its own, which suits this example: nothing would read the replies. The
     // env color profile is still applied so colors downsample correctly.
-    let mut program = Program::with_options(
+    let program = Program::with_options(
         Terminal::stdio(),
         ProgramOptions {
             bracketed_paste: false,
             ..ProgramOptions::default()
         },
     )?;
-    program.init()?;
-    program.enter_alt_screen()?;
-    program.hide_cursor()?;
-
-    let result = play(&mut program);
-
-    // Teardown: stage the staged modes off, flush, and restore the terminal.
-    program.finish()?;
-    result
+    program.run(|program| {
+        program.enter_alt_screen()?;
+        program.hide_cursor()?;
+        play(program)
+    })
 }
 
 fn play(program: &mut StdioProgram) -> std::io::Result<()> {

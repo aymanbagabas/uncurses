@@ -38,19 +38,17 @@ const BACKGROUND: &[&str] = &[
     "risus a quam. Maecenas fermentum consequat mi.",
 ];
 
-/// Modal-toggle app. `start` enters raw mode and the alternate screen,
+/// Modal-toggle app. `start` enters the alternate screen,
 /// and `run` drives the event loop.
-struct App {
-    program: StdioProgram,
+struct App<'a> {
+    program: &'a mut StdioProgram,
     modal_open: bool,
     quit_keys: [Key; 3],
     toggle_keys: [Key; 2],
 }
 
-impl App {
-    fn start() -> std::io::Result<Self> {
-        let mut program = Program::stdio()?;
-        program.init()?;
+impl<'a> App<'a> {
+    fn start(program: &'a mut StdioProgram) -> std::io::Result<Self> {
         program.enter_alt_screen()?;
         program.hide_cursor()?;
 
@@ -66,7 +64,7 @@ impl App {
     }
 
     fn render(&mut self) -> std::io::Result<()> {
-        redraw(&mut self.program, self.modal_open);
+        redraw(self.program, self.modal_open);
         self.program.screen_mut().render()
     }
 
@@ -94,17 +92,10 @@ impl App {
         }
         Ok(())
     }
-
-    fn stop(self) -> std::io::Result<()> {
-        self.program.finish()
-    }
 }
 
 fn main() -> std::io::Result<()> {
-    let mut app = App::start()?;
-    let result = app.run();
-    app.stop()?;
-    result
+    Program::stdio()?.run(|program| App::start(program)?.run())
 }
 
 fn redraw(program: &mut StdioProgram, modal_open: bool) {

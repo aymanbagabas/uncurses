@@ -51,6 +51,9 @@
 //! # }
 //! ```
 //!
+//! [`Program::run`] wraps that lifecycle around a closure, and restores the
+//! terminal when the closure fails or panics.
+//!
 //! # Options and defaults
 //!
 //! [`new`](Program::new), [`stdio`](Program::stdio), and [`open`](Program::open)
@@ -815,6 +818,86 @@ where
         Ok(())
     }
 
+    /// Run `app` inside a session: call [`init`](Self::init), run the
+    /// closure, then restore the terminal as [`finish`](Self::finish) does.
+    ///
+    /// The terminal is restored when `app` returns an error, when setup
+    /// fails partway, and when `app` panics and unwinds. A panic message
+    /// prints before the unwind, so leaving the alt screen can hide it.
+    ///
+    /// The closure can return any error type that an [`io::Error`] converts
+    /// into. Call `init` and `finish` yourself to run async code or to own
+    /// the program for longer than one call.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error: from setup, then `app`, then teardown.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use uncurses::program::Program;
+    /// use uncurses::style::Style;
+    /// use uncurses::text::TextSurface;
+    ///
+    /// fn main() -> std::io::Result<()> {
+    ///     Program::stdio()?.run(|program| {
+    ///         program.enter_alt_screen()?;
+    ///         let screen = program.screen_mut();
+    ///         screen.set_str((0, 0), "hello", Style::new());
+    ///         screen.render()?;
+    ///         while !matches!(program.read_event()?, uncurses::event::Event::KeyPress(_)) {}
+    ///         Ok(())
+    ///     })
+    /// }
+    /// ```
+    pub fn run<T, E>(self, app: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<io::Error>,
+    {
+        /// Restores the terminal if the closure or teardown unwinds.
+        struct Session<I, O>
+        where
+            I: Input + Copy,
+            O: Write + Copy + AsTerminalHandle,
+        {
+            program: Program<I, O>,
+            active: bool,
+        }
+
+        impl<I, O> Drop for Session<I, O>
+        where
+            I: Input + Copy,
+            O: Write + Copy + AsTerminalHandle,
+        {
+            fn drop(&mut self) {
+                if self.active {
+                    // A panic is already on its way to the caller. A second
+                    // one must not escape this destructor, which would abort,
+                    // or skip the raw mode restore at the end of `pause`.
+                    let pause = std::panic::AssertUnwindSafe(|| self.program.pause());
+                    if std::panic::catch_unwind(pause).is_err() {
+                        let _ = self.program.restore_terminal();
+                    }
+                }
+            }
+        }
+
+        let mut session = Session {
+            program: self,
+            active: true,
+        };
+        let result = match session.program.init() {
+            Ok(()) => app(&mut session.program),
+            Err(error) => Err(error.into()),
+        };
+        let finish = session.program.pause();
+        session.active = false;
+        let value = result?;
+        finish?;
+        Ok(value)
+    }
+
     /// Query the current terminal window size through
     /// [`Terminal::get_window_size`]. The operating system answers, so
     /// nothing is written to the terminal. Some platforms (the Windows
@@ -909,10 +992,18 @@ where
         // Restore even when teardown fails: the caller asked for the terminal
         // back, and a failed write to it is not a reason to keep it raw.
         let teardown = self.teardown();
+        let restore = self.restore_terminal();
+        teardown.and(restore)
+    }
+
+    /// Restore the saved raw-mode state. On Windows, also switch the event
+    /// source to the restored console input mode, so that a caller who keeps
+    /// the source still reads native arrow and function keys.
+    fn restore_terminal(&mut self) -> io::Result<()> {
         #[cfg(not(windows))]
-        let restore = self.terminal.restore();
+        return self.terminal.restore();
         #[cfg(windows)]
-        let restore = {
+        {
             use windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_INPUT;
             let source = Arc::clone(&self.source);
             let mut source = lock_source_interrupting_readers(&source, &self.source_waker);
@@ -922,8 +1013,7 @@ where
                 }
             });
             source.map(|_| ()).and(restore)
-        };
-        teardown.and(restore)
+        }
     }
 
     /// Re-acquire the terminal after a [`Self::pause`] or Unix `suspend`:
@@ -983,7 +1073,10 @@ fn lock_source_interrupting_readers<'a, I: Input>(
                 waker.wake()?;
                 std::thread::yield_now();
             }
-            result => return Ok(result.unwrap()),
+            // Teardown takes this lock while a panic unwinds, so a lock that
+            // the panic poisoned must still open.
+            Err(std::sync::TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Ok(source) => return Ok(source),
         }
     }
 }

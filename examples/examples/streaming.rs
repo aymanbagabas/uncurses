@@ -58,10 +58,8 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    let mut program = Program::stdio()?;
-    program.init()?;
-    program.screen_mut().resize_height(0);
-    let result = (|| {
+    Program::stdio()?.run(|program| {
+        program.screen_mut().resize_height(0);
         let mut pending = String::new();
         for chunk in CHUNKS {
             pending = write_chunk(program.screen_mut(), &pending, chunk)?;
@@ -69,7 +67,5 @@ fn main() -> io::Result<()> {
         }
         let height = program.screen().height();
         program.screen_mut().commit_rows(height)
-    })();
-    let finish = program.finish();
-    result.and(finish)
+    })
 }
