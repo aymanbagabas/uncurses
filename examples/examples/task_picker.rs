@@ -179,7 +179,7 @@ impl App {
         self.program.screen_mut().clear();
         self.program
             .screen_mut()
-            .set_str((2, 1), "Bye!", uncurses::style::Style::default());
+            .set_str((2, 1), "Bye!", uncurses::style::Style::new());
         self.program.screen_mut().render()?;
 
         Ok(())
@@ -228,13 +228,13 @@ fn sgr(style: &Style) -> String {
     style.to_string()
 }
 
-/// SGR reset (`ESC [ m`) — restores [`Style::default()`] for following cells.
+/// SGR reset (`ESC [ m`) — restores [`Style::new()`] for following cells.
 const RESET: &str = "\x1b[m";
 
 fn draw_choices(program: &mut StdioProgram, s: &State) -> u16 {
-    let subtle = sgr(&Style::default().fg(Color::BrightBlack));
-    let checkbox = sgr(&Style::default().fg(Color::Cyan).bold());
-    let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
+    let subtle = sgr(&Style::new().fg(Color::BrightBlack));
+    let checkbox = sgr(&Style::new().fg(Color::Cyan).bold());
+    let ticks_st = sgr(&Style::new().fg(Color::Yellow).bold());
 
     // Paint through a Painter so the inline SGR sequences in the strings
     // below are interpreted instead of drawn literally.
@@ -270,10 +270,10 @@ fn draw_choices(program: &mut StdioProgram, s: &State) -> u16 {
 }
 
 fn draw_chosen(program: &mut StdioProgram, s: &State) -> u16 {
-    let keyword = sgr(&Style::default().fg(Color::BrightMagenta).bold());
-    let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
-    let bar_st = sgr(&Style::default().fg(Color::BrightGreen));
-    let empty_st = sgr(&Style::default().fg(Color::BrightBlack));
+    let keyword = sgr(&Style::new().fg(Color::BrightMagenta).bold());
+    let ticks_st = sgr(&Style::new().fg(Color::Yellow).bold());
+    let bar_st = sgr(&Style::new().fg(Color::BrightGreen));
+    let empty_st = sgr(&Style::new().fg(Color::BrightBlack));
 
     let (head, deps): (&str, [&str; 2]) = match s.choice {
         0 => ("Carrot planting?", ["libgarden", "vegeutils"]),

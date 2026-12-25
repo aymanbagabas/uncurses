@@ -114,15 +114,12 @@ fn redraw(program: &mut StdioProgram, alt: bool) {
     } else {
         " inline mode "
     };
-    let keyword = Style::default()
-        .fg(Color::BrightCyan)
-        .bg(Color::Black)
-        .bold();
-    let help = Style::default().fg(Color::BrightBlack);
+    let keyword = Style::new().fg(Color::BrightCyan).bg(Color::Black).bold();
+    let help = Style::new().fg(Color::BrightBlack);
 
     program
         .screen_mut()
-        .set_str((2, 1), "You're in", uncurses::style::Style::default());
+        .set_str((2, 1), "You're in", uncurses::style::Style::new());
     program.screen_mut().set_str((12, 1), mode, keyword);
     program
         .screen_mut()
