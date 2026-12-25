@@ -104,6 +104,10 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
         let Event::KeyPress(key) = ev else {
             continue;
         };
+        // While editing, `q` is text, so only Ctrl+C quits from both modes.
+        if key.matches("ctrl+c") {
+            return Ok(());
+        }
         match app.input_mode {
             InputMode::Normal => {
                 if key.matches("q") {

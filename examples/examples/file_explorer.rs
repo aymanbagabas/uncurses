@@ -23,7 +23,7 @@
 //!   Backspace    go up one directory
 //!   r            refresh listing
 //!   g / G        jump preview to top / bottom
-//!   q / Esc      quit
+//!   q / Ctrl-C   quit
 //!
 //! Mouse: wheel scrolls the preview vertically; a horizontal wheel (or
 //! trackpad sideways swipe) scrolls the preview left/right.
@@ -414,7 +414,7 @@ fn unicode_char_width(ch: char) -> usize {
 struct App {
     program: StdioProgram,
     state: ExplorerState,
-    quit_keys: [Key; 3],
+    quit_keys: [Key; 2],
     up_keys: [Key; 2],
     down_keys: [Key; 2],
     pgup_key: Key,
@@ -454,7 +454,7 @@ impl App {
         // `PartialEq` compares only the chord identity (`code` +
         // `modifiers`, with `CAPS_LOCK`/`NUM_LOCK` ignored) — so plain
         // `==` is the right operator for keyboard-shortcut matching.
-        let quit_keys: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
+        let quit_keys: [Key; 2] = ["q", "ctrl+c"].map(|s| s.parse().unwrap());
         let up_keys: [Key; 2] = ["up", "k"].map(|s| s.parse().unwrap());
         let down_keys: [Key; 2] = ["down", "j"].map(|s| s.parse().unwrap());
         let pgup_key: Key = "pageup".parse().unwrap();
