@@ -10,7 +10,7 @@ use uncurses::ansi::{
     cursor::write_cup,
     text_sizing::{TextSizing, write_sized_text},
 };
-use uncurses::event::Event;
+use uncurses::event::{Event, KeyCode};
 use uncurses::program::{Program, ProgramOptions};
 
 const BLOCK_ROW: u16 = 5;
@@ -128,9 +128,15 @@ fn main() -> io::Result<()> {
         draw(program.screen_mut().writer_mut(), after)?;
         loop {
             match program.read_event()? {
-                Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
-                Event::KeyPress(key) if !key.repeat && key.matches_any(["space", "r"]) => {
-                    after = if key.matches_any(["r"]) { true } else { !after };
+                Event::KeyPress(key)
+                    if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+                {
+                    break;
+                }
+                Event::KeyPress(key)
+                    if !key.repeat && (key.code == KeyCode::Space || key.is_char('r')) =>
+                {
+                    after = if key.is_char('r') { true } else { !after };
                     draw(program.screen_mut().writer_mut(), after)?;
                 }
                 _ => {}

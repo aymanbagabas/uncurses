@@ -17,7 +17,7 @@
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, MouseButton};
+use uncurses::event::{Event, KeyCode, MouseButton};
 use uncurses::layout::Rect;
 use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
@@ -316,7 +316,6 @@ fn margin(screen: &Screen<Stdout>) -> u16 {
 }
 
 fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let keys = buttons();
     let mut calc = Calc::default();
     let mut pressed: Option<usize> = None;
@@ -330,7 +329,11 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key)
+                if key.is_char('q') || key.code == KeyCode::Escape || key.is_ctrl('c') =>
+            {
+                break;
+            }
             Event::MouseClick(m) if m.button == MouseButton::Left => {
                 // Map the whole-screen click into surface-local coordinates,
                 // then hit-test the keypad.

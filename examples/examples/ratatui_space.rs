@@ -177,7 +177,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             if events.poll_event(Some(remaining))? {
                 while let Some(ev) = events.try_read_event()? {
                     match ev {
-                        Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => quit = true,
+                        Event::KeyPress(key) if key.is_char('q') || key.is_ctrl('c') => quit = true,
                         Event::Resize(_) => field = Field::new(),
                         _ => {}
                     }

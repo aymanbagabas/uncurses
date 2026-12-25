@@ -8,7 +8,9 @@
 //! clears the buffer for the next entry.
 //!
 //! Navigation: arrow keys move within the buffer. `Backspace` deletes
-//! the previous character (or joins lines at column 0). Pasted text
+//! the previous character (or joins lines at column 0), and
+//! `Alt-Backspace` deletes the previous word. `Tab` and `Shift-Tab` indent
+//! and outdent the line. Pasted text
 //! is accumulated across `PasteChunk` events into a `Vec<u8>`, decoded
 //! as UTF-8 on `PasteEnd`, and inserted at the cursor (embedded newlines
 //! split lines).
@@ -20,6 +22,9 @@ use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
 use uncurses::program::{Program, TtyProgram};
 use uncurses::style::Style;
 use uncurses::text::{TextSurface, char_width};
+
+/// Spaces that `Tab` adds to the start of a line.
+const INDENT: &str = "  ";
 
 /// Editable multiline buffer with a single cursor.
 struct Buffer {
@@ -81,6 +86,29 @@ impl Buffer {
             let prev = &mut self.lines[self.row];
             self.col = prev.chars().count();
             prev.push_str(&cur);
+        }
+    }
+
+    /// Delete the word before the cursor and any spaces after it.
+    fn delete_word(&mut self) {
+        let line = &mut self.lines[self.row];
+        let end = char_index_to_byte(line, self.col);
+        let head = line[..end].trim_end();
+        let start = head.rfind(' ').map_or(0, |space| space + 1);
+        self.col = line[..start].chars().count();
+        line.replace_range(start..end, "");
+    }
+
+    fn indent(&mut self) {
+        self.lines[self.row].insert_str(0, INDENT);
+        self.col += INDENT.len();
+    }
+
+    fn outdent(&mut self) {
+        let line = &mut self.lines[self.row];
+        if line.starts_with(INDENT) {
+            line.replace_range(..INDENT.len(), "");
+            self.col = self.col.saturating_sub(INDENT.len());
         }
     }
 
@@ -222,18 +250,21 @@ impl App {
 
         while let Ok(ev) = self.program.read_event() {
             match ev {
+                Event::KeyPress(key) if key.is_ctrl('c') => break,
+                Event::KeyPress(key) if key.is_ctrl('d') && !self.buffer.is_blank() => {
+                    let text = self.buffer.as_text();
+                    self.program.screen_mut().insert_above(&text)?;
+                    self.buffer.clear();
+                }
+                Event::KeyPress(key) if key.is_alt(KeyCode::Backspace) => {
+                    self.buffer.delete_word();
+                }
+                Event::KeyPress(key) if key.is_shift(KeyCode::Tab) => self.buffer.outdent(),
                 Event::KeyPress(Key {
                     code, modifiers, ..
                 }) => match code {
                     KeyCode::Escape => break,
-                    KeyCode::Char('c') if modifiers.contains(KeyModifiers::CTRL) => break,
-                    KeyCode::Char('d')
-                        if modifiers.contains(KeyModifiers::CTRL) && !self.buffer.is_blank() =>
-                    {
-                        let text = self.buffer.as_text();
-                        self.program.screen_mut().insert_above(&text)?;
-                        self.buffer.clear();
-                    }
+                    KeyCode::Tab => self.buffer.indent(),
                     KeyCode::Enter => self.buffer.insert_newline(),
                     KeyCode::Backspace => self.buffer.backspace(),
                     KeyCode::Left => self.buffer.move_left(),
