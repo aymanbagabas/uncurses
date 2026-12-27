@@ -126,6 +126,9 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///   joins, except after a virama.
 /// * A consonant after a virama, or a spacing mark after a base, makes the
 ///   cluster `2` wide.
+/// * A spacing mark that starts the cluster has no base to join, so it is
+///   the base itself and takes `1` cell. UAX #29 keeps some spacing marks,
+///   such as Myanmar U+102C, out of the cluster before them.
 /// * Other code points with width add their width.
 ///
 /// # Parameters
@@ -150,7 +153,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
     match (chars.next(), chars.next()) {
         (None, _) => return 0,
         (Some(c), _) if c.is_control() => return 0,
-        (Some(c), None) => return char_width(c, eaw_wide),
+        (Some(c), None) => return cluster_char_width(c, eaw_wide, true).0,
         _ => {}
     }
     let mut total: isize = 0;
@@ -161,9 +164,11 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
     let mut last_cp = None;
     let mut after_virama = false;
     let mut ri_open = false;
+    let mut lead = true;
     let mut chars = g.chars();
     while let Some(c) = chars.next() {
         let ri_before = core::mem::take(&mut ri_open);
+        let is_lead = core::mem::take(&mut lead);
         match c {
             ZWJ => {
                 if !after_virama && let Some(joined) = chars.next() {
@@ -195,16 +200,7 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
             }
             _ => {}
         }
-        // Code points with a fixed width have no category that the rules
-        // below test, so they skip the lookup.
-        let (w, gc) = match fixed_width(c, eaw_wide) {
-            Some(w) => (w, None),
-            None => {
-                let gc = general_category(c);
-                (category_width(c, gc, eaw_wide), Some(gc))
-            }
-        };
-        let w = w.max(0) as u8;
+        let (w, gc) = cluster_char_width(c, eaw_wide, is_lead);
         if let Some(gc) = gc
             && w == 2
         {
@@ -246,6 +242,28 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
         }
     }
     (total + run).clamp(0, u8::MAX.into()) as u8
+}
+
+/// The width of `c` inside a grapheme cluster, and its category when the
+/// width needed a lookup.
+///
+/// `lead` is whether `c` starts the cluster. A spacing mark there takes one
+/// cell, because it has no base to join.
+fn cluster_char_width(c: char, eaw_wide: bool, lead: bool) -> (u8, Option<GeneralCategory>) {
+    // Code points with a fixed width have no category that the rules in
+    // `grapheme_width` test, so they skip the lookup.
+    match fixed_width(c, eaw_wide) {
+        Some(w) => (w.max(0) as u8, None),
+        None => {
+            let gc = general_category(c);
+            let w = if lead && gc == GeneralCategory::SpacingMark {
+                1
+            } else {
+                category_width(c, gc, eaw_wide).max(0) as u8
+            };
+            (w, Some(gc))
+        }
+    }
 }
 
 /// Whether `c` is listed in emoji-variation-sequences.txt.
@@ -424,9 +442,33 @@ mod tests {
 
     #[test]
     fn controls_empty_and_mark_based_clusters_are_zero() {
-        for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}", "\u{93e}"] {
+        for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}"] {
             assert_eq!(grapheme_width(g, false), 0, "{g:?}");
         }
+    }
+
+    #[test]
+    fn a_cluster_led_by_a_spacing_mark_takes_a_cell() {
+        // (code points, width)
+        let cases: &[(&[u32], u8)] = &[
+            (&[0x102c], 1),
+            (&[0x93e], 1),
+            // Myanmar tall AA with asat, as in "ဒေါ်".
+            (&[0x102b, 0x103a], 1),
+            // A spacing mark after a base still makes the cluster two wide.
+            (&[0x915, 0x93e], 2),
+        ];
+        for &(cps, want) in cases {
+            assert_eq!(grapheme_width(&s(cps), false), want, "{cps:04X?}");
+        }
+        // UAX #29 keeps U+102B, U+102C, and U+1038 out of the cluster before
+        // them, so six of these 19 clusters start with a spacing mark.
+        let text = "မြန်မာဘာသာ ကျေးဇူးတင်ပါတယ်";
+        let cells: Vec<_> =
+            crate::text::grapheme_cells(text, crate::text::WidthMode::Grapheme, false).collect();
+        assert_eq!(cells.len(), 19);
+        let total: u32 = cells.iter().map(|&(_, w)| u32::from(w)).sum();
+        assert_eq!(total, 21);
     }
 
     #[test]
