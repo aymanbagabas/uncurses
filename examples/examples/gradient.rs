@@ -88,7 +88,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let space: Key = "space".parse().unwrap();
     let mut state = State {
         pointer: None,
@@ -104,7 +103,7 @@ fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()
             program.apply_defaults(&caps)?;
         }
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::KeyPress(ref k) if !k.repeat && *k == space => state.show_box = !state.show_box,
             Event::MouseMove(m) => state.pointer = Some(m),
             // The first click switches from the hint bar to the inspector.

@@ -3,13 +3,13 @@
 //! Inline mode (no alternate screen). The screen renders a fixed-size
 //! surface anchored at the cursor's current position. Content flows
 //! normally; pressing `m` opens a centered modal dialog that dims the
-//! surface with a scrim and sits on top. `q`, `Esc`, or `Ctrl-C`
-//! exits.
+//! surface with a scrim and sits on top. `m` or `Esc`
+//! closes it. `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, Key, KeyCode};
 use uncurses::layout::Rect;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
@@ -54,28 +54,15 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
+                Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Escape,
                     repeat: false,
                     ..
                 }) => {
-                    if self.modal_open {
-                        self.modal_open = false;
-                        dirty = true;
-                    } else {
-                        break;
-                    }
+                    dirty = self.modal_open;
+                    self.modal_open = false;
                 }
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Char('m'),
                     repeat: false,

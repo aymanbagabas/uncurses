@@ -20,7 +20,7 @@
 //! handles them the same way.
 //!
 //! Controls: up/down (or k/j) move the selector, Enter fires a burst on the
-//! current item, Space drops an orb, q / Esc / Ctrl-C quit.
+//! current item, Space drops an orb, q / Ctrl-C quit.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
 //! `cargo run --example async_arcade`.
@@ -152,7 +152,7 @@ async fn render_loop(
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
                 match ev {
-                    Event::KeyPress(ref k) if world.quit_key(k) => break,
+                    Event::KeyPress(ref key) if key.matches_any(["q", "ctrl+c"]) => break,
                     Event::KeyPress(key) => world.on_key(&key),
                     Event::Resize(_) => {
                         program.autoresize()?;
@@ -294,14 +294,6 @@ impl World {
             });
         }
         self.stars.truncate(target);
-    }
-
-    fn quit_key(&self, k: &Key) -> bool {
-        matches!(
-            k.code,
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Escape
-        ) || (matches!(k.code, KeyCode::Char('c'))
-            && k.modifiers.contains(uncurses::event::KeyModifiers::CTRL))
     }
 
     fn move_sel(&mut self, d: i16) {

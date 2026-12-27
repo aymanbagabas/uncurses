@@ -34,7 +34,7 @@ async fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                     return Ok(());
                 };
                 if let Event::KeyPress(key) = event?
-                    && key.matches("q")
+                    && key.matches_any(["q", "ctrl+c"])
                 {
                     return Ok(());
                 }

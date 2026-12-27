@@ -12,13 +12,13 @@
 //! killing the process.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
-//! `cargo run --example async_input`. Press `q`, `Esc`, or `Ctrl-C` to quit.
+//! `cargo run --example async_input`. Press `q` or `Ctrl-C` to quit.
 //!
 //! [`restore`]: uncurses::terminal::Terminal::restore
 
 use tokio_stream::StreamExt;
 
-use uncurses::event::{Event, EventSource, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, EventSource};
 use uncurses::terminal::{Stdin, Terminal};
 
 #[tokio::main]
@@ -38,7 +38,7 @@ async fn run(input: Stdin) -> std::io::Result<()> {
     let mut stream = source.into_stream();
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
     let mut ticks = 0u64;
-    eprint!("async input via EventStream + a 1s timer. press q, Esc, or Ctrl-C to quit.\r\n");
+    eprint!("async input via EventStream + a 1s timer. press q or Ctrl-C to quit.\r\n");
 
     loop {
         tokio::select! {
@@ -47,8 +47,8 @@ async fn run(input: Stdin) -> std::io::Result<()> {
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
                 eprint!("event: {ev:?}\r\n");
-                if let Event::KeyPress(ref k) = ev
-                    && is_quit(k)
+                if let Event::KeyPress(key) = &ev
+                    && key.matches_any(["q", "ctrl+c"])
                 {
                     break;
                 }
@@ -61,9 +61,4 @@ async fn run(input: Stdin) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn is_quit(k: &Key) -> bool {
-    matches!(k.code, KeyCode::Char('q') | KeyCode::Escape)
-        || (matches!(k.code, KeyCode::Char('c')) && k.modifiers.contains(KeyModifiers::CTRL))
 }
