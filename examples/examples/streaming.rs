@@ -21,7 +21,7 @@ fn write_chunk<W: Write>(screen: &mut Screen<W>, pending: &str, chunk: &str) -> 
     screen.resize_height((completed + usize::from(!tail.is_empty())) as u16);
     screen.clear();
     for (row, line) in lines.iter().enumerate() {
-        screen.set_str((0, row as u16), line, Style::default());
+        screen.set_str((0, row as u16), line, Style::new());
     }
     if completed > 0 {
         screen.commit_rows(completed as u16)?;

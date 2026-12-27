@@ -262,11 +262,7 @@ fn draw(app: &ExplorerState, screen: &mut Screen<Stdout>) {
     if w < 20 || h < 5 {
         screen.clear();
         {
-            screen.set_str(
-                (0, 0),
-                "terminal too small",
-                uncurses::style::Style::default(),
-            );
+            screen.set_str((0, 0), "terminal too small", uncurses::style::Style::new());
         };
         return;
     }
@@ -278,11 +274,11 @@ fn draw(app: &ExplorerState, screen: &mut Screen<Stdout>) {
     let preview_w: u16 = w - preview_x;
     let body_h: u16 = h.saturating_sub(2);
 
-    let header = Style::default().fg(Color::Black).bg(Color::Cyan).bold();
-    let normal = Style::default();
-    let dim = Style::default().faint();
-    let dir_style = Style::default().fg(Color::BrightBlue).bold();
-    let selected = Style::default().bg(Color::Blue).fg(Color::BrightWhite);
+    let header = Style::new().fg(Color::Black).bg(Color::Cyan).bold();
+    let normal = Style::new();
+    let dim = Style::new().faint();
+    let dir_style = Style::new().fg(Color::BrightBlue).bold();
+    let selected = Style::new().bg(Color::Blue).fg(Color::BrightWhite);
     let selected_dir = selected.bold();
 
     // Header bar across full width.
@@ -354,7 +350,7 @@ fn draw(app: &ExplorerState, screen: &mut Screen<Stdout>) {
     screen.set_str(
         (0, status_y),
         &status_line,
-        Style::default().bg(Color::BrightBlack).fg(Color::White),
+        Style::new().bg(Color::BrightBlack).fg(Color::White),
     );
 }
 

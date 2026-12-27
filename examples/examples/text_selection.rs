@@ -229,7 +229,7 @@ fn locate(rows: &[Row], x: u16, y: u16) -> Point {
 
 fn render(screen: &mut Screen<Stdout>, rows: &[Row], selection: &Selection) -> std::io::Result<()> {
     screen.clear();
-    let highlight = Style::default().fg(Color::Black).bg(Color::White);
+    let highlight = Style::new().fg(Color::Black).bg(Color::White);
 
     for (y, row) in rows.iter().enumerate() {
         if y >= screen.height() as usize {

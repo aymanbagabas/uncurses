@@ -288,9 +288,7 @@ fn main() -> std::io::Result<()> {
     // columns to the left of the message.
     program.screen_mut().resize((cols.max(1), 2));
     program.screen_mut().clear();
-    program
-        .screen_mut()
-        .set_str((2, 1), "Bye!", Style::default());
+    program.screen_mut().set_str((2, 1), "Bye!", Style::new());
     program.screen_mut().render()?;
     program.finish()?;
     result
@@ -384,7 +382,7 @@ fn render(program: &mut StdioProgram, keys: &[Button], calc: &Calc, pressed: Opt
 }
 
 fn paint_display(screen: &mut Screen<Stdout>, text: &str, dx: u16) {
-    let style = Style::default().fg(Color::BrightWhite).bg(Color::Black);
+    let style = Style::new().fg(Color::BrightWhite).bg(Color::Black);
     let rect = Rect::new(dx, 0, BOARD_W, DISPLAY_H);
     let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(rect, &blank);
@@ -412,7 +410,7 @@ fn paint_button(screen: &mut Screen<Stdout>, btn: &Button, label: &str, dx: u16,
         (Kind::Num, false) => (Color::Rgb(0x33, 0x33, 0x33), Color::BrightWhite),
         (Kind::Num, true) => (Color::Rgb(0x73, 0x73, 0x73), Color::BrightWhite),
     };
-    let style = Style::default().fg(fg).bg(bg);
+    let style = Style::new().fg(fg).bg(bg);
     let r = btn.rect(dx);
     let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(r, &blank);

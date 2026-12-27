@@ -84,7 +84,7 @@ fn draw(screen: &mut Screen<Stdout>, glyphs: &[char], offset: usize) -> u16 {
         .map(|col| glyphs[(offset + col) % n])
         .collect();
 
-    let style = Style::default().fg(Color::BrightCyan).bold();
+    let style = Style::new().fg(Color::BrightCyan).bold();
     screen.set_str((0, row), &line, style);
 
     // The cursor belongs on the line directly below the marquee, column 0.

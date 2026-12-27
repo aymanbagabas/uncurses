@@ -110,9 +110,9 @@ struct Styles {
 impl Default for Styles {
     fn default() -> Self {
         Self {
-            dim: Style::default().fg(Color::BrightBlack),
-            key: Style::default().fg(Color::BrightGreen),
-            val: Style::default().fg(Color::BrightCyan),
+            dim: Style::new().fg(Color::BrightBlack),
+            key: Style::new().fg(Color::BrightGreen),
+            val: Style::new().fg(Color::BrightCyan),
         }
     }
 }

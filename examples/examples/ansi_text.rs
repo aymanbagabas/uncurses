@@ -43,7 +43,7 @@ fn main() -> io::Result<()> {
         assert_eq!(strip(&wrapped), "hel\nlo");
 
         let mut screen = Screen::new(Vec::new(), (10, 1));
-        Painter::new(&mut screen).set_str((0, 0), &input, Style::default());
+        Painter::new(&mut screen).set_str((0, 0), &input, Style::new());
         assert!(
             screen
                 .cell((0, 0).into())
