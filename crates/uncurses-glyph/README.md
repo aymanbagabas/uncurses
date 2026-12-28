@@ -47,10 +47,12 @@ Draw a codepoint only after its successful registration reply.
 `Probe::new(env)` captures the environment and selects support discovery.
 Set `probe.support` to `false` to omit the query.
 The probe captures Apple Terminal detection and excludes its incompatible APC query.
-Compose queries from different domains before one shared Primary DA request.
-Flush the writer explicitly, then pass events to each capability record.
-The application detects `Event::PrimaryDeviceAttributes` and sets a reply deadline.
-`Capabilities::record` accepts late support updates and leaves registration state to the application.
+`Probe` and `Capabilities` implement the `uncurses::probe::Probe` and
+`uncurses::probe::Record` traits.
+Pass the probe to `Program::query_capabilities` to send the query and collect the reply.
+To share one batch with the core probe, pass `Terminator::Omit` to the first
+probe and `Terminator::PrimaryDa` to the last, as the `glyph` example does.
+`Record::record` accepts late support updates and leaves registration state to the application.
 
 ```rust
 use std::io::Write;

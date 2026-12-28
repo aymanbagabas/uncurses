@@ -38,7 +38,7 @@ use super::ProgressState;
 /// acceptance or successful output after an I/O error. Direct writes and
 /// changes through `screen_mut` are outside this record.
 ///
-/// [`Capabilities`](crate::probe::Capabilities) holds terminal replies separately. Startup configuration
+/// [`Capabilities`](crate::program::Capabilities) holds terminal replies separately. Startup configuration
 /// stays in [`ProgramOptions`](super::ProgramOptions). Read the current choices
 /// through [`Program::state`](super::Program::state), or clone them for an owned
 /// snapshot. Neither operation sends queries or waits for replies.
@@ -226,7 +226,7 @@ impl State {
     /// in-band resize (2048), Unicode core (2027), and Backarrow (67).
     ///
     /// This records application choices and adopted preferences, independently
-    /// of the last report in [`Capabilities::mode`](crate::probe::Capabilities::mode).
+    /// of the last report in [`Capabilities::mode`](crate::program::Capabilities::mode).
     pub fn mode(&self, mode: Mode) -> Option<bool> {
         if !self.chosen.contains(&mode) {
             return None;

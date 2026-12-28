@@ -21,8 +21,9 @@
 //!
 //! Send [`REQUEST_GLYPH_SUPPORT`] followed by Primary DA. A supporting
 //! terminal answers `s` before the Primary DA reply. Send `q`, `r`, and `c`
-//! only after a support reply. The `uncurses-glyph` crate provides a `Probe`
-//! and a `Capabilities` record for a composed capability batch.
+//! only after a support reply. The `uncurses-glyph` crate implements
+//! [`Probe`](crate::probe::Probe) and [`Record`](crate::probe::Record) for a
+//! composed capability batch.
 //!
 //! ## Registration block
 //!

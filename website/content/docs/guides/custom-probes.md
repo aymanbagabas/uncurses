@@ -3,8 +3,9 @@ title: "Custom probes"
 weight: 7
 ---
 
-A local probe can share the terminal writer and event loop with core probes.
+A local probe can share the terminal writer and the reply wait with core probes.
 Each probe owns its query choices. Each record owns its replies.
+The `uncurses::probe::Probe` and `uncurses::probe::Record` traits connect them.
 This current-source example measures how far a space moves the cursor.
 It batches that measurement with the core ambiguous-width measurement.
 
@@ -13,7 +14,8 @@ It batches that measurement with the core ambiguous-width measurement.
 The constructor captures `TERM` by value from the supplied environment.
 The explicit `space_width` field selects the measurement.
 For `TERM=dumb`, this example leaves the measurement unknown.
-The writer method sends the selected query, then optional DA1.
+The `query_capabilities` method sends the selected query.
+`Terminator::PrimaryDa` appends DA1, and `Terminator::Omit` leaves the batch open.
 The caller owns the flush.
 
 Use `Probe::new(env)` to capture the environment and select useful domain queries.
@@ -29,6 +31,7 @@ mod local {
     use std::io::{self, Write};
     use uncurses::ansi::ctrl::REQUEST_PRIMARY_DA;
     use uncurses::event::Event;
+    use uncurses::probe::{self, Record, Terminator};
     use uncurses::terminal::Env;
 
     pub struct Probe {
@@ -47,28 +50,32 @@ mod local {
             Self { space_width: false, term: env.get("TERM") }
         }
 
-        pub fn query_capabilities<W: Write>(
-            &self,
-            writer: &mut W,
-            terminator: bool,
-        ) -> io::Result<Capabilities> {
-            let pending = self.space_width && self.term.as_deref() != Some("dumb");
-            if pending {
-                writer.write_all(b"\r \x1b[6n\r\x1b[X")?;
-            }
-            if terminator {
-                writer.write_all(REQUEST_PRIMARY_DA)?;
-            }
-            Ok(Capabilities { pending, ..Capabilities::default() })
-        }
-
         pub fn measures_space(&self) -> bool {
             self.space_width && self.term.as_deref() != Some("dumb")
         }
     }
 
-    impl Capabilities {
-        pub fn record(&mut self, event: &Event) {
+    impl probe::Probe for Probe {
+        type Capabilities = Capabilities;
+
+        fn query_capabilities<W: Write>(
+            &self,
+            writer: &mut W,
+            terminator: Terminator,
+        ) -> io::Result<Capabilities> {
+            let pending = self.measures_space();
+            if pending {
+                writer.write_all(b"\r \x1b[6n\r\x1b[X")?;
+            }
+            if terminator == Terminator::PrimaryDa {
+                writer.write_all(REQUEST_PRIMARY_DA)?;
+            }
+            Ok(Capabilities { pending, ..Capabilities::default() })
+        }
+    }
+
+    impl Record for Capabilities {
+        fn record(&mut self, event: &Event) {
             match event {
                 Event::CursorPosition { position, .. } if self.pending => {
                     self.space_width = Some(position.x);
@@ -83,90 +90,109 @@ mod local {
 ```
 
 The record accepts only cursor replies that the application assigns to it.
-DA1 closes a pending measurement. Collection completion stays in the application.
+DA1 closes a pending measurement.
 The optional value preserves the distinction between an answer and silence.
 
-## Write both probes and route replies
+## Combine the probes and route replies
 
 Append this fragment after the module above to make a complete application.
-Core writes its cursor request first. The local probe writes its request second.
-The application collects cursor replies before it assigns them in request order.
+The `Batch` probe writes the core queries with `Terminator::Omit`, then the local
+query with the caller's terminator. Core writes its cursor request first, and the
+local probe writes its request second.
+
+The `BatchCapabilities` record holds both records. It sends identified replies to
+both. It holds cursor replies until DA1, then assigns them in request order.
 The application checks the geometry before it selects either measurement.
 
 ```rust
-use std::io::Write;
-use std::time::{Duration, Instant};
-use uncurses::event::{Event, KeyCode};
-use uncurses::probe::Probe;
-use uncurses::program::Program;
+use std::io::{self, Write};
+use std::time::Duration;
+use uncurses::event::Event;
+use uncurses::probe::{self, Record, Terminator};
+use uncurses::program::{self, Program};
 
-fn main() -> std::io::Result<()> {
+struct Batch {
+    core: program::Probe,
+    local: local::Probe,
+}
+
+struct BatchCapabilities {
+    core: program::Capabilities,
+    local: local::Capabilities,
+    core_cursor: bool,
+    cursor_count: usize,
+    cursor_replies: Vec<Event>,
+    open: bool,
+}
+
+impl probe::Probe for Batch {
+    type Capabilities = BatchCapabilities;
+
+    fn query_capabilities<W: Write>(
+        &self,
+        writer: &mut W,
+        terminator: Terminator,
+    ) -> io::Result<BatchCapabilities> {
+        let core = self.core.query_capabilities(writer, Terminator::Omit)?;
+        let local = self.local.query_capabilities(writer, terminator)?;
+        Ok(BatchCapabilities {
+            core,
+            local,
+            core_cursor: self.core.eaw_width,
+            cursor_count: usize::from(self.core.eaw_width)
+                + usize::from(self.local.measures_space()),
+            cursor_replies: Vec::new(),
+            open: true,
+        })
+    }
+}
+
+impl Record for BatchCapabilities {
+    fn record(&mut self, event: &Event) {
+        match event {
+            Event::CursorPosition { .. } if self.open => self.cursor_replies.push(event.clone()),
+            Event::PrimaryDeviceAttributes(_) if self.open => {
+                self.open = false;
+                let replies = std::mem::take(&mut self.cursor_replies);
+                if replies.len() == self.cursor_count {
+                    for (index, reply) in replies.iter().enumerate() {
+                        if self.core_cursor && index == 0 {
+                            self.core.record(reply);
+                        } else {
+                            self.local.record(reply);
+                        }
+                    }
+                }
+                self.core.record(event);
+                self.local.record(event);
+            }
+            _ => {
+                self.core.record(event);
+                self.local.record(event);
+            }
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
     let mut program = Program::stdio()?;
-    let result: std::io::Result<Option<u16>> = (|| {
+    let result: io::Result<Option<u16>> = (|| {
         program.init()?;
-        let mut core_probe = Probe::new(program.env());
-        let mut local_probe = local::Probe::new(program.env());
-        let enough_columns = program.screen().size().width >= 3;
-        core_probe.eaw_width = enough_columns;
-        local_probe.space_width = enough_columns;
-        let core_cursor = core_probe.eaw_width;
-        let cursor_count = usize::from(core_cursor)
-            + usize::from(local_probe.measures_space());
-        let (mut core_caps, mut local_caps) = {
-            let screen = program.screen_mut();
-            let core = core_probe.query_capabilities(screen, false)?;
-            let local = local_probe.query_capabilities(screen, true)?;
-            if cursor_count > 0 {
-                screen.invalidate();
-                screen.invalidate_tracked_cursor();
-            }
-            screen.flush()?;
-            (core, local)
+        let mut batch = Batch {
+            core: program::Probe::new(program.env()),
+            local: local::Probe::new(program.env()),
         };
-
-        let mut cursor_replies = Vec::new();
-        let mut terminator = None;
-        let mut keys = Vec::new();
-        let deadline = Instant::now() + Duration::from_millis(300);
-        'startup: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(remaining))? {
-                break;
-            }
-            while let Some(event) = program.try_read_event()? {
-                match &event {
-                    Event::PrimaryDeviceAttributes(_) => {
-                        terminator = Some(event);
-                        break 'startup;
-                    }
-                    Event::CursorPosition { .. } => cursor_replies.push(event),
-                    Event::KeyPress(key)
-                        if cursor_replies.len() < cursor_count && key.code == KeyCode::F(3) => {}
-                    Event::KeyPress(_) | Event::KeyRelease(_) => keys.push(event),
-                    _ => {
-                        core_caps.record(&event);
-                        local_caps.record(&event);
-                    }
-                }
-            }
+        let enough_columns = program.screen().size().width >= 3;
+        batch.core.eaw_width = enough_columns;
+        batch.local.space_width = enough_columns;
+        let caps = program.query_capabilities(&batch, Duration::from_millis(300))?;
+        if batch.core.eaw_width || batch.local.measures_space() {
+            let screen = program.screen_mut();
+            screen.invalidate();
+            screen.invalidate_tracked_cursor();
         }
-        if cursor_replies.len() == cursor_count {
-            for (index, event) in cursor_replies.iter().enumerate() {
-                if core_cursor && index == 0 {
-                    core_caps.record(event);
-                } else {
-                    local_caps.record(event);
-                }
-            }
-        }
-        if let Some(event) = terminator {
-            core_caps.record(&event);
-            local_caps.record(&event);
-        }
-        for event in keys.into_iter().rev() {
-            program.unread_event(event);
-        }
-        program.apply_defaults(&core_caps)?;
-        Ok(local_caps.space_width)
+        program.apply_defaults(&caps.core)?;
+        Ok(caps.local.space_width)
     })();
     let finish = program.finish();
     let width = result?;
@@ -177,13 +203,14 @@ fn main() -> std::io::Result<()> {
 ```
 
 Run this application before the first frame, on a blank row.
-It preserves ordinary keys for the next input loop.
-An application with paste or mouse input also retains or processes those events.
-The row-1 CPR ambiguity can suppress a real modified F3 during the cursor wait.
+`Program::query_capabilities` passes every event that it reads to the record,
+through the DA1 reply. Events after DA1 stay in the input queue.
+To keep keys, paste, or mouse input from the wait, store those events in the
+record and handle them after the call.
 
 The assignment assumes each request receives one reply in order.
-The example assigns measurements only when the final count matches the number of requests.
-It then broadcasts DA1 before it applies the results.
+The record assigns measurements only when the final count matches the number of requests.
+It then passes DA1 to both records.
 An incomplete or extra set leaves both measurements unknown.
 Missing, late, or stray CPR has no request identity.
 Treat measurements as unknown whenever that assumption fails.
@@ -193,14 +220,14 @@ Continue to record those identified replies in the appropriate domain record.
 
 For domain extensions, use the same structure with typed events.
 For example, `uncurses_glyph::Probe::new(env)` captures its environment and enables the `support` query.
-Its query method returns `uncurses_glyph::Capabilities`.
+It implements `uncurses::probe::Probe` with `uncurses_glyph::Capabilities` as its record.
 That record exposes `support() -> Option<&GlyphSupport>`.
 The Glyph probe applies Apple Terminal APC safety rules.
 Give a domain manager its own record and keep runtime state separately.
 
 For Kitty drag and drop, write the query through
 [`uncurses::ansi::drag_drop`](/api/uncurses/ansi/drag_drop/) and collect the typed replies in an application record.
-That record can share this startup loop with the core and Glyph records.
+A combined probe and record can include it beside the core and Glyph records.
 
 See [Querying the terminal]({{< relref "querying-the-terminal.md" >}}) for general startup policy.
 The executable [`probe_batch` example](https://github.com/aymanbagabas/uncurses/blob/main/examples/examples/probe_batch.rs)

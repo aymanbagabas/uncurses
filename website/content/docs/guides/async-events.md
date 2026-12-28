@@ -121,7 +121,8 @@ goes to whichever consumer drains it first, not both.
 ## Capability queries in an async loop
 
 Capability replies are ordinary events. Write selected queries before the loop
-and flush once. Use an async deadline for startup.
+with `uncurses::probe::Probe::query_capabilities`, and flush once.
+Use an async deadline for startup.
 The application detects DA1 and keeps keys for its normal loop.
 This current-source function uses Tokio's timeout:
 
@@ -130,14 +131,14 @@ use std::io::Write;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use uncurses::event::Event;
-use uncurses::probe::Probe;
-use uncurses::program::Program;
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Probe, Program};
 use uncurses::terminal::{Stdin, Stdout};
 
 async fn run(program: &mut Program<Stdin, Stdout>) -> std::io::Result<()> {
     let mut probe = Probe::new(program.env());
     probe.terminal_name = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut caps = probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
     program.screen_mut().flush()?;
     let mut events = program.event_stream();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(300);

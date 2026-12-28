@@ -12,8 +12,8 @@ use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::SurfaceMut;
 use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
-use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::{Program, ProgramOptions};
+use uncurses::probe::{Probe as _, Record, Terminator};
+use uncurses::program::{Capabilities, Probe, Program, ProgramOptions};
 use uncurses::style::Style;
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput, is_apple_terminal};
 use uncurses::text::TextSurface;
@@ -126,7 +126,8 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 ..
             }) => {
                 if !waiting_for_reports {
-                    reports = probe.query_capabilities(program.screen_mut(), true)?;
+                    reports =
+                        probe.query_capabilities(program.screen_mut(), Terminator::PrimaryDa)?;
                     program.screen_mut().flush()?;
                     waiting_for_reports = true;
                 }

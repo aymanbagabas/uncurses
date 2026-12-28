@@ -7,13 +7,11 @@
 //! The example waits up to 300 milliseconds. Colors without a reply remain
 //! unknown. Add `--truecolor` to select the initial renderer profile.
 
-use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::io;
+use std::time::Duration;
 
 use uncurses::color::Profile;
-use uncurses::event::Event;
-use uncurses::probe::{Capabilities, Probe};
-use uncurses::program::{Program, ProgramOptions, StdioProgram};
+use uncurses::program::{Capabilities, Probe, Program, ProgramOptions, StdioProgram};
 use uncurses::terminal::Terminal;
 
 fn main() -> io::Result<()> {
@@ -50,19 +48,5 @@ fn query_colors(program: &mut StdioProgram) -> io::Result<Capabilities> {
     probe.foreground_color = true;
     probe.background_color = true;
     probe.cursor_color = true;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-    program.screen_mut().flush()?;
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if !program.poll_event(Some(remaining))? {
-            break;
-        }
-        while let Some(event) = program.try_read_event()? {
-            caps.record(&event);
-            if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-                return Ok(caps);
-            }
-        }
-    }
-    Ok(caps)
+    program.query_capabilities(&probe, Duration::from_millis(300))
 }

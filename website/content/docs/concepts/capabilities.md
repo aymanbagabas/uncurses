@@ -10,6 +10,13 @@ The probe captures environment values when you create it. You select queries,
 then write them through a terminal writer. Replies arrive beside keys in your
 event loop. Your application sends each identified reply to the appropriate record.
 
+Two traits in `uncurses::probe` connect probes and records. A type that implements
+`Probe` writes its queries and returns its record. `Terminator::PrimaryDa` appends a
+Primary Device Attributes (DA1) request, and `Terminator::Omit` leaves the batch open
+for a later probe. A record implements `Record` to accept events.
+`program.query_capabilities(&probe, timeout)` sends any such probe, then records
+the events that it reads until the DA1 reply or the timeout.
+
 ## Evidence and choices
 
 An optional answer stays `None` until a reply supplies evidence.
@@ -39,4 +46,5 @@ See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}})
 for the startup procedure. See
 [Custom probes]({{< relref "../guides/custom-probes.md" >}}) for a local probe
 that shares a writer and event loop with the core probe.
-The [API reference](/api/uncurses/probe/struct.Capabilities.html) defines each recorded value.
+The [API reference](/api/uncurses/program/struct.Capabilities.html) defines each recorded value.
+The [`probe` module](/api/uncurses/probe/) defines the traits.

@@ -82,9 +82,8 @@ Positions are 0-based: `(0, 0)` is the top-left cell, `x` is the column and `y`
 is the row.
 
 {{< callout type="info" >}}
-Select queries on a `Probe`, write it through the screen, and flush once.
-Pass identified replies to `caps.record(&event)`.
-The application detects DA1 and owns the deadline.
+Select queries on a `Probe`, then call `program.query_capabilities(&probe, timeout)`.
+The method sends the batch, waits for DA1 or the deadline, and returns the record.
 See [Querying the terminal]({{< relref "querying-the-terminal.md" >}}).
 {{< /callout >}}
 
@@ -122,16 +121,13 @@ terminal may not support the request, in which case you quietly keep getting
 cells. Once the record has the replies, it tells you which mode you got:
 
 ```rust
+use std::time::Duration;
 use uncurses::ansi::mode::Mode;
-use uncurses::probe::Probe;
-use std::io::Write;
+use uncurses::program::Probe;
 
 let mut probe = Probe::new(program.env());
 probe.modes.push(Mode::MOUSE_SGR_PIXEL);
-let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-program.screen_mut().flush()?;
-// In the collection loop, pass identified replies to caps.record(&event).
-// After the application ends collection:
+let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
 let pixel_mode = caps.supports(Mode::MOUSE_SGR_PIXEL);
 ```
 
