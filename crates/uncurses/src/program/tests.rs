@@ -604,6 +604,40 @@ fn query_capabilities_records_and_consumes_events_through_primary_da() {
     assert_eq!(program.try_read_event().unwrap(), Some(da));
 }
 
+#[cfg(unix)]
+#[test]
+fn query_capabilities_waits_for_terminal_replies() {
+    use crate::color::Color;
+
+    let buf = RefCell::new(Vec::new());
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let mut probe = probe_without_queries(program.env());
+    probe.background_color = true;
+
+    assert_eq!(program.try_read_event().unwrap(), None);
+    let caps = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            writer.write_all(b"\x1b[?62c").unwrap();
+        });
+        program.query_capabilities(&probe, Duration::from_secs(5))
+    });
+    assert_eq!(
+        caps.unwrap().primary_device_attributes(),
+        Some(&[Some(62)][..])
+    );
+
+    // Keep the pipe open without DA1 so the helper must wait after the reply.
+    writer.write_all(b"\x1b]11;rgb:00/00/ff\x07").unwrap();
+    let timeout = Duration::from_millis(250);
+    let start = Instant::now();
+    let caps = program.query_capabilities(&probe, timeout).unwrap();
+    assert!(start.elapsed() >= timeout);
+    assert_eq!(caps.background_color(), Some(Color::Rgb(0, 0, 255)));
+    assert_eq!(caps.primary_device_attributes(), None);
+}
+
 #[test]
 fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
     for width in [None, Some(0), Some(3)] {
