@@ -2,13 +2,14 @@
 //!
 //! Run with `cargo run --example keylog`. Runs in *inline* mode (no alt
 //! screen): a one-line status bar at the bottom of the screen tracks the
-//! latest event, and every event is inserted above the screen via
+//! latest event, and every input event is inserted above the screen via
 //! [`Screen::insert_above`], so the full event history scrolls naturally
 //! into the terminal's scrollback.
 //!
-//! Demonstrates the full breadth of events the source can produce: keys
-//! (with modifiers, repeat, release), mouse move / clicks / wheel,
-//! bracketed paste, focus changes, and window resizes.
+//! Demonstrates the full breadth of input events the source can produce: keys
+//! (with modifiers, location, repeat, release), mouse move / clicks / wheel,
+//! bracketed paste, focus changes, and window resizes. Each line uses the
+//! `Display` form of the event payload.
 //! Kitty keyboard preferences enable distinct modified keys, repeats, and
 //! releases after the terminal answers the capability query.
 //! A Win32 key-down record with count three produces one press and two repeats.
@@ -20,73 +21,39 @@ use std::io::Write;
 use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::ansi::mode::Mode;
 use uncurses::buffer::{Bounded, SurfaceMut};
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, Key};
 use uncurses::probe::Probe;
 use uncurses::program::{MouseTracking, Program, ProgramOptions};
 use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
-fn format_modifiers(m: KeyModifiers) -> String {
-    let mut parts = Vec::new();
-    if m.contains(KeyModifiers::CTRL) {
-        parts.push("Ctrl");
+fn format_key(kind: &str, key: &Key) -> String {
+    let mut line = format!("{kind} {key} location={}", key.location);
+    if let Some(text) = &key.text {
+        line += &format!(" text=\"{}\"", text.escape_debug());
     }
-    if m.contains(KeyModifiers::ALT) {
-        parts.push("Alt");
-    }
-    if m.contains(KeyModifiers::SHIFT) {
-        parts.push("Shift");
-    }
-    if m.contains(KeyModifiers::SUPER) {
-        parts.push("Super");
-    }
-    if m.contains(KeyModifiers::HYPER) {
-        parts.push("Hyper");
-    }
-    if m.contains(KeyModifiers::META) {
-        parts.push("Meta");
-    }
-    if m.contains(KeyModifiers::CAPS_LOCK) {
-        parts.push("CapsLock");
-    }
-    if m.contains(KeyModifiers::NUM_LOCK) {
-        parts.push("NumLock");
-    }
-    parts.join("+")
+    line
 }
 
-fn format_event(ev: &Event) -> String {
-    match ev {
-        Event::KeyPress(k) => {
-            let mods = format_modifiers(k.modifiers);
-            let sep = if mods.is_empty() { "" } else { "+" };
-            let kind = if k.repeat { "Repeat" } else { "Key   " };
-            format!(
-                "{} {}{}{:?}  location={:?}  text={:?}",
-                kind, mods, sep, k.code, k.location, k.text
-            )
-        }
-        Event::KeyRelease(k) => format!("Up    {:?}  location={:?}", k.code, k.location),
-        Event::MouseClick(m) => {
-            format!("Click {:?} @ ({}, {})", m.button, m.x, m.y)
-        }
-        Event::MouseRelease(m) => {
-            format!("MUp   {:?} @ ({}, {})", m.button, m.x, m.y)
-        }
-        Event::MouseWheel(m) => {
-            format!("Wheel {:?} @ ({}, {})", m.button, m.x, m.y)
-        }
-        Event::MouseMove(m) => format!("Move  @ ({}, {})", m.x, m.y),
-        Event::Resize(ws) => format!("Resize {}x{}", ws.col, ws.row),
-        Event::FocusIn => "FocusIn".to_string(),
-        Event::FocusOut => "FocusOut".to_string(),
+/// Formats an input event for the log. Terminal replies return `None`.
+fn format_event(ev: &Event) -> Option<String> {
+    Some(match ev {
+        Event::KeyPress(k) if k.repeat => format_key("repeat", k),
+        Event::KeyPress(k) => format_key("press", k),
+        Event::KeyRelease(k) => format_key("release", k),
+        Event::MouseClick(m) => format!("click {} {m}", m.button),
+        Event::MouseRelease(m) => format!("mouserelease {} {m}", m.button),
+        Event::MouseWheel(m) => format!("wheel {} {m}", m.button),
+        Event::MouseMove(m) => format!("move {m}"),
+        Event::Resize(ws) => format!("resize {}x{}", ws.col, ws.row),
+        Event::FocusIn => "focusin".into(),
+        Event::FocusOut => "focusout".into(),
         Event::PasteChunk(bytes) => format!(
-            "PasteChunk ({} bytes): {:?}",
-            bytes.len(),
-            String::from_utf8_lossy(bytes)
+            "paste \"{}\"",
+            String::from_utf8_lossy(bytes).escape_debug()
         ),
-        other => format!("Other {:?}", other),
-    }
+        _ => return None,
+    })
 }
 
 fn redraw(program: &mut Program<TtyInput, TtyOutput>, last: &str) -> std::io::Result<()> {
@@ -178,23 +145,9 @@ impl App {
                 self.program.apply_defaults(&reports)?;
             }
             match &ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
+                Event::KeyPress(k) if k.matches_any(["q", "ctrl+c"]) => break,
                 #[cfg(unix)]
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('z'),
-                    modifiers,
-                    repeat: false,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => {
+                Event::KeyPress(k) if !k.repeat && k.matches("ctrl+z") => {
                     self.program.suspend()?;
                     self.program.resume()?;
                     self.last = String::from("(resumed)");
@@ -207,10 +160,11 @@ impl App {
                 _ => {}
             }
 
-            let line = format_event(&ev);
-            self.program.screen_mut().insert_above(&line)?;
-            self.last = line;
-            self.render()?;
+            if let Some(line) = format_event(&ev) {
+                self.program.screen_mut().insert_above(&line)?;
+                self.last = line;
+                self.render()?;
+            }
         }
         Ok(())
     }

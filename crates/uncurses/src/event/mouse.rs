@@ -37,6 +37,7 @@ use super::Event;
 use super::key::KeyModifiers;
 use crate::ansi::params::Params;
 use crate::layout::Position;
+use std::fmt;
 
 /// Mouse button or wheel direction associated with a [`Mouse`] event.
 ///
@@ -128,6 +129,38 @@ impl Mouse {
     /// SGR-Pixel mode. Convert pixel events with [`mouse_pixel_to_cell`] first.
     pub const fn position(&self) -> Position {
         Position::new(self.x, self.y)
+    }
+}
+
+/// Formats the button as a lowercase name, such as `"left"`, `"wheelup"`, or
+/// `"button4"`.
+impl fmt::Display for MouseButton {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            MouseButton::None => "none",
+            MouseButton::Left => "left",
+            MouseButton::Middle => "middle",
+            MouseButton::Right => "right",
+            MouseButton::WheelUp => "wheelup",
+            MouseButton::WheelDown => "wheeldown",
+            MouseButton::WheelLeft => "wheelleft",
+            MouseButton::WheelRight => "wheelright",
+            MouseButton::Button4 => "button4",
+            MouseButton::Button5 => "button5",
+            MouseButton::Button6 => "button6",
+            MouseButton::Button7 => "button7",
+            MouseButton::Button8 => "button8",
+            MouseButton::Button9 => "button9",
+            MouseButton::Button10 => "button10",
+            MouseButton::Button11 => "button11",
+        })
+    }
+}
+
+/// Formats the position as `"(x, y)"`, as in `"(3, 7)"`.
+impl fmt::Display for Mouse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.position().fmt(f)
     }
 }
 
@@ -379,6 +412,12 @@ fn decode_mouse_modifiers(cb: u16) -> KeyModifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_shows_position() {
+        let m = Mouse::new(3, 7, MouseButton::WheelUp, KeyModifiers::CTRL);
+        assert_eq!(m.to_string(), "(3, 7)");
+    }
 
     #[test]
     fn test_decode_sgr_left_click() {
