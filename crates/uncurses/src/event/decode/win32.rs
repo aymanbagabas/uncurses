@@ -18,8 +18,8 @@
 //! ## Gotchas
 //!
 //! Modifier-key release records can lose their left/right bit; the decoder uses
-//! the previous control-key state to recover direction. A `vk == 0` packet may
-//! be a surrogate fragment and can consume bytes without producing an event.
+//! the previous control-key state to recover direction. A packet whose `ch` is a
+//! high surrogate consumes bytes without producing an event.
 //!
 //! Scan codes and the enhanced-key flag identify locations before translated
 //! text changes the logical code. Generic Shift uses scan codes `0x2a` and
@@ -103,10 +103,10 @@ impl Decoder {
     /// `KeyRelease` run. Recognition leaves the decoder unchanged, including
     /// during Escape lookahead and paste scanning.
     ///
-    /// `vk == 0` denotes either a UTF-16 surrogate fragment (when the
-    /// console is in VT input mode) or a synthesized text-only event;
-    /// high surrogates are buffered keyed by `bKeyDown` and combined
-    /// with the matching low surrogate before emission.
+    /// `vk == 0` denotes a synthesized text-only event. Any packet's `ch`
+    /// can be a UTF-16 surrogate half; high surrogates are buffered keyed
+    /// by `bKeyDown` and combined with the matching low surrogate before
+    /// emission.
     pub(super) fn dispatch_win32_input(&self, params: Params<'_>, consumed: usize) -> ParseResult {
         let vk = params.get_or(0, 0) as u16;
         let sc = params.get_or(1, 0) as u16;
@@ -130,32 +130,35 @@ impl Decoder {
 
         let mods = win32_translate_mods(cks);
 
-        // vk == 0: text-only / surrogate fragment.
-        if vk == 0 {
-            let kd_idx = if kd { 1 } else { 0 };
-            let mut high = state.high_surrogate;
-            // High surrogate: buffer and consume the sequence with no event.
-            if (0xd800..=0xdbff).contains(&ch) {
-                high[kd_idx] = Some(ch as u16);
-                state.high_surrogate = high;
+        // Any record can carry half of a UTF-16 surrogate pair: text-only
+        // `vk == 0` records, `VK_PACKET` records, and Alt-code releases. A high
+        // half is consumed without an event and combined with the next low
+        // half of the same direction. Character-free records, such as Alt-code
+        // numpad keys, keep a pending half.
+        let high = &mut state.high_surrogate[usize::from(kd)];
+        let text_char = match ch {
+            0 => None,
+            0xd800..=0xdbff => {
+                *high = Some(ch as u16);
+                if vk != 0 {
+                    state.last_cks = cks;
+                }
                 return result(None, state);
             }
-            // Low surrogate: combine with the previously-buffered high half.
-            let code = if (0xdc00..=0xdfff).contains(&ch) {
-                if let Some(hi) = high[kd_idx].take() {
-                    let combined = 0x1_0000 + (((hi as u32) - 0xd800) << 10) + ((ch) - 0xdc00);
-                    char::from_u32(combined).unwrap_or('\u{fffd}')
-                } else {
-                    char::from_u32(ch).unwrap_or('\u{fffd}')
-                }
-            } else {
-                // Drop any stale high surrogate of the same direction.
-                if high[kd_idx].is_some() {
-                    high[kd_idx] = None;
-                }
-                char::from_u32(ch).unwrap_or('\u{fffd}')
-            };
-            state.high_surrogate = high;
+            0xdc00..=0xdfff => Some(
+                high.take()
+                    .and_then(|hi| char::decode_utf16([hi, ch as u16]).next()?.ok())
+                    .unwrap_or('\u{fffd}'),
+            ),
+            _ => {
+                *high = None;
+                Some(char::from_u32(ch).unwrap_or('\u{fffd}'))
+            }
+        };
+
+        // vk == 0: text-only record.
+        if vk == 0 {
+            let code = text_char.unwrap_or('\0');
 
             // Apply the same printable/AltGr rules as the vk!=0 path:
             // surface `text` only when held modifiers are consistent
@@ -199,7 +202,7 @@ impl Decoder {
         // NumLock, ScrollLock, and the enhanced-key flag do not suppress text.
         let cks_no_locks = cks & !(WIN32_NUMLOCK_ON | WIN32_SCROLLLOCK_ON | WIN32_ENHANCED_KEY);
 
-        let print_code = char::from_u32(ch).unwrap_or('\u{fffd}');
+        let print_code = text_char.unwrap_or('\0');
         if !print_code.is_control() {
             // Promote alpha vk codes into their typed character so callers
             // that match on `KeyCode::Char` get the actual glyph. Space is
@@ -559,6 +562,25 @@ mod tests {
                     assert_eq!(key.text.as_deref(), Some(c.to_string().as_str()), "{body}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn surrogate_halves_combine_across_packets_with_a_virtual_key() {
+        // VK_PACKET (231) records carry U+1F680 as D83D DE80. Halves pair only within one
+        // direction, so interleaved press and release halves still combine.
+        let mut decoder = Decoder::default();
+        let events = decoder.parse(
+            b"\x1b[231;0;55357;1;0;1_\x1b[231;0;55357;0;0;1_\
+              \x1b[231;0;56960;1;0;1_\x1b[231;0;56960;0;0;1_",
+        );
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(events[0], Event::KeyPress(_)), "{events:?}");
+        assert!(matches!(events[1], Event::KeyRelease(_)), "{events:?}");
+        for event in &events {
+            let key = event.as_key().unwrap();
+            assert_eq!(key.code, KeyCode::Char('🚀'));
+            assert_eq!(key.text.as_deref(), Some("🚀"));
         }
     }
 

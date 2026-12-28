@@ -27,9 +27,10 @@
 //! ## Gotchas
 //!
 //! Resize notifications arrive as console input records, not through a signal.
-//! UTF-16 surrogate pairs can be split across key records; the source buffers
-//! high surrogates separately for key-up and key-down directions before writing
-//! UTF-8 to the decoder.
+//! UTF-16 surrogate pairs can be split across key records. In VT input mode, the
+//! source buffers high surrogates separately for key-up and key-down directions
+//! before writing UTF-8 to the decoder. Without VT input, surrogate halves stay
+//! `CSI ... _` packets, and the decoder pairs them.
 #![cfg(windows)]
 
 use super::queue::EventQueue;
@@ -304,14 +305,16 @@ fn serialize_key_event(
                 push_utf8(buf, c);
             }
         }
-    } else if kev.wVirtualKeyCode == 0 {
+    } else if kev.wVirtualKeyCode == 0 && !(0xD800..=0xDFFF).contains(&unicode_char) {
         if key_down
             && unicode_char != 0
             && let Some(c) = char::from_u32(unicode_char as u32)
         {
             push_utf8(buf, c);
         }
-    } else {
+    } else if kev.wVirtualKeyCode != 0 || key_down {
+        // A text-only press with a surrogate half is also a packet, so the decoder can pair it
+        // with the other half. Text-only releases produce no bytes, as in the UTF-8 branch.
         let _ = write!(
             buf,
             "\x1b[{};{};{};{};{};{}_",
@@ -645,6 +648,34 @@ mod tests {
         let kev = key_record(true, 0, 0, b'x' as u16, 0, 1);
         serialize_key_event(&kev, false, &mut pending, &mut buf);
         assert_eq!(buf, b"x");
+    }
+
+    #[test]
+    fn key_event_non_vt_delivers_surrogate_pairs() {
+        use crate::event::KeyCode;
+        use crate::event::decode::Decoder;
+
+        // Text-only records report presses only; VK_PACKET records report both directions.
+        for (vk, expected_events) in [(0, 1), (0xE7, 2)] {
+            let mut buf = Vec::new();
+            let mut pending = [None, None];
+            for (key_down, ch) in [
+                (true, 0xD83D),
+                (false, 0xD83D),
+                (true, 0xDE80),
+                (false, 0xDE80),
+            ] {
+                let kev = key_record(key_down, vk, 0, ch, 0, 1);
+                serialize_key_event(&kev, false, &mut pending, &mut buf);
+            }
+            let events = Decoder::new(DecoderFlags::empty()).parse(&buf);
+            assert_eq!(events.len(), expected_events, "{events:?}");
+            for event in &events {
+                let key = event.as_key().unwrap();
+                assert_eq!(key.code, KeyCode::Char('🚀'));
+                assert_eq!(key.text.as_deref(), Some("🚀"));
+            }
+        }
     }
 
     fn mouse_record(x: i16, y: i16, buttons: u32, cks: u32, flags: u32) -> MOUSE_EVENT_RECORD {
