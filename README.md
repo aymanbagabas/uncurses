@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/aymanbagabas/uncurses/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <a href="https://www.rust-lang.org"><img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-orange.svg"></a>
+  <a href="https://www.rust-lang.org"><img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-1.89%2B-orange.svg"></a>
   <a href="https://uncurses.org"><img alt="Website" src="https://img.shields.io/badge/website-uncurses.org-blue.svg"></a>
 </p>
 
@@ -203,7 +203,7 @@ See [installation](https://uncurses.org/docs/getting-started/installation/)
 for feature choices and supported platforms.
 
 Runs on Linux, macOS, Windows, and the BSDs. Uses the 2024 edition and tracks
-the latest stable Rust (currently 1.88 or newer).
+the latest stable Rust (currently 1.89 or newer).
 
 ## Credits
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::renderer::RenderBuffer;
 use crate::style::Style;
 use crate::text::{Painter, TextSurface, WrapMode};
 
@@ -414,14 +413,16 @@ fn resize_same_width_height_only() {
 }
 
 #[test]
-fn test_view() {
-    let mut buf = RenderBuffer::new(20, 10);
+fn a_view_writes_inside_its_rectangle_and_clips_outside_it() {
+    let mut buf = Buffer::new(20, 10);
     {
         let mut v = View::new(&mut buf, (5, 2, 10, 5));
         v.set_cell(Position::new(5, 2), &Cell::new("W", 1));
+        v.set_cell(Position::new(4, 2), &Cell::new("X", 1));
         assert_eq!(v.cell(Position::new(5, 2)).unwrap().content(), "W");
     }
     assert_eq!(buf.cell(Position::new(5, 2)).unwrap().content(), "W");
+    assert_eq!(buf.cell(Position::new(4, 2)).unwrap().content(), " ");
 }
 
 #[test]

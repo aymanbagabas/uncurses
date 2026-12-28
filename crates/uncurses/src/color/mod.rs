@@ -57,7 +57,7 @@
 //! assert_eq!(Profile::Disabled.convert(green), None);
 //! ```
 
-mod convert;
+pub(crate) mod convert;
 mod profile;
 
 pub use profile::Profile;

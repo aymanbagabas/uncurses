@@ -6,6 +6,7 @@
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use uncurses::ansi::kitty::KittyKeyboardFlags;
 use uncurses::event::{Event, KeyCode};
 use uncurses::layout::Position;
 use uncurses::probe::{Capabilities, Probe};
@@ -102,6 +103,7 @@ fn record_replies(
 fn replay() -> io::Result<()> {
     let env = EnvList::new();
     let mut core_probe = Probe::new(&env);
+    core_probe.kitty_png = std::num::NonZeroU32::new(71);
     core_probe.eaw_width = true;
     let mut extra_probe = cursor::Probe::new(&env);
     extra_probe.position = true;
@@ -114,7 +116,17 @@ fn replay() -> io::Result<()> {
         .windows(3)
         .filter(|s| *s == b"\x1b[c")
         .count();
+    // A keyboard reply alone keeps the text fallback. This replay never
+    // writes graphics to a user's terminal.
+    core.record(&Event::KittyKeyboardEnhancements(
+        KittyKeyboardFlags::empty(),
+    ));
+    assert!(core.kitty_png().is_none());
     let events = [
+        Event::KittyGraphics {
+            options: vec![("i".to_owned(), "71".to_owned())],
+            payload: b"OK".to_vec(),
+        },
         Event::CursorPosition {
             position: Position::new(2, 2),
             page: 0,
@@ -139,6 +151,9 @@ fn replay() -> io::Result<()> {
             "batch replies did not reach their domains",
         ));
     }
+    let png = core.kitty_png().expect("the PNG query was answered");
+    // Forward the caller's PNG directly. Use a sink for this framing demo.
+    png.write(&mut io::sink(), b"\x89PNG\r\n\x1a\n")?;
     println!("DA1 requests: {terminators}");
     println!(
         "Core keyboard query: {}",
@@ -152,6 +167,7 @@ fn replay() -> io::Result<()> {
 
 fn query(program: &mut StdioProgram) -> io::Result<(Capabilities, cursor::Capabilities)> {
     let mut core_probe = Probe::new(program.env());
+    core_probe.kitty_png = std::num::NonZeroU32::new(71);
     core_probe.eaw_width = program.screen().size().width >= 3;
     let mut extra_probe = cursor::Probe::new(program.env());
     extra_probe.position = true;
@@ -198,7 +214,9 @@ fn query(program: &mut StdioProgram) -> io::Result<(Capabilities, cursor::Capabi
             core_probe.eaw_width,
             cursor_count,
         );
-        program.apply_defaults(&core)
+        program.apply_defaults(&core)?;
+        program.adopt_keyboard(&core, KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES)?;
+        Ok::<_, io::Error>(())
     })();
     for event in input.into_iter().rev() {
         program.unread_event(event);
@@ -220,6 +238,10 @@ fn main() -> io::Result<()> {
     let finish = program.finish();
     let (core, extra) = result?;
     finish?;
+    println!(
+        "Cursor-preserving PNG display: {}",
+        core.kitty_png().is_some()
+    );
     println!("Core ambiguous width: {:?}", core.eaw_width());
     println!("Extra cursor position: {:?}", extra.position);
     Ok(())

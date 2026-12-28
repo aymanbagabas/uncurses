@@ -24,9 +24,19 @@ An installed copy of this skill can be separate from the uncurses checkout.
 
 - `Program` owns the terminal session, input source, mode state, and a
   `Screen`. Use `Program::stdio()` for a session over standard input and output.
-- `Screen<W>` owns a cell grid, renderer, and writer. Draw through
-  `program.screen_mut()`, then call `render()` to diff and flush the frame.
+- `Screen<W>` joins a canvas and a renderer to a queue and a writer. Draw
+  through `program.screen_mut()`, then call `render()` to write what changed.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
+- `uncurses::renderer::Canvas` holds `Glyph` and `Pen` arrays the
+  application may own (`Canvas::try_from_storage`); split `rows_mut()` to
+  paint disjoint bands on threads. `Renderer::render(&mut canvas, &mut out)`
+  appends the bytes; `History::Damage` keeps no image of the terminal, and
+  `set_placement` chooses fullscreen, inline, or a shared screen. A
+  standalone renderer starts fullscreen. In raw mode, drop
+  `Optimizations::ONLCR` from `set_optimizations` for shorter moves. The pen
+  and cursor carry over between frames: call `reset_pen` before anything else
+  writes to the terminal, and `forget_pen` and `invalidate_tracked_cursor`
+  after.
 - `program.init()` enters raw mode and applies default session settings.
   Select queries on `uncurses::probe::Probe::new(program.env())`.
   `probe.query_capabilities(program.screen_mut(), true)?` writes requests and
@@ -134,16 +144,17 @@ request suppresses that F3. A real modified F3 can also match during this interv
   Route multiple CPR replies with an application counter based on selected query order.
   Missing, late, or stray CPR has no request identity.
 - `program.apply_defaults(&caps)?` acts on a core record: it adopts
-  preferred modes, sets Backspace decoding, applies the ambiguous width, and
-  upgrades to true color. Explicit mode and Backspace choices win over the
-  record.
+  preferred modes, sets Backspace decoding, applies the ambiguous width,
+  upgrades to true color, and draws with the shorter sequences the terminal
+  is known to take. Explicit mode, Backspace, and `set_optimizations` choices
+  win over the record.
 - `ProgramOptions` holds initialization settings and adoption preferences.
   Pass custom options to `Program::with_options(terminal, options)`.
   `new(terminal)`, `stdio()`, and `open()` store default options.
   `with_event_source(terminal, source, options)` accepts explicit options.
   `init()` applies the stored startup settings.
   Its adoption fields are `prefer_grapheme_clusters`, `prefer_in_band_resize`,
-  and `prefer_synchronized_output`.
+  `prefer_synchronized_output`, and `prefer_probed_optimizations`.
   The preferences default to true; `ProgramOptions::new()` sets them to false.
   They guide `apply_defaults` after confirmed support, rather than initialization.
   `Probe` holds query choices. Caller configuration stays unchanged.

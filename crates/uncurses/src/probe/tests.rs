@@ -78,7 +78,7 @@ fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
             "",
             concat!(
                 "\x1b[?u",
-                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?69$p",
                 "\x1b[>q\x1b[?4m",
                 "\x1bP+q524742\x1b\\\x1bP+q5463\x1b\\",
                 "\x1b[c",
@@ -89,7 +89,7 @@ fn new_probe_queries_session_capabilities_using_the_supplied_environment() {
             "truecolor",
             concat!(
                 "\x1b[?u",
-                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p",
+                "\x1b[?2026$p\x1b[?2027$p\x1b[?2048$p\x1b[?69$p",
                 "\x1b[>q\x1b[?4m",
                 "\x1b[c",
             ),
@@ -515,4 +515,103 @@ fn visibility_support_comes_from_the_generic_mode_report() {
             "{setting:?} must not count as support"
         );
     }
+}
+
+#[test]
+fn png_capability_needs_its_own_complete_reply_and_handles_short_writes() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let env =
+        crate::terminal::EnvList::from_pairs([("TERM", "xterm-kitty"), ("SSH_TTY", "/dev/pts/0")]);
+    let mut probe = probe_without_queries(&env);
+    probe.kitty_png = NonZeroU32::new(71);
+    let mut out = Vec::new();
+    let mut caps = probe.query_capabilities(&mut out, true).unwrap();
+    let query = String::from_utf8(out).unwrap();
+    use super::graphics::{AskPng, Chunk, EndCommand};
+    use crate::ansi::ctrl::REQUEST_PRIMARY_DA;
+    let end = EndCommand.to_string();
+    assert_eq!(Chunk::First.to_string(), "\x1b_Ga=T,f=100,C=1,q=2,m=1;");
+    let (header, rest) = query.split_once(';').unwrap();
+    assert_eq!(header, format!("{AskPng}71"));
+    let (image, after) = rest.split_once(&end).unwrap();
+    assert!(
+        STANDARD
+            .decode(image)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+    assert_eq!(after.as_bytes(), REQUEST_PRIMARY_DA);
+    caps.record(&Event::KittyKeyboardEnhancements(
+        KittyKeyboardFlags::empty(),
+    ));
+    assert!(caps.kitty_png().is_none());
+    let reply = |fields: &str, payload: &[u8]| Event::KittyGraphics {
+        options: fields
+            .split(',')
+            .map(|s| {
+                let (k, v) = s.split_once('=').unwrap();
+                (k.into(), v.into())
+            })
+            .collect(),
+        payload: payload.to_vec(),
+    };
+    for (fields, msg) in [
+        ("i=72", "OK"),
+        ("i=71", "ENOTSUPPORTED:no PNG"),
+        ("i=71,i=72", "OK"),
+        ("p=71", "OK"),
+    ] {
+        let mut rejected = caps.clone();
+        rejected.record(&reply(fields, msg.as_bytes()));
+        assert!(rejected.kitty_png().is_none());
+    }
+    caps.record(&Event::PrimaryDeviceAttributes(vec![]));
+    assert!(caps.kitty_png().is_none());
+    caps.record(&reply("i=71", b"OK"));
+    let token = caps.kitty_png().unwrap();
+    struct Short(Vec<u8>);
+    impl Write for Short {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = bytes.len().min(7);
+            self.0.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    assert!(token.write(&mut Vec::new(), &[]).is_err());
+    for len in [1, 2, 3071, 3072, 3073, 6144, 6145] {
+        let bytes = vec![0xa7; len];
+        let mut short = Short(Vec::new());
+        token.write(&mut short, &bytes).unwrap();
+        let text = String::from_utf8(short.0).unwrap();
+        let mut decoded = Vec::new();
+        let commands: Vec<_> = text.split_terminator(&end).collect();
+        assert_eq!(commands.len(), len.div_ceil(3072));
+        for (i, command) in commands.iter().enumerate() {
+            let header = Chunk::of(i, commands.len()).to_string();
+            let data = command.strip_prefix(&header).unwrap();
+            assert!(data.len() <= 4096);
+            decoded.extend(STANDARD.decode(data).unwrap());
+        }
+        assert_eq!(decoded, bytes);
+    }
+}
+
+#[test]
+fn ssh_without_replies_needs_no_extended_terminal_features() {
+    use crate::renderer::{Optimizations, Renderer};
+    for key in ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "STY", "TMUX"] {
+        let env = crate::terminal::EnvList::from_pairs([("TERM", "xterm-kitty"), (key, "1")]);
+        let mut f = Renderer::new();
+        f.configure_terminal(&env, true);
+        assert!(!f.optimizations().intersects(
+            Optimizations::BCE | Optimizations::REP | Optimizations::CHT | Optimizations::CBT
+        ));
+        assert!(!f.synchronized_output());
+        assert!(!Optimizations::supports_decst8c(&env));
+    }
+    let env = crate::terminal::EnvList::from_pairs([("SSH_TTY", "/dev/pts/0")]);
+    assert_eq!(Optimizations::from_env(&env), Optimizations::none());
 }

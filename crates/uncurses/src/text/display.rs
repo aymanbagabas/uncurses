@@ -34,7 +34,6 @@ use std::fmt;
 use std::io::{self, Write};
 
 use crate::buffer::Surface;
-use crate::cell::Cell;
 use crate::color::Profile;
 use crate::layout::Position;
 use crate::style::diff::{convert_style, write_link, write_style_diff};
@@ -204,7 +203,7 @@ fn encode_impl<const STYLED: bool, const COLORS: bool, S: Surface + ?Sized, W: W
         };
 
         // The pen starts each row in the default style with no open link.
-        let mut raw = &Cell::BLANK;
+        let mut raw = default;
         let mut pen = default;
         let mut link = None;
         for x in bounds.x..=last_visible {
@@ -239,13 +238,13 @@ fn encode_impl<const STYLED: bool, const COLORS: bool, S: Surface + ?Sized, W: W
                         }
                     };
                     write_style_diff(w, &pen, &to)?;
-                    raw = cell;
+                    raw = cell.style();
                     pen = to;
                 }
                 let to_link = cell.link();
-                if link != to_link {
+                if link.as_ref() != to_link {
                     write_link(w, to_link)?;
-                    link = to_link;
+                    link = to_link.cloned();
                 }
             }
             w.write_all(cell.draw_bytes())?;
@@ -510,7 +509,7 @@ mod tests {
         ] {
             assert_eq!(
                 buf.display_with(profile).to_string(),
-                format!("{start}{open}{run}\x1b[39;49;59m{close}e\x1b[mf"),
+                format!("{start}{open}{run}\x1b[;3;4m{close}e\x1b[mf"),
                 "{profile:?}"
             );
         }

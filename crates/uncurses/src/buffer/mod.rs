@@ -489,7 +489,11 @@ impl Bounded for Buffer {
 }
 
 impl Surface for Buffer {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         if pos.y >= self.height || pos.x >= self.width {
             return None;
         }
@@ -503,7 +507,11 @@ impl SurfaceMut for Buffer {
         self.set(pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         Buffer::cell_mut(self, pos)
     }
 

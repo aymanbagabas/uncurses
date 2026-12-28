@@ -109,6 +109,19 @@ impl<const N: usize> SmallSeq<N> {
         self.push(b'0' + n % 10);
     }
 
+    /// A pointer to the first unused byte.
+    #[inline(always)]
+    pub(crate) fn end_ptr(&mut self) -> *mut u8 {
+        self.buf.as_mut_ptr().wrapping_add(self.len)
+    }
+
+    /// Set the number of staged bytes, which must be at most `N`.
+    #[inline(always)]
+    pub(crate) fn set_len(&mut self, len: usize) {
+        debug_assert!(len <= N);
+        self.len = len;
+    }
+
     /// Write the staged bytes with one `write_all` call.
     ///
     /// Returns any I/O error from `w`. The staged bytes stay in the buffer.
@@ -155,24 +168,6 @@ pub fn push_u16(buf: &mut Vec<u8>, n: u16) {
         }
     }
     buf.extend_from_slice(&digits[start..]);
-}
-
-/// Push `CSI <n> <final_byte>` onto `buf`.
-#[inline]
-pub(crate) fn push_csi(buf: &mut Vec<u8>, n: u16, final_byte: u8) {
-    buf.extend_from_slice(b"\x1b[");
-    push_u16(buf, n);
-    buf.push(final_byte);
-}
-
-/// Push `CSI <a> ; <b> <final_byte>` onto `buf`.
-#[inline]
-pub(crate) fn push_csi2(buf: &mut Vec<u8>, a: u16, b: u16, final_byte: u8) {
-    buf.extend_from_slice(b"\x1b[");
-    push_u16(buf, a);
-    buf.push(b';');
-    push_u16(buf, b);
-    buf.push(final_byte);
 }
 
 #[cfg(test)]

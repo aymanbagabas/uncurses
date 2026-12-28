@@ -1,156 +1,220 @@
-//! Renderer micro-benchmarks (nightly only).
-//!
-//! These run against the crate-private renderer internals through the
-//! built-in libtest harness, so `Renderer` and `RenderBuffer` never need to
-//! be exposed outside the crate. Build and run them with:
+//! Canvas micro-benchmarks (nightly only). The frames are built before
+//! timing and copied in each iteration, so the time is the renderer's; the
+//! `put_str` benches add measuring and segmenting the text.
 //!
 //! ```sh
-//! RUSTFLAGS="--cfg uncurses_bench" cargo +nightly bench
+//! RUSTFLAGS="--cfg uncurses_bench" cargo +nightly bench -p uncurses --lib -- canvas_
 //! ```
-//!
-//! On a stable toolchain this module is not compiled at all, so it has no
-//! effect on normal builds, tests, or downstream consumers.
 
 extern crate test;
 
-mod public_screen;
-
 use test::{Bencher, black_box};
 
-use crate::cell::Cell;
-use crate::renderer::{RenderBuffer, Renderer};
+use super::{Canvas, Glyph, Pen, Renderer};
 
 const WIDTH: u16 = 80;
 const HEIGHT: u16 = 24;
 
-fn filled_buffer(offset: u8) -> RenderBuffer {
-    let mut buf = RenderBuffer::new(WIDTH, HEIGHT);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let ch = char::from(b'a' + ((x as u8 + y as u8 + offset) % 26));
-            buf.set_cell((x, y), &Cell::new(ch.to_string(), 1));
-        }
+/// Row text for a frame of letters; `shift` moves the rows up.
+fn rows(shift: u16) -> Vec<String> {
+    (0..HEIGHT)
+        .map(|y| {
+            (0..WIDTH)
+                .map(|x| char::from(b'a' + ((x + (y + shift) % HEIGHT) % 26) as u8))
+                .collect()
+        })
+        .collect()
+}
+
+/// Row text for a frame of wide glyphs.
+fn wide_rows(shift: u16) -> Vec<String> {
+    let glyph = if shift == 0 { "\u{754c}" } else { "\u{8a9e}" };
+    vec![glyph.repeat(usize::from(WIDTH / 2)); usize::from(HEIGHT)]
+}
+
+/// Row text for a frame of joined emoji, each one cluster two columns wide.
+fn grapheme_rows(shift: u16) -> Vec<String> {
+    let cluster = if shift == 0 {
+        "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
+    } else {
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}"
+    };
+    vec![cluster.repeat(usize::from(WIDTH / 2)); usize::from(HEIGHT)]
+}
+
+fn paint(canvas: &mut Canvas, rows: &[String]) {
+    for (y, row) in (0..).zip(rows) {
+        canvas.put_str(0, y, row, Pen::DEFAULT);
     }
-    buf
 }
 
-fn shifted_up_buffer() -> RenderBuffer {
-    let mut buf = RenderBuffer::new(WIDTH, HEIGHT);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let source_y = (y + 1) % HEIGHT;
-            let ch = char::from(b'a' + ((x as u8 + source_y as u8) % 26));
-            buf.set_cell((x, y), &Cell::new(ch.to_string(), 1));
-        }
+/// A frame's glyph rows, measured and segmented once.
+fn glyph_rows(canvas: &mut Canvas, rows: &[String]) -> Vec<Vec<Glyph>> {
+    paint(canvas, rows);
+    (0..HEIGHT)
+        .map(|y| canvas.row_mut(y).unwrap().0.to_vec())
+        .collect()
+}
+
+fn copy(canvas: &mut Canvas, rows: &[Vec<Glyph>]) {
+    for (y, row) in (0..).zip(rows) {
+        canvas.row_mut(y).unwrap().0.copy_from_slice(row);
     }
-    buf
 }
 
-fn prime(renderer: &mut Renderer, buf: &mut RenderBuffer, out: &mut Vec<u8>) {
-    renderer.render(out, buf).unwrap();
-    out.clear();
+fn grapheme_canvas(clusters: bool) -> Canvas {
+    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    if clusters {
+        canvas.set_width_policy(crate::text::WidthPolicy {
+            mode: crate::text::WidthMode::Grapheme,
+            eaw_wide: false,
+        });
+    }
+    canvas
 }
 
-/// Run a swap-and-render loop between two prepared frames, optionally mutating
-/// the renderer before each render (e.g. to force a clear).
-fn bench_swap_render(
-    b: &mut Bencher,
-    mut renderer: Renderer,
-    mut current: RenderBuffer,
-    mut next: RenderBuffer,
-    mut before_render: impl FnMut(&mut Renderer),
-) {
-    let mut out = Vec::with_capacity(16 * 1024);
-    prime(&mut renderer, &mut current, &mut out);
-
-    b.iter(|| {
-        std::mem::swap(black_box(&mut current), black_box(&mut next));
-        out.clear();
-        before_render(black_box(&mut renderer));
-        black_box(renderer.render(black_box(&mut out), black_box(&mut current))).unwrap();
-        black_box(&out);
-    });
-}
-
-#[bench]
-fn full_frame_no_changes(b: &mut Bencher) {
-    let mut first = filled_buffer(0);
-    let mut second = first.clone();
-    first.clear_touched();
-    second.clear_touched();
-
+/// Alternate between two prebuilt frames, copying each in whole.
+fn alternate(b: &mut Bencher, first: Vec<String>, second: Vec<String>, clusters: bool) {
+    let mut canvas = grapheme_canvas(clusters);
     let mut renderer = Renderer::new();
-    let mut out = Vec::with_capacity(16 * 1024);
-    let mut initial = filled_buffer(0);
-    prime(&mut renderer, &mut initial, &mut out);
-
+    let second = glyph_rows(&mut canvas, &second);
+    let first = glyph_rows(&mut canvas, &first);
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    let mut tick = false;
     b.iter(|| {
-        std::mem::swap(black_box(&mut first), black_box(&mut second));
         out.clear();
-        black_box(renderer.render(black_box(&mut out), black_box(&mut first))).unwrap();
+        tick = !tick;
+        copy(&mut canvas, if tick { &second } else { &first });
+        renderer.render(&mut canvas, &mut out);
+        black_box(&out);
+    });
+}
+
+/// Alternate between two frames painted from text each time.
+fn alternate_text(b: &mut Bencher, first: Vec<String>, second: Vec<String>, clusters: bool) {
+    let mut canvas = grapheme_canvas(clusters);
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    paint(&mut canvas, &first);
+    renderer.render(&mut canvas, &mut out);
+    let mut tick = false;
+    b.iter(|| {
+        out.clear();
+        tick = !tick;
+        paint(&mut canvas, if tick { &second } else { &first });
+        renderer.render(&mut canvas, &mut out);
         black_box(&out);
     });
 }
 
 #[bench]
-fn full_frame_all_cells_changed(b: &mut Bencher) {
-    bench_swap_render(
-        b,
-        Renderer::new(),
-        filled_buffer(0),
-        filled_buffer(1),
-        |_| {},
-    );
-}
-
-#[bench]
-fn single_cell_change(b: &mut Bencher) {
-    let mut first = filled_buffer(0);
-    let mut second = first.clone();
-    first.clear_touched();
-    second.clear_touched();
-    first.set_cell((WIDTH / 2, HEIGHT / 2), &Cell::new("0", 1));
-    second.set_cell((WIDTH / 2, HEIGHT / 2), &Cell::new("1", 1));
-
-    bench_swap_render(b, Renderer::new(), first, second, |_| {});
-}
-
-#[bench]
-fn scroll_shift_up_by_1(b: &mut Bencher) {
-    // Scroll detection is fullscreen-only and requires synchronized output,
-    // so a bare `Renderer::new()` never reaches it and this measures a plain
-    // redraw instead of the path it names.
-    let mut r = Renderer::new();
-    r.set_fullscreen(true);
-    r.set_sync_output(true);
-    bench_swap_render(b, r, filled_buffer(0), shifted_up_buffer(), |_| {});
-}
-
-#[bench]
-fn force_clear_frame(b: &mut Bencher) {
-    bench_swap_render(
-        b,
-        Renderer::new(),
-        filled_buffer(0),
-        filled_buffer(0),
-        |renderer| renderer.request_clear(),
-    );
-}
-
-/// Resize alternates between two shapes that change both dimensions, so each
-/// iteration keeps a corner of cells and blanks the rest.
-#[bench]
-fn buffer_resize_alternating(b: &mut Bencher) {
-    let mut buf = filled_buffer(0);
-    let mut grow = true;
+fn canvas_idle(b: &mut Bencher) {
+    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    paint(&mut canvas, &rows(0));
+    renderer.render(&mut canvas, &mut out);
     b.iter(|| {
-        let (width, height) = if grow {
-            (WIDTH + 40, HEIGHT + 8)
-        } else {
-            (WIDTH, HEIGHT)
-        };
-        buf.resize(width, height);
-        grow = !grow;
-        black_box(&buf);
+        out.clear();
+        renderer.render(&mut canvas, &mut out);
+        black_box(&out);
+    });
+}
+
+#[bench]
+fn canvas_sparse_text(b: &mut Bencher) {
+    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    paint(&mut canvas, &rows(0));
+    renderer.render(&mut canvas, &mut out);
+    let mut tick = false;
+    b.iter(|| {
+        out.clear();
+        tick = !tick;
+        canvas.put_str(40, 12, if tick { "x" } else { "y" }, Pen::DEFAULT);
+        renderer.render(&mut canvas, &mut out);
+        black_box(&out);
+    });
+}
+
+#[bench]
+fn canvas_equal_rebuild(b: &mut Bencher) {
+    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    let mut renderer = Renderer::new();
+    let first = glyph_rows(&mut canvas, &rows(0));
+    let mut out = Vec::new();
+    renderer.render(&mut canvas, &mut out);
+    b.iter(|| {
+        out.clear();
+        canvas.clear();
+        copy(&mut canvas, &first);
+        renderer.render(&mut canvas, &mut out);
+        black_box(&out);
+    });
+}
+
+#[bench]
+fn canvas_scroll(b: &mut Bencher) {
+    alternate(b, rows(0), rows(1), false);
+}
+
+#[bench]
+fn canvas_all_cells_changed(b: &mut Bencher) {
+    // Every row changes in place: no shift lines the frames up.
+    let first = rows(0);
+    let second: Vec<String> = first.iter().map(|row| row.to_uppercase()).collect();
+    alternate(b, first, second, false);
+}
+
+#[bench]
+fn canvas_wide_cells_changed(b: &mut Bencher) {
+    alternate(b, wide_rows(0), wide_rows(1), false);
+}
+
+#[bench]
+fn canvas_long_graphemes_changed(b: &mut Bencher) {
+    alternate(b, grapheme_rows(0), grapheme_rows(1), true);
+}
+
+#[bench]
+fn canvas_put_str_scroll(b: &mut Bencher) {
+    alternate_text(b, rows(0), rows(1), false);
+}
+
+#[bench]
+fn canvas_put_str_wide_cells_changed(b: &mut Bencher) {
+    alternate_text(b, wide_rows(0), wide_rows(1), false);
+}
+
+#[bench]
+fn canvas_put_str_long_graphemes_changed(b: &mut Bencher) {
+    alternate_text(b, grapheme_rows(0), grapheme_rows(1), true);
+}
+
+#[bench]
+fn canvas_rgb_per_cell(b: &mut Bencher) {
+    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    let mut renderer = Renderer::new();
+    let mut out = Vec::new();
+    let mut t = 0u8;
+    b.iter(|| {
+        out.clear();
+        t = t.wrapping_add(1);
+        for y in 0..HEIGHT {
+            let (glyphs, pens) = canvas.row_mut(y).unwrap();
+            for (x, (glyph, pen)) in glyphs.iter_mut().zip(pens).enumerate() {
+                let style = crate::style::Style::new().bg(crate::color::Color::Rgb(
+                    (x as u8).wrapping_mul(3).wrapping_add(t),
+                    (y as u8).wrapping_mul(9),
+                    t,
+                ));
+                *glyph = Glyph::SPACE;
+                *pen = Pen::inline(&style).unwrap();
+            }
+        }
+        renderer.render(&mut canvas, &mut out);
+        black_box(&out);
     });
 }

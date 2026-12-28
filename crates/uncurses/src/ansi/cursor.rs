@@ -26,337 +26,333 @@
 
 use std::io::{self, Write};
 
-use super::seq::{push_csi, push_csi2};
+use super::c0::Ht;
+use super::emit::{self, Emit, Sink};
+use super::sequence::{controls, csi, sequences, spell};
+
+sequences! {
+    /// Move the cursor to an absolute position with CUP.
+    ///
+    /// `row` and `col` are zero-based; the sequence is one-based. A column at
+    /// the origin is omitted, and so is a row when the column is too:
+    ///
+    /// ```rust
+    /// use uncurses::ansi::cursor::Cup;
+    /// use uncurses::ansi::emit::to_vec;
+    ///
+    /// assert_eq!(to_vec(&Cup::new(4, 9)), b"\x1b[5;10H");
+    /// assert_eq!(to_vec(&Cup::new(4, 0)), b"\x1b[5H");
+    /// assert_eq!(to_vec(&Cup::HOME), b"\x1b[H");
+    /// ```
+    pub Cup {
+        /// Zero-based row.
+        pub row: u16,
+        /// Zero-based column.
+        pub col: u16,
+    } = [CSI (first(row); first(col)) H];
+
+    /// Move the cursor to an absolute position with HVP, the `f` form of
+    /// [`Cup`] with the same coordinates and omissions.
+    pub Hvp {
+        /// Zero-based row.
+        pub row: u16,
+        /// Zero-based column.
+        pub col: u16,
+    } = [CSI (first(row); first(col)) f];
+
+    /// Move the cursor up with CUU, `ESC [ <n> A`.
+    pub Cuu(n: NonZeroU16) = [CSI (count(n)) A];
+    /// Move the cursor down with CUD, `ESC [ <n> B`.
+    pub Cud(n: NonZeroU16) = [CSI (count(n)) B];
+    /// Move the cursor right with CUF, `ESC [ <n> C`.
+    pub Cuf(n: NonZeroU16) = [CSI (count(n)) C];
+    /// Move the cursor left with CUB, `ESC [ <n> D`.
+    pub Cub(n: NonZeroU16) = [CSI (count(n)) D];
+    /// Move to the first column of a following line with CNL, `ESC [ <n> E`.
+    pub Cnl(n: NonZeroU16) = [CSI (count(n)) E];
+    /// Move to the first column of a preceding line with CPL, `ESC [ <n> F`.
+    pub Cpl(n: NonZeroU16) = [CSI (count(n)) F];
+    /// Advance tab stops with CHT, `ESC [ <n> I`.
+    pub Cht(n: NonZeroU16) = [CSI (count(n)) I];
+    /// Move back tab stops with CBT, `ESC [ <n> Z`.
+    pub Cbt(n: NonZeroU16) = [CSI (count(n)) Z];
+    /// Move right with HPR, `ESC [ <n> a`.
+    pub Hpr(n: NonZeroU16) = [CSI (count(n)) a];
+    /// Move down with VPR, `ESC [ <n> e`.
+    pub Vpr(n: NonZeroU16) = [CSI (count(n)) e];
+
+    /// Move to a zero-based column with CHA, `ESC [ <col+1> G`.
+    pub Cha(col: u16) = [CSI (first(col)) G];
+    /// Move to a zero-based row with VPA, `ESC [ <row+1> d`.
+    pub Vpa(row: u16) = [CSI (first(row)) d];
+    /// Move to a zero-based column with HPA, ``ESC [ <col+1> ` ``.
+    pub Hpa(col: u16) = [CSI (first(col)) "`"];
+}
+
+impl Cup {
+    /// The top-left cell.
+    pub const HOME: Self = Self::new(0, 0);
+
+    /// Move to zero-based `row` and `col`.
+    #[inline(always)]
+    pub const fn new(row: u16, col: u16) -> Self {
+        Self { row, col }
+    }
+}
+
+controls! {
+    /// Save the cursor, its pen and its character sets with DECSC, `ESC 7`.
+    pub(crate) Decsc = [ESC 7];
+    /// Restore what [`Decsc`] saved with DECRC, `ESC 8`.
+    pub(crate) Decrc = [ESC 8];
+    /// Reverse index: up a row, scrolling down at the top margin, `ESC M`.
+    pub(crate) Ri = [ESC M];
+    /// Index: down a row, scrolling up at the bottom margin, `ESC D`.
+    pub(crate) Ind = [ESC D];
+    /// Save the cursor position alone, `CSI s`.
+    pub(crate) SaveCursor = [CSI s];
+    /// Restore what [`SaveCursor`] saved, `CSI u`.
+    pub(crate) RestoreCursor = [CSI u];
+    /// Request the cursor's position, `CSI 6 n`.
+    pub(crate) RequestPosition = [CSI 6 n];
+    /// Request the cursor's position with its page, `CSI ? 6 n`.
+    pub(crate) RequestExtendedPosition = [CSI ? 6 n];
+}
+
+/// The pointer shape set with OSC 22, `OSC 22 ; <shape> ST`.
+fn pointer_shape(shape: &str) -> impl Emit + '_ {
+    (spell!(OSC 22 ;), shape, spell!(ST))
+}
 
 /// Move the cursor to an absolute position with CUP, `ESC [ <row+1> ; <col+1> H`.
 ///
 /// `row` and `col` are zero-based API coordinates. The writer omits the column when `col == 0` and emits bare `ESC [ H` for the origin.
 pub fn write_cup<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
-    if row == 0 && col == 0 {
-        w.write_all(b"\x1b[H")
-    } else if col == 0 {
-        write!(w, "\x1b[{}H", row + 1)
-    } else {
-        write!(w, "\x1b[{};{}H", row + 1, col + 1)
-    }
+    emit::write_to(w, &Cup::new(row, col))
 }
 
 /// Push the CUP bytes of [`write_cup`] onto the end of `buf`.
 #[inline]
 pub fn push_cup(buf: &mut Vec<u8>, row: u16, col: u16) {
-    if row == 0 && col == 0 {
-        buf.extend_from_slice(b"\x1b[H");
-    } else if col == 0 {
-        push_csi(buf, row + 1, b'H');
-    } else {
-        push_csi2(buf, row + 1, col + 1, b'H');
-    }
+    buf.emit(Cup::new(row, col));
 }
 
 /// Move the cursor up `n` rows with CUU.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ A`, and larger counts emit `ESC [ <n> A`.
 pub fn write_cuu<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[A"),
-        _ => write!(w, "\x1b[{n}A"),
-    }
+    emit::write_to(w, &Cuu::new(n))
 }
 
 /// Push the CUU bytes of [`write_cuu`] onto the end of `buf`.
 #[inline]
 pub fn push_cuu(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[A"),
-        _ => push_csi(buf, n, b'A'),
-    }
+    buf.emit(Cuu::new(n));
 }
 
 /// Move the cursor down `n` rows with CUD.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ B`, and larger counts emit `ESC [ <n> B`.
 pub fn write_cud<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[B"),
-        _ => write!(w, "\x1b[{n}B"),
-    }
+    emit::write_to(w, &Cud::new(n))
 }
 
 /// Push the CUD bytes of [`write_cud`] onto the end of `buf`.
 #[inline]
 pub fn push_cud(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[B"),
-        _ => push_csi(buf, n, b'B'),
-    }
+    buf.emit(Cud::new(n));
 }
 
 /// Move the cursor forward/right `n` columns with CUF.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ C`, and larger counts emit `ESC [ <n> C`.
 pub fn write_cuf<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[C"),
-        _ => write!(w, "\x1b[{n}C"),
-    }
+    emit::write_to(w, &Cuf::new(n))
 }
 
 /// Push the CUF bytes of [`write_cuf`] onto the end of `buf`.
 #[inline]
 pub fn push_cuf(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[C"),
-        _ => push_csi(buf, n, b'C'),
-    }
+    buf.emit(Cuf::new(n));
 }
 
 /// Move the cursor backward/left `n` columns with CUB.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ D`, and larger counts emit `ESC [ <n> D`.
 pub fn write_cub<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[D"),
-        _ => write!(w, "\x1b[{n}D"),
-    }
+    emit::write_to(w, &Cub::new(n))
 }
 
 /// Push the CUB bytes of [`write_cub`] onto the end of `buf`.
 #[inline]
 pub fn push_cub(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[D"),
-        _ => push_csi(buf, n, b'D'),
-    }
+    buf.emit(Cub::new(n));
 }
 
 /// Move the cursor to an absolute column with CHA, `ESC [ <col+1> G`.
 ///
 /// `col` is zero-based; `col == 0` emits the shorter `ESC [ G`.
 pub fn write_cha<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
-    if col == 0 {
-        w.write_all(b"\x1b[G")
-    } else {
-        write!(w, "\x1b[{}G", col + 1)
-    }
+    emit::write_to(w, &Cha(col))
 }
 
 /// Push the CHA bytes of [`write_cha`] onto the end of `buf`.
 #[inline]
 pub fn push_cha(buf: &mut Vec<u8>, col: u16) {
-    if col == 0 {
-        buf.extend_from_slice(b"\x1b[G");
-    } else {
-        push_csi(buf, col + 1, b'G');
-    }
+    buf.emit(Cha(col));
 }
 
 /// Move the cursor to an absolute row with VPA, `ESC [ <row+1> d`.
 ///
 /// `row` is zero-based; `row == 0` emits the shorter `ESC [ d`.
 pub fn write_vpa<W: Write>(w: &mut W, row: u16) -> io::Result<()> {
-    if row == 0 {
-        w.write_all(b"\x1b[d")
-    } else {
-        write!(w, "\x1b[{}d", row + 1)
-    }
+    emit::write_to(w, &Vpa(row))
 }
 
 /// Push the VPA bytes of [`write_vpa`] onto the end of `buf`.
 #[inline]
 pub fn push_vpa(buf: &mut Vec<u8>, row: u16) {
-    if row == 0 {
-        buf.extend_from_slice(b"\x1b[d");
-    } else {
-        push_csi(buf, row + 1, b'd');
-    }
+    buf.emit(Vpa(row));
 }
 
 /// Move to the first column of a following line with CNL.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ E`, and larger counts emit `ESC [ <n> E`.
 pub fn write_cnl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[E"),
-        _ => write!(w, "\x1b[{n}E"),
-    }
+    emit::write_to(w, &Cnl::new(n))
 }
 
 /// Move to the first column of a preceding line with CPL.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ F`, and larger counts emit `ESC [ <n> F`.
 pub fn write_cpl<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[F"),
-        _ => write!(w, "\x1b[{n}F"),
-    }
+    emit::write_to(w, &Cpl::new(n))
 }
 
 /// Save the cursor with the DEC form `ESC 7` (DECSC).
 ///
 /// This is distinct from [`write_save_cursor_position`], which emits the CSI `s` form.
 pub fn write_save_cursor<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b7")
+    emit::write_to(w, &Decsc)
 }
 
 /// Push the bytes of [`write_save_cursor`] onto the end of `buf`.
 #[inline]
 pub fn push_save_cursor(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b7");
+    buf.emit(Decsc);
 }
 
 /// Restore the cursor with the DEC form `ESC 8` (DECRC).
 ///
 /// This restores the state saved by [`write_save_cursor`] on terminals that support DECSC/DECRC.
 pub fn write_restore_cursor<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b8")
+    emit::write_to(w, &Decrc)
 }
 
 /// Push the bytes of [`write_restore_cursor`] onto the end of `buf`.
 #[inline]
 pub fn push_restore_cursor(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b8");
+    buf.emit(Decrc);
 }
 
 /// Move up one line with Reverse Index, `ESC M`.
 ///
 /// If the cursor is at the top margin, terminals scroll the region down. The single-byte 8-bit C1 equivalent is [`crate::ansi::c1::RI`].
 pub fn write_reverse_index<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1bM")
+    emit::write_to(w, &Ri)
 }
 
 /// Push the bytes of [`write_reverse_index`] onto the end of `buf`.
 #[inline]
 pub fn push_reverse_index(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1bM");
+    buf.emit(Ri);
 }
 
 /// Move down one line with Index, `ESC D`.
 ///
 /// If the cursor is at the bottom margin, terminals scroll the region up. The single-byte 8-bit C1 equivalent is [`crate::ansi::c1::IND`].
 pub fn write_index<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1bD")
+    emit::write_to(w, &Ind)
 }
 
 /// Move the cursor with HVP, `ESC [ <row+1> ; <col+1> f`.
 ///
 /// Arguments are zero-based API coordinates. The writer uses the same omission rules as [`write_cup`] but with final byte `f`.
 pub fn write_hvp<W: Write>(w: &mut W, row: u16, col: u16) -> io::Result<()> {
-    if row == 0 && col == 0 {
-        w.write_all(b"\x1b[f")
-    } else if col == 0 {
-        write!(w, "\x1b[{}f", row + 1)
-    } else {
-        write!(w, "\x1b[{};{}f", row + 1, col + 1)
-    }
+    emit::write_to(w, &Hvp { row, col })
 }
 
 /// Move to an absolute horizontal position with HPA, ``ESC [ <col+1> ` ``.
 ///
 /// `col` is zero-based; `col == 0` emits the shorter ``ESC [ ` ``.
 pub fn write_hpa<W: Write>(w: &mut W, col: u16) -> io::Result<()> {
-    if col == 0 {
-        w.write_all(b"\x1b[`")
-    } else {
-        write!(w, "\x1b[{}`", col + 1)
-    }
+    emit::write_to(w, &Hpa(col))
 }
 
 /// Push the HPA bytes of [`write_hpa`] onto the end of `buf`.
 #[inline]
 pub fn push_hpa(buf: &mut Vec<u8>, col: u16) {
-    if col == 0 {
-        buf.extend_from_slice(b"\x1b[`");
-    } else {
-        push_csi(buf, col + 1, b'`');
-    }
+    buf.emit(Hpa(col));
 }
 
 /// Move horizontally right by `n` columns with HPR, `ESC [ <n> a`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
 pub fn write_hpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[a"),
-        _ => write!(w, "\x1b[{n}a"),
-    }
+    emit::write_to(w, &Hpr::new(n))
 }
 
 /// Move vertically down by `n` rows with VPR, `ESC [ <n> e`.
 ///
 /// `n == 0` emits nothing and `n == 1` omits the parameter.
 pub fn write_vpr<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[e"),
-        _ => write!(w, "\x1b[{n}e"),
-    }
+    emit::write_to(w, &Vpr::new(n))
 }
 
 /// Advance `n` horizontal tab stops with CHT, `ESC [ <n> I`.
 ///
 /// `n == 0` emits nothing and `n == 1` emits `ESC [ I`.
 pub fn write_cht<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[I"),
-        _ => write!(w, "\x1b[{n}I"),
-    }
+    emit::write_to(w, &Cht::new(n))
 }
 
 /// Push the CHT bytes of [`write_cht`] onto the end of `buf`.
 #[inline]
 pub fn push_cht(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[I"),
-        _ => push_csi(buf, n, b'I'),
-    }
+    buf.emit(Cht::new(n));
 }
 
 /// Save the cursor position with CSI `s`, exact bytes `ESC [ s`.
 ///
 /// This is the alternate save form; [`write_save_cursor`] emits DEC `ESC 7`.
 pub fn write_save_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b[s")
+    emit::write_to(w, &SaveCursor)
 }
 
 /// Restore the cursor position with CSI `u`, exact bytes `ESC [ u`.
 ///
 /// This is the alternate restore form; [`write_restore_cursor`] emits DEC `ESC 8`.
 pub fn write_restore_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b[u")
+    emit::write_to(w, &RestoreCursor)
 }
 
 /// Set the pointer shape with OSC 22, `ESC ] 22 ; <shape> ESC \`.
 ///
 /// `shape` is emitted verbatim. The sequence uses the `ST` terminator rather than BEL.
 pub fn write_set_pointer_shape<W: Write>(w: &mut W, shape: &str) -> io::Result<()> {
-    write!(w, "\x1b]22;{shape}\x1b\\")
+    emit::write_to(w, &pointer_shape(shape))
 }
 
 /// Push the bytes of [`write_set_pointer_shape`] onto the end of `buf`.
 pub fn push_set_pointer_shape(buf: &mut Vec<u8>, shape: &str) {
-    buf.extend_from_slice(b"\x1b]22;");
-    buf.extend_from_slice(shape.as_bytes());
-    buf.extend_from_slice(b"\x1b\\");
+    buf.emit(pointer_shape(shape));
 }
 
 /// Request an extended cursor-position report with `ESC [ ? 6 n` (DECXCPR).
 ///
 /// Compatible terminals reply with a private cursor-position report such as `ESC [ ? <line> ; <column> R`.
 pub fn write_request_extended_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b[?6n")
+    emit::write_to(w, &RequestExtendedPosition)
 }
 
 /// The visual shape of the text cursor, independent of whether it blinks.
@@ -414,7 +410,7 @@ pub enum CursorStyle {
 }
 
 impl CursorStyle {
-    fn param(self) -> u8 {
+    fn param(self) -> u16 {
         match self {
             CursorStyle::Default => 0,
             CursorStyle::BlinkingBlock => 1,
@@ -495,56 +491,46 @@ impl CursorStyle {
 ///
 /// The numeric parameter comes from [`CursorStyle`]: `0` for default, `1/2` block, `3/4` underline, and `5/6` bar.
 pub fn write_cursor_style<W: Write>(w: &mut W, style: CursorStyle) -> io::Result<()> {
-    write!(w, "\x1b[{} q", style.param())
+    emit::write_to(w, &csi![(number(style.param())) " q"])
 }
 
 /// Push the bytes of [`write_cursor_style`] onto the end of `buf`.
 #[inline]
 pub fn push_cursor_style(buf: &mut Vec<u8>, style: CursorStyle) {
-    buf.extend_from_slice(b"\x1b[");
-    buf.push(b'0' + style.param());
-    buf.extend_from_slice(b" q");
+    buf.emit(csi![(number(style.param())) " q"]);
 }
 
 /// Request a standard cursor-position report with `ESC [ 6 n` (DSR 6).
 ///
 /// Compatible terminals reply with `ESC [ <line> ; <column> R`, using one-based coordinates.
 pub fn write_request_cursor_position<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\x1b[6n")
+    emit::write_to(w, &RequestPosition)
 }
 
 /// Push the bytes of [`write_request_cursor_position`] onto the end of `buf`.
 #[inline]
 pub fn push_request_cursor_position(buf: &mut Vec<u8>) {
-    buf.extend_from_slice(b"\x1b[6n");
+    buf.emit(RequestPosition);
 }
 
 /// Write a literal horizontal tab byte, `HT` (`0x09`).
 ///
 /// This is not a CSI sequence; the terminal advances according to its current tab stops.
 pub fn write_tab<W: Write>(w: &mut W) -> io::Result<()> {
-    w.write_all(b"\t")
+    emit::write_to(w, &Ht)
 }
 
 /// Move backward by `n` tab stops with CBT, `ESC [ <n> Z`.
 ///
 /// `n == 0` emits nothing, `n == 1` emits `ESC [ Z`, and larger counts include the decimal count.
 pub fn write_backtab<W: Write>(w: &mut W, n: u16) -> io::Result<()> {
-    match n {
-        0 => Ok(()),
-        1 => w.write_all(b"\x1b[Z"),
-        _ => write!(w, "\x1b[{n}Z"),
-    }
+    emit::write_to(w, &Cbt::new(n))
 }
 
 /// Push the CBT bytes of [`write_backtab`] onto the end of `buf`.
 #[inline]
 pub fn push_backtab(buf: &mut Vec<u8>, n: u16) {
-    match n {
-        0 => {}
-        1 => buf.extend_from_slice(b"\x1b[Z"),
-        _ => push_csi(buf, n, b'Z'),
-    }
+    buf.emit(Cbt::new(n));
 }
 
 #[cfg(test)]
@@ -624,10 +610,11 @@ mod tests {
     }
 
     #[test]
-    fn test_cup_cost() {
-        use crate::renderer::cost::cup_cost;
-        assert_eq!(cup_cost(9, 0), 5); // \x1b[10H
-        assert_eq!(cup_cost(9, 9), 8); // \x1b[10;10H
+    fn cup_prices_what_it_writes() {
+        for (row, col) in [(0, 0), (9, 0), (9, 9), (u16::MAX, u16::MAX)] {
+            let cup = Cup::new(row, col);
+            assert_eq!(cup.encoded_len(), crate::ansi::emit::to_vec(&cup).len());
+        }
     }
 
     // --- DECSCUSR encoding tests ---

@@ -154,12 +154,7 @@ fn main() -> std::io::Result<()> {
         },
     )?;
     program.init()?;
-    let mut probe = Probe::new(program.env());
-    probe.modes = vec![
-        uncurses::ansi::mode::Mode::SYNCHRONIZED_OUTPUT,
-        uncurses::ansi::mode::Mode::UNICODE_CORE,
-        uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
-    ];
+    let probe = Probe::new(program.env());
     let caps = probe.query_capabilities(program.screen_mut(), true)?;
     std::io::Write::flush(program.screen_mut())?;
     program.enter_alt_screen()?;

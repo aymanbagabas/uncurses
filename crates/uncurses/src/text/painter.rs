@@ -312,7 +312,11 @@ impl<'s, S: TextSurface + ?Sized> Bounded for Painter<'s, S> {
 }
 
 impl<'s, S: TextSurface + ?Sized> Surface for Painter<'s, S> {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = S::Read<'cell>
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.target.cell(pos)
     }
 }
@@ -322,7 +326,11 @@ impl<'s, S: TextSurface + ?Sized> SurfaceMut for Painter<'s, S> {
         self.target.set_cell(pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = S::Edit<'cell>
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         self.target.cell_mut(pos)
     }
 

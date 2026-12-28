@@ -128,7 +128,7 @@ pub struct State {
     /// Starts `true`: a terminal shows its cursor until told otherwise.
     pub(super) cursor_visible: bool,
     /// Whether grapheme-cluster mode is on (DEC 2027). Mirrors
-    /// [`Screen::grapheme_clusters`](crate::screen::Screen::grapheme_clusters).
+    /// [`Screen::grapheme_clusters`](crate::renderer::Canvas::grapheme_clusters).
     pub(super) grapheme_clusters: bool,
     /// Application-selected Backarrow mode, restored after a pause.
     /// The decoder separately tracks the current mode from incoming reports.

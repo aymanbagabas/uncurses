@@ -43,7 +43,11 @@ impl<T: Bounded + ?Sized> Bounded for View<'_, T> {
 }
 
 impl<T: Surface + ?Sized> Surface for View<'_, T> {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = T::Read<'cell>
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         if self.bounds.contains(pos) {
             self.inner.cell(pos)
         } else {
@@ -59,7 +63,11 @@ impl<T: SurfaceMut + ?Sized> SurfaceMut for View<'_, T> {
         }
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = T::Edit<'cell>
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         if self.bounds.contains(pos) {
             self.inner.cell_mut(pos)
         } else {

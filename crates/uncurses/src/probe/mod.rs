@@ -7,8 +7,12 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+mod graphics;
+pub use graphics::KittyPng;
+
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::num::NonZeroU32;
 
 use crate::ansi::kitty::KittyKeyboardFlags;
 use crate::ansi::mode::{Mode, ModeSetting};
@@ -43,6 +47,9 @@ pub struct Probe {
     pub modes: Vec<Mode>,
     /// Query the active Kitty keyboard enhancements.
     pub kitty_keyboard: bool,
+    /// Probe direct PNG display without cursor movement. Supply an ID
+    /// unique among outstanding graphics commands. Disabled by default.
+    pub kitty_png: Option<NonZeroU32>,
     /// Request the terminal name and version with XTVERSION.
     ///
     /// Apple Terminal skips this request.
@@ -78,8 +85,8 @@ pub struct Probe {
 impl Probe {
     /// Select common session queries using the supplied environment.
     ///
-    /// Selects synchronized output, Unicode core, in-band resize, Kitty
-    /// keyboard, terminal name, and modifyOtherKeys. Selects `RGB`/`Tc` termcap
+    /// Selects synchronized output, Unicode core, in-band resize, left and
+    /// right margins, Kitty keyboard, terminal name, and modifyOtherKeys. Selects `RGB`/`Tc` termcap
     /// queries when [`Profile::detect_from`] with `is_tty = true` reports a
     /// profile below truecolor. Program color overrides do not affect selection.
     /// Set flags to `false`, clear mode lists, or set `termcap` to `Some(vec![])`
@@ -96,8 +103,10 @@ impl Probe {
                 Mode::SYNCHRONIZED_OUTPUT,
                 Mode::UNICODE_CORE,
                 Mode::IN_BAND_RESIZE,
+                Mode::LEFT_RIGHT_MARGIN,
             ],
             kitty_keyboard: true,
+            kitty_png: None,
             terminal_name: true,
             modify_other_keys: true,
             termcap: None,
@@ -115,7 +124,7 @@ impl Probe {
     ///
     /// The order is ambiguous width, Kitty keyboard, modes, terminal name,
     /// modifyOtherKeys, XTGETTCAP, foreground, background, cursor color,
-    /// palette entries, and program status. Apple Terminal skips mode,
+    /// palette entries, program status, and optional Kitty PNG support. Apple Terminal skips mode,
     /// terminal-name, modifyOtherKeys, and XTGETTCAP requests.
     ///
     /// Set `terminator` on the last probe in a batch to append Primary DA.
@@ -201,11 +210,17 @@ impl Probe {
         if self.program_status {
             writer.write_all(crate::ansi::program_status::REQUEST_PROGRAM_STATUS)?;
         }
+        // Apple Terminal mishandles APC strings, as the glyph probe knows.
+        let png = self.kitty_png.filter(|_| !self.apple_terminal);
+        if let Some(id) = png {
+            KittyPng::query(writer, id)?;
+        }
         if terminator {
             writer.write_all(REQUEST_PRIMARY_DA)?;
         }
         Ok(Capabilities {
             eaw_probe: self.eaw_width,
+            png_query: png,
             queried_modes: if self.apple_terminal {
                 Vec::new()
             } else {
@@ -266,6 +281,8 @@ pub struct Capabilities {
     pub(crate) secondary_device_attributes: Option<Vec<Option<u32>>>,
     pub(crate) tertiary_device_attributes: Option<String>,
     pub(crate) kitty_keyboard: Option<KittyKeyboardFlags>,
+    pub(crate) png_query: Option<NonZeroU32>,
+    pub(crate) png: Option<KittyPng>,
     pub(crate) modify_other_keys: Option<ModifyOtherKeysMode>,
     pub(crate) terminal_name: Option<String>,
     pub(crate) termcap: BTreeMap<String, Option<String>>,
@@ -303,6 +320,17 @@ impl Capabilities {
                 self.modes.insert(mode, setting);
             }
             Event::KittyKeyboardEnhancements(flags) => self.kitty_keyboard = Some(flags),
+            Event::KittyGraphics {
+                ref options,
+                ref payload,
+            } => {
+                if let Some(id) = self.png_query
+                    && let Some(token) = KittyPng::confirm(id, options, payload)
+                {
+                    self.png = Some(token);
+                    self.png_query = None;
+                }
+            }
             // Any modifyOtherKeys report (`CSI > 4 ; n m`) answers the
             // query, so a reply means the terminal recognizes the feature.
             Event::ModifyOtherKeys(mode) => self.modify_other_keys = Some(mode),
@@ -362,7 +390,7 @@ impl Capabilities {
     /// [`Probe::query_capabilities`](Probe::query_capabilities)
     /// measures U+2026 (HORIZONTAL ELLIPSIS) when selected.
     /// [`Program::apply_defaults`](crate::program::Program::apply_defaults)
-    /// applies the result to [`Screen::set_ambiguous_wide`](crate::screen::Screen::set_ambiguous_wide).
+    /// applies the result to [`Screen::set_ambiguous_wide`](crate::renderer::Canvas::set_ambiguous_wide).
     pub fn eaw_width(&self) -> Option<u8> {
         self.eaw_width
     }
@@ -469,6 +497,13 @@ impl Capabilities {
     /// with no enhancements currently active.
     pub fn kitty_keyboard(&self) -> Option<KittyKeyboardFlags> {
         self.kitty_keyboard
+    }
+
+    /// Permission to try cursor-preserving direct PNG display. Use text
+    /// while waiting, after a negative or partial answer, or when the
+    /// connection filters APC replies. Keyboard support is independent.
+    pub fn kitty_png(&self) -> Option<KittyPng> {
+        self.png
     }
 
     /// The xterm modifyOtherKeys mode the terminal reported, or `None` if it

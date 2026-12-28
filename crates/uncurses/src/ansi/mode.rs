@@ -27,7 +27,8 @@
 
 use std::io::{self, Write};
 
-use super::seq::push_u16;
+use super::emit::{self, Emit, MAX_DIGITS, Sink, Writer};
+use super::sequence::{Decimal, controls, encodes_as};
 
 /// A terminal mode addressable by ANSI SM/RM or DECSET/DECRST.
 ///
@@ -244,18 +245,153 @@ impl std::fmt::Display for ModeSetting {
     }
 }
 
+/// Set one mode with SM or DECSET.
+///
+/// ```rust
+/// use uncurses::ansi::emit::to_vec;
+/// use uncurses::ansi::mode::{Mode, SetMode};
+///
+/// assert_eq!(to_vec(&SetMode(Mode::BRACKETED_PASTE)), b"\x1b[?2004h");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SetMode(pub Mode);
+
+/// Reset one mode with RM or DECRST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResetMode(pub Mode);
+
+/// Request one mode's state with RQM or DECRQM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestMode(pub Mode);
+
+/// Set several modes, DEC private ones in one sequence and ANSI ones in
+/// another. An empty slice writes nothing.
+///
+/// ```rust
+/// use uncurses::ansi::emit::to_vec;
+/// use uncurses::ansi::mode::{Mode, SetModes};
+///
+/// let modes = [Mode::BRACKETED_PASTE, Mode::INSERT, Mode::CURSOR_VISIBLE];
+/// assert_eq!(to_vec(&SetModes(&modes)), b"\x1b[?2004;25h\x1b[4h");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SetModes<'a>(pub &'a [Mode]);
+
+/// Reset several modes; the counterpart of [`SetModes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResetModes<'a>(pub &'a [Mode]);
+
+impl Mode {
+    /// The mode number.
+    #[inline(always)]
+    pub const fn number(self) -> u16 {
+        match self {
+            Mode::Ansi(n) | Mode::Dec(n) => n,
+        }
+    }
+
+    /// The bytes before the mode number.
+    #[inline(always)]
+    const fn introducer(self) -> Introducer {
+        match self {
+            Mode::Dec(_) => Introducer::Private,
+            Mode::Ansi(_) => Introducer::Ansi,
+        }
+    }
+}
+
+controls! {
+    /// What a mode sequence begins with.
+    enum Introducer {
+        /// `CSI`, for an ANSI mode.
+        Ansi = [CSI],
+        /// `CSI ?`, for a DEC private one.
+        Private = [CSI ?],
+    }
+}
+
+encodes_as!(SetMode, set => (set.0.introducer(), Decimal(set.0.number()), b'h'));
+encodes_as!(ResetMode, reset => (reset.0.introducer(), Decimal(reset.0.number()), b'l'));
+encodes_as!(RequestMode, ask => (ask.0.introducer(), Decimal(ask.0.number()), *b"$p"));
+
+controls! {
+    /// Begin a synchronized update in its DCS form, `DCS = 1 s ST`, which
+    /// some terminals read in place of setting
+    /// [`Mode::SYNCHRONIZED_OUTPUT`].
+    pub(crate) BeginSync = [DCS = 1 s ST];
+    /// End a synchronized update in its DCS form, `DCS = 2 s ST`.
+    pub(crate) EndSync = [DCS = 2 s ST];
+}
+
+/// Write the DEC group, then the ANSI group, of a mode list.
+#[inline]
+fn emit_modes(modes: &[Mode], final_byte: u8, w: &mut Writer<'_>) {
+    for dec in [true, false] {
+        let mut group = modes
+            .iter()
+            .filter(|mode| matches!(mode, Mode::Dec(_)) == dec)
+            .peekable();
+        let Some(first) = group.peek() else {
+            continue;
+        };
+        first.introducer().emit(w);
+        for mode in group {
+            w.decimal_then(u32::from(mode.number()), b';');
+        }
+        w.rewind(w.written() - 1);
+        w.byte(final_byte);
+    }
+}
+
+/// The bound for a mode list: two introducers and six bytes per mode.
+#[inline(always)]
+fn modes_len(modes: &[Mode]) -> usize {
+    if modes.is_empty() {
+        0
+    } else {
+        2 * 3 + modes.len() * (MAX_DIGITS + 1)
+    }
+}
+
+// SAFETY: `modes_len` counts both introducers and every number with its
+// separator; the final byte replaces the last separator.
+unsafe impl Emit for SetModes<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        modes_len(self.0)
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        emit_modes(self.0, b'h', w);
+    }
+}
+
+// SAFETY: as for `SetModes`.
+unsafe impl Emit for ResetModes<'_> {
+    #[inline(always)]
+    fn max_len(&self) -> usize {
+        modes_len(self.0)
+    }
+    #[inline(always)]
+    fn emit(&self, w: &mut Writer<'_>) {
+        emit_modes(self.0, b'l', w);
+    }
+}
+
+emit::display_via_emit!(SetModes<'_>, ResetModes<'_>);
+
 /// Set one or more modes.
 ///
 /// DEC private modes emit `ESC [ ? ... h`; ANSI modes emit `ESC [ ... h`. If `modes` contains both kinds, this function writes one DEC sequence and one ANSI sequence. An empty slice emits nothing.
 pub fn write_set_mode<W: Write>(w: &mut W, modes: &[Mode]) -> io::Result<()> {
-    write_mode_seq(w, modes, b'h')
+    emit::write_to(w, &SetModes(modes))
 }
 
 /// Reset one or more modes.
 ///
 /// DEC private modes emit `ESC [ ? ... l`; ANSI modes emit `ESC [ ... l`. Mixed slices are split by mode kind. An empty slice emits nothing.
 pub fn write_reset_mode<W: Write>(w: &mut W, modes: &[Mode]) -> io::Result<()> {
-    write_mode_seq(w, modes, b'l')
+    emit::write_to(w, &ResetModes(modes))
 }
 
 impl Mode {
@@ -284,7 +420,7 @@ impl Mode {
     /// ```
     #[inline]
     pub fn push_set(self, buf: &mut Vec<u8>) {
-        push_mode(buf, self, b'h');
+        buf.emit(SetMode(self));
     }
 
     /// Push the reset-mode sequence for this mode onto `buf`.
@@ -298,7 +434,7 @@ impl Mode {
     /// ```
     #[inline]
     pub fn push_reset(self, buf: &mut Vec<u8>) {
-        push_mode(buf, self, b'l');
+        buf.emit(ResetMode(self));
     }
 
     /// Request this mode's current state with DECRQM/RQM.
@@ -319,92 +455,23 @@ impl Mode {
     /// ```
     #[inline]
     pub fn push_request(self, buf: &mut Vec<u8>) {
-        buf.extend_from_slice(b"\x1b[");
-        let n = match self {
-            Mode::Dec(n) => {
-                buf.push(b'?');
-                n
-            }
-            Mode::Ansi(n) => n,
-        };
-        super::seq::push_u16(buf, n);
-        buf.extend_from_slice(b"$p");
+        buf.emit(RequestMode(self));
     }
-}
-
-#[inline]
-fn push_mode(buf: &mut Vec<u8>, mode: Mode, final_byte: u8) {
-    match mode {
-        Mode::Dec(_) => buf.extend_from_slice(b"\x1b[?"),
-        Mode::Ansi(_) => buf.extend_from_slice(b"\x1b["),
-    }
-    let n = match mode {
-        Mode::Ansi(n) | Mode::Dec(n) => n,
-    };
-    push_u16(buf, n);
-    buf.push(final_byte);
-}
-
-fn write_mode_seq<W: Write>(w: &mut W, modes: &[Mode], final_byte: u8) -> io::Result<()> {
-    if modes.is_empty() {
-        return Ok(());
-    }
-
-    // Separate ANSI and DEC modes — they use different CSI prefixes
-    let mut ansi_modes = Vec::new();
-    let mut dec_modes = Vec::new();
-
-    for &mode in modes {
-        match mode {
-            Mode::Ansi(n) => ansi_modes.push(n),
-            Mode::Dec(n) => dec_modes.push(n),
-        }
-    }
-
-    if !dec_modes.is_empty() {
-        w.write_all(b"\x1b[?")?;
-        for (i, &n) in dec_modes.iter().enumerate() {
-            if i > 0 {
-                w.write_all(b";")?;
-            }
-            write!(w, "{n}")?;
-        }
-        w.write_all(&[final_byte])?;
-    }
-
-    if !ansi_modes.is_empty() {
-        w.write_all(b"\x1b[")?;
-        for (i, &n) in ansi_modes.iter().enumerate() {
-            if i > 0 {
-                w.write_all(b";")?;
-            }
-            write!(w, "{n}")?;
-        }
-        w.write_all(&[final_byte])?;
-    }
-
-    Ok(())
 }
 
 /// Request mode status.
 ///
 /// DEC modes emit `ESC [ ? <mode> $ p`; ANSI modes emit `ESC [ <mode> $ p`. The terminal response can be represented by [`ModeSetting`].
 pub fn write_request_mode<W: Write>(w: &mut W, mode: Mode) -> io::Result<()> {
-    match mode {
-        Mode::Dec(n) => write!(w, "\x1b[?{n}$p"),
-        Mode::Ansi(n) => write!(w, "\x1b[{n}$p"),
-    }
+    emit::write_to(w, &RequestMode(mode))
 }
 
 /// Write a mode-report response.
 ///
 /// DEC modes emit `ESC [ ? <mode> ; <setting> $ y`; ANSI modes emit `ESC [ <mode> ; <setting> $ y`. Use when synthesizing input reports or testing parsers.
 pub fn write_report_mode<W: Write>(w: &mut W, mode: Mode, setting: ModeSetting) -> io::Result<()> {
-    let v = setting.value();
-    match mode {
-        Mode::Dec(n) => write!(w, "\x1b[?{n};{v}$y"),
-        Mode::Ansi(n) => write!(w, "\x1b[{n};{v}$y"),
-    }
+    let (number, setting) = (Decimal(mode.number()), Decimal(setting.value()));
+    emit::write_to(w, &(mode.introducer(), number, b';', setting, *b"$y"))
 }
 
 #[cfg(test)]

@@ -149,6 +149,11 @@ pub trait Bounded {
 /// blanks wide primaries that would be split by source or destination
 /// bounds.
 pub trait Surface: Bounded {
+    /// A cell view, borrowed directly or decoded by the surface.
+    type Read<'cell>: std::ops::Deref<Target = Cell>
+    where
+        Self: 'cell;
+
     /// Read the cell at a position.
     ///
     /// # Parameters
@@ -169,7 +174,7 @@ pub trait Surface: Bounded {
     /// A returned cell may be a wide primary or a continuation placeholder.
     /// Callers that walk rows should advance by `cell.width().max(1)` for
     /// primary cells and handle continuations explicitly.
-    fn cell(&self, pos: Position) -> Option<&Cell>;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>>;
 
     /// Copy `self`'s cells into `target`, mapping the top-left of
     /// `self.bounds()` to `at` in target coordinates.
@@ -247,7 +252,7 @@ pub trait Surface: Bounded {
                     continue;
                 }
 
-                target.set_cell(dst, cell);
+                target.set_cell(dst, &cell);
                 dx += w;
             }
         }
@@ -267,6 +272,11 @@ pub trait Surface: Bounded {
 /// without their primary, and clipped wide writes should leave blanks
 /// rather than half a grapheme.
 pub trait SurfaceMut: Surface {
+    /// A cell edit lease, committed when the borrow ends.
+    type Edit<'cell>: std::ops::DerefMut<Target = Cell>
+    where
+        Self: 'cell;
+
     /// Place `cell` at `pos`. Implementations are responsible for
     /// wide-cell semantics (continuation markers, blanking covered
     /// cells) and any dirty tracking they care to do. Taking `&Cell`
@@ -320,7 +330,7 @@ pub trait SurfaceMut: Surface {
     /// must not change the cell's display width through this handle; use
     /// [`Self::set_cell`] for wide-cell writes that need
     /// continuation-column accounting.
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell>;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>>;
 
     /// Fill the entire surface bounds with `cell`.
     ///
@@ -692,7 +702,7 @@ fn copy_row<S: SurfaceMut + ?Sized>(s: &mut S, src_y: u16, dst_y: u16, width: u1
     while x < width {
         let src = Position::new(x, src_y);
         let dst = Position::new(x, dst_y);
-        let Some(cell) = s.cell(src).cloned() else {
+        let Some(cell) = s.cell(src).map(|cell| (*cell).clone()) else {
             x += 1;
             continue;
         };

@@ -88,12 +88,8 @@ See [Querying the terminal]({{< relref "../guides/querying-the-terminal.md" >}})
 
 ## Screen
 
-The pure cell-diff renderer. `Screen<W>` owns a desired cell grid, a diff
-renderer, and a writer. It does not read input, enter raw mode, query
-capabilities, or emit terminal modes. It only draws frames. Render properties
-such as fullscreen, cursor visibility, grapheme clusters, synchronized output,
-color profile, and optimizations are plain setters that cannot fail and write
-nothing.
+`Screen<W>` puts a canvas on a writer: drawing changes the canvas in
+memory, and rendering appends the changes to a queue and flushes them. `Program` handles input and the terminal session.
 
 ```rust
 use uncurses::screen::Screen;
@@ -155,6 +151,30 @@ for logs, diffs, and snapshot tests.
 
 Composing frames this way fits one-shot output, transcripts, golden tests, and
 append-style printing, anywhere a live, diffed session would get in the way.
+
+## Canvas and renderer
+
+A screen's [canvas and renderer]({{< relref "../concepts/canvas.md" >}})
+also work on their own. The canvas can paint into arrays you own, and the
+renderer can append to a queue you own.
+
+```rust
+use uncurses::renderer::{Canvas, Glyph, Pen, Renderer};
+
+fn main() {
+    let mut glyphs = [Glyph::SPACE; 20];
+    let mut pens = [Pen::DEFAULT; 20];
+    let mut canvas = Canvas::from_planes(20, 1, &mut glyphs[..], &mut pens[..]).unwrap();
+    let mut renderer = Renderer::new();
+    let mut queue = Vec::new();
+    canvas.put_str(0, 0, "ready", Pen::DEFAULT);
+    renderer.render(&mut canvas, &mut queue);
+    assert!(queue.ends_with(b"ready"));
+}
+```
+
+The [raw output guide]({{< relref "../guides/raw-output.md" >}}) shows how
+to append changes to a byte queue and hand the terminal back.
 
 ## EventSource
 

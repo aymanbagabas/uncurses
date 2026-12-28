@@ -417,7 +417,7 @@ struct LiteralTail<'a> {
 /// interpreted (they are segmented and drawn like any other text). Newline and
 /// carriage return reposition within `clip`.
 #[allow(clippy::too_many_arguments)]
-fn paint_literal<S: SurfaceMut + ?Sized>(
+pub(crate) fn paint_literal<S: SurfaceMut + ?Sized>(
     target: &mut S,
     start: Position,
     clip: Rect,
@@ -649,7 +649,11 @@ mod tests {
         }
 
         impl Surface for ReadThrough {
-            fn cell(&self, pos: Position) -> Option<&Cell> {
+            type Read<'cell>
+                = &'cell Cell
+            where
+                Self: 'cell;
+            fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
                 self.contains(pos)
                     .then(|| self.local.as_ref().unwrap_or(&self.inherited))
             }
@@ -662,7 +666,11 @@ mod tests {
                 }
             }
 
-            fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+            type Edit<'cell>
+                = &'cell mut Cell
+            where
+                Self: 'cell;
+            fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
                 if self.contains(pos) {
                     self.local.as_mut()
                 } else {

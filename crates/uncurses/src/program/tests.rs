@@ -12,6 +12,11 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::ansi::cursor::Cuf;
+use crate::ansi::emit::{holds, seq};
+use crate::ansi::kitty::{KittyKeyboardMode, push_set_kitty_keyboard};
+use crate::ansi::screen::{ClearTabs, Hts, SET_TAB_EVERY_8_COLUMNS};
+use crate::ansi::xterm::SET_MODIFY_OTHER_KEYS_2;
 use crate::event::ProgramStatusCapabilities;
 use crate::probe::tests::probe_without_queries;
 use crate::probe::{Capabilities, Probe};
@@ -73,7 +78,7 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
         size: (u16, u16),
         input: std::io::PipeReader,
     ) -> Self {
-        let env = crate::terminal::EnvList::from_process();
+        let env = crate::terminal::EnvList::xterm();
         let writer = TestOut(buf);
         let terminal = crate::terminal::Terminal::from_parts(null_input(), writer, env);
         let color_profile = crate::color::Profile::detect_from(terminal.env(), true);
@@ -89,6 +94,9 @@ impl<'a> Program<std::io::PipeReader, TestOut<'a>> {
             source,
             source_waker,
             state: state::State::default(),
+            optimizations,
+            baseline: optimizations,
+            decst8c: None,
             options: ProgramOptions::default(),
             origin: Position::ORIGIN,
         }
@@ -1579,11 +1587,14 @@ fn reset_lnm_emits_ansi_mode_20_reset() {
 
 #[test]
 fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
-    let portable = "\r\x1b[3g\x1b[8C\x1bH\x1b[8C\x1bH\r";
+    let stop = (Cuf::new(8), Hts);
+    let portable = seq!["\r", ClearTabs, stop, stop, "\r"];
+    // kitty's environment names no release, and only some take DECST8C.
     for (term, expected) in [
-        ("xterm-kitty", "\x1b[?5W"),
-        ("tmux-256color", portable),
-        ("screen-256color", portable),
+        ("xterm-ghostty", SET_TAB_EVERY_8_COLUMNS),
+        ("xterm-kitty", &portable),
+        ("tmux-256color", &portable),
+        ("screen-256color", &portable),
     ] {
         for tabs in [false, true] {
             let buf = RefCell::new(Vec::new());
@@ -1591,7 +1602,7 @@ fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
             let terminal = Terminal::from_parts(
                 &input,
                 TestOut(&buf),
-                crate::terminal::EnvList::from_pairs([("TERM", term), ("KITTY_WINDOW_ID", "1")]),
+                crate::terminal::EnvList::from_pairs([("TERM", term)]),
             );
             let mut program =
                 Program::with_render(terminal, (20, 1), ProgramOptions::default()).unwrap();
@@ -1599,8 +1610,41 @@ fn reset_tab_stops_uses_terminal_env_with_tabs_enabled_or_disabled() {
                 .screen_mut()
                 .set_optimizations(Optimizations::from_term(term).with_tabs(tabs));
             program.reset_tab_stops().unwrap();
-            assert_eq!(written(&buf), expected, "TERM={term}, tabs={tabs}");
+            assert_eq!(*buf.borrow(), expected, "TERM={term}, tabs={tabs}");
         }
+    }
+}
+
+#[test]
+fn reset_puts_back_the_tab_stops_the_renderer_set() {
+    let stop = (Cuf::new(8), Hts);
+    let portable = seq!["\r", ClearTabs, stop, stop, stop, stop, "\r"];
+    for pane in [false, true] {
+        let buf = RefCell::new(Vec::new());
+        let mut program = Program::for_test(&buf, (40, 16));
+        let host = Optimizations::TABS | Optimizations::BS | Optimizations::TAB_STOPS;
+        program
+            .screen_mut()
+            .set_optimizations(Optimizations::modern() | host);
+        // A pane from column 21, or a column at the left edge, whose rows
+        // change frame after frame, none into a row the last frame showed.
+        for frame in 0..4u16 {
+            for y in 0..16 {
+                let column = if pane { 21 } else { 0 };
+                let letter = char::from(b'a' + ((2 * y + frame) % 26) as u8);
+                let text = String::from(letter).repeat(19);
+                program
+                    .screen_mut()
+                    .set_str((column, y), &text, crate::style::Style::default());
+            }
+            program.screen_mut().render().unwrap();
+        }
+        assert_eq!(program.screen().renderer().sets_tab_stops(), pane);
+        buf.borrow_mut().clear();
+        program.reset().unwrap();
+        program.screen_mut().flush().unwrap();
+        assert_eq!(holds(&buf.borrow(), &portable), pane, "{:?}", written(&buf));
+        assert!(!program.screen().renderer().sets_tab_stops());
     }
 }
 
@@ -2339,6 +2383,7 @@ fn init_grants_tabs_and_bs_after_entering_raw_mode() {
     program.screen_mut().set_optimizations(primed);
     program.init().expect("init over a pty slave");
 
+    // The application chose the rest, so the stops stay its own.
     assert_tabs_and_bs_granted(program.screen().optimizations(), primed, "init");
 
     // Resume re-enters raw mode, so it must re-grant too. Undo the flags
@@ -2374,9 +2419,10 @@ fn failed_raw_mode_entry_does_not_enable_vt_input() {
     }
 }
 
-/// Exactly what a raw-mode entry must leave behind: `TABS` and `BS` on, and
-/// every other capability -- including the opt-in `ONLCR` -- exactly as the
-/// caller left it. One equality pins the grant, the opt-in, and the baseline.
+/// Exactly what a raw-mode entry must leave behind: `TABS`, `BS` and
+/// `TAB_STOPS` on, and every other capability -- including the opt-in
+/// `ONLCR` -- exactly as the caller left it. One equality pins the grant, the
+/// opt-in, and the baseline.
 #[cfg(all(unix, not(target_os = "l4re")))]
 fn assert_tabs_and_bs_granted(got: Optimizations, primed: Optimizations, phase: &str) {
     assert_eq!(
@@ -2726,6 +2772,79 @@ fn in_band_resize_enables_the_mode_when_the_terminal_reports_it() {
     assert!(caps.supports(crate::ansi::mode::Mode::IN_BAND_RESIZE));
     assert!(program.state.in_band_resize);
     assert!(written(&buf).contains("\x1b[?2048h"));
+}
+
+/// A record of a terminal that names itself `name`, a VT420 that knows left
+/// and right margins when `vt420`.
+fn identified(name: &str, vt420: bool) -> Capabilities {
+    let mut caps = Capabilities::default();
+    caps.record(&Event::TerminalName(name.into()));
+    if vt420 {
+        caps.record(&Event::ModeReport {
+            mode: crate::ansi::mode::Mode::LEFT_RIGHT_MARGIN,
+            setting: crate::ansi::mode::ModeSetting::Reset,
+        });
+        caps.record(&Event::PrimaryDeviceAttributes(vec![
+            Some(64),
+            Some(21),
+            Some(28),
+        ]));
+    }
+    caps
+}
+
+#[test]
+fn a_terminal_that_answers_is_drawn_with_what_it_takes() {
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    // Raw mode sets its flags beside the program's choice.
+    let host = Optimizations::TABS | Optimizations::BS;
+    let before = program.screen().optimizations() | host;
+    program.screen_mut().set_optimizations(before);
+
+    program.apply_defaults(&Capabilities::default()).unwrap();
+    assert_eq!(program.screen().optimizations(), before);
+
+    let vt420 = Optimizations::SLRM | Optimizations::RECT | Optimizations::HSCROLL;
+    program
+        .apply_defaults(&identified("XTerm(390)", true))
+        .unwrap();
+    let named = Optimizations::SC_RC | Optimizations::GRAPHICS | Optimizations::FILL;
+    let xterm = Optimizations::modern() | named | vt420 | host;
+    assert_eq!(program.screen().optimizations(), xterm);
+
+    // A later record corrects what an earlier one confirmed: kitty takes
+    // what kitty does, and nothing xterm did that it does not.
+    program
+        .apply_defaults(&identified("kitty(0.39.0)", false))
+        .unwrap();
+    let kitty = Optimizations::modern()
+        | Optimizations::SC_RC
+        | Optimizations::GRAPHICS
+        | Optimizations::RESTYLE
+        | Optimizations::SYNC_DCS
+        | host;
+    assert_eq!(program.screen().optimizations(), kitty);
+    program.screen_mut().flush().unwrap();
+    assert!(buf.borrow().is_empty());
+}
+
+#[test]
+fn optimizations_the_application_sets_outlast_the_answers() {
+    let caps = identified("kitty(0.39.0)", true);
+    let buf = RefCell::new(Vec::new());
+    let mut program = Program::for_test(&buf, (20, 1));
+    program
+        .screen_mut()
+        .set_optimizations(Optimizations::vt100());
+    program.apply_defaults(&caps).unwrap();
+    assert_eq!(program.screen().optimizations(), Optimizations::vt100());
+
+    let mut program = Program::for_test(&buf, (20, 1));
+    let before = program.screen().optimizations();
+    program.options.prefer_probed_optimizations = false;
+    program.apply_defaults(&caps).unwrap();
+    assert_eq!(program.screen().optimizations(), before);
 }
 
 #[test]
@@ -3127,5 +3246,54 @@ fn apple_terminal_truecolor_is_detected_before_capability_probes() {
         );
         let program = Program::with_render(terminal, (20, 1), ProgramOptions::default()).unwrap();
         assert_eq!(program.screen().color_profile(), expected, "{version}");
+    }
+}
+
+#[test]
+fn keyboard_adoption_does_not_wait_or_override_a_choice() {
+    use crate::ansi::kitty::KittyKeyboardFlags as Flags;
+    use crate::event::ModifyOtherKeysMode;
+    let flags = Flags::DISAMBIGUATE_ESCAPE_CODES;
+    for kitty in [false, true] {
+        let out = RefCell::new(Vec::new());
+        let mut app = Program::for_test(&out, (20, 1));
+        let mut caps = Capabilities::default();
+        assert!(!app.adopt_keyboard(&caps, flags).unwrap());
+        assert!(out.borrow().is_empty());
+        caps.record(&Event::ModifyOtherKeys(ModifyOtherKeysMode::Disabled));
+        if kitty {
+            caps.record(&Event::KittyKeyboardEnhancements(Flags::empty()));
+        }
+        assert!(app.adopt_keyboard(&caps, flags).unwrap());
+        let wire = written(&out);
+        let mut expected = Vec::new();
+        if kitty {
+            push_set_kitty_keyboard(&mut expected, flags, KittyKeyboardMode::Set);
+        } else {
+            expected.extend_from_slice(SET_MODIFY_OTHER_KEYS_2);
+        }
+        assert_eq!(*out.borrow(), expected);
+        caps.record(&Event::KittyKeyboardEnhancements(flags));
+        assert!(!app.adopt_keyboard(&caps, flags).unwrap());
+        assert_eq!(written(&out), wire);
+    }
+}
+
+#[test]
+fn late_rgb_cannot_undo_a_forced_profile_or_enable_disabled_color() {
+    let mut caps = Capabilities::default();
+    caps.record(&Event::Termcap {
+        recognized: true,
+        entries: vec![("RGB".into(), None)],
+    });
+    for profile in [Profile::Disabled, Profile::Ascii, Profile::Ansi256] {
+        let buf = RefCell::new(Vec::new());
+        let mut app = Program::for_test(&buf, (10, 1));
+        if profile == Profile::Ansi256 {
+            app.options.color_profile = Some(profile);
+        }
+        app.screen_mut().set_color_profile(profile);
+        app.apply_defaults(&caps).unwrap();
+        assert_eq!(app.screen().color_profile(), profile);
     }
 }

@@ -69,7 +69,11 @@ impl Bounded for Window {
 }
 
 impl Surface for Window {
-    fn cell(&self, pos: Position) -> Option<&Cell> {
+    type Read<'cell>
+        = &'cell Cell
+    where
+        Self: 'cell;
+    fn cell(&self, pos: Position) -> Option<Self::Read<'_>> {
         self.buffer.cell(pos)
     }
 }
@@ -79,7 +83,11 @@ impl SurfaceMut for Window {
         self.buffer.set_cell(pos, cell);
     }
 
-    fn cell_mut(&mut self, pos: Position) -> Option<&mut Cell> {
+    type Edit<'cell>
+        = &'cell mut Cell
+    where
+        Self: 'cell;
+    fn cell_mut(&mut self, pos: Position) -> Option<Self::Edit<'_>> {
         self.buffer.cell_mut(pos)
     }
 }

@@ -23,27 +23,67 @@
 
 use std::io::{self, Write};
 
+use super::emit::{self, Sink};
+use super::sequence::{Control, controls, encodes_as, spell, wire};
+use crate::style::Link;
+
+/// Open an OSC 8 hyperlink, `ESC ] 8 ; <params> ; <url> ESC \\`.
+///
+/// Text written after it links to `url` until [`HYPERLINK_RESET`] closes
+/// the link. `params` holds `key=value` pairs separated by `:`, such as
+/// `id=docs`; leave it empty for none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hyperlink<'a> {
+    /// The link target.
+    pub url: &'a str,
+    /// The OSC 8 parameters.
+    pub params: &'a str,
+}
+
+encodes_as!(Hyperlink<'_>, link => (spell!(OSC 8 ;), link.params, b';', link.url, spell!(ST)));
+
+impl<'a> From<&'a Link> for Hyperlink<'a> {
+    fn from(link: &'a Link) -> Self {
+        Self {
+            url: &link.url,
+            params: &link.params,
+        }
+    }
+}
+
+/// Make `Some` link the open one, or close it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LinkTo<'a>(pub Option<&'a Link>);
+
+wire! {
+    LinkTo<'_> {
+        LinkTo(Some(link)) => Hyperlink::from(link),
+        LinkTo(None) => CloseLink,
+    }
+}
+
 /// Bytes that reset the current OSC 8 hyperlink: `ESC ] 8 ; ; ESC \`.
 ///
 /// Writing this empty-URI OSC 8 sequence closes any hyperlink opened by
 /// [`write_hyperlink`]; writing it with no hyperlink open is a harmless no-op.
-pub const HYPERLINK_RESET: &[u8] = b"\x1b]8;;\x1b\\";
+pub const HYPERLINK_RESET: &[u8] = CloseLink::BYTES;
+
+controls! {
+    /// Close the open OSC 8 hyperlink, `OSC 8 ; ; ST`.
+    pub(crate) CloseLink = [OSC 8 ; ; ST];
+}
 
 /// Begin an OSC 8 hyperlink with `ESC ] 8 ; <params> ; <url> ESC \`.
 ///
 /// `params` and `url` are emitted verbatim. The hyperlink applies to following
 /// printable text until [`HYPERLINK_RESET`] is written.
 pub fn write_hyperlink<W: Write>(w: &mut W, url: &str, params: &str) -> io::Result<()> {
-    write!(w, "\x1b]8;{params};{url}\x1b\\")
+    emit::write_to(w, &Hyperlink { url, params })
 }
 
 /// Append the [`write_hyperlink`] sequence to `buf`.
 pub fn push_hyperlink(buf: &mut Vec<u8>, url: &str, params: &str) {
-    buf.extend_from_slice(b"\x1b]8;");
-    buf.extend_from_slice(params.as_bytes());
-    buf.push(b';');
-    buf.extend_from_slice(url.as_bytes());
-    buf.extend_from_slice(b"\x1b\\");
+    buf.emit(Hyperlink { url, params });
 }
 
 /// Parse an OSC 8 body into `(params, url)`.
