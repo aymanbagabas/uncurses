@@ -174,6 +174,9 @@ then decodes normally. For example, `\x1b[\x1ba` yields Alt+[ followed by Alt+a.
 A lone Escape resolves when its own deadline expires, before another read.
 
 `EventSource::with_esc_timeout` sets the wait, with a default of 50 milliseconds.
+`EventSource::set_esc_timeout` changes it on a source that already exists, such as
+the shared source of a backend. A zero timeout resolves by readiness: a lone Escape
+resolves in the poll that reads it, unless its continuation is already readable.
 New bytes reset the deadline while a key sequence remains incomplete.
 The source checks for ready continuation bytes before it expires that sequence.
 

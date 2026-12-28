@@ -385,16 +385,47 @@ where
     /// sequences. Ready continuation bytes take priority over their expiry.
     /// A lone Escape expires before the next read once its deadline passes.
     ///
-    /// A zero duration resolves a lone Escape on the next poll cycle and other
-    /// ambiguous prefixes when a poll finds no continuation input.
+    /// A zero duration resolves by readiness, not by time. A lone Escape
+    /// resolves in the poll that reads it when no continuation is ready, and
+    /// input that is already readable continues it, as in `ESC a` or `ESC [ A`
+    /// in one write. Other ambiguous prefixes resolve when a poll finds no
+    /// continuation input.
     /// String bodies wait for their terminators regardless of this timeout.
     ///
     /// This is a consuming builder intended to be chained after
     /// [`EventSource::new`]. It does not inspect or clear any already-buffered
-    /// input and never panics.
+    /// input and never panics. Use [`set_esc_timeout`](Self::set_esc_timeout)
+    /// to change the timeout on an existing source.
     pub fn with_esc_timeout(mut self, timeout: Duration) -> Self {
-        self.esc_timeout = timeout;
+        self.set_esc_timeout(timeout);
         self
+    }
+
+    /// Set the escape-sequence timeout on an existing source.
+    ///
+    /// This applies the same policy as
+    /// [`with_esc_timeout`](Self::with_esc_timeout). Use it when another
+    /// component created the source, for example a terminal backend.
+    ///
+    /// If a partial sequence waits, its deadline moves to the time the wait
+    /// started plus `timeout`. A shorter timeout can make the deadline elapse at
+    /// once; the next poll then resolves the sequence. Buffered input is not
+    /// inspected or cleared, and the next poll still reads input that is ready
+    /// before it resolves a lone Escape. Live async streams refresh their readiness waits
+    /// when the deadline changes.
+    pub fn set_esc_timeout(&mut self, timeout: Duration) {
+        let previous = self.esc_deadline;
+        if let Some(deadline) = previous {
+            let started_at = deadline
+                .checked_sub(self.esc_timeout)
+                .unwrap_or_else(Instant::now);
+            self.esc_deadline = Some(started_at + timeout);
+        }
+        self.esc_timeout = timeout;
+        #[cfg(feature = "async")]
+        if self.esc_deadline != previous {
+            self.wake_deadline_waiters();
+        }
     }
 
     /// Choose how the ambiguous legacy keys are read.
@@ -674,8 +705,9 @@ where
     ) -> io::Result<()> {
         // A late key must not join an expired lone Escape. Partial sequences
         // get a readiness check first, since continuation bytes may be queued.
-        // Idle transfers end before new input can join their payload.
-        if self.parser.lone_escape_pending()
+        // A zero timeout gives a lone Escape the same check. Idle transfers end
+        // before new input can join their payload.
+        if (self.parser.lone_escape_pending() && !self.esc_timeout.is_zero())
             || self.parser.in_paste()
             || self.parser.in_clipboard()
             || self.parser.in_string()
@@ -713,6 +745,11 @@ where
             let result = self.drain_input(ready_at);
             #[cfg(feature = "async")]
             self.advance_input_generation();
+            // The read took every ready byte, so a zero timeout resolves a lone
+            // Escape now.
+            if result.is_ok() && self.esc_timeout.is_zero() && self.parser.lone_escape_pending() {
+                self.expire_partial();
+            }
             if let Err(error) = result {
                 // A failed read supplies no continuation bytes.
                 self.expire_elapsed();

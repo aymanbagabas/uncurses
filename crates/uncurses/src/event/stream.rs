@@ -575,14 +575,14 @@ mod tests {
 
     #[test]
     fn interrupted_shared_read_refreshes_a_snapshotted_deadline() {
-        for (bytes, expected) in [
-            (b"\x1b[".as_slice(), KeyCode::Char('[')),
-            (b"\x1b".as_slice(), KeyCode::Escape),
+        // A zero timeout resolves a lone Escape in the read itself, so that case
+        // uses the shortest nonzero timeout.
+        for (bytes, timeout, expected) in [
+            (b"\x1b[".as_slice(), Duration::ZERO, KeyCode::Char('[')),
+            (b"\x1b".as_slice(), Duration::from_nanos(1), KeyCode::Escape),
         ] {
             let (rx, tx) = make_pipe();
-            let source = EventSource::new(rx)
-                .unwrap()
-                .with_esc_timeout(Duration::ZERO);
+            let source = EventSource::new(rx).unwrap().with_esc_timeout(timeout);
             let shared = Arc::new(Mutex::new(source));
             let mut stream = EventStream::from_shared(Arc::clone(&shared));
             let (started_tx, started_rx) = mpsc::sync_channel(1);

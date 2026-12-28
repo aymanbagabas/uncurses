@@ -326,8 +326,8 @@ pub(super) fn drain_pipe(fd: i32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::KeyCode;
     use crate::event::SequenceKind;
+    use crate::event::{KeyCode, KeyModifiers};
     use std::fs::File;
     use std::os::fd::FromRawFd;
     use std::thread;
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn cursor_reports_and_f3_preserve_event_order() {
-        use crate::event::{Key, KeyModifiers};
+        use crate::event::Key;
         use crate::layout::Position;
 
         let cpr = |x, y, page| Event::CursorPosition {
@@ -631,6 +631,75 @@ mod tests {
             matches!(&event, Event::Unknown { bytes, .. } if bytes == b"\xc3"),
             "{event:?}"
         );
+    }
+
+    #[test]
+    fn set_esc_timeout_moves_a_waiting_escape_deadline() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_byte(&tx, 0x1b);
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        let deadline = src.esc_deadline.unwrap();
+
+        src.set_esc_timeout(Duration::from_secs(30));
+        assert_eq!(src.esc_timeout(), Duration::from_secs(30));
+        assert_eq!(src.esc_deadline, Some(deadline - Duration::from_secs(30)));
+
+        // A zero timeout makes the waiting Escape due on the next poll.
+        src.set_esc_timeout(Duration::ZERO);
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        let event = src.try_read().unwrap();
+        assert!(matches!(&event, Event::KeyPress(key) if key.code == KeyCode::Escape));
+    }
+
+    #[test]
+    fn set_esc_timeout_to_zero_reads_a_waiting_continuation_first() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx).with_esc_timeout(Duration::from_secs(60));
+        write_byte(&tx, 0x1b);
+        assert!(!src.poll(Some(Duration::ZERO)).unwrap());
+        write_byte(&tx, b'a');
+        src.set_esc_timeout(Duration::ZERO);
+        let event = src.read_timeout(Duration::ZERO).unwrap().unwrap();
+        let key = event.as_key().unwrap();
+        assert_eq!(key.code, KeyCode::Char('a'));
+        assert_eq!(key.modifiers, KeyModifiers::ALT);
+        assert!(src.try_read().is_none());
+    }
+
+    #[test]
+    fn zero_esc_timeout_resolves_by_readiness() {
+        let read_now = |bytes: &[u8]| {
+            let (rx, tx) = make_pipe();
+            let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);
+            write_bytes(&tx, bytes);
+            assert!(src.poll(Some(Duration::ZERO)).unwrap(), "{bytes:?}");
+            let mut keys = Vec::new();
+            while let Some(event) = src.try_read() {
+                let key = event.as_key().unwrap();
+                keys.push((key.code, key.modifiers));
+            }
+            (src, tx, keys)
+        };
+
+        // A lone Escape resolves in the poll that reads it.
+        let (mut src, tx, keys) = read_now(b"\x1b");
+        assert_eq!(keys, [(KeyCode::Escape, KeyModifiers::empty())]);
+        // A later key stays a separate key.
+        write_byte(&tx, b'a');
+        assert!(src.poll(Some(Duration::ZERO)).unwrap());
+        let key = src.try_read().unwrap();
+        let key = key.as_key().unwrap();
+        assert_eq!(
+            (key.code, key.modifiers),
+            (KeyCode::Char('a'), KeyModifiers::empty())
+        );
+
+        // Input in the same write continues the Escape.
+        let (_, _, keys) = read_now(b"\x1ba");
+        assert_eq!(keys, [(KeyCode::Char('a'), KeyModifiers::ALT)]);
+        let (_, _, keys) = read_now(b"\x1b[A");
+        assert_eq!(keys, [(KeyCode::Up, KeyModifiers::empty())]);
     }
 
     #[test]
