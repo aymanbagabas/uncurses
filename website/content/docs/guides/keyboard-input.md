@@ -138,6 +138,8 @@ assert_ne!(enter, keypad_enter);
 
 Equality and hashing include the code, location, and modifiers, with lock bits
 excluded. Text, alternate key values, and repeat status are event metadata.
+Display shows the modifiers and the logical key name, so keypad Enter displays
+as `enter`. Read `key.location` for the position.
 Run `cargo run --example key_locations` for a terminal-independent example.
 Use `keylog` to inspect locations reported by your terminal.
 
