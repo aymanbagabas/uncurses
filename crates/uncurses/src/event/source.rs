@@ -312,23 +312,16 @@ where
     pub(super) last_size: Option<Winsize>,
 
     // --- Windows-only state ---
-    #[cfg(windows)]
-    pub(super) vt_input: bool,
     /// Shared readiness poller watching `[input_handle, wake_event]` (in
     /// that index order). Held behind `Arc` so an [`super::EventStream`]
     /// reader thread can wait on it lock-free while the source's decode
     /// state is mutated under a separate lock.
     #[cfg(windows)]
     pub(super) poller: Arc<dyn Poller>,
-    /// Pending high surrogate per key direction (0 = up, 1 = down).
-    /// VT input delivers astral code points as two consecutive
-    /// `KEY_EVENT` records, one per UTF-16 unit.
-    #[cfg(windows)]
-    pub(super) pending_high_surrogate: [Option<u16>; 2],
-    #[cfg(windows)]
-    pub(super) last_size: Option<(i16, i16)>,
-    #[cfg(windows)]
-    pub(super) last_mouse_buttons: u32,
+    /// Console record translation state. Unix tests use it to run the Windows
+    /// record path.
+    #[cfg(any(windows, test))]
+    pub(super) console: super::console::ConsoleInput,
 }
 
 // Drop ordering note for Unix: the winch pipe is leased from a
@@ -348,7 +341,7 @@ where
     /// Unix input is always VT bytes, so this returns `true` on Unix.
     pub fn vt_input(&self) -> bool {
         #[cfg(windows)]
-        return self.vt_input;
+        return self.console.vt_input();
         #[cfg(not(windows))]
         true
     }
@@ -370,12 +363,7 @@ where
     /// Portable code can call it on every platform.
     pub fn set_vt_input(&mut self, enabled: bool) {
         #[cfg(windows)]
-        {
-            if self.vt_input != enabled {
-                self.pending_high_surrogate = [None, None];
-            }
-            self.vt_input = enabled;
-        }
+        self.console.set_vt_input(enabled);
         #[cfg(not(windows))]
         let _ = enabled;
     }

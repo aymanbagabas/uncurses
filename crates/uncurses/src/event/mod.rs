@@ -67,6 +67,7 @@
 //!
 //! [`futures_core::Stream`]: https://docs.rs/futures-core/latest/futures_core/stream/trait.Stream.html
 
+mod console;
 pub(crate) mod decode;
 #[cfg(test)]
 mod decode_safety_tests;

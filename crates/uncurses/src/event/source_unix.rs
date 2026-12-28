@@ -170,6 +170,8 @@ where
             poller,
             winch_sub,
             last_size,
+            #[cfg(test)]
+            console: Default::default(),
         })
     }
 
