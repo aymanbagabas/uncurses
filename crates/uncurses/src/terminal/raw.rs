@@ -341,8 +341,10 @@ pub(super) fn set_state_with_input<I: AsHandle, O: AsHandle>(
 /// own saved attributes, so a pair pointing at two different terminal devices
 /// leaves both in raw mode.
 ///
-/// On Windows, raw mode clears cooked input, Quick Edit, and console mouse input
-/// flags. It enables virtual-terminal input and window input. The output handle
+/// On Windows, raw mode clears cooked input and console mouse input flags. It
+/// clears Quick Edit when the saved mode includes `ENABLE_EXTENDED_FLAGS`, so a
+/// restore can enable it again. It enables virtual-terminal input and window
+/// input. The output handle
 /// has processed output, virtual-terminal processing, and newline-auto-return
 /// disabling set.
 ///
@@ -405,8 +407,10 @@ pub fn make_raw_mode<I: AsFd, O: AsFd>(input: I, output: O) -> io::Result<State>
 #[cfg(windows)]
 /// Place the console into raw mode.
 ///
-/// The input handle has cooked input flags, quick edit, and console mouse input
-/// cleared, with virtual-terminal/window input flags set. The output handle has
+/// The input handle has cooked input flags and console mouse input cleared,
+/// with virtual-terminal/window input flags set. Quick Edit is cleared only
+/// when the saved mode includes `ENABLE_EXTENDED_FLAGS`; otherwise the console
+/// hides its state and a restore could not enable it again. The output handle has
 /// virtual-terminal processing and newline-auto-return disabling set.
 ///
 /// Applications select mouse reporting through terminal escape sequences.
@@ -434,25 +438,11 @@ pub fn make_raw_mode<I: AsFd, O: AsFd>(input: I, output: O) -> io::Result<State>
 /// This function does not intentionally panic.
 pub fn make_raw_mode<I: AsHandle, O: AsHandle>(input: I, output: O) -> io::Result<State> {
     use windows_sys::Win32::System::Console::{
-        DISABLE_NEWLINE_AUTO_RETURN, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT,
-        ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
-        ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        ENABLE_WINDOW_INPUT,
+        DISABLE_NEWLINE_AUTO_RETURN, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     };
 
     let original = get_state(&input, &output)?;
-    // Clearing quick-edit while setting extended-flags is how the console API
-    // disables mouse selection, which would otherwise swallow mouse input.
-    // Console mouse input would make ConPTY enable tracking independently.
-    let raw_input = (original.input
-        & !(ENABLE_ECHO_INPUT
-            | ENABLE_PROCESSED_INPUT
-            | ENABLE_LINE_INPUT
-            | ENABLE_QUICK_EDIT_MODE
-            | ENABLE_MOUSE_INPUT))
-        | ENABLE_VIRTUAL_TERMINAL_INPUT
-        | ENABLE_EXTENDED_FLAGS
-        | ENABLE_WINDOW_INPUT;
+    let raw_input = raw_input_mode(original.input);
     // Virtual-terminal processing requires processed output, so set it too.
     let raw_output = original.output
         | ENABLE_PROCESSED_OUTPUT
@@ -472,6 +462,37 @@ pub fn make_raw_mode<I: AsHandle, O: AsHandle>(input: I, output: O) -> io::Resul
         return Err(e);
     }
     Ok(original)
+}
+
+/// Derive the raw input console mode from the saved one.
+///
+/// Clearing Quick Edit while setting `ENABLE_EXTENDED_FLAGS` disables mouse
+/// selection, which would otherwise swallow mouse input. Console mouse input
+/// would make ConPTY enable tracking independently, so it is cleared too.
+///
+/// The console reports Quick Edit, Insert, and auto-position only while its
+/// extended flags are in use, and any write with an extended bit replaces all
+/// three. A write without one leaves them unchanged. When the saved mode lacks
+/// `ENABLE_EXTENDED_FLAGS`, their values are unknown and a restore could not
+/// bring them back, so raw mode leaves them as they are. Quick Edit can then
+/// stay on in a classic console window, where it selects text on a click.
+#[cfg(windows)]
+fn raw_input_mode(original: u32) -> u32 {
+    use windows_sys::Win32::System::Console::{
+        ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT,
+        ENABLE_PROCESSED_INPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT,
+        ENABLE_WINDOW_INPUT,
+    };
+
+    let raw = (original
+        & !(ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_MOUSE_INPUT))
+        | ENABLE_VIRTUAL_TERMINAL_INPUT
+        | ENABLE_WINDOW_INPUT;
+    if original & ENABLE_EXTENDED_FLAGS != 0 {
+        raw & !ENABLE_QUICK_EDIT_MODE
+    } else {
+        raw
+    }
 }
 
 /// Return whether the descriptor is connected to a terminal.
@@ -751,5 +772,31 @@ mod tests {
         );
         assert_restored(&before_a, &a, "input half");
         assert_restored(&before_b, &b, "output half");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::raw_input_mode;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_AUTO_POSITION, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE,
+        ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_QUICK_EDIT_MODE,
+        ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_WINDOW_INPUT,
+    };
+
+    #[test]
+    fn raw_input_changes_quick_edit_only_when_the_saved_mode_reports_it() {
+        let cooked =
+            ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_MOUSE_INPUT;
+        let raw = ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT;
+        // The console default reports its extended modes; Insert and auto-position stay set.
+        let extended = ENABLE_EXTENDED_FLAGS | ENABLE_INSERT_MODE | ENABLE_AUTO_POSITION;
+        assert_eq!(
+            raw_input_mode(cooked | extended | ENABLE_QUICK_EDIT_MODE),
+            raw | extended
+        );
+        // A mode without extended flags hides Quick Edit. A write without extended bits keeps
+        // the console's hidden values, so the saved mode can restore them.
+        assert_eq!(raw_input_mode(cooked), raw);
     }
 }
