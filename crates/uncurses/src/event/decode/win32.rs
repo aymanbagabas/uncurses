@@ -22,8 +22,10 @@
 //! high surrogate consumes bytes without producing an event.
 //!
 //! The decoder has no keyboard layout. A character-free press of a text key
-//! without Ctrl or Alt is a dead key, so it produces no event; the composed
-//! text arrives in a later record.
+//! without Ctrl or Alt, or with AltGr (Left Ctrl + Right Alt), is a dead key, so
+//! it and its release produce no event; the composed text arrives in a later
+//! record. A physical Left Ctrl + Right Alt chord on a key without a character
+//! is also dropped, because it has the same record as an AltGr dead key.
 //!
 //! Scan codes and the enhanced-key flag identify locations before translated
 //! text changes the logical code. Generic Shift uses scan codes `0x2a` and
@@ -41,6 +43,26 @@ pub(super) struct Win32State {
     last_cks: u32,
     /// Surrogate halves are independent for release (0) and press (1).
     high_surrogate: [Option<u16>; 2],
+    /// Virtual keys (one bit each) of dead-key presses that produced no
+    /// event. Their character-free releases produce no event either.
+    dead_vks: [u64; 4],
+}
+
+impl Win32State {
+    /// Set or clear the dead-key bit of `vk`. Return the old bit.
+    fn set_dead(&mut self, vk: u16, dead: bool) -> bool {
+        let Some(word) = self.dead_vks.get_mut(usize::from(vk / 64)) else {
+            return false;
+        };
+        let bit = 1u64 << (vk % 64);
+        let old = *word & bit != 0;
+        if dead {
+            *word |= bit;
+        } else {
+            *word &= !bit;
+        }
+        old
+    }
 }
 
 pub(super) struct Win32Input {
@@ -106,6 +128,7 @@ impl Decoder {
     #[cfg(any(windows, test))]
     pub(crate) fn reset_win32_pairing(&mut self) {
         self.win32.high_surrogate = [None, None];
+        self.win32.dead_vks = [0; 4];
     }
 
     /// Convert a single win32-input-mode CSI sequence
@@ -212,21 +235,26 @@ impl Decoder {
         let mut base_code = win32_vk_to_keycode(vk);
         // A dead key press has no character; the next record carries the composed text. The
         // decoder cannot ask the keyboard layout, so a character-free press of a text key without
-        // Ctrl or Alt produces no event. Ctrl and Alt shortcuts can lack a character and still
-        // decode.
-        if kd
-            && text_char.is_none()
-            && matches!(base_code, Some(KeyCode::Char(_)))
-            && !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
-        {
-            return result(None, state);
+        // Ctrl or Alt, or with AltGr, produces no event. Its release produces no event either.
+        // Ctrl and Alt shortcuts can lack a character and still decode.
+        let altgr_mask = WIN32_LEFT_CTRL_PRESSED | WIN32_RIGHT_ALT_PRESSED;
+        let alt_gr = (cks & altgr_mask) == altgr_mask;
+        if text_char.is_none() && matches!(base_code, Some(KeyCode::Char(_))) {
+            if kd && (alt_gr || !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)) {
+                state.set_dead(vk, true);
+                return result(None, state);
+            }
+            if !kd && state.set_dead(vk, false) {
+                return result(None, state);
+            }
+        }
+        if kd {
+            state.set_dead(vk, false);
         }
         let mut text: Option<String> = None;
 
         // AltGr (left ctrl + right alt) on non-US layouts produces printable
         // text — strip the Ctrl/Alt modifiers and surface the composed glyph.
-        let altgr_mask = WIN32_LEFT_CTRL_PRESSED | WIN32_RIGHT_ALT_PRESSED;
-        let alt_gr = (cks & altgr_mask) == altgr_mask;
         let mut effective_mods = mods;
         // NumLock, ScrollLock, and the enhanced-key flag do not suppress text.
         let cks_no_locks = cks & !(WIN32_NUMLOCK_ON | WIN32_SCROLLLOCK_ON | WIN32_ENHANCED_KEY);
@@ -617,49 +645,82 @@ mod tests {
     }
 
     #[test]
-    fn dead_key_press_produces_no_event_before_composed_text() {
-        // VK_OEM_7 (222) is a dead key on US-International, plain and shifted.
-        for dead in [b"\x1b[222;40;0;1;0;1_".as_slice(), b"\x1b[222;40;0;1;16;1_"] {
+    fn dead_key_press_and_release_produce_no_event_before_composed_text() {
+        // VK_OEM_7 (222) is a dead key on US-International, plain and shifted. VK 0x32 with
+        // AltGr (Left Ctrl + Right Alt) is the caron dead key on Czech and Polish layouts.
+        for (press, release) in [
+            (
+                b"\x1b[222;40;0;1;0;1_".as_slice(),
+                b"\x1b[222;40;0;0;0;1_".as_slice(),
+            ),
+            (b"\x1b[222;40;0;1;16;1_", b"\x1b[222;40;0;0;16;1_"),
+            (b"\x1b[50;3;0;1;9;1_", b"\x1b[50;3;0;0;9;1_"),
+        ] {
             let mut decoder = Decoder::default();
-            let mut events = decoder.parse(dead);
-            events.extend(decoder.parse(b"\x1b[69;18;233;1;0;1_"));
-            assert_eq!(events.len(), 1, "{events:?}");
-            let Event::KeyPress(key) = &events[0] else {
-                panic!("expected a press: {events:?}");
-            };
-            assert_eq!(key.code, KeyCode::Char('é'));
-            assert_eq!(key.text.as_deref(), Some("é"));
+            let mut events = decoder.parse(press);
+            events.extend(decoder.parse(release));
+            events.extend(decoder.parse(b"\x1b[69;18;233;1;0;1_\x1b[69;18;233;0;0;1_"));
+            assert_eq!(events.len(), 2, "{events:?}");
+            assert!(matches!(events[0], Event::KeyPress(_)), "{events:?}");
+            assert!(matches!(events[1], Event::KeyRelease(_)), "{events:?}");
+            for event in &events {
+                let key = event.as_key().unwrap();
+                assert_eq!(key.code, KeyCode::Char('é'));
+                assert_eq!(key.text.as_deref(), Some("é"));
+            }
         }
     }
 
     #[test]
+    fn overlapping_dead_keys_drop_both_releases() {
+        // VK_OEM_7 and VK_OEM_6 pressed together, then released in press order.
+        let mut decoder = Decoder::default();
+        let events = decoder.parse(
+            b"\x1b[222;40;0;1;0;1_\x1b[221;27;0;1;0;1_\
+              \x1b[222;40;0;0;0;1_\x1b[221;27;0;0;0;1_",
+        );
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
     fn character_free_shortcuts_still_decode() {
-        for (wire, code, modifiers) in [
+        for (vk, sc, ch, cks, code, modifiers) in [
             // Ctrl+' has no control character; Ctrl+A reports SOH.
+            (222, 40, 0, 8, KeyCode::Char('\''), KeyModifiers::CTRL),
+            (65, 30, 1, 8, KeyCode::Char('a'), KeyModifiers::CTRL),
+            (221, 27, 0, 2, KeyCode::Char(']'), KeyModifiers::ALT),
+            // Ctrl + Left Alt is a shortcut, not AltGr.
             (
-                b"\x1b[222;40;0;1;8;1_".as_slice(),
-                KeyCode::Char('\''),
-                KeyModifiers::CTRL,
+                50,
+                3,
+                0,
+                10,
+                KeyCode::Char('2'),
+                KeyModifiers::CTRL.union(KeyModifiers::ALT),
             ),
+            // Ctrl+@ is Ctrl+Shift+2 on a US layout.
             (
-                b"\x1b[65;30;1;1;8;1_",
-                KeyCode::Char('a'),
-                KeyModifiers::CTRL,
-            ),
-            (
-                b"\x1b[221;27;0;1;2;1_",
-                KeyCode::Char(']'),
-                KeyModifiers::ALT,
+                50,
+                3,
+                0,
+                24,
+                KeyCode::Char('2'),
+                KeyModifiers::CTRL.union(KeyModifiers::SHIFT),
             ),
         ] {
-            let events = Decoder::default().parse(wire);
-            assert_eq!(events.len(), 1, "{events:?}");
-            let Event::KeyPress(key) = &events[0] else {
-                panic!("expected a press: {events:?}");
-            };
-            assert_eq!(key.code, code, "{wire:?}");
-            assert_eq!(key.modifiers, modifiers, "{wire:?}");
-            assert_eq!(key.text, None, "{wire:?}");
+            let mut decoder = Decoder::default();
+            for kd in [1, 0] {
+                let wire = format!("\x1b[{vk};{sc};{ch};{kd};{cks};1_");
+                let events = decoder.parse(wire.as_bytes());
+                let [event] = events.as_slice() else {
+                    panic!("expected one event for {wire:?}: {events:?}");
+                };
+                assert_eq!(matches!(event, Event::KeyPress(_)), kd == 1, "{wire:?}");
+                let key = event.as_key().unwrap();
+                assert_eq!(key.code, code, "{wire:?}");
+                assert_eq!(key.modifiers, modifiers, "{wire:?}");
+                assert_eq!(key.text, None, "{wire:?}");
+            }
         }
     }
 
