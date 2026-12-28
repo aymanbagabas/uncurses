@@ -7,13 +7,11 @@ use uncurses::event::{Key, KeyCode, KeyLocation, KeyModifiers};
 fn main() -> Result<(), uncurses::event::ParseKeyError> {
     for spelling in ["enter", "kpenter", "leftctrl", "rightctrl", "kpf1"] {
         let key: Key = spelling.parse()?;
-        let display = key.to_string();
-        let parsed: Key = display.parse()?;
         println!(
-            "{spelling}: code={:?}, location={:?}, display={display}, round_trip={}",
+            "{spelling}: code={:?}, location={:?}, display={key}, matches_display={}",
             key.code,
             key.location,
-            parsed == key
+            key.matches(&key.to_string())
         );
     }
     let enter: Key = "enter".parse()?;
