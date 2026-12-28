@@ -12,8 +12,8 @@
 //! ```text
 //! INPUT_RECORD ──▶ serializer ──▶ VT / win32-input bytes ──▶ Decoder ──▶ Event
 //!       │              ├─ KEY_EVENT: UTF-8 or CSI vk;sc;ch;kd;cks;rep _
-//!       │              ├─ MOUSE_EVENT: SGR mouse
-//!       │              └─ WINDOW_BUFFER_SIZE_EVENT: CSI 48 ... t
+//!       │              └─ MOUSE_EVENT: SGR mouse
+//!       └─ WINDOW_BUFFER_SIZE_EVENT ─────────────────────────────────▶ Event::Resize
 //! wake event ──▶ WaitForMultipleObjects ──▶ Interrupted wait
 //! ```
 //!
@@ -27,6 +27,9 @@
 //! ## Gotchas
 //!
 //! Resize notifications arrive as console input records, not through a signal.
+//! The source queues them as events after it decodes the bytes of earlier
+//! records. They never enter the byte stream, where a bracketed paste would
+//! keep them as pasted text.
 //! UTF-16 surrogate pairs can be split across key records. In VT input mode, the
 //! source buffers high surrogates separately for key-up and key-down directions
 //! before writing UTF-8 to the decoder. Without VT input, surrogate halves stay
@@ -48,12 +51,14 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
 
+use super::Event;
 use super::decode::{Decoder, DecoderFlags};
 use super::source::{
     DEFAULT_BUFFER_CAPACITY, DEFAULT_CLIPBOARD_IDLE_TIMEOUT, DEFAULT_ESC_TIMEOUT,
     DEFAULT_PASTE_IDLE_TIMEOUT, DEFAULT_STRING_IDLE_TIMEOUT, EventSource, Input, READY_INPUT,
     READY_SLOTS, READY_WAKE, Waker,
 };
+use crate::terminal::Winsize;
 
 const READ_BATCH: usize = 64;
 
@@ -236,17 +241,31 @@ where
             return Err(io::Error::last_os_error());
         }
 
-        let mut bytes: Vec<u8> = Vec::with_capacity(read_n as usize * 8);
-        for record in &records[..read_n as usize] {
-            self.serialize_record(record, &mut bytes);
+        self.feed_records(&records[..read_n as usize], ready_at);
+        Ok(read_n)
+    }
+
+    /// Decode one batch of console records in order.
+    fn feed_records(&mut self, records: &[INPUT_RECORD], ready_at: Instant) {
+        let mut bytes: Vec<u8> = Vec::with_capacity(records.len() * 8);
+        for record in records {
+            if let Some(event) = self.serialize_record(record, &mut bytes) {
+                // Decode earlier records first to keep the record order.
+                if !bytes.is_empty() {
+                    self.feed_ready_bytes(&bytes, ready_at);
+                    bytes.clear();
+                }
+                self.emit(event);
+            }
         }
         if !bytes.is_empty() {
             self.feed_ready_bytes(&bytes, ready_at);
         }
-        Ok(read_n)
     }
 
-    fn serialize_record(&mut self, record: &INPUT_RECORD, buf: &mut Vec<u8>) {
+    /// Append the bytes for `record` to `buf`, or return an event that must
+    /// bypass the decoder.
+    fn serialize_record(&mut self, record: &INPUT_RECORD, buf: &mut Vec<u8>) -> Option<Event> {
         match record.EventType as u32 {
             KEY_EVENT => {
                 let kev = unsafe { record.Event.KeyEvent };
@@ -258,7 +277,7 @@ where
             }
             WINDOW_BUFFER_SIZE_EVENT => {
                 let wev = unsafe { record.Event.WindowBufferSizeEvent };
-                serialize_resize_event(&wev, &mut self.last_size, buf);
+                return resize_event(&wev, &mut self.last_size);
             }
             FOCUS_EVENT => {
                 let fev = unsafe { record.Event.FocusEvent };
@@ -269,6 +288,7 @@ where
             }
             _ => {}
         }
+        None
     }
 }
 
@@ -377,17 +397,22 @@ fn serialize_mouse_event(
     let _ = write!(buf, "\x1b[<{cb};{x};{y}{final_byte}");
 }
 
-fn serialize_resize_event(
+fn resize_event(
     wev: &windows_sys::Win32::System::Console::WINDOW_BUFFER_SIZE_RECORD,
     last_size: &mut Option<(i16, i16)>,
-    buf: &mut Vec<u8>,
-) {
+) -> Option<Event> {
     let (rows, cols) = (wev.dwSize.Y, wev.dwSize.X);
-    if *last_size != Some((rows, cols)) {
-        *last_size = Some((rows, cols));
-        // Pixel dimensions are unavailable on this target.
-        let _ = write!(buf, "\x1b[48;{rows};{cols};0;0t");
+    if *last_size == Some((rows, cols)) {
+        return None;
     }
+    *last_size = Some((rows, cols));
+    // Pixel dimensions are unavailable on this target.
+    Some(Event::Resize(Winsize {
+        row: rows as u16,
+        col: cols as u16,
+        xpixel: 0,
+        ypixel: 0,
+    }))
 }
 
 fn serialize_focus_event(
@@ -751,19 +776,44 @@ mod tests {
     }
 
     #[test]
-    fn resize_event_emits_csi_48_and_dedupes() {
-        let mut buf = Vec::new();
-        let mut last = None;
-        let wev = WINDOW_BUFFER_SIZE_RECORD {
-            dwSize: COORD { X: 120, Y: 40 },
+    fn resize_records_bypass_a_bracketed_paste() {
+        let (reader, _writer) = io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.set_vt_input(true);
+        let key = |ch| {
+            let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+            record.EventType = KEY_EVENT as u16;
+            record.Event.KeyEvent = key_record(true, 0, 0, ch, 0, 1);
+            record
         };
-        serialize_resize_event(&wev, &mut last, &mut buf);
-        assert_eq!(buf, b"\x1b[48;40;120;0;0t");
+        let resize = {
+            let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+            record.EventType = WINDOW_BUFFER_SIZE_EVENT as u16;
+            record.Event.WindowBufferSizeEvent = WINDOW_BUFFER_SIZE_RECORD {
+                dwSize: COORD { X: 120, Y: 40 },
+            };
+            record
+        };
+        let mut records: Vec<_> = "\x1b[200~ab".encode_utf16().map(key).collect();
+        // The second record has the same size, so it produces no event.
+        records.extend([resize, resize]);
+        records.extend("cd\x1b[201~".encode_utf16().map(key));
+        source.feed_records(&records, Instant::now());
 
-        // Same size again: no new bytes.
-        buf.clear();
-        serialize_resize_event(&wev, &mut last, &mut buf);
-        assert!(buf.is_empty());
+        let mut payload = Vec::new();
+        let mut resizes = Vec::new();
+        let mut paste_open = false;
+        while let Some(event) = source.try_read() {
+            match event {
+                Event::PasteStart => paste_open = true,
+                Event::PasteChunk(chunk) => payload.extend(chunk),
+                Event::PasteEnd { complete: true } => paste_open = false,
+                Event::Resize(size) => resizes.push((paste_open, size.row, size.col)),
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert_eq!(payload, b"abcd");
+        assert_eq!(resizes, [(true, 40, 120)]);
     }
 
     #[test]

@@ -102,7 +102,7 @@ const _: () = assert!(DEFAULT_BUFFER_CAPACITY >= super::decode::STRING_BUFFER_LE
 
 /// Readiness slots the platform poller reports, in fixed index order.
 /// Unix watches `[input, wake, winch]`; Windows watches `[input, wake]`
-/// (resize arrives in-band as a console record, so there is no winch fd).
+/// (resize arrives as a console input record, so there is no winch fd).
 #[cfg(unix)]
 pub(super) const READY_SLOTS: usize = 3;
 #[cfg(windows)]
@@ -292,7 +292,7 @@ where
     /// Defaults to `true`. Set to `false` when in-band resize reports
     /// (DEC mode 2048) are enabled so resizes arrive solely through the
     /// decoder and are not duplicated. No effect on Windows, where resize
-    /// is always delivered in-band through the decoder.
+    /// is always delivered from console input records.
     pub(super) handle_resize: bool,
 
     // --- Unix-only state ---
@@ -592,8 +592,8 @@ where
     /// Return whether out-of-band resize handling is enabled.
     ///
     /// On Unix, `true` means a readable SIGWINCH pipe can produce
-    /// [`Event::Resize`]. On Windows, resize records are delivered in-band and
-    /// this flag has no practical effect.
+    /// [`Event::Resize`]. On Windows, resize events always come from console
+    /// input records and this flag has no practical effect.
     pub fn handle_resize(&self) -> bool {
         self.handle_resize
     }
@@ -608,8 +608,8 @@ where
     /// leaving the `SIGWINCH` path on would deliver each resize twice.
     /// Restore it to `true` when in-band reporting is disabled again.
     ///
-    /// No effect on Windows, where resize is always delivered in-band
-    /// through the decoder.
+    /// No effect on Windows, where resize events always come from console
+    /// input records.
     pub fn set_handle_resize(&mut self, enable: bool) {
         self.handle_resize = enable;
     }
