@@ -21,6 +21,10 @@
 //! the previous control-key state to recover direction. A packet whose `ch` is a
 //! high surrogate consumes bytes without producing an event.
 //!
+//! The decoder has no keyboard layout. A character-free press of a text key
+//! without Ctrl or Alt is a dead key, so it produces no event; the composed
+//! text arrives in a later record.
+//!
 //! Scan codes and the enhanced-key flag identify locations before translated
 //! text changes the logical code. Generic Shift uses scan codes `0x2a` and
 //! `0x36`; ambiguous sides use [`KeyLocation::Standard`].
@@ -158,7 +162,9 @@ impl Decoder {
 
         // vk == 0: text-only record.
         if vk == 0 {
-            let code = text_char.unwrap_or('\0');
+            let Some(code) = text_char else {
+                return result(None, state);
+            };
 
             // Apply the same printable/AltGr rules as the vk!=0 path:
             // surface `text` only when held modifiers are consistent
@@ -190,8 +196,25 @@ impl Decoder {
         // Modifier keys can lose their direction bit on release; fall back
         // to the previously-recorded control-key state to recover it.
         let prev_cks = state.last_cks;
+        state.last_cks = cks;
+        // An IME sends VK_PROCESSKEY for keys it consumes; its text arrives in
+        // later records.
+        if vk == vk_consts::PROCESSKEY {
+            return result(None, state);
+        }
         let location = win32_key_location(vk, sc, kd, cks, prev_cks);
         let mut base_code = win32_vk_to_keycode(vk);
+        // A dead key press has no character; the next record carries the composed text. The
+        // decoder cannot ask the keyboard layout, so a character-free press of a text key without
+        // Ctrl or Alt produces no event. Ctrl and Alt shortcuts can lack a character and still
+        // decode.
+        if kd
+            && text_char.is_none()
+            && matches!(base_code, Some(KeyCode::Char(_)))
+            && !mods.intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
+        {
+            return result(None, state);
+        }
         let mut text: Option<String> = None;
 
         // AltGr (left ctrl + right alt) on non-US layouts produces printable
@@ -209,7 +232,7 @@ impl Decoder {
             // canonicalized to `KeyCode::Space` by `win32_vk_to_keycode`
             // and must stay that way to match other decoder paths.
             if print_code != ' ' {
-                base_code = KeyCode::Char(print_code);
+                base_code = Some(KeyCode::Char(print_code));
             }
             let printable = cks_no_locks == 0
                 || cks_no_locks == WIN32_SHIFT_PRESSED
@@ -225,14 +248,16 @@ impl Decoder {
             }
         }
 
+        // A key without a known code or text has nothing to report.
+        let Some(base_code) = base_code else {
+            return result(None, state);
+        };
         let mut key = Key::new(base_code, effective_mods);
         key.location = location;
         if let Some(t) = text {
             key.text = Some(t);
         }
         key.normalize();
-
-        state.last_cks = cks;
         result(Some(key), state)
     }
 
@@ -347,6 +372,7 @@ mod vk_consts {
     pub const OEM_5: u16 = 0xdc;
     pub const OEM_6: u16 = 0xdd;
     pub const OEM_7: u16 = 0xde;
+    pub const PROCESSKEY: u16 = 0xe5;
 }
 
 fn win32_key_location(vk: u16, sc: u16, down: bool, cks: u32, last_cks: u32) -> KeyLocation {
@@ -425,9 +451,9 @@ fn win32_key_location(vk: u16, sc: u16, down: bool, cks: u32, last_cks: u32) -> 
     }
 }
 
-fn win32_vk_to_keycode(vk: u16) -> KeyCode {
+fn win32_vk_to_keycode(vk: u16) -> Option<KeyCode> {
     use vk_consts as v;
-    match vk {
+    Some(match vk {
         v::BACK => KeyCode::Backspace,
         v::TAB => KeyCode::Tab,
         v::RETURN => KeyCode::Enter,
@@ -488,8 +514,8 @@ fn win32_vk_to_keycode(vk: u16) -> KeyCode {
             // the caller via the unicode `ch` field.
             KeyCode::Char((x as u8 + 32) as char)
         }
-        _ => KeyCode::Char('\u{0}'),
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -581,6 +607,69 @@ mod tests {
             let key = event.as_key().unwrap();
             assert_eq!(key.code, KeyCode::Char('🚀'));
             assert_eq!(key.text.as_deref(), Some("🚀"));
+        }
+    }
+
+    #[test]
+    fn dead_key_press_produces_no_event_before_composed_text() {
+        // VK_OEM_7 (222) is a dead key on US-International, plain and shifted.
+        for dead in [b"\x1b[222;40;0;1;0;1_".as_slice(), b"\x1b[222;40;0;1;16;1_"] {
+            let mut decoder = Decoder::default();
+            let mut events = decoder.parse(dead);
+            events.extend(decoder.parse(b"\x1b[69;18;233;1;0;1_"));
+            assert_eq!(events.len(), 1, "{events:?}");
+            let Event::KeyPress(key) = &events[0] else {
+                panic!("expected a press: {events:?}");
+            };
+            assert_eq!(key.code, KeyCode::Char('é'));
+            assert_eq!(key.text.as_deref(), Some("é"));
+        }
+    }
+
+    #[test]
+    fn character_free_shortcuts_still_decode() {
+        for (wire, code, modifiers) in [
+            // Ctrl+' has no control character; Ctrl+A reports SOH.
+            (
+                b"\x1b[222;40;0;1;8;1_".as_slice(),
+                KeyCode::Char('\''),
+                KeyModifiers::CTRL,
+            ),
+            (
+                b"\x1b[65;30;1;1;8;1_",
+                KeyCode::Char('a'),
+                KeyModifiers::CTRL,
+            ),
+            (
+                b"\x1b[221;27;0;1;2;1_",
+                KeyCode::Char(']'),
+                KeyModifiers::ALT,
+            ),
+        ] {
+            let events = Decoder::default().parse(wire);
+            assert_eq!(events.len(), 1, "{events:?}");
+            let Event::KeyPress(key) = &events[0] else {
+                panic!("expected a press: {events:?}");
+            };
+            assert_eq!(key.code, code, "{wire:?}");
+            assert_eq!(key.modifiers, modifiers, "{wire:?}");
+            assert_eq!(key.text, None, "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn packets_without_a_key_or_text_produce_no_event() {
+        for wire in [
+            // Unmapped vk 0xFF and text-only vk 0, without a character.
+            b"\x1b[255;0;0;1;0;1_".as_slice(),
+            b"\x1b[255;0;0;0;0;1_",
+            b"\x1b[0;0;0;1;0;1_",
+            // VK_PROCESSKEY (229) for a key that an IME consumes.
+            b"\x1b[229;30;0;1;0;1_",
+            b"\x1b[229;30;97;1;0;1_",
+        ] {
+            let events = Decoder::default().parse(wire);
+            assert!(events.is_empty(), "{wire:?}: {events:?}");
         }
     }
 
