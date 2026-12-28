@@ -24,11 +24,12 @@ pub enum WidthMode {
     /// This models a terminal that has no grapheme segmentation and advances
     /// the cursor once per code point, which is what POSIX `wcswidth`
     /// describes: the sum of [`char_width`], wcwidth's `wcwidth()`, over the
-    /// string. Combining marks, joiners, and variation selectors are
-    /// themselves zero-width, so they add nothing and a cluster like `e` +
-    /// combining acute still measures one cell. A code point that owns cells
-    /// does add, which is why a regional-indicator pair measures four: each
-    /// indicator is two.
+    /// string. Nonspacing and enclosing marks, joiners, and variation
+    /// selectors are themselves zero-width, so they add nothing and a cluster
+    /// like `e` + combining acute still measures one cell. A code point that
+    /// owns cells does add, which is why a regional-indicator pair measures
+    /// four: each indicator is two. A spacing mark owns a cell too, so a
+    /// consonant with two spacing marks measures three.
     ///
     /// A long joined sequence measures the sum of its parts, so a
     /// four-person family emoji is eight columns and a skin-toned thumbs-up
