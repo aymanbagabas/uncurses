@@ -615,6 +615,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_before_a_partial_utf8_character_times_out() {
+        let (rx, tx) = make_pipe();
+        let mut src = new_reader(rx);
+        write_bytes(&tx, b"\x1b\xc3");
+        let started = Instant::now();
+        let event = src.read_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(&event, Event::KeyPress(key) if key.code == KeyCode::Escape));
+        // The partial character is reported as raw bytes, as without the Escape.
+        let event = src.read_timeout(Duration::ZERO).unwrap().unwrap();
+        assert!(
+            matches!(&event, Event::Unknown { bytes, .. } if bytes == b"\xc3"),
+            "{event:?}"
+        );
+    }
+
+    #[test]
     fn expired_sequences_preserve_wakes() {
         let (rx, tx) = make_pipe();
         let mut src = new_reader(rx).with_esc_timeout(Duration::ZERO);

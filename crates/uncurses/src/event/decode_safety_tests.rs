@@ -149,6 +149,7 @@ fn corpus() -> Vec<(&'static str, &'static [u8])> {
         ("utf-8 mixed run", "aÅ€𝄞z".as_bytes()),
         ("alt-letter", b"\x1ba"),
         ("alt-shift-letter", b"\x1bA"),
+        ("alt-utf-8 four-byte (𝄞)", "\x1b𝄞".as_bytes()),
         // ----- SS3 -----------------------------------------------------
         ("ss3 F1", b"\x1bOP"),
         ("ss3 F4", b"\x1bOS"),

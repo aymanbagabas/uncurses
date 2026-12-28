@@ -11,6 +11,7 @@
 //! ESC ─┬─ [ / O / ] / P / _ / X / ^ ─▶ sequence decoder
 //!      ├─ printable byte ─────────────▶ Alt+key
 //!      ├─ C0 byte or DEL ─────────────▶ Alt+<the key that byte is>
+//!      ├─ UTF-8 lead byte ────────────▶ Alt+<the character>
 //!      └─ no byte yet ────────────────▶ Incomplete until timeout
 //! ```
 //!
@@ -110,6 +111,10 @@ impl Decoder {
             // only while the deadline is still running. That is the trade
             // `ESC` followed by any printable byte already makes.
             b if b < 0x20 || b == 0x7f => self.prefix_escape(self.try_parse(&buf[1..])),
+            // Alt-sends-Escape spells Alt+ö as `ESC C3 B6`. A split character
+            // waits for its remaining bytes, and invalid UTF-8 leaves a lone
+            // Escape.
+            b if b >= 0xc0 => self.prefix_escape(self.parse_utf8(&buf[1..])),
             _ => ParseResult::Event(Event::KeyPress(self.lone_escape()), 1),
         }
     }

@@ -291,6 +291,12 @@ impl Decoder {
         };
         if matches!(result, ParseResult::IncompletePrefixed) {
             let prefixes = data.iter().take_while(|&&byte| byte == 0x1b).count() - 1;
+            if prefixes == 0 {
+                // One Escape before a partial UTF-8 character. The Escape deadline
+                // resolves it if the character never completes.
+                self.escape_state = EscapeState::Pending;
+                return (0, None);
+            }
             self.escape_prefixes += prefixes;
             return (prefixes, None);
         }
@@ -3587,6 +3593,48 @@ mod tests {
         let k = press(p.parse(b"\x1ba"));
         assert_eq!(k.code, KeyCode::Char('a'));
         assert_eq!(k.modifiers, KeyModifiers::ALT);
+    }
+
+    #[test]
+    fn esc_utf8_character_is_alt_character() {
+        let mut p = Decoder::new(DecoderFlags::empty());
+        let k = press(p.parse("\x1bö".as_bytes()));
+        assert_eq!(k.code, KeyCode::Char('ö'));
+        assert_eq!(k.modifiers, KeyModifiers::ALT);
+        assert_eq!(k.text, None);
+    }
+
+    #[test]
+    fn esc_utf8_character_split_across_reads_waits_for_the_rest() {
+        let mut p = Decoder::new(DecoderFlags::empty());
+        assert!(p.parse(b"\x1b\xf0\x9f").is_empty());
+        let k = press(p.parse(b"\x9a\x80"));
+        assert_eq!(k.code, KeyCode::Char('🚀'));
+        assert_eq!(k.modifiers, KeyModifiers::ALT);
+
+        // The escape timeout still separates the Escape from a partial character.
+        let mut p = Decoder::new(DecoderFlags::empty());
+        assert!(p.parse(b"\x1b\xc3").is_empty());
+        let events = p.drain();
+        let [Event::KeyPress(esc), Event::Unknown { .. }] = events.as_slice() else {
+            panic!("expected [Esc, Unknown], got {events:?}");
+        };
+        assert_eq!(esc.code, KeyCode::Escape);
+        assert_eq!(esc.modifiers, KeyModifiers::empty());
+    }
+
+    #[test]
+    fn esc_invalid_utf8_is_a_lone_escape() {
+        // C3 needs a continuation byte; `a` is not one.
+        let mut p = Decoder::new(DecoderFlags::empty());
+        let events = p.parse(b"\x1b\xc3a");
+        let [Event::KeyPress(esc), Event::KeyPress(a)] = events.as_slice() else {
+            panic!("expected [Esc, a], got {events:?}");
+        };
+        assert_eq!(esc.code, KeyCode::Escape);
+        assert_eq!(esc.modifiers, KeyModifiers::empty());
+        assert_eq!(a.code, KeyCode::Char('a'));
+        assert_eq!(a.modifiers, KeyModifiers::empty());
     }
 
     #[test]
