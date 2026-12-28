@@ -3,13 +3,13 @@
 //! Inline mode (no alternate screen). The screen renders a fixed-size
 //! surface anchored at the cursor's current position. Content flows
 //! normally; pressing `m` opens a centered modal dialog that dims the
-//! surface with a scrim and sits on top. `q`, `Esc`, or `Ctrl-C`
-//! exits.
+//! surface with a scrim and sits on top. `m` or `Esc`
+//! closes it. `q` or `Ctrl-C` exits.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, Key, KeyCode};
 use uncurses::layout::Rect;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
@@ -54,28 +54,15 @@ impl App {
             let ev = self.program.read_event()?;
             let mut dirty = false;
             match ev {
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('q'),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty() => break,
+                Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Escape,
                     repeat: false,
                     ..
                 }) => {
-                    if self.modal_open {
-                        self.modal_open = false;
-                        dirty = true;
-                    } else {
-                        break;
-                    }
+                    dirty = self.modal_open;
+                    self.modal_open = false;
                 }
-                Event::KeyPress(Key {
-                    code: KeyCode::Char('c'),
-                    modifiers,
-                    ..
-                }) if modifiers.contains(KeyModifiers::CTRL) => break,
                 Event::KeyPress(Key {
                     code: KeyCode::Char('m'),
                     repeat: false,
@@ -127,9 +114,9 @@ fn redraw(program: &mut StdioProgram, modal_open: bool) {
 }
 
 fn paint_content(screen: &mut Screen<Stdout>) {
-    let cyan = Style::default().fg(Color::BrightCyan);
-    let plain = Style::default();
-    let bullet_color = Style::default().fg(Color::Yellow);
+    let cyan = Style::new().fg(Color::BrightCyan);
+    let plain = Style::new();
+    let bullet_color = Style::new().fg(Color::Yellow);
 
     screen.set_str((0, 1), "Press m to toggle the modal.", cyan);
     screen.set_str(
@@ -139,7 +126,7 @@ fn paint_content(screen: &mut Screen<Stdout>) {
     );
     for (i, label) in ["item 1", "item 2", "item 3", "item 4"].iter().enumerate() {
         let y = 3 + i as u16;
-        screen.set_str((0, y), "•", Style::default().fg(Color::Yellow));
+        screen.set_str((0, y), "•", Style::new().fg(Color::Yellow));
         screen.set_str((2, y), label, bullet_color);
     }
 }
@@ -148,7 +135,7 @@ fn paint_scrim(screen: &mut Screen<Stdout>) {
     // Dim the surface with a uniform gray fill so the modal stands
     // out. The cells behind keep their content but the scrim's bg
     // wins because we overwrite each cell.
-    let scrim = Style::default().bg(Color::Rgb(0x55, 0x55, 0x55));
+    let scrim = Style::new().bg(Color::Rgb(0x55, 0x55, 0x55));
     let bounds = Rect::new(0, 0, screen.width(), screen.height());
     let blank = Cell::new(" ", 1).with_style(scrim);
     screen.fill_rect(bounds, &blank);
@@ -166,12 +153,9 @@ fn modal_rect(screen: &Screen<Stdout>) -> Option<Rect> {
 }
 
 fn paint_modal(screen: &mut Screen<Stdout>, rect: Rect) {
-    let frame = Style::default()
-        .fg(Color::BrightWhite)
-        .bg(Color::Blue)
-        .bold();
-    let body = Style::default().fg(Color::BrightWhite).bg(Color::Blue);
-    let hint = Style::default().fg(Color::BrightYellow).bg(Color::Blue);
+    let frame = Style::new().fg(Color::BrightWhite).bg(Color::Blue).bold();
+    let body = Style::new().fg(Color::BrightWhite).bg(Color::Blue);
+    let hint = Style::new().fg(Color::BrightYellow).bg(Color::Blue);
 
     let blank = Cell::new(" ", 1).with_style(body);
     screen.fill_rect(rect, &blank);
@@ -198,10 +182,7 @@ fn paint_modal(screen: &mut Screen<Stdout>, rect: Rect) {
         rect.width.saturating_sub(4),
         rect.height.saturating_sub(2),
     );
-    let title = Style::default()
-        .fg(Color::BrightWhite)
-        .bg(Color::Blue)
-        .bold();
+    let title = Style::new().fg(Color::BrightWhite).bg(Color::Blue).bold();
     screen.set_str_rect(
         Rect::new(inner.x, inner.y, inner.width, 1),
         "Modal Dialog",

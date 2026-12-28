@@ -20,7 +20,7 @@
 //! handles them the same way.
 //!
 //! Controls: up/down (or k/j) move the selector, Enter fires a burst on the
-//! current item, Space drops an orb, q / Esc / Ctrl-C quit.
+//! current item, Space drops an orb, q / Ctrl-C quit.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
 //! `cargo run --example async_arcade`.
@@ -152,7 +152,7 @@ async fn render_loop(
                 let Some(ev) = maybe else { break };
                 let ev = ev?;
                 match ev {
-                    Event::KeyPress(ref k) if world.quit_key(k) => break,
+                    Event::KeyPress(ref key) if key.matches_any(["q", "ctrl+c"]) => break,
                     Event::KeyPress(key) => world.on_key(&key),
                     Event::Resize(_) => {
                         program.autoresize()?;
@@ -294,14 +294,6 @@ impl World {
             });
         }
         self.stars.truncate(target);
-    }
-
-    fn quit_key(&self, k: &Key) -> bool {
-        matches!(
-            k.code,
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Escape
-        ) || (matches!(k.code, KeyCode::Char('c'))
-            && k.modifiers.contains(uncurses::event::KeyModifiers::CTRL))
     }
 
     fn move_sel(&mut self, d: i16) {
@@ -579,7 +571,7 @@ impl World {
                 s.x,
                 s.y,
                 glyph,
-                Style::default().fg(shade),
+                Style::new().fg(shade),
             );
         }
     }
@@ -592,20 +584,14 @@ impl World {
                 // color and brighter glyph, older ones fade toward black.
                 let faded = dim(orb.color, i as u16 + 1, len as u16 + 1);
                 let glyph = if i + 2 >= len { "•" } else { "·" };
-                put(
-                    program.screen_mut(),
-                    tx,
-                    ty,
-                    glyph,
-                    Style::default().fg(faded),
-                );
+                put(program.screen_mut(), tx, ty, glyph, Style::new().fg(faded));
             }
             put(
                 program.screen_mut(),
                 orb.x as u16,
                 orb.y as u16,
                 "●",
-                Style::default().fg(orb.color).bold(),
+                Style::new().fg(orb.color).bold(),
             );
         }
     }
@@ -624,7 +610,7 @@ impl World {
                 sp.x as u16,
                 sp.y as u16,
                 glyph,
-                Style::default().fg(sp.color).bold(),
+                Style::new().fg(sp.color).bold(),
             );
         }
     }
@@ -641,11 +627,9 @@ impl World {
         for (i, line) in ART.iter().enumerate() {
             // Cycle the banner hue over time for a marquee glow.
             let hue = ((self.frame / 2) as u8).wrapping_add(i as u8 * 24);
-            program.screen_mut().set_str(
-                (cx, i as u16),
-                line,
-                Style::default().fg(wheel(hue)).bold(),
-            );
+            program
+                .screen_mut()
+                .set_str((cx, i as u16), line, Style::new().fg(wheel(hue)).bold());
         }
     }
 
@@ -661,19 +645,16 @@ impl World {
 
             // Selection screen effect: a pulsing reversed glow bar that
             // breathes via a sine-ish ramp off the frame counter.
-            let mut style = Style::default().fg(Color::White);
+            let mut style = Style::new().fg(Color::White);
             if is_sel {
                 let pulse = pulse6(self.frame);
-                style = Style::default()
-                    .fg(Color::Black)
-                    .bg(ramp_cyan(pulse))
-                    .bold();
+                style = Style::new().fg(Color::Black).bg(ramp_cyan(pulse)).bold();
             }
             if is_special {
                 style = if is_sel {
                     style.bg(ramp_gold(pulse6(self.frame)))
                 } else {
-                    Style::default().fg(Color::BrightYellow).bold()
+                    Style::new().fg(Color::BrightYellow).bold()
                 };
             }
 
@@ -690,14 +671,14 @@ impl World {
                     sx,
                     y,
                     "✧",
-                    Style::default().fg(Color::BrightYellow),
+                    Style::new().fg(Color::BrightYellow),
                 );
                 put(
                     program.screen_mut(),
                     cx + box_w,
                     y,
                     "✧",
-                    Style::default().fg(Color::BrightYellow),
+                    Style::new().fg(Color::BrightYellow),
                 );
             }
         }
@@ -718,7 +699,7 @@ impl World {
         let y = self.h.saturating_sub(1);
         program
             .screen_mut()
-            .set_str((0, y), &hud, Style::default().fg(Color::BrightBlack));
+            .set_str((0, y), &hud, Style::new().fg(Color::BrightBlack));
 
         // FRENZY banner flashes across the top while the runtime's frenzy runs.
         if self.frenzy > 0 && self.frame % 8 < 5 {
@@ -727,7 +708,7 @@ impl World {
             let hue = wheel((self.frame as u8).wrapping_mul(9));
             program
                 .screen_mut()
-                .set_str((cx, 6), tag, Style::default().fg(hue).bold());
+                .set_str((cx, 6), tag, Style::new().fg(hue).bold());
         }
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! View 1: pick from a list with `j`/`k` (or arrows), confirm with `Enter`.
 //! View 2: progress bar fills, then auto-exits after a 3-second countdown.
-//! `q`, `Esc`, or `Ctrl-C` exits at any time.
+//! `q` or `Ctrl-C` exits at any time.
 //!
 //! The bar is also reported to the terminal with `OSC 9;4`
 //! ([`Program::set_progress_state`]), so terminals that support it show the
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, Key, KeyCode};
 use uncurses::program::{Program, ProgressState, StdioProgram};
 use uncurses::style::Style;
 use uncurses::text::{Painter, TextSurface};
@@ -94,16 +94,7 @@ impl App {
             if self.program.poll_event(Some(timeout))? {
                 while let Some(ev) = self.program.try_read_event()? {
                     match ev {
-                        Event::KeyPress(Key {
-                            code: KeyCode::Char('q') | KeyCode::Escape,
-                            modifiers,
-                            ..
-                        }) if modifiers.is_empty() => break 'running,
-                        Event::KeyPress(Key {
-                            code: KeyCode::Char('c'),
-                            modifiers,
-                            ..
-                        }) if modifiers.contains(KeyModifiers::CTRL) => break 'running,
+                        Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break 'running,
                         Event::KeyPress(Key { code, .. }) if !self.state.chosen => match code {
                             KeyCode::Char('j') | KeyCode::Down
                                 if self.state.choice + 1 < CHOICES.len() =>
@@ -179,7 +170,7 @@ impl App {
         self.program.screen_mut().clear();
         self.program
             .screen_mut()
-            .set_str((2, 1), "Bye!", uncurses::style::Style::default());
+            .set_str((2, 1), "Bye!", uncurses::style::Style::new());
         self.program.screen_mut().render()?;
 
         Ok(())
@@ -228,13 +219,13 @@ fn sgr(style: &Style) -> String {
     style.to_string()
 }
 
-/// SGR reset (`ESC [ m`) — restores [`Style::default()`] for following cells.
+/// SGR reset (`ESC [ m`) — restores [`Style::new()`] for following cells.
 const RESET: &str = "\x1b[m";
 
 fn draw_choices(program: &mut StdioProgram, s: &State) -> u16 {
-    let subtle = sgr(&Style::default().fg(Color::BrightBlack));
-    let checkbox = sgr(&Style::default().fg(Color::Cyan).bold());
-    let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
+    let subtle = sgr(&Style::new().fg(Color::BrightBlack));
+    let checkbox = sgr(&Style::new().fg(Color::Cyan).bold());
+    let ticks_st = sgr(&Style::new().fg(Color::Yellow).bold());
 
     // Paint through a Painter so the inline SGR sequences in the strings
     // below are interpreted instead of drawn literally.
@@ -270,10 +261,10 @@ fn draw_choices(program: &mut StdioProgram, s: &State) -> u16 {
 }
 
 fn draw_chosen(program: &mut StdioProgram, s: &State) -> u16 {
-    let keyword = sgr(&Style::default().fg(Color::BrightMagenta).bold());
-    let ticks_st = sgr(&Style::default().fg(Color::Yellow).bold());
-    let bar_st = sgr(&Style::default().fg(Color::BrightGreen));
-    let empty_st = sgr(&Style::default().fg(Color::BrightBlack));
+    let keyword = sgr(&Style::new().fg(Color::BrightMagenta).bold());
+    let ticks_st = sgr(&Style::new().fg(Color::Yellow).bold());
+    let bar_st = sgr(&Style::new().fg(Color::BrightGreen));
+    let empty_st = sgr(&Style::new().fg(Color::BrightBlack));
 
     let (head, deps): (&str, [&str; 2]) = match s.choice {
         0 => ("Carrot planting?", ["libgarden", "vegeutils"]),

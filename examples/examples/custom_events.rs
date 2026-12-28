@@ -66,7 +66,6 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     // exited; the main loop reads terminal input directly, not through `rx`.
     drop(tx);
 
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut app = App::default();
     app.draw(program);
 
@@ -75,8 +74,8 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
         // everything decoded so far as `AppEvent::Term`.
         if program.poll_event(Some(POLL))? {
             while let Some(ev) = program.try_read_event()? {
-                if let Event::KeyPress(ref k) = ev
-                    && quit.contains(k)
+                if let Event::KeyPress(key) = &ev
+                    && key.matches_any(["q", "ctrl+c"])
                 {
                     return Ok(());
                 }
@@ -110,9 +109,9 @@ struct Styles {
 impl Default for Styles {
     fn default() -> Self {
         Self {
-            dim: Style::default().fg(Color::BrightBlack),
-            key: Style::default().fg(Color::BrightGreen),
-            val: Style::default().fg(Color::BrightCyan),
+            dim: Style::new().fg(Color::BrightBlack),
+            key: Style::new().fg(Color::BrightGreen),
+            val: Style::new().fg(Color::BrightCyan),
         }
     }
 }

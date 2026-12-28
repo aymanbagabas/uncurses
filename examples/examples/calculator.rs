@@ -11,13 +11,13 @@
 //! resize, since a resize can move the surface. Each click is mapped into surface-local coordinates with
 //! [`Program::mouse_to_origin`] before hit-testing the buttons.
 //!
-//! Run with `cargo run --example calculator`. Click the buttons; press `q`,
-//! `Esc`, or `Ctrl-C` to quit.
+//! Run with `cargo run --example calculator`. Click the buttons; press `q`
+//! or `Ctrl-C` to quit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, MouseButton};
+use uncurses::event::{Event, KeyCode, MouseButton};
 use uncurses::layout::Rect;
 use uncurses::program::{MouseTracking, Program, ProgramOptions, StdioProgram};
 use uncurses::screen::Screen;
@@ -111,11 +111,6 @@ impl Button {
         let y = DISPLAY_H + GAP + self.row * (BTN_H + GAP);
         let w = self.span * BTN_W + (self.span - 1) * GAP;
         Rect::new(x, y, w, BTN_H)
-    }
-
-    fn contains(&self, x: u16, y: u16, dx: u16) -> bool {
-        let r = self.rect(dx);
-        x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     }
 }
 
@@ -293,9 +288,7 @@ fn main() -> std::io::Result<()> {
     // columns to the left of the message.
     program.screen_mut().resize((cols.max(1), 2));
     program.screen_mut().clear();
-    program
-        .screen_mut()
-        .set_str((2, 1), "Bye!", Style::default());
+    program.screen_mut().set_str((2, 1), "Bye!", Style::new());
     program.screen_mut().render()?;
     program.finish()?;
     result
@@ -321,7 +314,6 @@ fn margin(screen: &Screen<Stdout>) -> u16 {
 }
 
 fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let keys = buttons();
     let mut calc = Calc::default();
     let mut pressed: Option<usize> = None;
@@ -335,13 +327,16 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     loop {
         let event = program.read_event()?;
         match event {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::MouseClick(m) if m.button == MouseButton::Left => {
                 // Map the whole-screen click into surface-local coordinates,
                 // then hit-test the keypad.
                 let local = program.mouse_to_origin(m);
                 let dx = margin(program.screen_mut());
-                if let Some(i) = keys.iter().position(|b| b.contains(local.x, local.y, dx)) {
+                if let Some(i) = keys
+                    .iter()
+                    .position(|b| b.rect(dx).contains(local.position()))
+                {
                     calc.press(keys[i].action);
                     pressed = Some(i); // light the key while the button is held
                     render(program, &keys, &calc, pressed);
@@ -386,7 +381,7 @@ fn render(program: &mut StdioProgram, keys: &[Button], calc: &Calc, pressed: Opt
 }
 
 fn paint_display(screen: &mut Screen<Stdout>, text: &str, dx: u16) {
-    let style = Style::default().fg(Color::BrightWhite).bg(Color::Black);
+    let style = Style::new().fg(Color::BrightWhite).bg(Color::Black);
     let rect = Rect::new(dx, 0, BOARD_W, DISPLAY_H);
     let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(rect, &blank);
@@ -414,7 +409,7 @@ fn paint_button(screen: &mut Screen<Stdout>, btn: &Button, label: &str, dx: u16,
         (Kind::Num, false) => (Color::Rgb(0x33, 0x33, 0x33), Color::BrightWhite),
         (Kind::Num, true) => (Color::Rgb(0x73, 0x73, 0x73), Color::BrightWhite),
     };
-    let style = Style::default().fg(fg).bg(bg);
+    let style = Style::new().fg(fg).bg(bg);
     let r = btn.rect(dx);
     let blank = Cell::new(" ", 1).with_style(style);
     screen.fill_rect(r, &blank);

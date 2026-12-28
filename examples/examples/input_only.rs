@@ -11,7 +11,7 @@
 
 use std::io::{self, Write};
 
-use uncurses::event::{Event, EventSource, Key, KeyCode, KeyModifiers};
+use uncurses::event::{Event, EventSource};
 use uncurses::terminal::{Terminal, has_vt_input};
 
 fn main() -> io::Result<()> {
@@ -52,7 +52,9 @@ fn read_loop(
         // sequence resolves on its own short timeout).
         let event = events.read()?;
 
-        if is_quit(&event) {
+        if let Event::KeyPress(key) = &event
+            && key.matches_any(["q", "ctrl+c"])
+        {
             break;
         }
 
@@ -63,14 +65,4 @@ fn read_loop(
         out.flush()?;
     }
     Ok(())
-}
-
-fn is_quit(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::KeyPress(Key { code: KeyCode::Char('q'), modifiers, .. }) if modifiers.is_empty()
-    ) || matches!(
-        event,
-        Event::KeyPress(Key { code: KeyCode::Char('c'), modifiers, .. }) if modifiers.contains(KeyModifiers::CTRL)
-    )
 }

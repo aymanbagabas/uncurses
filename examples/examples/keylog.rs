@@ -93,17 +93,13 @@ fn redraw(program: &mut Program<TtyInput, TtyOutput>, last: &str) -> std::io::Re
     program.screen_mut().clear();
     let w = program.screen().width();
     let header = "keylog — press q or Ctrl-C to quit. Type, click, drag, paste, resize.";
-    program.screen_mut().set_str(
-        (0, 0),
-        &truncate(header, w),
-        uncurses::style::Style::default(),
-    );
+    program
+        .screen_mut()
+        .set_str((0, 0), &truncate(header, w), uncurses::style::Style::new());
     let line = format!("last: {}", last);
-    program.screen_mut().set_str(
-        (0, 1),
-        &truncate(&line, w),
-        uncurses::style::Style::default(),
-    );
+    program
+        .screen_mut()
+        .set_str((0, 1), &truncate(&line, w), uncurses::style::Style::new());
     Ok(())
 }
 

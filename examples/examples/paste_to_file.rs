@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -103,7 +103,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<Outcome> = None;
     let mut sink: Option<PasteSink> = None;
     render(program.screen_mut(), last.as_ref());
@@ -111,7 +110,7 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::PasteStart => sink = Some(PasteSink::new()),
             Event::PasteChunk(bytes) => {
                 if let Some(s) = sink.as_mut() {
@@ -137,7 +136,7 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
 
 fn render(screen: &mut Screen<Stdout>, last: Option<&Outcome>) {
     screen.clear();
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     let hint = format!("Paste text. Pastes over {THRESHOLD} bytes spill to a file. q quits.");
     screen.set_str((0, 0), &hint, dim);
 
@@ -148,8 +147,8 @@ fn render(screen: &mut Screen<Stdout>, last: Option<&Outcome>) {
         }
         Some(Outcome::Memory { preview, bytes }) => {
             let head = format!("kept {bytes} bytes in memory:");
-            screen.set_str((0, 2), &head, Style::default());
-            let body = Style::default().fg(Color::BrightGreen);
+            screen.set_str((0, 2), &head, Style::new());
+            let body = Style::new().fg(Color::BrightGreen);
             for (i, line) in preview.lines().enumerate() {
                 let row = 4 + i as u16;
                 if row >= height {
@@ -160,8 +159,8 @@ fn render(screen: &mut Screen<Stdout>, last: Option<&Outcome>) {
         }
         Some(Outcome::File { path, bytes }) => {
             let head = format!("spilled {bytes} bytes to a file:");
-            screen.set_str((0, 2), &head, Style::default());
-            let body = Style::default().fg(Color::BrightYellow);
+            screen.set_str((0, 2), &head, Style::new());
+            let body = Style::new().fg(Color::BrightYellow);
             screen.set_str((0, 4), &path.display().to_string(), body);
         }
     }

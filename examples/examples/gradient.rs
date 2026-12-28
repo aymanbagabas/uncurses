@@ -90,7 +90,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let space: Key = "space".parse().unwrap();
     let mut state = State {
         pointer: None,
@@ -106,7 +105,7 @@ fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()
             program.apply_defaults(&caps)?;
         }
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::KeyPress(ref k) if !k.repeat && *k == space => state.show_box = !state.show_box,
             Event::MouseMove(m) => state.pointer = Some(m),
             // The first click switches from the hint bar to the inspector.
@@ -167,10 +166,7 @@ fn render(program: &mut StdioProgram, caps: &Capabilities, state: &State) {
             Some((x, y)) => format!("({x}, {y})"),
             None => "(–, –)".to_string(),
         };
-        let label = Style::default()
-            .bold()
-            .fg(Color::Black)
-            .bg(Color::BrightWhite);
+        let label = Style::new().bold().fg(Color::Black).bg(Color::BrightWhite);
         program.screen_mut().set_str(
             (2, 1),
             &format!(" gradient {where_} — click: inspect · space: toggle · q: quit "),
@@ -190,7 +186,7 @@ fn draw_gradient(screen: &mut Screen<Stdout>, w: u16, h: u16) {
         for x in 0..w {
             let left = color_at(x * 2, y, w, h);
             let right = color_at(x * 2 + 1, y, w, h);
-            let cell = Cell::new("▌", 1).with_style(Style::default().fg(left).bg(right));
+            let cell = Cell::new("▌", 1).with_style(Style::new().fg(left).bg(right));
             screen.set_cell((x, y), &cell);
         }
     }
@@ -257,9 +253,9 @@ fn draw_info_box(screen: &mut Screen<Stdout>, bx: u16, by: u16, color: Color) {
     let (hue, sat, light) = color.to_hsl();
 
     let bg = Color::Rgb(24, 24, 32);
-    let panel = Style::default().fg(Color::BrightWhite).bg(bg);
-    let border = Style::default().fg(Color::BrightBlack).bg(bg);
-    let dim = Style::default().fg(Color::BrightBlack).bg(bg);
+    let panel = Style::new().fg(Color::BrightWhite).bg(bg);
+    let border = Style::new().fg(Color::BrightBlack).bg(bg);
+    let dim = Style::new().fg(Color::BrightBlack).bg(bg);
 
     let span = usize::from(BOX_W - 2);
     screen.set_str((bx, by), &format!("╭{}╮", "─".repeat(span)), border);
@@ -276,7 +272,7 @@ fn draw_info_box(screen: &mut Screen<Stdout>, bx: u16, by: u16, color: Color) {
 
     let cx = bx + 2;
     // Solid color swatch from the background color.
-    screen.set_str((cx, by + 1), "    ", Style::default().bg(color));
+    screen.set_str((cx, by + 1), "    ", Style::new().bg(color));
     screen.set_str((cx + 5, by + 1), &color.to_hex(), panel);
     screen.set_str((cx, by + 2), &format!("rgb {r:>3} {g:>3} {b:>3}"), dim);
     screen.set_str(

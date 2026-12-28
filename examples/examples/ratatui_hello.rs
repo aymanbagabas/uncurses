@@ -35,9 +35,8 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
             f.render_widget(para, f.area());
         })?;
 
-        let events = terminal.backend();
-        if events.poll_event(Some(Duration::from_millis(100)))?
-            && let Some(ev) = events.try_read_event()?
+        let backend = terminal.backend();
+        if let Some(ev) = backend.read_event_timeout(Duration::from_millis(100))?
             && let Event::KeyPress(_) = ev
         {
             break;

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
 use uncurses::style::Style;
@@ -33,7 +33,6 @@ fn main() -> std::io::Result<()> {
 }
 
 fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut last: Option<(String, bool)> = None;
     let mut timeout_enabled = true;
     // Holds chunk bytes between PasteStart and PasteEnd.
@@ -43,7 +42,7 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::KeyPress(key) if !key.repeat && key.matches("f2") => {
                 timeout_enabled = !timeout_enabled;
                 program
@@ -77,7 +76,7 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
 
 fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_enabled: bool) {
     screen.clear();
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     screen.set_str((0, 0), "Paste some text. F2: idle timeout. q quits.", dim);
     let setting = if timeout_enabled {
         "2 seconds"
@@ -95,9 +94,9 @@ fn render(screen: &mut Screen<Stdout>, last: Option<&(String, bool)>, timeout_en
             let chars = text.chars().count();
             let summary =
                 format!("pasted {chars} chars across {lines} line(s); complete: {complete}");
-            screen.set_str((0, 2), &summary, Style::default());
+            screen.set_str((0, 2), &summary, Style::new());
 
-            let body = Style::default().fg(Color::BrightGreen);
+            let body = Style::new().fg(Color::BrightGreen);
             let height = screen.height();
             for (i, line) in text.lines().enumerate() {
                 let row = 4 + i as u16;

@@ -13,33 +13,33 @@ the version you install.
 
 | Crate | API reference |
 | --- | --- |
-| [uncurses](https://crates.io/crates/uncurses) | [v0.0.12](https://docs.rs/uncurses/0.0.12) |
-| [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.12](https://docs.rs/uncurses-ratatui/0.0.12) |
-| [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.12](https://docs.rs/uncurses-glyph/0.0.12) |
+| [uncurses](https://crates.io/crates/uncurses) | [v0.0.13](https://docs.rs/uncurses/0.0.13) |
+| [uncurses-ratatui](https://crates.io/crates/uncurses-ratatui) | [v0.0.13](https://docs.rs/uncurses-ratatui/0.0.13) |
+| [uncurses-glyph](https://crates.io/crates/uncurses-glyph) | [v0.0.13](https://docs.rs/uncurses-glyph/0.0.13) |
 
 Add the core crate:
 
 ```toml
 [dependencies]
-uncurses = "0.0.12"
+uncurses = "0.0.13"
 ```
 
-For `uncurses-ratatui` 0.0.12, use `uncurses` 0.0.12 with
+For `uncurses-ratatui` 0.0.13, use `uncurses` 0.0.13 with
 [Ratatui](https://docs.rs/ratatui):
 
 ```toml
 [dependencies]
-uncurses = "0.0.12"
-uncurses-ratatui = "0.0.12"
+uncurses = "0.0.13"
+uncurses-ratatui = "0.0.13"
 ratatui = "0.30"
 ```
 
-For `uncurses-glyph` 0.0.12, use `uncurses` 0.0.12:
+For `uncurses-glyph` 0.0.13, use `uncurses` 0.0.13:
 
 ```toml
 [dependencies]
-uncurses = "0.0.12"
-uncurses-glyph = "0.0.12"
+uncurses = "0.0.13"
+uncurses-glyph = "0.0.13"
 ```
 
 The rest of this website follows the current repository source.
@@ -60,7 +60,7 @@ To await events instead of blocking a thread, add `async`:
 
 ```toml
 [dependencies]
-uncurses = { version = "0.0.12", features = ["async"] }
+uncurses = { version = "0.0.13", features = ["async"] }
 ```
 
 ## Supported platforms

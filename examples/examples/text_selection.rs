@@ -16,12 +16,12 @@
 //! drag crosses clusters of one, two, and six columns.
 //!
 //! Run with `cargo run --example text_selection`. Drag with the left button
-//! to select; press `q`, `esc`, or `Ctrl-C` to quit.
+//! to select; press `q` or `Ctrl-C` to quit.
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses::probe::{Probe as _, Record, Terminator};
 use uncurses::program::{
     Capabilities, MouseTracking, Probe, Program, ProgramOptions, StdioProgram,
@@ -177,7 +177,6 @@ fn rows(screen: &Screen<Stdout>) -> Vec<Row> {
 }
 
 fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()> {
-    let quit: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
     let mut rows = rows(program.screen());
     let mut selection = Selection::default();
 
@@ -197,7 +196,7 @@ fn run(program: &mut StdioProgram, mut caps: Capabilities) -> std::io::Result<()
             continue;
         }
         match event {
-            Event::KeyPress(ref k) if quit.contains(k) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::MouseClick(m) => {
                 let point = locate(&rows, m.x, m.y);
                 selection.anchor = Some(point);
@@ -231,7 +230,7 @@ fn locate(rows: &[Row], x: u16, y: u16) -> Point {
 
 fn render(screen: &mut Screen<Stdout>, rows: &[Row], selection: &Selection) -> std::io::Result<()> {
     screen.clear();
-    let highlight = Style::default().fg(Color::Black).bg(Color::White);
+    let highlight = Style::new().fg(Color::Black).bg(Color::White);
 
     for (y, row) in rows.iter().enumerate() {
         if y >= screen.height() as usize {

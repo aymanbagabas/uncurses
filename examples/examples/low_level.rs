@@ -90,7 +90,7 @@ fn redraw(buf: &mut TextBuffer) {
     let h = buf.height();
 
     let msg = "Low-level TextBuffer. Press any key to quit.";
-    let style = Style::default().bold().fg(Color::BrightCyan);
+    let style = Style::new().bold().fg(Color::BrightCyan);
     let x = w.saturating_sub(msg.len() as u16) / 2;
     buf.set_str((x, h / 2), msg, style);
 }

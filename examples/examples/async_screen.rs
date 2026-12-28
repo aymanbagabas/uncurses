@@ -23,7 +23,7 @@
 //! reach the shell.
 //!
 //! Requires the `async` feature (on by default for the examples crate):
-//! `cargo run --example async_screen`. Press `q`, `Esc`, or `Ctrl-C` to quit.
+//! `cargo run --example async_screen`. Press `q` or `Ctrl-C` to quit.
 
 use std::io::Write;
 use std::time::Duration;
@@ -32,7 +32,7 @@ use tokio_stream::StreamExt;
 
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::color::Color;
-use uncurses::event::{Event, Key};
+use uncurses::event::Event;
 use uncurses::probe::{Probe as _, Record, Terminator};
 use uncurses::program::{Probe, Program, StdioProgram};
 use uncurses::screen::Screen;
@@ -83,8 +83,6 @@ async fn main() -> std::io::Result<()> {
 }
 
 async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
-    let quit_keys: [Key; 3] = ["q", "esc", "ctrl+c"].map(|s| s.parse().unwrap());
-
     // The async input stream over the screen's own decoder. Owned, so it does
     // not borrow the screen: render freely while it is live.
     let mut events = program.event_stream();
@@ -119,7 +117,7 @@ async fn run(program: &mut StdioProgram) -> std::io::Result<()> {
                     terminal = caps.terminal_name().unwrap_or("(no name)").to_owned();
                 }
                 match ev {
-                    Event::KeyPress(ref key) if quit_keys.contains(key) => {
+                    Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => {
                         if !batch_complete {
                             let drain = async {
                                 while let Some(event) = events.next().await {
@@ -160,19 +158,19 @@ fn draw(screen: &mut Screen<Stdout>, ball: &Ball, frames: u64, last_key: &str, t
     let w = screen.width();
     let h = screen.height();
 
-    let hud = Style::default().fg(Color::BrightBlack);
+    let hud = Style::new().fg(Color::BrightBlack);
     screen.set_str(
         (0, 0),
         &format!("async Screen + EventStream • frame {frames} • last key: {last_key}"),
         hud,
     );
     screen.set_str((0, 1), &format!("terminal: {terminal}"), hud);
-    screen.set_str((0, h.saturating_sub(1)), "q / Esc / Ctrl-C: quit", hud);
+    screen.set_str((0, h.saturating_sub(1)), "q / Ctrl-C: quit", hud);
 
     if w >= 1 && h >= 1 {
         let bx = ball.x.round().clamp(0.0, (w - 1) as f32) as u16;
         let by = ball.y.round().clamp(0.0, (h - 1) as f32) as u16;
-        let dot = Style::default().fg(Color::BrightCyan).bold();
+        let dot = Style::new().fg(Color::BrightCyan).bold();
         screen.set_str((bx, by), "●", dot);
     }
 }

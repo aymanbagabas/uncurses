@@ -34,12 +34,12 @@ impl App {
             self.program.screen_mut().set_str(
                 (0, 0),
                 "uncurses compositional demo — press q or Ctrl-C to quit",
-                uncurses::style::Style::default(),
+                uncurses::style::Style::new(),
             );
             self.program.screen_mut().set_str(
                 (0, 1),
                 &format!("size: {w}x{h}   events: {events}      "),
-                uncurses::style::Style::default(),
+                uncurses::style::Style::new(),
             );
             self.program.screen_mut().render()?;
 

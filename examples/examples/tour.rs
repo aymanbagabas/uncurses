@@ -2,7 +2,7 @@
 //! viewport runs through six short scenes — random sprinkles, nested
 //! coloured panels, line-by-line art, a styled banner with a hyperlink
 //! and the five underline styles, a marquee, and bouncing balls. The
-//! sequence loops; press `q`, `Q`, `Esc`, or `Ctrl-C` at a prompt to
+//! sequence loops; press `q` or `Ctrl-C` at a prompt to
 //! exit. Any other key skips ahead.
 //!
 //! The banner scene shows: an OSC 8 hyperlink wrapped around a label,
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use uncurses::buffer::{Bounded, SurfaceMut};
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::Event;
 use uncurses::layout::Position;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::screen::Screen;
@@ -110,7 +110,7 @@ fn write_link(screen: &mut Screen<Stdout>, x: u16, y: u16, s: &str, style: &Styl
 }
 
 fn footer(program: &mut StdioProgram, a: Anchor, hint: &str) {
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     let label_w = hint.chars().count() as i32;
     let center = a.x as i32 + BOX_W as i32 / 2;
     let lx = (center - label_w / 2).max(0) as u16;
@@ -150,16 +150,7 @@ fn run_scene(
         if program.poll_event(Some(timeout))? {
             while let Some(ev) = program.try_read_event()? {
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('q' | 'Q') | KeyCode::Escape,
-                        modifiers,
-                        ..
-                    }) if modifiers.is_empty() => return Ok(false),
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => return Ok(false),
+                    Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => return Ok(false),
                     Event::KeyPress(_) => return Ok(true),
                     Event::Resize(_) => {
                         program.autoresize()?;
@@ -192,7 +183,7 @@ fn scene_sprinkles(program: &mut StdioProgram) -> std::io::Result<bool> {
             draw_box(
                 program.screen_mut(),
                 a,
-                &Style::default().fg(Color::BrightWhite),
+                &Style::new().fg(Color::BrightWhite),
             );
             footer(program, a, "scene 1 / 6 — sprinkles");
         }
@@ -204,7 +195,7 @@ fn scene_sprinkles(program: &mut StdioProgram) -> std::io::Result<bool> {
         } else {
             Color::BrightYellow
         };
-        let style = Style::default().fg(fg);
+        let style = Style::new().fg(fg);
         let cell = Cell::new(glyph, 1).with_style(style);
         for _ in 0..40 {
             let dx = rng.range(inner_w) as u16;
@@ -284,12 +275,12 @@ fn scene_panels(program: &mut StdioProgram) -> std::io::Result<bool> {
             draw_box(
                 program.screen_mut(),
                 a,
-                &Style::default().fg(Color::BrightWhite),
+                &Style::new().fg(Color::BrightWhite),
             );
             for &(dx, dy, w, h, bg, fg, label, attr) in &panels {
                 let x = a.x + dx;
                 let y = a.y + dy;
-                let style = Style::default().bg(bg).fg(fg);
+                let style = Style::new().bg(bg).fg(fg);
                 let cell = Cell::new(" ", 1).with_style(style);
                 for yy in y..y + h {
                     for xx in x..x + w {
@@ -342,12 +333,12 @@ fn scene_art(program: &mut StdioProgram) -> std::io::Result<bool> {
                 }
                 if last_row == usize::MAX {
                     paint_blank(program.screen_mut());
-                    fill_inside(program.screen_mut(), a, &Style::default().bg(Color::Black));
-                    draw_box(program.screen_mut(), a, &Style::default().fg(Color::Red));
+                    fill_inside(program.screen_mut(), a, &Style::new().bg(Color::Black));
+                    draw_box(program.screen_mut(), a, &Style::new().fg(Color::Red));
                     footer(program, a, "scene 3 / 6 — line-by-line art");
                 }
                 last_row = row;
-                let style = Style::default().fg(Color::BrightWhite).bg(Color::Black);
+                let style = Style::new().fg(Color::BrightWhite).bg(Color::Black);
                 for (i, line) in ART.iter().take(row).enumerate() {
                     write(
                         program.screen_mut(),
@@ -363,7 +354,7 @@ fn scene_art(program: &mut StdioProgram) -> std::io::Result<bool> {
                     return Ok(());
                 }
                 last_phase = Some(phase);
-                let mut style = Style::default().fg(Color::BrightWhite).bg(Color::Black);
+                let mut style = Style::new().fg(Color::BrightWhite).bg(Color::Black);
                 if phase {
                     style = style.faint();
                 }
@@ -394,13 +385,9 @@ fn scene_banner(program: &mut StdioProgram) -> std::io::Result<bool> {
             drawn = true;
             let a = anchor(program.screen_mut());
             paint_blank(program.screen_mut());
-            draw_box(
-                program.screen_mut(),
-                a,
-                &Style::default().fg(Color::BrightCyan),
-            );
+            draw_box(program.screen_mut(), a, &Style::new().fg(Color::BrightCyan));
 
-            let title = Style::default().fg(Color::BrightWhite).bold();
+            let title = Style::new().fg(Color::BrightWhite).bold();
             write(
                 program.screen_mut(),
                 a.x + 4,
@@ -413,30 +400,30 @@ fn scene_banner(program: &mut StdioProgram) -> std::io::Result<bool> {
             let row = a.y + 3;
             let col = a.x + 4;
 
-            let single = Style::default()
+            let single = Style::new()
                 .fg(Color::BrightWhite)
                 .underline_style(UnderlineStyle::Single);
             write(program.screen_mut(), col, row, "single", &single);
 
-            let double = Style::default()
+            let double = Style::new()
                 .fg(Color::BrightWhite)
                 .underline_style(UnderlineStyle::Double)
                 .underline_color(Color::Cyan);
             write(program.screen_mut(), col + 10, row, "double", &double);
 
-            let curly = Style::default()
+            let curly = Style::new()
                 .fg(Color::BrightWhite)
                 .underline_style(UnderlineStyle::Curly)
                 .underline_color(Color::BrightRed);
             write(program.screen_mut(), col + 20, row, "curly", &curly);
 
-            let dotted = Style::default()
+            let dotted = Style::new()
                 .fg(Color::BrightWhite)
                 .underline_style(UnderlineStyle::Dotted)
                 .underline_color(Color::BrightYellow);
             write(program.screen_mut(), col + 30, row, "dotted", &dotted);
 
-            let dashed = Style::default()
+            let dashed = Style::new()
                 .fg(Color::BrightWhite)
                 .underline_style(UnderlineStyle::Dashed)
                 .underline_color(Color::BrightGreen);
@@ -444,7 +431,7 @@ fn scene_banner(program: &mut StdioProgram) -> std::io::Result<bool> {
 
             // Text attributes row.
             let attr_row = a.y + 5;
-            let white = || Style::default().fg(Color::BrightWhite);
+            let white = || Style::new().fg(Color::BrightWhite);
             write(program.screen_mut(), col, attr_row, "bold", &white().bold());
             write(
                 program.screen_mut(),
@@ -504,7 +491,7 @@ fn scene_banner(program: &mut StdioProgram) -> std::io::Result<bool> {
             );
 
             // Mixed-style demo line: bold + italic + colored fg.
-            let mixed = Style::default().fg(Color::BrightMagenta).bold().italic();
+            let mixed = Style::new().fg(Color::BrightMagenta).bold().italic();
             write(
                 program.screen_mut(),
                 col,
@@ -514,7 +501,7 @@ fn scene_banner(program: &mut StdioProgram) -> std::io::Result<bool> {
             );
 
             // Hyperlink line.
-            let link_label = Style::default()
+            let link_label = Style::new()
                 .fg(Color::BrightBlue)
                 .underline_style(UnderlineStyle::Single)
                 .bold();
@@ -607,12 +594,12 @@ fn scene_marquee(program: &mut StdioProgram) -> std::io::Result<bool> {
             draw_box(
                 program.screen_mut(),
                 a,
-                &Style::default().fg(Color::BrightWhite),
+                &Style::new().fg(Color::BrightWhite),
             );
             footer(
                 program,
                 a,
-                "scene 5 / 6 — marquee — any key to continue, Q to quit",
+                "scene 5 / 6 — marquee — any key to continue, q to quit",
             );
         }
         let speed_chars_per_sec = 12.0f32;
@@ -623,7 +610,7 @@ fn scene_marquee(program: &mut StdioProgram) -> std::io::Result<bool> {
         last_offset = offset;
 
         let row = a.y + BOX_H / 2;
-        let blank = Style::default();
+        let blank = Style::new();
         let spaces: String = " ".repeat(inner_w);
         write(program.screen_mut(), a.x + 2, row, &spaces, &blank);
 
@@ -634,7 +621,7 @@ fn scene_marquee(program: &mut StdioProgram) -> std::io::Result<bool> {
             let ch = chars[idx];
             let mut buf = [0u8; 4];
             let s = ch.encode_utf8(&mut buf);
-            let mut style = Style::default().fg(Color::BrightWhite);
+            let mut style = Style::new().fg(Color::BrightWhite);
             for (lo, hi, us, c) in &spans {
                 if idx >= *lo && idx < *hi {
                     style = style.underline_style(*us).underline_color(*c);
@@ -698,13 +685,13 @@ fn scene_balls(program: &mut StdioProgram) -> std::io::Result<bool> {
             draw_box(
                 program.screen_mut(),
                 a,
-                &Style::default().fg(Color::BrightWhite),
+                &Style::new().fg(Color::BrightWhite),
             );
             // Hint sits below the box; full interior is free for bouncing.
             footer(
                 program,
                 a,
-                "scene 6 / 6 — bouncing balls — any key to continue, Q to quit",
+                "scene 6 / 6 — bouncing balls — any key to continue, q to quit",
             );
         }
         let blank = Cell::new(" ", 1);
@@ -736,7 +723,7 @@ fn scene_balls(program: &mut StdioProgram) -> std::io::Result<bool> {
         for ball in &balls {
             let cx = a.x + 1 + ball.x as u16;
             let cy = a.y + 1 + ball.y as u16;
-            let style = Style::default().fg(ball.color).bold();
+            let style = Style::new().fg(ball.color).bold();
             let cell = Cell::new(ball.glyph, 1).with_style(style);
             program.screen_mut().set_cell(Position::new(cx, cy), &cell);
         }

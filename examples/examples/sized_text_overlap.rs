@@ -71,7 +71,7 @@ fn draw<W: Write>(out: &mut W, after: bool) -> io::Result<()> {
         out.write_all(if after { result.as_bytes() } else { b"" })?;
     }
     write_cup(out, 14, 0)?;
-    out.write_all(b"Space: before/after    R: replay after    Q/Esc: quit")?;
+    out.write_all(b"Space: before/after    R: replay after    Q: quit")?;
     out.flush()
 }
 
@@ -128,7 +128,7 @@ fn main() -> io::Result<()> {
         draw(program.screen_mut().writer_mut(), after)?;
         loop {
             match program.read_event()? {
-                Event::KeyPress(key) if key.matches_any(["q", "esc", "ctrl+c"]) => break,
+                Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
                 Event::KeyPress(key) if !key.repeat && key.matches_any(["space", "r"]) => {
                     after = if key.matches_any(["r"]) { true } else { !after };
                     draw(program.screen_mut().writer_mut(), after)?;

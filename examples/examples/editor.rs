@@ -9,7 +9,7 @@
 //!
 //! This app holds a scratch buffer. Press `e` to edit it in `$EDITOR`
 //! (falling back to `vi`); when the editor exits, the edited text appears
-//! back in the app. Press `q` to quit.
+//! back in the app. Press `q` or `Ctrl-C` to quit.
 //!
 //! Run with `cargo run --example editor`.
 
@@ -43,10 +43,7 @@ fn run(program: &mut StdioProgram) -> std::io::Result<()> {
     loop {
         let ev = program.read_event()?;
         match ev {
-            Event::KeyPress(Key {
-                code: KeyCode::Char('q'),
-                ..
-            }) => break,
+            Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => break,
             Event::KeyPress(Key {
                 code: KeyCode::Char('e'),
                 ..
@@ -96,10 +93,10 @@ fn edit_in_editor(program: &mut StdioProgram, text: &str) -> std::io::Result<Str
 
 fn render(screen: &mut Screen<Stdout>, text: &str, status: &str) {
     screen.clear();
-    let dim = Style::default().fg(Color::BrightBlack);
+    let dim = Style::new().fg(Color::BrightBlack);
     screen.set_str((0, 0), "e: edit in $EDITOR   q: quit", dim);
     if !status.is_empty() {
-        screen.set_str((0, 1), status, Style::default().fg(Color::BrightGreen));
+        screen.set_str((0, 1), status, Style::new().fg(Color::BrightGreen));
     }
 
     let height = screen.height();
@@ -108,7 +105,7 @@ fn render(screen: &mut Screen<Stdout>, text: &str, status: &str) {
         if row >= height {
             break;
         }
-        screen.set_str((0, row), line, Style::default());
+        screen.set_str((0, row), line, Style::new());
     }
 
     let _ = screen.render();

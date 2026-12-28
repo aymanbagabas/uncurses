@@ -1,13 +1,13 @@
 //! Stress test: pre-generates 100 frame patterns of random ANSI 16
 //! glyphs/colors/attrs and renders them as fast as possible. Reports
-//! FPS on exit. `Esc` or `Ctrl-C` quits.
+//! FPS on exit. `q` or `Ctrl-C` quits.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uncurses::buffer::Bounded;
 use uncurses::cell::Cell;
 use uncurses::color::Color;
-use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+use uncurses::event::Event;
 use uncurses::program::{Program, StdioProgram};
 use uncurses::style::Style;
 
@@ -52,7 +52,7 @@ fn build_pattern(width: u16, height: u16, rng: &mut Rng) -> Vec<Cell> {
         let fg = rng.color();
         let bg = rng.color();
         let attr = rng.pick(&attrs);
-        let mut style = Style::default().fg(fg).bg(bg);
+        let mut style = Style::new().fg(fg).bg(bg);
         style = match attr {
             Attr::None => style,
             Attr::Bold => style.bold(),
@@ -119,23 +119,9 @@ impl App {
     fn run(&mut self) -> std::io::Result<()> {
         loop {
             let mut quit = false;
-            while let Some(ev) = {
-                if self.program.poll_event(Some(std::time::Duration::ZERO))? {
-                    self.program.try_read_event()?
-                } else {
-                    None
-                }
-            } {
+            while let Some(ev) = self.program.read_event_timeout(Duration::ZERO)? {
                 match ev {
-                    Event::KeyPress(Key {
-                        code: KeyCode::Escape,
-                        ..
-                    }) => quit = true,
-                    Event::KeyPress(Key {
-                        code: KeyCode::Char('c'),
-                        modifiers,
-                        ..
-                    }) if modifiers.contains(KeyModifiers::CTRL) => quit = true,
+                    Event::KeyPress(key) if key.matches_any(["q", "ctrl+c"]) => quit = true,
                     Event::Resize(_) => {
                         self.program.autoresize()?;
                         self.w = self.program.screen().width();

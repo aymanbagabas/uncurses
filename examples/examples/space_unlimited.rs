@@ -189,10 +189,7 @@ impl App {
     fn run(&mut self) -> io::Result<()> {
         loop {
             // Drain pending input without blocking the render loop.
-            while self.program.poll_event(Some(Duration::ZERO))? {
-                let Some(ev) = self.program.try_read_event()? else {
-                    break;
-                };
+            while let Some(ev) = self.program.read_event_timeout(Duration::ZERO)? {
                 match ev {
                     Event::KeyPress(Key {
                         code: KeyCode::Char('q'),
@@ -257,7 +254,7 @@ fn draw(
             let fg = field.at(sx as u16, py as u16);
             let bg = field.at(sx as u16, (py + 1) as u16);
             let mut cell = glyph_cell.clone();
-            cell.set_style(Style::default().fg(fg).bg(bg));
+            cell.set_style(Style::new().fg(fg).bg(bg));
             screen.set_cell((x, y), &cell);
         }
     }
@@ -267,7 +264,7 @@ fn draw(
     screen.set_str(
         (0, 0),
         &truncate(header, width),
-        uncurses::style::Style::default(),
+        uncurses::style::Style::new(),
     );
 
     if let Some(value) = fps.value {
@@ -281,11 +278,7 @@ fn draw(
         };
         let label_w = label.chars().count() as u16;
         if label_w < width {
-            screen.set_str(
-                (width - label_w, 0),
-                &label,
-                uncurses::style::Style::default(),
-            );
+            screen.set_str((width - label_w, 0), &label, uncurses::style::Style::new());
         }
     }
 }
