@@ -48,10 +48,12 @@ fn format_event(ev: &Event) -> Option<String> {
         Event::Resize(ws) => format!("resize {}x{}", ws.col, ws.row),
         Event::FocusIn => "focusin".into(),
         Event::FocusOut => "focusout".into(),
+        Event::PasteStart => "pastestart".into(),
         Event::PasteChunk(bytes) => format!(
             "paste \"{}\"",
             String::from_utf8_lossy(bytes).escape_debug()
         ),
+        Event::PasteEnd { complete } => format!("pasteend complete={complete}"),
         _ => return None,
     })
 }
