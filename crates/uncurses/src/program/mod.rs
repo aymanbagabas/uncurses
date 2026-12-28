@@ -520,8 +520,10 @@ where
     /// Primary DA reply or the timeout. Every event read goes to
     /// [`Record::record`], including the Primary DA reply. The terminal sends
     /// that reply after the others, so it ends the wait. Events after it stay
-    /// in the input queue. After a timeout, the record holds the replies that
-    /// arrived.
+    /// in the input queue. The method checks the deadline before it takes
+    /// each event. A call to [`Record::record`] can finish after the deadline.
+    /// On timeout, the method returns the partial record and leaves the
+    /// remaining events in the queue.
     ///
     /// The record is the collector: this method consumes the events that it
     /// reads. An application that needs keys or other events from the wait
@@ -568,15 +570,13 @@ where
         self.screen.flush()?;
         let deadline = Instant::now() + timeout;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            // A waker can end the poll early, so only the deadline stops the wait.
-            if !self.poll_event(Some(remaining))? {
+            let Some(event) = self.try_read_event()? else {
+                self.poll_event(Some(remaining))?;
                 continue;
-            }
-            while let Some(event) = self.try_read_event()? {
-                caps.record(&event);
-                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-                    return Ok(caps);
-                }
+            };
+            caps.record(&event);
+            if matches!(event, Event::PrimaryDeviceAttributes(_)) {
+                break;
             }
         }
         Ok(caps)

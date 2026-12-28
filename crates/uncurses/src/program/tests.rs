@@ -525,16 +525,23 @@ fn query_capabilities_records_and_consumes_events_through_primary_da() {
     struct Keep {
         core: Capabilities,
         events: Vec<Event>,
+        first_event_delay: Duration,
     }
 
     impl Record for Keep {
         fn record(&mut self, event: &Event) {
             self.core.record(event);
             self.events.push(event.clone());
+            if self.events.len() == 1 && !self.first_event_delay.is_zero() {
+                std::thread::sleep(self.first_event_delay);
+            }
         }
     }
 
-    struct KeepProbe(Probe);
+    struct KeepProbe {
+        core: Probe,
+        first_event_delay: Duration,
+    }
 
     impl probe::Probe for KeepProbe {
         type Capabilities = Keep;
@@ -545,50 +552,56 @@ fn query_capabilities_records_and_consumes_events_through_primary_da() {
             terminator: Terminator,
         ) -> io::Result<Keep> {
             Ok(Keep {
-                core: self.0.query_capabilities(writer, terminator)?,
+                core: self.core.query_capabilities(writer, terminator)?,
                 events: Vec::new(),
+                first_event_delay: self.first_event_delay,
             })
         }
     }
 
     let key = |c| Event::KeyPress(Key::new(KeyCode::Char(c), KeyModifiers::empty()));
     let buf = RefCell::new(Vec::new());
-    let (reader, mut writer) = std::io::pipe().unwrap();
-    let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let mut program = Program::for_test(&buf, (20, 1));
     let mut core = probe_without_queries(program.env());
     core.background_color = true;
-    let probe = KeepProbe(core);
+    let mut probe = KeepProbe {
+        core,
+        first_event_delay: Duration::ZERO,
+    };
 
-    // Typed keys surround the replies, and `z` follows Primary DA.
-    writer
-        .write_all(b"a\x1b]11;rgb:ff/00/00\x07b\x1b[?62cz")
-        .unwrap();
+    // Use decoded events so the fixture needs no native console input.
+    let da = Event::PrimaryDeviceAttributes(vec![Some(62)]);
+    let events = [
+        key('a'),
+        Event::BackgroundColor(Color::Rgb(255, 0, 0)),
+        key('b'),
+        da.clone(),
+    ];
+    program.unread_event(key('z'));
+    for event in events.iter().rev() {
+        program.unread_event(event.clone());
+    }
     let caps = program
         .query_capabilities(&probe, Duration::from_secs(5))
         .unwrap();
 
     assert_eq!(written(&buf), "\x1b]11;?\x07\x1b[c");
     assert_eq!(caps.core.background_color(), Some(Color::Rgb(255, 0, 0)));
-    assert_eq!(
-        caps.events,
-        [
-            key('a'),
-            Event::BackgroundColor(Color::Rgb(255, 0, 0)),
-            key('b'),
-            Event::PrimaryDeviceAttributes(vec![Some(62)]),
-        ]
-    );
+    assert_eq!(caps.events, events);
     assert_eq!(program.try_read_event().unwrap(), Some(key('z')));
     assert_eq!(program.try_read_event().unwrap(), None);
 
-    // Without Primary DA, the timeout returns the replies so far.
-    writer.write_all(b"\x1b]11;rgb:00/00/ff\x07").unwrap();
-    let caps = program
-        .query_capabilities(&probe, Duration::from_millis(50))
-        .unwrap();
+    // Recording the first reply uses up the deadline. DA1 stays queued.
+    let timeout = Duration::from_millis(250);
+    probe.first_event_delay = timeout;
+    let background = Event::BackgroundColor(Color::Rgb(0, 0, 255));
+    program.unread_event(da.clone());
+    program.unread_event(background.clone());
+    let caps = program.query_capabilities(&probe, timeout).unwrap();
     assert_eq!(caps.core.background_color(), Some(Color::Rgb(0, 0, 255)));
     assert_eq!(caps.core.primary_device_attributes(), None);
-    assert_eq!(caps.events, [Event::BackgroundColor(Color::Rgb(0, 0, 255))]);
+    assert_eq!(caps.events, [background]);
+    assert_eq!(program.try_read_event().unwrap(), Some(da));
 }
 
 #[test]
