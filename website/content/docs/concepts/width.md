@@ -48,6 +48,7 @@ How a cluster is measured is a policy, captured by
 - **`Wc`** measures a cluster by its parts, adding up what each one claims, as
   the `wcwidth()` function of the Python
   [wcwidth](https://github.com/jquast/wcwidth) library counts each code point.
+  A spacing mark takes its own cell, as xterm and most other terminals draw it.
   It is the default, and it matches a terminal that measures as it reads.
 - **`Grapheme`** measures the cluster as a whole. Pair it with terminal
   [Unicode Core](https://contour-terminal.org/vt-extensions/unicode-core/) mode,

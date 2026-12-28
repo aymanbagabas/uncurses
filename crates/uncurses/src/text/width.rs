@@ -1,7 +1,9 @@
 //! Code-point and grapheme-cluster display width helpers.
 //!
 //! [`wcwidth`] follows `wcwidth()` of the Python wcwidth library: the width a
-//! terminal without grapheme clustering advances for one code point.
+//! terminal without grapheme clustering advances for one code point. A
+//! spacing mark takes its own cells, as xterm and most other terminals draw
+//! it.
 //! [`char_width`] is the same, with controls reported as `0`.
 //! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
 //! DEC mode 2027 counts it. Both read their Unicode properties from ICU4X.
@@ -27,14 +29,18 @@ const VS16: char = '\u{fe0f}';
 ///   on the terminal: tab moves to the next tab stop, and line feed moves to
 ///   the next row. The caller decides what each control does, and how many
 ///   cells it takes, if any.
-/// * `0` for NUL, default-ignorable code points, nonspacing, enclosing, and
-///   spacing marks, format characters other than prepended concatenation
-///   marks, the line and paragraph separators, and Hangul medial and final
-///   jamo.
+/// * `0` for NUL, default-ignorable code points, nonspacing and enclosing
+///   marks, format characters other than prepended concatenation marks, the
+///   line and paragraph separators, and Hangul medial and final jamo.
 /// * `2` for East Asian Wide and Fullwidth code points, regional indicators,
 ///   and U+115F HANGUL CHOSEONG FILLER.
 /// * `1` for other printable code points. U+00AD SOFT HYPHEN is East Asian
 ///   Ambiguous, so it follows `eaw_wide`.
+///
+/// A spacing mark (General_Category Mc) has its own advance width, so it
+/// takes cells like other printable code points: `1`, or `2` for an East
+/// Asian Wide mark such as U+302E. xterm, VTE, and most other terminals draw
+/// it this way. Python wcwidth reports `0` for a spacing mark.
 ///
 /// `eaw_wide` selects the East-Asian Ambiguous policy: when `true`, ambiguous
 /// code points, including many Greek, Cyrillic, and box-drawing characters, are
@@ -75,9 +81,7 @@ fn fixed_width(c: char, eaw_wide: bool) -> Option<i8> {
 fn category_width(c: char, gc: GeneralCategory, eaw_wide: bool) -> i8 {
     if matches!(
         gc,
-        GeneralCategory::NonspacingMark
-            | GeneralCategory::EnclosingMark
-            | GeneralCategory::SpacingMark
+        GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
     ) || has::<DefaultIgnorableCodePoint>(c)
         || (gc == GeneralCategory::Format && !has::<PrependedConcatenationMark>(c))
     {
@@ -126,6 +130,8 @@ pub fn char_width(c: char, eaw_wide: bool) -> u8 {
 ///   joins, except after a virama.
 /// * A consonant after a virama, or a spacing mark after a base, makes the
 ///   cluster `2` wide.
+/// * A spacing mark that starts the cluster is its base. Spacing marks
+///   after it add no width, so the cluster usually takes `1` cell.
 /// * Other code points with width add their width.
 ///
 /// # Parameters
@@ -160,6 +166,8 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
     let mut last: Option<(char, u8)> = None;
     let mut last_cp = None;
     let mut after_virama = false;
+    // Whether a spacing mark is the base of the open run.
+    let mut mark_base = false;
     let mut ri_open = false;
     let mut chars = g.chars();
     while let Some(c) = chars.next() {
@@ -221,28 +229,41 @@ pub fn grapheme_width(g: &str, eaw_wide: bool) -> u8 {
                 continue;
             }
         }
+        if gc == Some(GeneralCategory::SpacingMark) {
+            if run > 0 {
+                // A spacing mark joins the run before it. It makes a run
+                // with another base two wide, and adds nothing to a run that
+                // a spacing mark starts. A spacing virama only joins the
+                // consonant after it, as wcwidth measures it.
+                if is_virama(c) {
+                    after_virama = true;
+                } else {
+                    if !mark_base {
+                        run = 2;
+                    }
+                    last = None;
+                    after_virama = false;
+                }
+                continue;
+            }
+            // A spacing mark that starts the run is its base, even after a
+            // virama with no base.
+            after_virama = false;
+        }
         if w > 0 {
             if after_virama {
                 run = 2;
+                mark_base = false;
             } else {
                 total += run;
                 run = isize::from(w);
+                mark_base = gc == Some(GeneralCategory::SpacingMark);
             }
             last = Some((c, w));
             last_cp = Some(c);
             after_virama = false;
-        } else if matches!(
-            gc,
-            Some(GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark)
-        ) && is_virama(c)
-        {
-            after_virama = true;
-        } else if last.is_some() && gc == Some(GeneralCategory::SpacingMark) {
-            run = 2;
-            last = None;
-            after_virama = false;
         } else {
-            after_virama = false;
+            after_virama = gc == Some(GeneralCategory::NonspacingMark) && is_virama(c);
         }
     }
     (total + run).clamp(0, u8::MAX.into()) as u8
@@ -271,10 +292,6 @@ fn is_virama(c: char) -> bool {
         CodePointMapData::<IndicSyllabicCategory>::new().get(c),
         IndicSyllabicCategory::Virama | IndicSyllabicCategory::InvisibleStacker
     )
-}
-
-pub(crate) fn is_spacing_mark(c: char) -> bool {
-    general_category(c) == GeneralCategory::SpacingMark
 }
 
 fn general_category(c: char) -> GeneralCategory {
@@ -316,7 +333,8 @@ mod tests {
             (0x4e2d, 2, 2),
             (0x2026, 1, 2),
             (0x0301, 0, 0),
-            (0x093e, 0, 0),  // spacing mark
+            (0x093e, 1, 1),  // spacing mark
+            (0x102c, 1, 1),  // Myanmar spacing mark
             (0x20e3, 0, 0),  // enclosing mark
             (0x200b, 0, 0),  // format
             (0x0600, 1, 1),  // prepended concatenation mark
@@ -356,6 +374,19 @@ mod tests {
             (&[0x16d63, 0x16d68], 2, 2),
             (&[0x915, 0x93e], 2, 2),
             (&[0x915, 0x93c, 0x93e], 2, 2),
+            // A spacing mark that starts a cluster is its own base.
+            (&[0x93e], 1, 1),
+            (&[0x102b, 0x103a], 1, 1),
+            // More spacing marks after the base keep the cluster two wide.
+            (&[0x1000, 0x103b, 0x1031], 2, 2),
+            // A spacing virama adds no width, and joins the consonant after it.
+            (&[0xa9a4, 0xa9c0], 1, 1),
+            (&[0xa9a4, 0xa9c0, 0xa9a4], 2, 2),
+            // A decomposed vowel sign that starts a cluster is one base.
+            (&[0x9c7, 0x9be], 1, 1),
+            (&[0x94d, 0x93e], 1, 1),
+            // An East Asian Wide spacing mark keeps its width.
+            (&[0x302e], 2, 2),
             (&[0xe01, 0xe33], 2, 2),
             (&[0x200b], 0, 0),
             (&[0xad], 1, 2),
@@ -423,8 +454,20 @@ mod tests {
     }
 
     #[test]
+    fn clusters_led_by_spacing_marks_take_a_cell() {
+        // UAX #29 keeps U+102B, U+102C, and U+1038 out of the cluster before
+        // them, so six of these 19 clusters start with a spacing mark.
+        let text = "မြန်မာဘာသာ ကျေးဇူးတင်ပါတယ်";
+        let cells: Vec<_> =
+            crate::text::grapheme_cells(text, crate::text::WidthMode::Grapheme, false).collect();
+        assert_eq!(cells.len(), 19);
+        let total: u32 = cells.iter().map(|&(_, w)| u32::from(w)).sum();
+        assert_eq!(total, 21);
+    }
+
+    #[test]
     fn controls_empty_and_mark_based_clusters_are_zero() {
-        for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}", "\u{93e}"] {
+        for g in ["", "\t", "\r\n", "\x1b", "\u{301}", "\u{20e3}"] {
             assert_eq!(grapheme_width(g, false), 0, "{g:?}");
         }
     }

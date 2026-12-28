@@ -66,7 +66,8 @@
 //! ## Width rules
 //!
 //! [`wcwidth`] follows `wcwidth()` of the Python wcwidth library, including
-//! `-1` for controls. [`char_width`] is the same, but reports a control as
+//! `-1` for controls. A spacing mark takes its own cells, as most terminals
+//! draw it. [`char_width`] is the same, but reports a control as
 //! `0`; the caller handles controls such as tab and line feed itself.
 //! [`grapheme_width`] measures a whole grapheme cluster, the way a terminal in
 //! DEC mode 2027 counts it. Both read Unicode properties from ICU4X data.
@@ -88,5 +89,4 @@ pub use painter::Painter;
 pub use pen::Pen;
 pub use surface::TextSurface;
 pub(crate) use surface::literal_width;
-pub(crate) use width::is_spacing_mark;
 pub use width::{char_width, grapheme_width, wcwidth};

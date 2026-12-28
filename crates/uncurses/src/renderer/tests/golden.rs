@@ -438,8 +438,8 @@ fn golden_a_keycap_without_a_selector_makes_its_row_uncertain() {
     );
 }
 
-/// A consonant followed by a spacing mark sums to one column, because
-/// the mark adds none, and a cluster-aware terminal draws it in two.
+/// A spacing mark claims a column of its own, so a consonant and two marks
+/// sum to three columns, and a cluster-aware terminal draws them in two.
 #[test]
 fn golden_a_spacing_mark_makes_its_row_uncertain() {
     let mut renderer = renderer_with(Optimizations::none().with_ech(true));
@@ -448,15 +448,15 @@ fn golden_a_spacing_mark_makes_its_row_uncertain() {
     let _ = render_to_vec(&mut renderer, &mut buf);
 
     buf.set_cell((0, 0), &Cell::new("a", 1));
-    buf.set_cell((1, 0), &Cell::new("\u{915}\u{93e}", 1));
-    buf.set_cell((2, 0), &Cell::new("Z", 1));
+    buf.set_cell((1, 0), &Cell::new("\u{915}\u{93e}\u{93e}", 3));
+    buf.set_cell((4, 0), &Cell::new("Z", 1));
     let _ = render_to_vec(&mut renderer, &mut buf);
 
-    buf.set_cell((2, 0), &Cell::new("Y", 1));
+    buf.set_cell((4, 0), &Cell::new("Y", 1));
 
     assert_golden(
         render_to_vec(&mut renderer, &mut buf),
-        "a\x1b[K\x1b[?7l\u{915}\u{93e}Y\x1b[?7h\r".as_bytes(),
+        "a\x1b[K\x1b[?7l\u{915}\u{93e}\u{93e}Y\x1b[?7h\r".as_bytes(),
     );
 }
 
