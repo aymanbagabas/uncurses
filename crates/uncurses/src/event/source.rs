@@ -363,7 +363,7 @@ where
     /// Portable code can call it on every platform.
     pub fn set_vt_input(&mut self, enabled: bool) {
         #[cfg(windows)]
-        self.console.set_vt_input(enabled);
+        self.apply_vt_input(enabled);
         #[cfg(not(windows))]
         let _ = enabled;
     }
@@ -722,6 +722,8 @@ where
                 self.expire_paste();
                 self.expire_clipboard();
                 self.expire_string();
+                #[cfg(windows)]
+                self.reset_console_pairing();
                 self.pending_error = Some(error);
             }
         } else {

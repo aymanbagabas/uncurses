@@ -10,21 +10,26 @@
 //! ```text
 //! ConsoleRecord ──▶ ConsoleInput ──▶ VT / win32-input bytes ──▶ Decoder ──▶ Event
 //!       │                ├─ Key: UTF-8 or CSI vk;sc;ch;kd;cks;rep _
-//!       │                ├─ Mouse: SGR mouse
-//!       │                └─ Focus: CSI I / CSI O
-//!       └─ Resize ───────────────────────────────────────────────▶ Event::Resize
+//!       │                └─ Mouse: SGR mouse
+//!       └─ Resize, Focus ────────────────────────────────▶ Event::Resize / FocusIn / FocusOut
 //! ```
 //!
 //! ## Gotchas
 //!
-//! Resize notifications arrive as console input records, not through a signal.
-//! The source queues them as events after it decodes the bytes of earlier
-//! records. They never enter the byte stream, where a bracketed paste would
-//! keep them as pasted text.
-//! UTF-16 surrogate pairs can be split across key records. In VT input mode, the
-//! translator buffers high surrogates separately for key-up and key-down
-//! directions before writing UTF-8 to the decoder. Without VT input, surrogate
-//! halves stay `CSI ... _` packets, and the decoder pairs them.
+//! Resize and focus notifications arrive as console input records. The source
+//! queues them as events after it decodes the bytes of earlier records. They
+//! never enter the byte stream, where a bracketed paste would keep them as
+//! pasted text.
+//!
+//! UTF-16 surrogate pairs can be split across key records. The translator
+//! buffers high surrogates separately for key-up and key-down directions and
+//! writes only complete characters, in both input modes. The decoder pairs
+//! halves only for win32-input packets that a terminal sends.
+//!
+//! Inside a bracketed paste, every key-down record writes only its text, times
+//! its repeat count. Releases and records without a character write nothing.
+//! Outside a paste in native mode, text-only records (`vk == 0`) become UTF-8,
+//! and other keys, including `VK_PACKET`, become packets.
 #![cfg(any(windows, test))]
 
 use std::io::Write;
@@ -94,8 +99,8 @@ pub(super) enum ConsoleRecord {
 pub(super) struct ConsoleInput {
     vt_input: bool,
     /// Pending high surrogate per key direction (0 = up, 1 = down).
-    /// VT input delivers astral code points as two consecutive
-    /// `KEY_EVENT` records, one per UTF-16 unit.
+    /// The console delivers astral code points as two `KEY_EVENT` records,
+    /// one per UTF-16 unit.
     pending_high_surrogate: [Option<u16>; 2],
     last_size: Option<(i16, i16)>,
     last_mouse_buttons: u32,
@@ -114,28 +119,49 @@ impl ConsoleInput {
         self.vt_input
     }
 
-    /// Select the key serialization. A change discards incomplete UTF-16 pairs.
-    pub(super) fn set_vt_input(&mut self, enabled: bool) {
-        if self.vt_input != enabled {
-            self.pending_high_surrogate = [None, None];
+    /// Select the key serialization. Return `true` when the setting changes.
+    /// A change discards incomplete UTF-16 pairs.
+    pub(super) fn set_vt_input(&mut self, enabled: bool) -> bool {
+        let changed = self.vt_input != enabled;
+        if changed {
+            self.reset_pairing();
         }
         self.vt_input = enabled;
+        changed
+    }
+
+    /// Discard incomplete UTF-16 pairs after an input discontinuity.
+    pub(super) fn reset_pairing(&mut self) {
+        self.pending_high_surrogate = [None, None];
     }
 
     /// Append the bytes for `record` to `buf`, or return an event that must
     /// bypass the decoder.
-    pub(super) fn translate(&mut self, record: &ConsoleRecord, buf: &mut Vec<u8>) -> Option<Event> {
+    ///
+    /// Set `in_paste` while the decoder is inside a bracketed paste. Key
+    /// records then write only their text.
+    pub(super) fn translate(
+        &mut self,
+        record: &ConsoleRecord,
+        in_paste: bool,
+        buf: &mut Vec<u8>,
+    ) -> Option<Event> {
         match *record {
-            ConsoleRecord::Key(key) => {
-                serialize_key_event(&key, self.vt_input, &mut self.pending_high_surrogate, buf);
-            }
+            ConsoleRecord::Key(key) => serialize_key_event(
+                &key,
+                self.vt_input,
+                in_paste,
+                &mut self.pending_high_surrogate,
+                buf,
+            ),
             ConsoleRecord::Mouse(mouse) => {
                 serialize_mouse_event(&mouse, &mut self.last_mouse_buttons, buf);
             }
             ConsoleRecord::Resize { rows, cols } => {
                 return resize_event(rows, cols, &mut self.last_size);
             }
-            ConsoleRecord::Focus(gained) => serialize_focus_event(gained, buf),
+            ConsoleRecord::Focus(true) => return Some(Event::FocusIn),
+            ConsoleRecord::Focus(false) => return Some(Event::FocusOut),
             ConsoleRecord::Ignored => {}
         }
         None
@@ -146,6 +172,21 @@ impl<I> EventSource<I>
 where
     I: Input,
 {
+    /// Select the key serialization, and discard incomplete UTF-16 pairs when
+    /// it changes.
+    pub(super) fn apply_vt_input(&mut self, enabled: bool) {
+        if self.console.set_vt_input(enabled) {
+            self.parser.reset_win32_pairing();
+        }
+    }
+
+    /// Discard incomplete UTF-16 pairs in the translator and the decoder.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn reset_console_pairing(&mut self) {
+        self.console.reset_pairing();
+        self.parser.reset_win32_pairing();
+    }
+
     /// Decode one batch of console records in order.
     pub(super) fn feed_console_records(
         &mut self,
@@ -154,12 +195,21 @@ where
     ) {
         let mut bytes: Vec<u8> = Vec::new();
         for record in records {
-            if let Some(event) = self.console.translate(&record, &mut bytes) {
-                // Decode earlier records first to keep the record order.
-                if !bytes.is_empty() {
-                    self.feed_ready_bytes(&bytes, ready_at);
-                    bytes.clear();
-                }
+            // Decode each record before the next one, so the translator sees
+            // whether the decoder is inside a paste. Inside a paste, text
+            // without an Escape cannot end the paste, so it decodes in one piece.
+            let in_paste = self.parser.in_paste();
+            let start = bytes.len();
+            let event = self.console.translate(&record, in_paste, &mut bytes);
+            let batch = event.is_none()
+                && in_paste
+                && self.pending.is_empty()
+                && !bytes[start..].contains(&0x1b);
+            if !batch && !bytes.is_empty() {
+                self.feed_ready_bytes(&bytes, ready_at);
+                bytes.clear();
+            }
+            if let Some(event) = event {
                 self.emit(event);
             }
         }
@@ -172,57 +222,78 @@ where
 fn serialize_key_event(
     kev: &KeyRecord,
     vt_input: bool,
+    in_paste: bool,
     pending_high_surrogate: &mut [Option<u16>; 2],
     buf: &mut Vec<u8>,
 ) {
-    let key_down = kev.key_down;
-    let unicode_char = kev.ch;
-    let kd_idx: usize = if key_down { 1 } else { 0 };
+    // Pair UTF-16 halves before any bytes reach the decoder. A bracketed paste
+    // keeps complete packets as pasted text, so a half must never be a packet.
+    // Each key direction has its own slot, so a release between the halves of
+    // a press does not break the pair. Character-free records, such as Alt-code
+    // numpad keys, keep a pending half.
+    let pending = &mut pending_high_surrogate[usize::from(kev.key_down)];
+    let mut paired = false;
+    let ch = match kev.ch {
+        0 => None,
+        high @ 0xD800..=0xDBFF => {
+            *pending = Some(high);
+            return;
+        }
+        low @ 0xDC00..=0xDFFF => {
+            let pair = pending
+                .take()
+                .and_then(|high| char::decode_utf16([high, low]).next()?.ok());
+            // A low half without a high half has no character to report.
+            let Some(c) = pair else { return };
+            paired = true;
+            Some(c)
+        }
+        unit => {
+            *pending = None;
+            char::from_u32(u32::from(unit))
+        }
+    };
 
+    // An Alt-code character arrives on the Alt release, so VT mode also writes a
+    // pair that a release completes.
+    let text = ch.filter(|_| kev.key_down || (vt_input && paired));
+    // Autorepeat folds presses into one record. A release completes no press.
+    let count = if kev.key_down { kev.repeat.max(1) } else { 1 };
+
+    // Inside a bracketed paste, the decoder keeps every byte as pasted text,
+    // so a record writes only its text. Windows Terminal types pasted text
+    // with ordinary virtual keys, which would otherwise become packets.
+    //
     // In VT mode, records without a character are console-internal (modifier
     // and Alt-code records), so they produce no bytes. One rare exception
     // exists: a native key, such as Home, that the console queued before VT
     // input started stays untranslated and is dropped here. That needs a key
     // press in the short window around a mode change. A fix must tell that
     // backlog apart from live records without a race.
-    if vt_input {
-        if (0xD800..=0xDBFF).contains(&unicode_char) {
-            pending_high_surrogate[kd_idx] = Some(unicode_char);
-        } else if (0xDC00..=0xDFFF).contains(&unicode_char) {
-            if let Some(high) = pending_high_surrogate[kd_idx].take()
-                && let Some(Ok(c)) = char::decode_utf16([high, unicode_char]).next()
-            {
-                push_utf8(buf, c);
-            }
-        } else if unicode_char != 0 {
-            // Alt-code surrogates can have character-free numpad releases
-            // between their halves. Only another character ends a pending pair.
-            pending_high_surrogate[kd_idx] = None;
-            if key_down && let Some(c) = char::from_u32(unicode_char as u32) {
+    //
+    // Text-only records (`vk == 0`) carry committed text, so they also go out
+    // as UTF-8 in native mode. Their releases add nothing.
+    if in_paste || vt_input || kev.vk == 0 {
+        if let Some(c) = text {
+            for _ in 0..count {
                 push_utf8(buf, c);
             }
         }
-    } else if kev.vk == 0 && !(0xD800..=0xDFFF).contains(&unicode_char) {
-        if key_down
-            && unicode_char != 0
-            && let Some(c) = char::from_u32(unicode_char as u32)
-        {
-            push_utf8(buf, c);
-        }
-    } else if kev.vk != 0 || key_down {
-        // A text-only press with a surrogate half is also a packet, so the decoder can pair it
-        // with the other half. Text-only releases produce no bytes, as in the UTF-8 branch.
-        let _ = write!(
-            buf,
-            "\x1b[{};{};{};{};{};{}_",
-            kev.vk,
-            kev.scan,
-            unicode_char,
-            if key_down { 1 } else { 0 },
-            kev.control_keys,
-            kev.repeat
-        );
+        return;
     }
+    // Other keys, including VK_PACKET, keep their direction, modifiers, and
+    // repeat count in a packet. A paired character goes out as one scalar value
+    // above U+FFFF.
+    let _ = write!(
+        buf,
+        "\x1b[{};{};{};{};{};{}_",
+        kev.vk,
+        kev.scan,
+        ch.map_or(0, u32::from),
+        u8::from(kev.key_down),
+        kev.control_keys,
+        kev.repeat
+    );
 }
 
 fn serialize_mouse_event(mev: &MouseRecord, last_mouse_buttons: &mut u32, buf: &mut Vec<u8>) {
@@ -282,14 +353,6 @@ fn resize_event(rows: i16, cols: i16, last_size: &mut Option<(i16, i16)>) -> Opt
         xpixel: 0,
         ypixel: 0,
     }))
-}
-
-fn serialize_focus_event(gained: bool, buf: &mut Vec<u8>) {
-    if gained {
-        buf.extend_from_slice(b"\x1b[I");
-    } else {
-        buf.extend_from_slice(b"\x1b[O");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +464,7 @@ mod tests {
         ] {
             console.set_vt_input(enabled);
             let mut buf = Vec::new();
-            console.translate(&record, &mut buf);
+            console.translate(&record, false, &mut buf);
             assert_eq!(buf, expected);
         }
     }
@@ -425,7 +488,7 @@ mod tests {
                 assert_eq!(console.pending_high_surrogate, [None, None]);
             }
             let record = ConsoleRecord::Key(key_record(key_down, 0, 0, ch, 0, 1));
-            console.translate(&record, &mut buf);
+            console.translate(&record, false, &mut buf);
         }
         assert_eq!(buf, b"\xf0\x9f\x9a\x80a");
         assert_eq!(console.pending_high_surrogate, [None, None]);
@@ -438,13 +501,13 @@ mod tests {
 
         // High surrogate alone -> buffered, no output.
         let high = key_record(true, 0, 0, 0xD83D, 0, 1);
-        serialize_key_event(&high, true, &mut pending, &mut buf);
+        serialize_key_event(&high, true, false, &mut pending, &mut buf);
         assert!(buf.is_empty());
         assert_eq!(pending[1], Some(0xD83Du16));
 
         // Low surrogate completes the pair (U+1F600).
         let low = key_record(true, 0, 0, 0xDE00, 0, 1);
-        serialize_key_event(&low, true, &mut pending, &mut buf);
+        serialize_key_event(&low, true, false, &mut pending, &mut buf);
         assert_eq!(buf, [0xF0, 0x9F, 0x98, 0x80]);
         assert_eq!(pending[1], None);
     }
@@ -457,6 +520,7 @@ mod tests {
             serialize_key_event(
                 &key_record(false, vk, 0, ch, 0, 1),
                 true,
+                false,
                 &mut pending,
                 &mut buf,
             );
@@ -473,6 +537,7 @@ mod tests {
             serialize_key_event(
                 &key_record(true, 0, 0, ch, 0, 1),
                 true,
+                false,
                 &mut pending,
                 &mut buf,
             );
@@ -486,7 +551,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut pending = [None, None];
         let lone = key_record(true, 0, 0, 0xDC00, 0, 1);
-        serialize_key_event(&lone, true, &mut pending, &mut buf);
+        serialize_key_event(&lone, true, false, &mut pending, &mut buf);
         assert!(buf.is_empty());
         assert!(pending[1].is_none());
     }
@@ -496,7 +561,7 @@ mod tests {
         let mut buf = Vec::new();
         let mut pending = [None, None];
         let kev = key_record(false, 0x41, 0x1E, b'A' as u16, 0, 1);
-        serialize_key_event(&kev, true, &mut pending, &mut buf);
+        serialize_key_event(&kev, true, false, &mut pending, &mut buf);
         assert!(buf.is_empty());
     }
 
@@ -507,7 +572,7 @@ mod tests {
         // VK 0x25 = VK_LEFT, scan 0x4B, no unicode, key down, no mods,
         // single repeat.
         let kev = key_record(true, 0x25, 0x4B, 0, 0, 1);
-        serialize_key_event(&kev, false, &mut pending, &mut buf);
+        serialize_key_event(&kev, false, false, &mut pending, &mut buf);
         assert_eq!(buf, b"\x1b[37;75;0;1;0;1_");
     }
 
@@ -516,35 +581,122 @@ mod tests {
         let mut buf = Vec::new();
         let mut pending = [None, None];
         let kev = key_record(true, 0, 0, b'x' as u16, 0, 1);
-        serialize_key_event(&kev, false, &mut pending, &mut buf);
+        serialize_key_event(&kev, false, false, &mut pending, &mut buf);
         assert_eq!(buf, b"x");
     }
 
     #[test]
-    fn key_event_non_vt_delivers_surrogate_pairs() {
+    fn key_event_non_vt_text_records_pair_surrogates_into_utf8() {
+        // Text-only records report presses only.
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for (key_down, ch) in [
+            (true, 0xD83D),
+            (false, 0xD83D),
+            (true, 0xDE80),
+            (false, 0xDE80),
+        ] {
+            let kev = key_record(key_down, 0, 0, ch, 0, 1);
+            serialize_key_event(&kev, false, false, &mut pending, &mut buf);
+        }
+        assert_eq!(buf, "🚀".as_bytes());
+        assert_eq!(pending, [None, None]);
+    }
+
+    #[test]
+    fn key_event_non_vt_text_records_repeat_their_text() {
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for (key_down, ch) in [(true, 0xE9), (true, 0xD83D), (true, 0xDE80), (false, 0xE9)] {
+            let kev = key_record(key_down, 0, 0, ch, 0, 2);
+            serialize_key_event(&kev, false, false, &mut pending, &mut buf);
+        }
+        assert_eq!(buf, "éé🚀🚀".as_bytes());
+    }
+
+    #[test]
+    fn key_event_non_vt_packets_keep_direction_modifiers_and_repeat() {
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for (key_down, ch) in [
+            (true, 0xE9),
+            (false, 0xE9),
+            (true, 0xD83D),
+            (true, 0xDE80),
+            (false, 0xD83D),
+            (false, 0xDE80),
+        ] {
+            let kev = key_record(key_down, 0xE7, 0, ch, SHIFT_PRESSED, 2);
+            serialize_key_event(&kev, false, false, &mut pending, &mut buf);
+        }
+        assert_eq!(
+            buf,
+            b"\x1b[231;0;233;1;16;2_\x1b[231;0;233;0;16;2_\
+              \x1b[231;0;128640;1;16;2_\x1b[231;0;128640;0;16;2_"
+                .as_slice()
+        );
+    }
+
+    #[test]
+    fn key_event_in_paste_writes_only_the_text_of_presses() {
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for (key_down, vk, ch, rep) in [
+            (true, 0x10, 0, 1), // Shift: no character
+            (true, 0x41, u16::from(b'A'), 1),
+            (false, 0x41, u16::from(b'A'), 1),
+            (true, 0x20, u16::from(b' '), 2),
+            (false, 0x20, u16::from(b' '), 1),
+            (true, 0xE7, 0xE9, 2), // VK_PACKET
+            (false, 0xE7, 0xE9, 2),
+            (true, 0x51, 0xD83D, 1),
+            (false, 0x51, 0xD83D, 1),
+            (true, 0x51, 0xDE80, 1),
+            (false, 0x51, 0xDE80, 1),
+            (true, 0x0D, u16::from(b'\r'), 1),
+        ] {
+            let kev = key_record(key_down, vk, 0, ch, SHIFT_PRESSED, rep);
+            serialize_key_event(&kev, false, true, &mut pending, &mut buf);
+        }
+        assert_eq!(buf, "A  éé🚀\r".as_bytes());
+    }
+
+    #[test]
+    fn key_event_non_vt_interleaved_release_keeps_press_pair() {
         use crate::event::KeyCode;
 
-        // Text-only records report presses only; VK_PACKET records report both directions.
-        for (vk, expected_events) in [(0, 1), (0xE7, 2)] {
-            let mut buf = Vec::new();
-            let mut pending = [None, None];
-            for (key_down, ch) in [
-                (true, 0xD83D),
-                (false, 0xD83D),
-                (true, 0xDE80),
-                (false, 0xDE80),
-            ] {
-                let kev = key_record(key_down, vk, 0, ch, 0, 1);
-                serialize_key_event(&kev, false, &mut pending, &mut buf);
-            }
-            let events = Decoder::new(DecoderFlags::empty()).parse(&buf);
-            assert_eq!(events.len(), expected_events, "{events:?}");
-            for event in &events {
-                let key = event.as_key().unwrap();
-                assert_eq!(key.code, KeyCode::Char('🚀'));
-                assert_eq!(key.text.as_deref(), Some("🚀"));
-            }
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for (key_down, ch) in [
+            (true, 0xD83D),
+            (false, 0xD83D),
+            (true, 0xDE80),
+            (false, 0xDE80),
+        ] {
+            let kev = key_record(key_down, 0x51, 0x10, ch, 0, 1);
+            serialize_key_event(&kev, false, false, &mut pending, &mut buf);
         }
+        assert_eq!(
+            buf,
+            b"\x1b[81;16;128640;1;0;1_\x1b[81;16;128640;0;0;1_".as_slice()
+        );
+        let events = Decoder::new(DecoderFlags::empty()).parse(&buf);
+        assert_eq!(events.len(), 2, "{events:?}");
+        for event in &events {
+            assert_eq!(event.as_key().unwrap().code, KeyCode::Char('🚀'));
+        }
+    }
+
+    #[test]
+    fn key_event_non_vt_text_press_ends_pending_high_surrogate() {
+        let mut buf = Vec::new();
+        let mut pending = [None, None];
+        for ch in [0xD83D, b'a' as u16, 0xDE80] {
+            let kev = key_record(true, 0, 0, ch, 0, 1);
+            serialize_key_event(&kev, false, false, &mut pending, &mut buf);
+        }
+        assert_eq!(buf, b"a");
+        assert_eq!(pending, [None, None]);
     }
 
     fn mouse_record(x: i16, y: i16, buttons: u32, cks: u32, flags: u32) -> MouseRecord {
@@ -654,14 +806,184 @@ mod tests {
     }
 
     #[test]
-    fn focus_event_in_and_out() {
+    fn focus_records_become_focus_events() {
+        let mut console = ConsoleInput::default();
         let mut buf = Vec::new();
-        serialize_focus_event(true, &mut buf);
-        assert_eq!(buf, b"\x1b[I");
+        assert!(matches!(
+            console.translate(&ConsoleRecord::Focus(true), false, &mut buf),
+            Some(Event::FocusIn)
+        ));
+        assert!(matches!(
+            console.translate(&ConsoleRecord::Focus(false), false, &mut buf),
+            Some(Event::FocusOut)
+        ));
+        assert!(buf.is_empty());
+    }
 
-        buf.clear();
-        serialize_focus_event(false, &mut buf);
-        assert_eq!(buf, b"\x1b[O");
+    #[cfg(unix)]
+    #[test]
+    fn native_paste_keeps_text_and_out_of_band_records_apart() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.apply_vt_input(false);
+        let text = |s: &str| -> Vec<ConsoleRecord> {
+            s.encode_utf16()
+                .flat_map(|ch| {
+                    [true, false].map(|down| ConsoleRecord::Key(key_record(down, 0, 0, ch, 0, 1)))
+                })
+                .collect()
+        };
+        let mut records = text("\x1b[200~hé");
+        // The emoji halves come from VK_PACKET records with releases between them.
+        for (key_down, ch) in [
+            (true, 0xD83D),
+            (false, 0xD83D),
+            (true, 0xDE80),
+            (false, 0xDE80),
+        ] {
+            records.push(ConsoleRecord::Key(key_record(key_down, 0xE7, 0, ch, 0, 1)));
+        }
+        records.push(ConsoleRecord::Resize { rows: 30, cols: 90 });
+        records.push(ConsoleRecord::Focus(false));
+        records.extend(text("日"));
+        records.push(ConsoleRecord::Focus(true));
+        records.extend(text("!\x1b[201~"));
+        source.feed_console_records(records, Instant::now());
+
+        let mut payload = Vec::new();
+        let mut others = Vec::new();
+        let mut paste_open = false;
+        while let Some(event) = source.try_read() {
+            match event {
+                Event::PasteStart => paste_open = true,
+                Event::PasteChunk(chunk) => payload.extend(chunk),
+                Event::PasteEnd { complete: true } => paste_open = false,
+                Event::Resize(size) => others.push(format!("{paste_open} resize {}", size.col)),
+                Event::FocusIn => others.push(format!("{paste_open} in")),
+                Event::FocusOut => others.push(format!("{paste_open} out")),
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(!paste_open);
+        assert_eq!(payload, "hé🚀日!".as_bytes());
+        assert_eq!(others, ["true resize 90", "true out", "true in"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_paste_of_ordinary_keys_keeps_only_their_text() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.apply_vt_input(false);
+        let text = |s: &str| -> Vec<ConsoleRecord> {
+            s.encode_utf16()
+                .map(|ch| ConsoleRecord::Key(key_record(true, 0, 0, ch, 0, 1)))
+                .collect()
+        };
+        // Windows Terminal types pasted text with ordinary virtual keys.
+        let mut records = text("\x1b[200~");
+        for (key_down, vk, ch, rep) in [
+            (true, 0x48, u16::from(b'h'), 1),
+            (false, 0x48, u16::from(b'h'), 1),
+            (true, 0x10, 0, 1),
+            (true, 0x31, u16::from(b'!'), 2),
+            (false, 0x31, u16::from(b'!'), 1),
+            (false, 0x10, 0, 1),
+            (true, 0xE7, 0xD83D, 2),
+            (false, 0xE7, 0xD83D, 2),
+            (true, 0xE7, 0xDE80, 2),
+            (false, 0xE7, 0xDE80, 2),
+        ] {
+            records.push(ConsoleRecord::Key(key_record(key_down, vk, 0, ch, 0, rep)));
+        }
+        records.extend(text("\x1b[201~"));
+        source.feed_console_records(records, Instant::now());
+
+        let mut payload = Vec::new();
+        let mut chunks = 0;
+        let mut ended = false;
+        while let Some(event) = source.try_read() {
+            match event {
+                Event::PasteStart => {}
+                Event::PasteChunk(chunk) => {
+                    chunks += 1;
+                    payload.extend(chunk);
+                }
+                Event::PasteEnd { complete: true } => ended = true,
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(ended);
+        assert_eq!(payload, "h!!🚀🚀".as_bytes());
+        // The records between the markers decode together.
+        assert_eq!(chunks, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_packets_outside_a_paste_keep_releases_and_repeats() {
+        use crate::event::KeyCode;
+
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.apply_vt_input(false);
+        let records = [
+            (true, 0xE9),
+            (false, 0xE9),
+            (true, 0xD83D),
+            (true, 0xDE80),
+            (false, 0xD83D),
+            (false, 0xDE80),
+        ]
+        .map(|(key_down, ch)| {
+            let rep = if key_down { 2 } else { 1 };
+            ConsoleRecord::Key(key_record(key_down, 0xE7, 0, ch, 0, rep))
+        });
+        source.feed_console_records(records, Instant::now());
+
+        let mut events = Vec::new();
+        while let Some(event) = source.try_read() {
+            let kind = match &event {
+                Event::KeyPress(key) if key.repeat => "repeat",
+                Event::KeyPress(_) => "press",
+                Event::KeyRelease(_) => "release",
+                other => panic!("unexpected event: {other:?}"),
+            };
+            let key = event.as_key().unwrap();
+            let KeyCode::Char(c) = key.code else {
+                panic!("unexpected key: {key:?}");
+            };
+            events.push(format!("{kind} {c}"));
+        }
+        assert_eq!(
+            events,
+            [
+                "press é",
+                "repeat é",
+                "release é",
+                "press 🚀",
+                "repeat 🚀",
+                "release 🚀"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vt_input_changes_reset_decoder_surrogates() {
+        use crate::event::KeyCode;
+
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.apply_vt_input(false);
+        // A terminal's win32-input packet leaves a high half in the decoder.
+        source.feed_ready_bytes(b"\x1b[0;0;55357;1;0;1_", Instant::now());
+        source.apply_vt_input(true);
+        source.apply_vt_input(false);
+        source.feed_ready_bytes(b"\x1b[0;0;56960;1;0;1_", Instant::now());
+        let key = source.try_read().unwrap();
+        assert_eq!(key.as_key().unwrap().code, KeyCode::Char('\u{fffd}'));
+        assert!(source.try_read().is_none());
     }
 
     /// End-to-end Windows paste pipeline: simulate the KEY_EVENT_RECORD
@@ -686,7 +1008,7 @@ mod tests {
         let feed = |s: &str, out: &mut Vec<u8>, pending: &mut [Option<u16>; 2]| {
             for unit in s.encode_utf16() {
                 let kev = key_record(true, 0, 0, unit, 0, 1);
-                serialize_key_event(&kev, true, pending, out);
+                serialize_key_event(&kev, true, false, pending, out);
             }
         };
 
@@ -735,19 +1057,19 @@ mod tests {
         // Emit `\x1b[200~ok ` into prefix.
         for unit in "\x1b[200~ok ".encode_utf16() {
             let kev = key_record(true, 0, 0, unit, 0, 1);
-            serialize_key_event(&kev, true, &mut pending, &mut prefix);
+            serialize_key_event(&kev, true, false, &mut pending, &mut prefix);
         }
         // Emit the emoji's surrogate pair into prefix (so the high
         // surrogate is buffered and the low surrogate flushes the full
         // UTF-8 sequence in one shot).
         for unit in "😀".encode_utf16() {
             let kev = key_record(true, 0, 0, unit, 0, 1);
-            serialize_key_event(&kev, true, &mut pending, &mut prefix);
+            serialize_key_event(&kev, true, false, &mut pending, &mut prefix);
         }
         // Emit the rest into suffix.
         for unit in " done\x1b[201~".encode_utf16() {
             let kev = key_record(true, 0, 0, unit, 0, 1);
-            serialize_key_event(&kev, true, &mut pending, &mut suffix);
+            serialize_key_event(&kev, true, false, &mut pending, &mut suffix);
         }
 
         let mut decoder = Decoder::new(DecoderFlags::empty());

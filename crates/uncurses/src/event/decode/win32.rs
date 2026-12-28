@@ -102,6 +102,12 @@ const WIN32_SCAN_KEYPAD_0: u16 = 0x52;
 const WIN32_SCAN_KEYPAD_DECIMAL: u16 = 0x53;
 
 impl Decoder {
+    /// Discard pending surrogate halves after an input discontinuity.
+    #[cfg(any(windows, test))]
+    pub(crate) fn reset_win32_pairing(&mut self) {
+        self.win32.high_surrogate = [None, None];
+    }
+
     /// Convert a single win32-input-mode CSI sequence
     /// (`CSI vk;sc;ch;kd;cks;rep _`) into a `KeyPress` /
     /// `KeyRelease` run. Recognition leaves the decoder unchanged, including
