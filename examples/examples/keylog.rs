@@ -28,7 +28,11 @@ use uncurses::terminal::{Terminal, TtyInput, TtyOutput};
 use uncurses::text::TextSurface;
 
 fn format_key(kind: &str, key: &Key) -> String {
-    let mut line = format!("{kind} {key} location={}", key.location);
+    let mut line = format!(
+        "{kind} {} location={}",
+        key.to_string().escape_debug(),
+        key.location
+    );
     if let Some(text) = &key.text {
         line += &format!(" text=\"{}\"", text.escape_debug());
     }
