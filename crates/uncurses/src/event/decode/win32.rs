@@ -214,7 +214,12 @@ impl Decoder {
                 effective_mods.remove(KeyModifiers::CTRL);
                 effective_mods.remove(KeyModifiers::ALT);
             }
-            let mut key = Key::new(KeyCode::Char(code), effective_mods);
+            let key_code = if code == ' ' {
+                KeyCode::Space
+            } else {
+                KeyCode::Char(code)
+            };
+            let mut key = Key::new(key_code, effective_mods);
             if printable {
                 key.text = Some(code.to_string());
             }
@@ -262,12 +267,14 @@ impl Decoder {
         let print_code = text_char.unwrap_or('\0');
         if !print_code.is_control() {
             // Promote alpha vk codes into their typed character so callers
-            // that match on `KeyCode::Char` get the actual glyph. Space is
-            // canonicalized to `KeyCode::Space` by `win32_vk_to_keycode`
-            // and must stay that way to match other decoder paths.
-            if print_code != ' ' {
-                base_code = Some(KeyCode::Char(print_code));
-            }
+            // that match on `KeyCode::Char` get the actual glyph. A typed
+            // space is `KeyCode::Space` to match other decoder paths, also
+            // for keys without a code, such as VK_PACKET.
+            base_code = Some(if print_code == ' ' {
+                KeyCode::Space
+            } else {
+                KeyCode::Char(print_code)
+            });
             let printable = cks_no_locks == 0
                 || cks_no_locks == WIN32_SHIFT_PRESSED
                 || cks_no_locks == WIN32_CAPSLOCK_ON
@@ -721,6 +728,25 @@ mod tests {
                 assert_eq!(key.modifiers, modifiers, "{wire:?}");
                 assert_eq!(key.text, None, "{wire:?}");
             }
+        }
+    }
+
+    #[test]
+    fn committed_text_packets_report_the_typed_key() {
+        for (wire, code) in [
+            // VK_PACKET (231) carries committed text, such as IME output.
+            (b"\x1b[231;0;32;1;0;1_".as_slice(), KeyCode::Space),
+            (b"\x1b[231;0;233;1;0;1_", KeyCode::Char('é')),
+            (b"\x1b[231;0;26085;1;0;1_", KeyCode::Char('日')),
+            (b"\x1b[0;0;32;1;0;1_", KeyCode::Space),
+        ] {
+            let events = Decoder::default().parse(wire);
+            let [Event::KeyPress(key)] = events.as_slice() else {
+                panic!("expected one press for {wire:?}: {events:?}");
+            };
+            assert_eq!(key.code, code, "{wire:?}");
+            let text = key.char().map(String::from);
+            assert_eq!(key.text, text, "{wire:?}");
         }
     }
 
