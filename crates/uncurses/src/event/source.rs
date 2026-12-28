@@ -823,6 +823,7 @@ where
         crate::trace::tee_input(bytes);
         while !bytes.is_empty() {
             if self.pending.is_full() {
+                self.consume_out_of_band(self.pending.len());
                 self.pending.clear();
                 self.parser.clear_escape_state();
                 self.esc_deadline = None;
@@ -842,12 +843,17 @@ where
     /// Other control strings wait for a terminator or an interrupting Escape.
     pub(super) fn drain_parser(&mut self, escape_started_at: Instant) {
         loop {
+            // Out-of-band console events go out between tokens.
+            #[cfg(any(windows, test))]
+            self.release_out_of_band();
             let (n, run) = self.parser.parse_one_run(self.pending.slice());
             if n == 0 && run.is_none() {
                 break;
             }
             if n > 0 {
                 self.pending.consume(n);
+                #[cfg(any(windows, test))]
+                self.consume_out_of_band(n);
             }
             if let Some(run) = run {
                 self.queue.push_run(run);
@@ -919,6 +925,8 @@ where
                 });
             self.pending.consume(1);
             self.emit(ev);
+            #[cfg(any(windows, test))]
+            self.consume_out_of_band(1);
             self.drain_parser(Instant::now());
         }
         self.parser.set_expired(false);

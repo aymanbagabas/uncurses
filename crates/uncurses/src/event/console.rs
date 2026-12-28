@@ -19,7 +19,10 @@
 //! Resize and focus notifications arrive as console input records. The source
 //! queues them as events after it decodes the bytes of earlier records. They
 //! never enter the byte stream, where a bracketed paste would keep them as
-//! pasted text.
+//! pasted text. When the decoder holds an incomplete token, such as a lone
+//! Escape or a split control sequence, the event waits for that token. It goes
+//! out as soon as the token decodes or its timeout resolves it, before the next
+//! token. Inside a paste or a control string, the event goes out at once.
 //!
 //! UTF-16 surrogate pairs can be split across key records. The translator
 //! buffers high surrogates separately for key-up and key-down directions and
@@ -104,6 +107,9 @@ pub(super) struct ConsoleInput {
     pending_high_surrogate: [Option<u16>; 2],
     last_size: Option<(i16, i16)>,
     last_mouse_buttons: u32,
+    /// Out-of-band events that wait for earlier bytes to decode, each with
+    /// the count of pending bytes that must decode before it.
+    deferred: Vec<(usize, Event)>,
 }
 
 impl ConsoleInput {
@@ -196,8 +202,9 @@ where
         let mut bytes: Vec<u8> = Vec::new();
         for record in records {
             // Decode each record before the next one, so the translator sees
-            // whether the decoder is inside a paste. Inside a paste, text
-            // without an Escape cannot end the paste, so it decodes in one piece.
+            // whether the decoder is inside a paste, and an out-of-band event
+            // sees which input is still incomplete. Inside a paste, text without
+            // an Escape cannot end the paste, so it decodes in one piece.
             let in_paste = self.parser.in_paste();
             let start = bytes.len();
             let event = self.console.translate(&record, in_paste, &mut bytes);
@@ -210,12 +217,67 @@ where
                 bytes.clear();
             }
             if let Some(event) = event {
-                self.emit(event);
+                self.queue_out_of_band(event);
             }
         }
         if !bytes.is_empty() {
             self.feed_ready_bytes(&bytes, ready_at);
         }
+    }
+
+    /// Queue an event that did not come from the byte stream after the events
+    /// of earlier bytes.
+    ///
+    /// Incomplete input at the head of the buffer is one token, such as a
+    /// lone Escape or a split control sequence. The event waits for that
+    /// token, and goes out as soon as the token decodes or its timeout
+    /// resolves it, before any later token. A later record can still complete
+    /// the token: an Escape record and an `a` record decode as Alt+a, then the
+    /// event. Inside a paste or a control string, the pending bytes belong to
+    /// the transfer, so the event goes out at once.
+    fn queue_out_of_band(&mut self, event: Event) {
+        let boundary = if self.out_of_band_ready() {
+            0
+        } else {
+            self.pending.len()
+        };
+        self.console.deferred.push((boundary, event));
+        self.release_out_of_band();
+    }
+
+    /// Count bytes that the decoder consumed toward waiting events.
+    pub(super) fn consume_out_of_band(&mut self, n: usize) {
+        for (boundary, _) in &mut self.console.deferred {
+            *boundary = boundary.saturating_sub(n);
+        }
+    }
+
+    /// Release waiting events whose earlier input has fully decoded.
+    pub(super) fn release_out_of_band(&mut self) {
+        // Events that the decoder holds belong to the token it consumed last.
+        if self.parser.has_queued_events() {
+            return;
+        }
+        let ready = self
+            .console
+            .deferred
+            .iter()
+            .take_while(|(boundary, _)| *boundary == 0)
+            .count();
+        for (_, event) in self.console.deferred.drain(..ready).collect::<Vec<_>>() {
+            self.emit(event);
+        }
+    }
+
+    /// Return `true` when no earlier input waits to decode before an event.
+    /// Inside a paste or a control string, pending bytes belong to the
+    /// transfer, and the event can go out before them.
+    fn out_of_band_ready(&self) -> bool {
+        self.pending.is_empty()
+            || self.parser.in_paste()
+            || self.parser.in_clipboard()
+            || self.parser.in_string()
+            || self.parser.waiting_for_terminator()
     }
 }
 
@@ -867,6 +929,159 @@ mod tests {
         assert!(!paste_open);
         assert_eq!(payload, "hé🚀日!".as_bytes());
         assert_eq!(others, ["true resize 90", "true out", "true in"]);
+    }
+
+    #[cfg(unix)]
+    fn drain_events<R: Input>(source: &mut EventSource<R>) -> Vec<String> {
+        let mut events = Vec::new();
+        while let Some(event) = source.try_read() {
+            events.push(match event {
+                Event::KeyPress(key) => format!("{:?} {:?}", key.code, key.modifiers),
+                Event::Resize(size) => format!("resize {}", size.col),
+                other => format!("{other:?}"),
+            });
+        }
+        events
+    }
+
+    #[cfg(unix)]
+    fn source_with_vt_input(vt_input: bool) -> EventSource<std::io::PipeReader> {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let mut source = EventSource::new(reader).unwrap();
+        source.apply_vt_input(vt_input);
+        source
+    }
+
+    #[cfg(unix)]
+    fn text_records(s: &str) -> Vec<ConsoleRecord> {
+        s.encode_utf16()
+            .map(|ch| ConsoleRecord::Key(key_record(true, 0, 0, ch, 0, 1)))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_after_escape_waits_for_the_escape_token() {
+        let resize = ConsoleRecord::Resize { rows: 30, cols: 90 };
+
+        // A later record in the same batch continues the Escape.
+        let mut source = source_with_vt_input(true);
+        let mut records = text_records("\x1b");
+        records.push(resize);
+        records.extend(text_records("a"));
+        source.feed_console_records(records, Instant::now());
+        assert_eq!(
+            drain_events(&mut source),
+            ["Char('a') KeyModifiers(ALT)", "resize 90"]
+        );
+
+        // Without a continuation, the Escape timeout resolves the Escape first.
+        let mut source = source_with_vt_input(true);
+        let mut records = text_records("\x1b");
+        records.push(resize);
+        source.feed_console_records(records, Instant::now());
+        assert_eq!(drain_events(&mut source), Vec::<String>::new());
+        source.expire_partial();
+        source.feed_console_records(text_records("a"), Instant::now());
+        assert_eq!(
+            drain_events(&mut source),
+            [
+                "Escape KeyModifiers(0x0)",
+                "resize 90",
+                "Char('a') KeyModifiers(0x0)"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_between_escape_and_its_sequence_keeps_the_sequence() {
+        let mut source = source_with_vt_input(true);
+        let mut records = text_records("\x1b");
+        records.push(ConsoleRecord::Resize { rows: 30, cols: 90 });
+        records.extend(text_records("[Ab"));
+        source.feed_console_records(records, Instant::now());
+        assert_eq!(
+            drain_events(&mut source),
+            [
+                "Up KeyModifiers(0x0)",
+                "resize 90",
+                "Char('b') KeyModifiers(0x0)"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_waits_for_a_sequence_split_across_batches() {
+        let mut source = source_with_vt_input(true);
+        source.feed_console_records(text_records("\x1b[1;5"), Instant::now());
+        let mut records = vec![ConsoleRecord::Resize { rows: 30, cols: 90 }];
+        records.extend(text_records("Ab"));
+        source.feed_console_records(records, Instant::now());
+        assert_eq!(
+            drain_events(&mut source),
+            [
+                "Up KeyModifiers(CTRL)",
+                "resize 90",
+                "Char('b') KeyModifiers(0x0)"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_goes_out_when_the_pending_sequence_falls_back() {
+        // A native key packet interrupts the partial sequence. The resize goes
+        // out after the fallback events of that sequence, before the key.
+        let mut source = source_with_vt_input(false);
+        source.feed_console_records(text_records("\x1b[1;5"), Instant::now());
+        source.feed_console_records(
+            [
+                ConsoleRecord::Resize { rows: 30, cols: 90 },
+                ConsoleRecord::Key(key_record(true, 0x41, 0x1E, u16::from(b'a'), 0, 1)),
+                ConsoleRecord::Key(key_record(true, 0x42, 0x30, u16::from(b'b'), 0, 1)),
+            ],
+            Instant::now(),
+        );
+        let events = drain_events(&mut source);
+        let resize = events.iter().position(|e| e == "resize 90").unwrap();
+        assert_eq!(
+            &events[resize..],
+            [
+                "resize 90",
+                "Char('a') KeyModifiers(0x0)",
+                "Char('b') KeyModifiers(0x0)"
+            ],
+            "{events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn focus_inside_a_split_paste_opener_keeps_the_paste() {
+        let mut source = source_with_vt_input(true);
+        let mut records = text_records("\x1b");
+        records.push(ConsoleRecord::Focus(true));
+        records.extend(text_records("[200~hi\x1b[201~"));
+        source.feed_console_records(records, Instant::now());
+        let mut events = Vec::new();
+        let mut payload = Vec::new();
+        while let Some(event) = source.try_read() {
+            match event {
+                Event::PasteChunk(chunk) => payload.extend(chunk),
+                other => events.push(other),
+            }
+        }
+        assert_eq!(
+            events,
+            [
+                Event::PasteStart,
+                Event::FocusIn,
+                Event::PasteEnd { complete: true }
+            ]
+        );
+        assert_eq!(payload, b"hi");
     }
 
     #[cfg(unix)]

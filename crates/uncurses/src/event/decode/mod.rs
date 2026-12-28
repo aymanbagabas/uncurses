@@ -153,6 +153,12 @@ impl Decoder {
         }
     }
 
+    /// Return `true` when events of consumed input wait to be returned.
+    #[cfg(any(windows, test))]
+    pub(crate) fn has_queued_events(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Returns `true` when the parser holds an unfinished escape sequence
     /// (a buffered partial input that begins with `ESC` or with one of the
     /// 8-bit C1 sequence introducers, and is not part of an active bracketed
