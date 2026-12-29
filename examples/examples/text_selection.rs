@@ -160,7 +160,7 @@ fn main() -> std::io::Result<()> {
         uncurses::ansi::mode::Mode::UNICODE_CORE,
         uncurses::ansi::mode::Mode::IN_BAND_RESIZE,
     ];
-    let caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let caps = probe.query_capabilities_terminated(program.screen_mut())?;
     std::io::Write::flush(program.screen_mut())?;
     program.enter_alt_screen()?;
     program.hide_cursor()?;

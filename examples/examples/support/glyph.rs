@@ -33,8 +33,8 @@ fn run(program: &mut StdioProgram, names: &[(&str, char)], icons: &[Glyph]) -> i
     let core_probe = CoreProbe::new(program.env());
     let mut probe = Probe::new(program.env());
     probe.support = true;
-    let mut core_caps = core_probe.query_capabilities(program.screen_mut(), false)?;
-    let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let mut core_caps = core_probe.query_capabilities(program.screen_mut())?;
+    let mut caps = probe.query_capabilities_terminated(program.screen_mut())?;
     program.screen_mut().flush()?;
     read_until(program, |event| {
         core_caps.record(event);

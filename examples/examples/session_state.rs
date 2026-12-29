@@ -126,7 +126,7 @@ fn run(program: &mut Program<TtyInput, TtyOutput>) -> io::Result<()> {
                 ..
             }) => {
                 if !waiting_for_reports {
-                    reports = probe.query_capabilities(program.screen_mut(), true)?;
+                    reports = probe.query_capabilities_terminated(program.screen_mut())?;
                     program.screen_mut().flush()?;
                     waiting_for_reports = true;
                 }

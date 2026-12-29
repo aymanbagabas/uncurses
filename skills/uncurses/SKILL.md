@@ -29,7 +29,7 @@ An installed copy of this skill can be separate from the uncurses checkout.
   For output alone, use `Screen::new(writer, size)` with any `Write`.
 - `program.init()` enters raw mode and applies default session settings.
   Select queries on `uncurses::probe::Probe::new(program.env())`.
-  `probe.query_capabilities(program.screen_mut(), true)?` writes requests and
+  `probe.query_capabilities_terminated(program.screen_mut())?` writes requests and
   returns an application-owned `Capabilities` record. Flush the screen afterward.
 - `program.finish()` consumes the program and restores the terminal. Call it
   after both success and failure, including a failed initialization.
@@ -120,7 +120,7 @@ request suppresses that F3. A real modified F3 can also match during this interv
   Each termcap name produces one XTGETTCAP request.
 - Configure probes before you borrow the screen.
   Write several probes through the same screen writer.
-  Set `terminator = true` on the final probe to append DA1.
+  Call `query_capabilities_terminated` on the final probe to append DA1.
   Flush once, then end the screen borrow before collection.
 - `caps.record(&ev)` updates identified replies and returns `()`.
   Broadcast DA1 to all records before the application ends startup.

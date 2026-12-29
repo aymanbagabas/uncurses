@@ -77,7 +77,7 @@ fn main() -> std::io::Result<()> {
         Mode::IN_BAND_RESIZE,
         Mode::MOUSE_SGR_PIXEL,
     ];
-    let caps = probe.query_capabilities(program.screen_mut(), true)?;
+    let caps = probe.query_capabilities_terminated(program.screen_mut())?;
     program.screen_mut().flush()?;
     // Seed the pixel size now, and refresh it on resize.
     program.request_window_pixel_size()?;
