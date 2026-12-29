@@ -6,12 +6,12 @@
 //! Add `-- --query` to detect support with a `Probe` first.
 
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use uncurses::ansi::program_status::{
     ProgramStatus, ProgramStatusKind, ProgramStatusState, write_program_status,
 };
-use uncurses::event::{Event, ProgramStatusCapabilities};
+use uncurses::event::ProgramStatusCapabilities;
 use uncurses::probe::Probe;
 use uncurses::program::Program;
 
@@ -73,21 +73,7 @@ fn query_support() -> io::Result<Option<ProgramStatusCapabilities>> {
         program.init()?;
         let mut probe = Probe::new(program.env());
         probe.program_status = true;
-        let mut caps = probe.query_capabilities(program.screen_mut(), true)?;
-        program.screen_mut().flush()?;
-
-        let deadline = Instant::now() + Duration::from_millis(300);
-        'wait: while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            if !program.poll_event(Some(remaining))? {
-                break;
-            }
-            while let Some(event) = program.try_read_event()? {
-                caps.record(&event);
-                if matches!(event, Event::PrimaryDeviceAttributes(_)) {
-                    break 'wait;
-                }
-            }
-        }
+        let caps = program.query_capabilities(&probe, Duration::from_millis(300))?;
         Ok(caps.program_status().cloned())
     })();
     let finish = program.finish();

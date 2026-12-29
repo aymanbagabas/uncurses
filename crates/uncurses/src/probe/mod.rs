@@ -134,6 +134,9 @@ impl Probe {
     /// A timeout leaves outstanding requests active. Multiplexer forwarding
     /// can also deliver an extension reply after DA1.
     ///
+    /// [`Program::query_capabilities`](crate::program::Program::query_capabilities)
+    /// also flushes the batch and waits for the replies.
+    ///
     /// On row one, a standard cursor reply can also decode as modified F3.
     /// See [`Event::CursorPosition`] for
     /// the input ambiguity and application handling.
@@ -296,6 +299,12 @@ impl Capabilities {
     /// [`Event::SettingReport`] is not recorded: it does not say which
     /// setting it answers, so match it against your own DECRQSS request.
     pub fn record(&mut self, event: &Event) {
+        self.record_reply(event);
+    }
+
+    /// Update the core results, and report whether `event` is a reply that
+    /// the record keeps.
+    pub(crate) fn record_reply(&mut self, event: &Event) -> bool {
         match *event {
             Event::ModeReport { mode, setting } => {
                 // A "not recognized" report is a definite no, which is not
@@ -352,8 +361,9 @@ impl Capabilities {
                     );
                 }
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// Measured East Asian Ambiguous width: one or two terminal columns.

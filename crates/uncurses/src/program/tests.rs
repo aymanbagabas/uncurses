@@ -515,6 +515,47 @@ fn eaw_width_replies_update_measurement_and_remain_visible_to_the_caller() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn query_capabilities_collects_replies_and_returns_other_input() {
+    use crate::color::Color;
+    use crate::event::Key;
+
+    let buf = RefCell::new(Vec::new());
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut program = Program::for_test_with_input(&buf, (20, 1), reader);
+    let mut probe = probe_without_queries(program.env());
+    probe.eaw_width = true;
+    probe.background_color = true;
+
+    // Typed input surrounds the replies. The cursor report is on row one, so
+    // it also decodes as F3. `z` follows Primary DA.
+    writer
+        .write_all(b"a\x1b[1;3Rb\x1b]11;rgb:ff/00/00\x07\x1b[?62cz")
+        .unwrap();
+    let caps = program
+        .query_capabilities(&probe, Duration::from_secs(5))
+        .unwrap();
+
+    assert!(written(&buf).ends_with("\x1b[c"), "the batch is flushed");
+    assert_eq!(caps.eaw_width(), Some(2));
+    assert_eq!(caps.background_color(), Some(Color::Rgb(255, 0, 0)));
+    assert!(caps.primary_device_attributes().is_some());
+    let mut rest = Vec::new();
+    while program.poll_event(Some(Duration::ZERO)).unwrap() {
+        while let Some(event) = program.try_read_event().unwrap() {
+            rest.push(event.as_key().and_then(Key::char));
+        }
+    }
+    assert_eq!(rest, [Some('a'), Some('b'), Some('z')]);
+
+    // A silent terminal yields an incomplete record rather than an error.
+    let caps = program
+        .query_capabilities(&probe, Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(caps.primary_device_attributes(), None);
+}
+
 #[test]
 fn invalid_or_missing_eaw_replies_do_not_capture_later_cursor_reports() {
     for width in [None, Some(0), Some(3)] {
