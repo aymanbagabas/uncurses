@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Paragraph};
-use uncurses::event::Event;
 
 fn main() -> io::Result<()> {
     let mut backend = uncurses_ratatui::UncursesBackend::stdio()?;
@@ -37,7 +36,7 @@ fn run(terminal: &mut uncurses_ratatui::DefaultTerminal) -> io::Result<()> {
 
         let backend = terminal.backend();
         if let Some(ev) = backend.read_event_timeout(Duration::from_millis(100))?
-            && let Event::KeyPress(_) = ev
+            && ev.is_key_press()
         {
             break;
         }

@@ -619,6 +619,52 @@ impl Event {
         }
     }
 
+    /// Borrow the [`Key`] payload if this is a key press
+    /// ([`Event::KeyPress`]).
+    ///
+    /// Auto-repeats are key presses too. Check [`Key::repeat`] to tell them
+    /// apart.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uncurses::event::{Event, Key, KeyCode, KeyModifiers};
+    ///
+    /// let key = Key::new(KeyCode::Enter, KeyModifiers::empty());
+    /// let submitted = |event: &Event| {
+    ///     event
+    ///         .as_key_press()
+    ///         .is_some_and(|key| key.code == KeyCode::Enter && !key.repeat)
+    /// };
+    /// assert!(submitted(&Event::KeyPress(key.clone())));
+    /// assert!(!submitted(&Event::KeyRelease(key)));
+    /// ```
+    pub fn as_key_press(&self) -> Option<&Key> {
+        match self {
+            Event::KeyPress(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a key press ([`Event::KeyPress`]), including
+    /// auto-repeats.
+    ///
+    /// Use [`as_key_press`](Self::as_key_press) to inspect the key.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn main() -> std::io::Result<()> {
+    /// # let mut program = uncurses::program::Program::stdio()?;
+    /// // Wait for any key.
+    /// while !program.read_event()?.is_key_press() {}
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn is_key_press(&self) -> bool {
+        matches!(self, Event::KeyPress(_))
+    }
+
     /// Borrow the [`Mouse`] payload if this is any mouse event
     /// ([`Event::MouseClick`], [`Event::MouseRelease`],
     /// [`Event::MouseWheel`], or [`Event::MouseMove`]).
@@ -636,6 +682,21 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_press_accessors_accept_repeats_and_reject_releases() {
+        let mut key = Key::new(KeyCode::Down, KeyModifiers::empty());
+        key.repeat = true;
+
+        let press = Event::KeyPress(key.clone());
+        assert!(press.is_key_press());
+        assert!(press.as_key_press().is_some_and(|key| key.repeat));
+
+        for event in [Event::KeyRelease(key), Event::FocusIn] {
+            assert!(!event.is_key_press());
+            assert_eq!(event.as_key_press(), None);
+        }
+    }
 
     #[test]
     fn color_scheme_display() {
